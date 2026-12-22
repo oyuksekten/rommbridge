@@ -621,6 +621,7 @@ TEST(unusable_item_is_not_saved_as_it_is) {
         world->queue.resume("1");
         world->run();
         CHECK(world->state("1") == State::NeedsAttention && world.http.fetches.size() == 1);
+        CHECK(world->reason("1") == "This game's files can't be saved on this PS3");
     }
 }
 
@@ -908,6 +909,28 @@ TEST(one_bad_record_costs_one_item) {
     CHECK(survivors(good.substr(0, good.rfind("game3") + 3)) == "12");
 }
 
+TEST(one_copy_of_a_damaged_queue) {
+    World world;
+    world->queue.add({game(world.http, 1), game(world.http, 2)});
+    world->queue.pause_all();
+    world->run();
+    std::string& text = world.files.files[queueFile].data;
+    text.replace(text.find("Game 1"), 6, "Game\\x1");
+    const std::string damaged = text;
+    world.put(data + "/queue.bad.tsv", "an older one");
+    bool full = true;
+    world.files.before = [&](std::string_view call, const std::string& path) {
+        if (full && call == "write_atomic" && path == queueFile) world.files.failAt = world.files.calls + 1;
+    };
+    for (int i = 0; i < 3; ++i) world.start().run();
+    CHECK(world.content(queueFile) == damaged && world.content(data + "/queue.bad2.tsv") == damaged);
+    CHECK(world.content(data + "/queue.bad.tsv") == "an older one" && !world.has(data + "/queue.bad3.tsv"));
+    full = false;
+    world.start().run();
+    CHECK(world.content(queueFile) != damaged && !world.has(data + "/queue.bad3.tsv"));
+    CHECK(world.start().queue.items().size() == 1);
+}
+
 TEST(every_field_survives) {
     World world;
     Item odd = game(world.http, 1, {{"tab\there\\n.sfc", bytes(100, 1)}, {"b.zip", bytes(50, 2)}});
@@ -1185,6 +1208,33 @@ TEST(removed_and_added_again_while_saving) {
         world->run();
         CHECK(world.http.fetches.back().offset == 400 && world.complete(one));
     }
+}
+
+TEST(added_again_shows_no_problem_when_nothing_failed) {
+    World world;
+    const Item one = game(world.http, 1), two = game(world.http, 2);
+    world->queue.add({one});
+    world.http.dropAfter = 200;
+    world->onWait = [&] { world->stop = true; };
+    world->run();
+    world->stop = false;
+    world.http.dropAfter = 0;
+    world->queue.pause("7");  // something to save when run begins
+    int writes = 0;
+    world.files.before = [&](std::string_view call, const std::string& path) {
+        if (call != "write_atomic" || path != queueFile) return;
+        if (++writes == 1) world->queue.pause("8");  // and again before the first download
+        if (writes != 2) return;
+        world->queue.remove("1");
+        world->queue.add({one, two});
+    };
+    int looked = 0;
+    world.http.onFetch = [&] {
+        if (world.http.fetches.back().url != address(two) || ++looked != 1) return;
+        CHECK(world->state("1") == State::Waiting && world->reason("1").empty());
+    };
+    world->run();
+    CHECK(looked == 1 && world->all_ready());
 }
 
 TEST(part_that_cannot_be_deleted_keeps_its_record) {

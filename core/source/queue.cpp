@@ -157,7 +157,7 @@ private:
             entry->removed = true;
         } else if (change.kind == Change::Pause) {
             if (state != State::Ready && state != State::NeedsAttention) state = State::Paused;
-        } else if (state == State::Paused || state == State::NeedsAttention) {
+        } else if (state == State::Paused || (state == State::NeedsAttention && !entry->item.place.files.empty())) {
             state = State::Waiting;
             entry->item.reason.clear();
             check_clash(*entry);
@@ -213,8 +213,7 @@ private:
             if (result == Read::Failed || (result == Read::Damaged && !set_aside())) return false;
             if (result == Read::SomeLost) {
                 // A copy: until the next save, a power loss must not cost the items that are fine.
-                const std::string path = free_bad_path();
-                if (path.empty() || !still_ours() || !files_.write_atomic(path, text)) return false;
+                if (!keep_copy(text)) return false;
                 unsaved = true;
             }
         }
@@ -228,17 +227,30 @@ private:
         return !unsaved || save();
     }
 
-    bool set_aside() {
-        const std::string path = free_bad_path();
-        return !path.empty() && rename(queuePath, path);
+    static constexpr int maxBadFiles = 1000;
+    static std::string bad_path(int number) {
+        return std::string(dataFolder) + "/queue.bad" + (number > 1 ? std::to_string(number) : "") + ".tsv";
     }
-    std::string free_bad_path() {
-        const std::string start = std::string(dataFolder) + "/queue.bad";
-        for (int number = 1; number < 1000; ++number) {
-            const std::string path = start + (number > 1 ? std::to_string(number) : "") + ".tsv";
-            if (!files_.exists(path)) return path;
+    bool set_aside() {
+        for (int number = 1; number < maxBadFiles; ++number)
+            if (!files_.exists(bad_path(number))) return rename(queuePath, bad_path(number));
+        return false;
+    }
+    // One copy is enough, also when queue.tsv can't be saved and is read again and again.
+    bool keep_copy(const std::string& text) {
+        for (int number = 1; number < maxBadFiles; ++number) {
+            const std::string path = bad_path(number);
+            if (!files_.exists(path)) return still_ours() && files_.write_atomic(path, text);
+            if (holds(path, text)) return true;
         }
-        return {};
+        return false;
+    }
+    bool holds(const std::string& path, const std::string& text) {
+        uint64_t size = 0;
+        if (files_.size(path, size) != FileResult::Ok || size != text.size()) return false;
+        std::string found(text.size(), '\0');
+        size_t got = 0;
+        return files_.read(path, 0, found.data(), found.size(), got) == FileResult::Ok && got == size && found == text;
     }
 
     // After false nothing more may be changed: the disk would no longer match the record.
@@ -383,11 +395,14 @@ private:
                 continue;
             }
             // Their .part or .old file has the same name, and is still to be deleted.
-            const bool busy = std::ranges::any_of(entries_, [&](const auto& other) {
-                return other != entry && (other->removed || old_left(*other)) && share_a_file(*other, *entry);
-            });
+            bool busy = false, failed = false;
+            for (const auto& other : entries_) {
+                if (other == entry || !(other->removed || old_left(*other)) || !share_a_file(*other, *entry)) continue;
+                busy = true;
+                failed = failed || other->stuck || old_left(*other);
+            }
             if (!busy) return entry.get();
-            entry->item.reason = blocked;
+            entry->item.reason = failed ? blocked : "";
         }
         return nullptr;
     }
