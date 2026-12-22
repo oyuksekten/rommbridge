@@ -1,0 +1,509 @@
+#include "check.hpp"
+#include "rb/http.hpp"
+
+#include <arpa/inet.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <chrono>
+#include <cstdlib>
+#include <fstream>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace std::chrono_literals;
+using Clock = std::chrono::steady_clock;
+using rb::Fetch;
+using rb::FetchEnd;
+using rb::Net;
+
+namespace {
+
+std::string port(const std::string& server) {
+    const char* value = std::getenv(("RB_PORT_" + server).c_str());
+    if (!value) throw std::runtime_error("run the tests with tests/run.sh");
+    return value;
+}
+std::string at(const std::string& path) { return "http://127.0.0.1:" + port("MAIN") + path; }
+// By name: mbedTLS 2.28, used on PS3, ignores the IP addresses listed in a certificate.
+std::string tls_at(const std::string& server, const std::string& path) {
+    return "https://localhost:" + port(server) + path;
+}
+std::string certificate(const std::string& name) {
+    return std::string(std::getenv("RB_CERTIFICATES")) + "/" + name + ".pem";
+}
+
+char pattern(uint64_t position) { return static_cast<char>(position * 7 % 251); }
+bool matches(const std::string& data, uint64_t offset) {
+    for (size_t i = 0; i < data.size(); ++i)
+        if (data[i] != pattern(offset + i)) return false;
+    return true;
+}
+
+std::string get(const std::string& url) {
+    rb::Reply reply;
+    const Net net = rb::curl_http("")->send({"GET", url, "", ""}, reply);
+    if (net != Net::Ok || reply.status != 200) throw std::runtime_error("GET " + url + " failed");
+    return reply.body;
+}
+// Every request the fake server got for a path, with lower-case header names.
+std::string requests(const std::string& path, const std::string& server = "main") {
+    return get(at("/_requests/" + server + path));
+}
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+struct Result {
+    FetchEnd end;
+    std::string body;
+    int sinkCalls = 0;
+};
+Result fetch(const Fetch& request, const std::string& caFile = "") {
+    Result result{};
+    result.end = rb::curl_http(caFile)->fetch(request, [&](const char* data, size_t size) {
+        ++result.sinkCalls;
+        result.body.append(data, size);
+        return true;
+    });
+    return result;
+}
+Fetch file(const std::string& url, uint64_t size, uint64_t offset = 0) {
+    Fetch request;
+    request.url = url;
+    request.offset = offset;
+    request.expectedSize = size;
+    return request;
+}
+bool refused(const Fetch& request, FetchEnd end) {
+    const Result result = fetch(request);
+    if (result.end != end) std::printf("  ended with %d\n", static_cast<int>(result.end));
+    return result.end == end && result.sinkCalls == 0;
+}
+
+struct Socket {
+    int fd = -1;
+    explicit Socket(int flags = 0) : fd(socket(AF_INET, SOCK_STREAM | flags, 0)) {}
+    ~Socket() { close(fd); }
+    Socket(const Socket&) = delete;
+};
+// Accepts nobody: the kernel answers `backlog` + 1 connections and ignores the rest.
+struct DeafServer {
+    Socket socket;
+    sockaddr_in address{};
+    explicit DeafServer(int backlog) {
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t size = sizeof(address);
+        if (bind(socket.fd, reinterpret_cast<sockaddr*>(&address), size) != 0 || listen(socket.fd, backlog) != 0 ||
+            getsockname(socket.fd, reinterpret_cast<sockaddr*>(&address), &size) != 0)
+            throw std::runtime_error("cannot listen");
+    }
+    std::string host() const { return "127.0.0.1:" + std::to_string(ntohs(address.sin_port)); }
+    bool answers(const Socket& client) const {
+        connect(client.fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+        pollfd wait{client.fd, POLLOUT, 0};
+        return poll(&wait, 1, 100) == 1;
+    }
+};
+
+bool stops_quickly(Fetch request) {
+    std::atomic<bool> stop = false;
+    request.stop = &stop;
+    Clock::time_point asked;
+    std::thread other([&] {
+        std::this_thread::sleep_for(200ms);
+        asked = Clock::now();
+        stop = true;
+    });
+    const Result result = fetch(request, certificate("tls_good"));
+    const auto ended = Clock::now();
+    const bool stoppedFirst = !stop;
+    other.join();
+    return result.end == FetchEnd::Stopped && !stoppedFirst && ended - asked < 1s;
+}
+
+}  // namespace
+
+TEST(whole_file) {
+    const Result result = fetch(file(at("/file/300000/whole"), 300000));
+    CHECK(result.end == FetchEnd::Complete);
+    CHECK(result.body.size() == 300000);
+    CHECK(matches(result.body, 0));
+    CHECK(!has(requests("/file/300000/whole"), "range:"));
+}
+
+TEST(resume_past_4gib) {
+    constexpr uint64_t offset = 4294967296 + 5, size = 5ull << 30;
+    static_assert(offset * 7 % 251 != uint32_t(offset) * 7 % 251);
+    std::atomic<bool> stop = false;
+    Fetch request = file(at("/file/5368709120/big"), size, offset);
+    request.stop = &stop;
+    std::string body;
+    const FetchEnd end = rb::curl_http("")->fetch(request, [&](const char* data, size_t length) {
+        body.append(data, length);
+        stop = true;
+        return true;
+    });
+    CHECK(end == FetchEnd::Stopped);
+    CHECK(!body.empty() && body[0] == pattern(offset));
+    CHECK(matches(body, offset));
+    CHECK(has(requests("/file/5368709120/big"), "range: bytes=4294967301-"));
+}
+
+TEST(drop_then_resume) {
+    const Result first = fetch(file(at("/drop/70000/file/100000/dropped"), 100000));
+    CHECK(first.end == FetchEnd::Offline);
+    CHECK(first.body.size() == 70000);
+    const Result second = fetch(file(at("/file/100000/dropped"), 100000, first.body.size()));
+    CHECK(second.end == FetchEnd::Complete);
+    const std::string joined = first.body + second.body;
+    CHECK(joined.size() == 100000);
+    CHECK(matches(joined, 0));
+}
+
+TEST(short_range_is_offline_after_its_bytes) {
+    const Result result = fetch(file(at("/shortrange/30/file/1000/short"), 1000, 100));
+    CHECK(result.end == FetchEnd::Offline);
+    CHECK(result.body.size() == 30);
+    CHECK(matches(result.body, 100));
+}
+
+TEST(no_range_support) { CHECK(refused(file(at("/norange/file/1000/a"), 1000, 100), FetchEnd::Changed)); }
+TEST(wrong_offset) { CHECK(refused(file(at("/shift/file/1000/a"), 1000, 100), FetchEnd::Changed)); }
+TEST(size_differs) { CHECK(refused(file(at("/total/1001/file/1000/a"), 1000, 100), FetchEnd::Changed)); }
+TEST(unknown_total) { CHECK(refused(file(at("/total/unknown/file/1000/a"), 1000, 100), FetchEnd::Changed)); }
+
+TEST(bad_content_range) {
+    for (const std::string value : {"none", "bytes", "bytes_100-999", "bytes_-100-999~1000", "bytes_100-~1000",
+                                    "items_100-999~1000", "bytes_100-1000~1000", "bytes_100-99~1000",
+                                    "bytes_100-999~1000x", "bytes_18446744073709551716-999~1000"})
+        CHECK(refused(file(at("/contentrange/" + value + "/file/1000/a"), 1000, 100), FetchEnd::Changed));
+}
+
+TEST(size_differs_at_start) {
+    CHECK(refused(file(at("/file/1000/a"), 999), FetchEnd::Changed));
+    CHECK(refused(file(at("/file/1000/a"), 1001), FetchEnd::Changed));
+}
+
+TEST(no_length_counts_bytes) {
+    for (const std::string fault : {"/nolength", "/chunked"}) {
+        const std::string url = at(fault + "/file/50000/counted");
+        const Result exact = fetch(file(url, 50000));
+        CHECK(exact.end == FetchEnd::Complete);
+        CHECK(exact.body.size() == 50000 && matches(exact.body, 0));
+        const Result excess = fetch(file(url, 49999));
+        CHECK(excess.end == FetchEnd::Changed);
+        CHECK(excess.body.size() <= 49999 && matches(excess.body, 0));
+        const Result fewer = fetch(file(url, 50001));
+        CHECK(fewer.end == FetchEnd::Offline);
+        CHECK(fewer.body.size() == 50000);
+    }
+}
+
+TEST(nothing_left_needs_no_request) {
+    CHECK(refused(file(at("/file/1000/done"), 1000, 1000), FetchEnd::Complete));
+    CHECK(refused(file(at("/file/1000/done"), 1000, 1001), FetchEnd::Changed));
+    CHECK(refused(file(at("/file/1000/done"), 0), FetchEnd::Complete));
+    CHECK(requests("/file/1000/done").empty());
+}
+
+TEST(changed_file_of_same_size) {
+    std::string validator = "from an older download";
+    Fetch request = file(at("/changing/drop/400/file/1000/edited"), 1000);
+    request.validator = &validator;
+    CHECK(fetch(request).end == FetchEnd::Offline);
+    CHECK(validator.starts_with("\"version-"));
+    const std::string saved = validator;
+    request.offset = 400;
+    CHECK(refused(request, FetchEnd::Changed));
+    CHECK(validator == saved);
+    CHECK(has(requests("/changing/drop/400/file/1000/edited"), "if-range: " + saved));
+}
+
+TEST(unchanged_file_resumes) {
+    const std::string date = "Tue, 14 Nov 2023 22:13:20 GMT";
+    const std::pair<std::string, std::string> cases[] = {{"", "\"1000-same\""}, {"/weaktag", date}};
+    for (const auto& [fault, expected] : cases) {
+        std::string validator;
+        Fetch request = file(at(fault + "/drop/400/file/1000/same"), 1000);
+        request.validator = &validator;
+        CHECK(fetch(request).end == FetchEnd::Offline);
+        CHECK(validator == expected);
+        request.url = at(fault + "/file/1000/same");
+        request.offset = 400;
+        const Result result = fetch(request);
+        CHECK(result.end == FetchEnd::Complete);
+        CHECK(result.body.size() == 600 && matches(result.body, 400));
+        CHECK(validator == expected);
+        CHECK(has(requests(fault + "/file/1000/same"), "if-range: " + expected));
+    }
+}
+
+TEST(validator_is_set_before_the_sink) {
+    std::string validator = "old", seen;
+    Fetch request = file(at("/file/1000/early"), 1000);
+    request.validator = &validator;
+    rb::curl_http("")->fetch(request, [&](const char*, size_t) {
+        seen = validator;
+        return true;
+    });
+    CHECK(seen == "\"1000-early\"");
+}
+
+TEST(no_validator_in_reply) {
+    std::string validator = "old";
+    Fetch request = file(at("/notags/file/1000/untagged"), 1000);
+    request.validator = &validator;
+    CHECK(fetch(request).end == FetchEnd::Complete);
+    CHECK(validator.empty());
+    request.offset = 400;
+    CHECK(fetch(request).end == FetchEnd::Complete);
+    CHECK(!has(requests("/notags/file/1000/untagged"), "if-range:"));
+}
+
+TEST(line_breaks_never_reach_a_header) {
+    std::string validator = "\"a\"\r\nX-Injected: 1";
+    Fetch request = file(at("/file/1000/injected"), 1000, 100);
+    request.validator = &validator;
+    CHECK(refused(request, FetchEnd::Changed));
+    request.validator = nullptr;
+    request.bearer = "token\r\nX-Injected: 1";
+    fetch(request);
+    const std::string log = requests("/file/1000/injected");
+    CHECK(!log.empty());
+    CHECK(!has(log, "x-injected"));
+}
+
+TEST(busy_502) { CHECK(refused(file(at("/busy/file/1000/a"), 1000), FetchEnd::ServerBusy)); }
+
+TEST(error_statuses) {
+    const std::pair<int, FetchEnd> cases[] = {
+        {401, FetchEnd::Unauthorized}, {403, FetchEnd::Missing},    {404, FetchEnd::Missing},
+        {410, FetchEnd::Missing},      {400, FetchEnd::Missing},    {418, FetchEnd::Missing},
+        {416, FetchEnd::Changed},      {408, FetchEnd::ServerBusy}, {429, FetchEnd::ServerBusy},
+        {500, FetchEnd::ServerBusy},   {503, FetchEnd::ServerBusy}, {504, FetchEnd::ServerBusy},
+        {301, FetchEnd::Redirected},   {304, FetchEnd::Redirected}, {308, FetchEnd::Redirected},
+        {206, FetchEnd::Changed},      {203, FetchEnd::Changed}};
+    for (const auto& [status, end] : cases) {
+        std::string validator = "kept";
+        Fetch request = file(at("/status/" + std::to_string(status) + "/file/10/a"), 10);
+        request.validator = &validator;
+        CHECK(refused(request, end));
+        CHECK(validator == "kept");
+    }
+}
+
+TEST(html_page_is_busy) {
+    CHECK(refused(file(at("/html/file/1000/a"), 1000), FetchEnd::ServerBusy));
+    CHECK(refused(file(at("/html/file/1000/a"), 1000, 100), FetchEnd::ServerBusy));
+    CHECK(refused(file(at("/html/file/1000/a"), 500), FetchEnd::ServerBusy));
+}
+
+TEST(redirect_keeps_token) {
+    Fetch request = file(at("/away/file/10/redirected"), 10);
+    request.bearer = "made-up-token";
+    CHECK(refused(request, FetchEnd::Redirected));
+    rb::Reply reply;
+    CHECK(rb::curl_http("")->send({"GET", request.url, "", request.bearer}, reply) == Net::Redirected);
+    CHECK(reply.status == 302);
+    CHECK(reply.body.empty());
+    CHECK(requests("/file/10/redirected", "away").empty());
+
+    get("http://127.0.0.1:" + port("AWAY") + "/echo/direct");
+    CHECK(has(requests("/echo/direct", "away"), "GET /echo/direct"));
+}
+
+TEST(bearer_goes_in_its_header) {
+    Fetch request = file(at("/file/10/private"), 10);
+    request.bearer = "made-up-token";
+    CHECK(fetch(request).end == FetchEnd::Complete);
+    CHECK(has(requests("/file/10/private"), "\nauthorization: Bearer made-up-token\n"));
+    get(at("/echo/public"));
+    CHECK(!has(requests("/echo/public"), "authorization"));
+}
+
+TEST(proxy_settings_are_ignored) {
+    const std::string proxy = "http://127.0.0.1:" + port("AWAY");
+    setenv("http_proxy", proxy.c_str(), 1);
+    setenv("all_proxy", proxy.c_str(), 1);
+    CHECK(fetch(file(at("/file/10/direct"), 10)).end == FetchEnd::Complete);
+    unsetenv("http_proxy");
+    unsetenv("all_proxy");
+    CHECK(has(requests("/file/10/direct"), "GET /file/10/direct\n"));
+}
+
+TEST(stop_flag) { CHECK(stops_quickly(file(at("/silent/file/10/a"), 10))); }
+TEST(stop_flag_mid_body) { CHECK(stops_quickly(file(at("/stall/400/file/1000/a"), 1000))); }
+
+TEST(stop_flag_while_connecting) {
+    DeafServer server(0);
+    Socket first(SOCK_NONBLOCK), second(SOCK_NONBLOCK);
+    CHECK(server.answers(first));
+    CHECK(!server.answers(second));
+    CHECK(stops_quickly(file("http://" + server.host() + "/", 10)));
+}
+
+TEST(stop_flag_during_tls_handshake) {
+    DeafServer server(8);
+    CHECK(stops_quickly(file("https://" + server.host() + "/", 10)));
+}
+
+TEST(stop_flag_before_start) {
+    const std::atomic<bool> stop = true;
+    Fetch request = file(at("/file/10/never"), 10);
+    request.stop = &stop;
+    CHECK(refused(request, FetchEnd::Stopped));
+    CHECK(requests("/file/10/never").empty());
+}
+
+TEST(sink_false) {
+    int calls = 0;
+    const auto end = rb::curl_http("")->fetch(file(at("/file/300000/full"), 300000), [&](const char*, size_t) {
+        ++calls;
+        return false;
+    });
+    CHECK(end == FetchEnd::SinkFailed);
+    CHECK(calls == 1);
+}
+
+TEST(sink_throws) {
+    const auto end = rb::curl_http("")->fetch(file(at("/file/300000/full"), 300000),
+                                              [](const char*, size_t) -> bool { throw std::runtime_error("disk"); });
+    CHECK(end == FetchEnd::SinkFailed);
+}
+
+TEST(server_not_running) {
+    std::string url;
+    {
+        DeafServer closed(0);
+        url = "http://" + closed.host() + "/";
+    }
+    CHECK(refused(file(url, 10), FetchEnd::Offline));
+    rb::Reply reply;
+    CHECK(rb::curl_http("")->send({"GET", url, "", ""}, reply) == Net::Offline);
+}
+
+TEST(reply_over_limit) {
+    const auto http = rb::curl_http("");
+    for (const std::string fault : {"", "/chunked"}) {
+        rb::Reply reply;
+        rb::Request request{"GET", at(fault + "/file/1000/reply"), "", "", 1000};
+        CHECK(http->send(request, reply) == Net::Ok);
+        CHECK(reply.body.size() == 1000);
+        request.maxBytes = 999;
+        CHECK(http->send(request, reply) == Net::TooLarge);
+        CHECK(reply.body.empty());
+    }
+}
+
+TEST(send_methods) {
+    const auto http = rb::curl_http("");
+    rb::Reply reply;
+    CHECK(http->send({"POST", at("/echo"), R"({"a":1})", ""}, reply) == Net::Ok);
+    CHECK(reply.status == 200);
+    CHECK(reply.body == R"(POST application/json {"a":1})");
+    CHECK(http->send({"POST", at("/echo"), "", ""}, reply) == Net::Ok);
+    CHECK(reply.body == "POST application/json ");
+    CHECK(http->send({"DELETE", at("/echo"), "", ""}, reply) == Net::Ok);
+    CHECK(reply.body == "DELETE none ");
+    CHECK(http->send({"GET", at("/echo"), "", ""}, reply) == Net::Ok);
+    CHECK(reply.body == "GET none ");
+    const std::string large(2 << 20, 'x');
+    CHECK(http->send({"POST", at("/echo/large"), large, ""}, reply) == Net::Ok);
+    CHECK(reply.body == "POST application/json " + large);
+    CHECK(!has(requests("/echo/large"), "expect:"));
+}
+
+TEST(send_returns_error_replies) {
+    const auto http = rb::curl_http("");
+    rb::Reply reply;
+    CHECK(http->send({"GET", at("/status/401/a"), "", ""}, reply) == Net::Ok);
+    CHECK(reply.status == 401);
+    CHECK(reply.body == "status 401");
+    CHECK(http->send({"GET", at("/busy/a"), "", ""}, reply) == Net::Ok);
+    CHECK(reply.status == 502);
+    CHECK(has(reply.body, "Bad Gateway"));
+    CHECK(http->send({"GET", at("/drop/5/file/10/a"), "", ""}, reply) == Net::Offline);
+    CHECK(reply.body.empty());
+}
+
+TEST(trusted_certificate) {
+    const Result result = fetch(file(tls_at("TLS_GOOD", "/file/1000/a"), 1000), certificate("tls_good"));
+    CHECK(result.end == FetchEnd::Complete);
+    CHECK(matches(result.body, 0));
+}
+
+void check_untrusted(const std::string& server, const std::string& caFile) {
+    const std::string url = tls_at(server, "/file/10/secret");
+    const Result result = fetch(file(url, 10), caFile);
+    CHECK(result.end == FetchEnd::BadCertificate);
+    CHECK(result.sinkCalls == 0);
+    rb::Reply reply;
+    CHECK(rb::curl_http(caFile)->send({"GET", url, "", ""}, reply) == Net::BadCertificate);
+}
+
+TEST(expired_certificate) { check_untrusted("TLS_EXPIRED", certificate("tls_expired")); }
+TEST(certificate_not_yet_valid) { check_untrusted("TLS_FUTURE", certificate("tls_future")); }
+TEST(certificate_for_other_host) { check_untrusted("TLS_OTHER_HOST", certificate("tls_other_host")); }
+TEST(certificate_from_unknown_issuer) { check_untrusted("TLS_GOOD", certificate("tls_other_host")); }
+
+TEST(unusable_ca_file) {
+    const std::string garbage = certificate("garbage");
+    std::ofstream(garbage) << "not a certificate";
+    for (const std::string& caFile : {std::string(), certificate("missing"), std::string("/tmp"), garbage})
+        check_untrusted("TLS_GOOD", caFile);
+    DeafServer silent(8);
+    CHECK(fetch(file("https://" + silent.host() + "/", 10), certificate("missing")).end == FetchEnd::BadCertificate);
+}
+
+TEST(only_http_urls) {
+    rb::Reply reply;
+    CHECK(rb::curl_http("")->send({"GET", "file:///etc/hostname", "", ""}, reply) == Net::Offline);
+    CHECK(refused(file("file:///etc/hostname", 10), FetchEnd::Missing));
+    CHECK(refused(file("127.0.0.1:" + port("MAIN") + "/file/10/bare", 10), FetchEnd::Missing));
+}
+
+TEST(origin) {
+    const std::pair<std::string_view, std::string_view> cases[] = {
+        {"https://romm.example.com", "https://romm.example.com:443"},
+        {"http://romm.example.com/", "http://romm.example.com:80"},
+        {"HTTPS://RomM.Example.COM/Path?q#f", "https://romm.example.com:443"},
+        {"http://192.0.2.7:8080/api", "http://192.0.2.7:8080"},
+        {"https://romm.example.com:/", "https://romm.example.com:443"},
+        {"https://romm.example.com:0443/", "https://romm.example.com:443"},
+        {"https://romm.example.com?a=/b@c", "https://romm.example.com:443"},
+        {"https://romm.example.com#@evil.example", "https://romm.example.com:443"},
+        {"https://romm.example.com/a@b", "https://romm.example.com:443"},
+        {"https://[2001:DB8::1]/", "https://[2001:db8::1]:443"},
+        {"http://[::1]:8080/", "http://[::1]:8080"},
+        {"https://good.example@evil.example/", "https://evil.example:443"},
+        {"https://good.example:443@evil.example:444/", "https://evil.example:444"},
+        {"https://good.example%2f@evil.example/", "https://evil.example:443"}};
+    for (const auto& [url, expected] : cases) {
+        const std::string origin = rb::origin_of(url);
+        if (origin != expected) std::printf("  %.*s gave '%s'\n", int(url.size()), url.data(), origin.c_str());
+        CHECK(origin == expected);
+    }
+}
+
+TEST(origin_of_invalid_url) {
+    using namespace std::string_view_literals;
+    for (const std::string_view url :
+         {""sv, "romm.example.com"sv, "ftp://romm.example.com/"sv, "file:///etc/passwd"sv, "https:/romm.example.com"sv,
+          "https:romm.example.com"sv, "https://"sv, "https:///path"sv, "https://:443/"sv, "https://user@/"sv,
+          "https://a.example:0/"sv, "https://a.example:65536/"sv, "https://a.example:18446744073709551617/"sv,
+          "https://a.example:44x/"sv, "https://a.example:-1/"sv, "https://a.example:+1/"sv, "https://a.example:1:2/"sv,
+          "https://a b.example/"sv, " https://a.example/"sv, "https://a.example/a b"sv, "https://a.example/\r\nX: 1"sv,
+          "https://a.example\0.evil.example/"sv, "https://evil.example\\@good.example/"sv,
+          "https://good.example\\.evil.example/"sv, "https://a@b@good.example/"sv, "https://good%2eexample/"sv,
+          "https://::1/"sv, "https://[::1/"sv, "https://[::1]x/"sv, "https://[]/"sv, "https://[good.example]/"sv,
+          "https://[1234]/"sv, "https://[fe80::1%25eth0]/"sv, "https://g\xc3\xb6od.example/"sv}) {
+        const std::string origin = rb::origin_of(url);
+        if (!origin.empty()) std::printf("  %.*s gave '%s'\n", int(url.size()), url.data(), origin.c_str());
+        CHECK(origin.empty());
+    }
+}
+
+TEST_MAIN
