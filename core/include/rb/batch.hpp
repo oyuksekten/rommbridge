@@ -12,7 +12,9 @@ namespace rb {
 // existing, noSpace, unsupported or nameClash, unless it is left out because it is queued and neither Ready nor
 // NeedsAttention.
 struct BatchPlan {
-    std::vector<Item> start;  // for Queue::add
+    // For Queue::add. One that replaces a game can still end as NeedsAttention there: when a folder has the file's name,
+    // or an older file with .old after its name is left.
+    std::vector<Item> start;
     std::vector<Rom> existing, noSpace;
     std::vector<std::pair<Rom, std::string>> unsupported;  // with the reason, to show the player
     std::vector<std::string> nameClash;  // games that would use the file name of another one that is queued or starting

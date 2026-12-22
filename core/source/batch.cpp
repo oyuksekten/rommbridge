@@ -8,7 +8,6 @@
 namespace rb {
 namespace {
 
-constexpr uint64_t spareBytes = 1ull << 30;  // as the queue keeps free
 constexpr uint64_t most = std::numeric_limits<uint64_t>::max();
 
 uint64_t sum(uint64_t a, uint64_t b) { return a > most - b ? most : a + b; }
@@ -32,9 +31,10 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
     BatchPlan plan;
     const bool spaceKnown = files.free_bytes("/dev_hdd0", plan.freeBytes) == FileResult::Ok;
     if (!spaceKnown) plan.freeBytes = 0;
-    uint64_t available = less(plan.freeBytes, spareBytes);
+    uint64_t space = plan.freeBytes, needed = spareBytes;
 
     std::set<std::string> unfinished;          // ids of queued games that can't be chosen again
+    std::map<std::string, uint64_t> parts;     // id of a failed game -> bytes that Queue::add frees by deleting its part
     std::map<std::string, std::string> taken;  // target -> id of the game that has it, empty when several do
     const auto take = [&](const Item& item) {
         for (const auto& [file, place] : item.place.files) {
@@ -45,9 +45,12 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
     for (const Item& item : queued) {
         if (item.state == State::Ready) continue;
         take(item);
-        if (item.state == State::NeedsAttention) continue;
+        if (item.state == State::NeedsAttention) {
+            parts[item.id] = item.done;
+            continue;
+        }
         unfinished.insert(item.id);
-        available = less(available, less(item.total, item.done));
+        needed = sum(needed, less(item.total, item.done));
     }
 
     std::set<int> seen;
@@ -82,11 +85,14 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
             continue;
         }
         for (const auto& [file, to] : item.place.files) item.total = sum(item.total, file.size);
-        if (spaceKnown && item.total > available) {
+        const auto part = parts.find(id);
+        const uint64_t withPart = part == parts.end() ? space : sum(space, part->second);
+        if (spaceKnown && item.total > less(withPart, needed)) {
             plan.noSpace.push_back(rom);
             continue;
         }
-        available = less(available, item.total);
+        space = withPart;
+        needed = sum(needed, item.total);
         take(item);
         plan.bytes = sum(plan.bytes, item.total);
         plan.start.push_back(std::move(item));

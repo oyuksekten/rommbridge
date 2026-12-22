@@ -17,7 +17,6 @@ namespace {
 const std::string queuePath = std::string(dataFolder) + "/queue.tsv";
 constexpr uint64_t maxQueueBytes = 16 << 20;
 constexpr size_t maxCueBytes = 64 << 10;
-constexpr uint64_t spareBytes = 1ull << 30;
 constexpr int busyTries = 5;
 
 constexpr char gone[] = "No longer on the server";

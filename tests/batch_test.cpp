@@ -182,6 +182,26 @@ TEST(queued_items_keep_their_space) {
     }
 }
 
+TEST(a_failed_game_gets_the_space_of_its_own_part) {
+    MemoryFiles files;
+    files.space = spare + 100;
+    const std::vector<Item> queue = {queued(game(1, 1000), State::NeedsAttention, 300)};
+    CHECK(names(plan({game(1, 400)}, files, queue).start) == Names{"Game 1"});
+    CHECK(names(plan({game(1, 401)}, files, queue).noSpace) == Names{"Game 1"});
+    // Only when it starts, and only what it leaves.
+    CHECK(names(plan({game(1, 401), game(2, 101)}, files, queue).noSpace) == (Names{"Game 1", "Game 2"}));
+    CHECK(names(plan({game(2, 101)}, files, queue).noSpace) == Names{"Game 2"});
+    CHECK(names(plan({game(1, 350), game(2, 51)}, files, queue).noSpace) == Names{"Game 2"});
+    CHECK(plan({game(1, 350), game(2, 50)}, files, queue).start.size() == 2);
+    // It may have to fill the reserve first.
+    files.space = spare - 100;
+    CHECK(plan({game(1, 200)}, files, queue).start.size() == 1);
+    CHECK(plan({game(1, 201)}, files, queue).noSpace.size() == 1);
+    // A finished game has no part.
+    files.space = spare + 100;
+    CHECK(plan({game(1, 101)}, files, {queued(game(1, 300), State::Ready, 300)}).noSpace.size() == 1);
+}
+
 TEST(space_never_wraps_around) {
     MemoryFiles files;
     files.space = spare - 1;
