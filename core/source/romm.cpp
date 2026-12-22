@@ -1,0 +1,361 @@
+#include "rb/romm.hpp"
+
+#include "rb/url.hpp"
+
+#include <json-c/json.h>
+
+#include <algorithm>
+#include <charconv>
+#include <climits>
+#include <memory>
+#include <optional>
+#include <tuple>
+#include <utility>
+
+namespace rb {
+namespace {
+
+// RomM's own replies nest about 8 levels.
+constexpr int maxJsonDepth = 32;
+constexpr size_t maxCoverBytes = 1 << 20;
+// A game without its files is a few KB, but each file adds about 1 KB and a PS3 game folder can hold thousands.
+// More would not fit in the PS3's memory together with the parsed copy.
+constexpr size_t maxRomsBytes = 16 << 20;
+
+struct FreeJson {
+    void operator()(json_object* value) const { json_object_put(value); }
+    void operator()(json_tokener* tokener) const { json_tokener_free(tokener); }
+};
+using Json = std::unique_ptr<json_object, FreeJson>;
+
+// Nothing for invalid JSON, and also for a lone null.
+Json parse(const std::string& text) {
+    const std::unique_ptr<json_tokener, FreeJson> tokener(json_tokener_new_ex(maxJsonDepth));
+    if (!tokener || text.size() > INT_MAX) return {};
+    Json value(json_tokener_parse_ex(tokener.get(), text.data(), static_cast<int>(text.size())));
+    if (json_tokener_get_error(tokener.get()) != json_tokener_success) return {};
+    // Not JSON_TOKENER_STRICT, which would check this too: in json-c 0.18 it also refuses all non-ASCII text.
+    const size_t end = json_tokener_get_parse_end(tokener.get());
+    return text.find_first_not_of(" \t\r\n", end) == text.npos ? std::move(value) : nullptr;
+}
+
+// The length of the UTF-8 character at the start of the text, and its number. 0 when it is not valid.
+size_t character(std::string_view text, char32_t& number) {
+    const auto byte = [&](size_t i) { return static_cast<unsigned char>(text[i]); };
+    const unsigned char first = byte(0);
+    if (first < 0x80) {
+        number = first;
+        return 1;
+    }
+    const size_t length = first >= 0xf0 ? 4 : first >= 0xe0 ? 3 : 2;
+    if (first < 0xc2 || first > 0xf4 || text.size() < length) return 0;
+    number = first & (0x7f >> length);
+    for (size_t i = 1; i < length; ++i) {
+        if ((byte(i) & 0xc0) != 0x80) return 0;
+        number = number << 6 | (byte(i) & 0x3f);
+    }
+    const bool tooLong = (length == 3 && number < 0x800) || (length == 4 && number < 0x10000);
+    const bool surrogate = number >= 0xd800 && number < 0xe000;
+    return tooLong || surrogate || number > 0x10ffff ? 0 : length;
+}
+
+// Valid UTF-8, with a space for each control character.
+std::string clean(std::string_view text) {
+    std::string result;
+    while (!text.empty()) {
+        char32_t number = 0;
+        const size_t length = character(text, number);
+        if (length == 0)
+            result += "\xEF\xBF\xBD";
+        else if (number < 0x20 || (number >= 0x7f && number < 0xa0))
+            result += ' ';
+        else
+            result += text.substr(0, length);
+        text.remove_prefix(std::max<size_t>(length, 1));
+    }
+    return result;
+}
+
+json_object* member(json_object* object, const char* name, json_type type) {
+    json_object* value = nullptr;
+    if (!json_object_is_type(object, json_type_object) || !json_object_object_get_ex(object, name, &value)) return nullptr;
+    return json_object_is_type(value, type) ? value : nullptr;
+}
+
+// Empty also when the field is missing, null or not text.
+std::string optional_text(json_object* object, const char* name) {
+    json_object* value = member(object, name, json_type_string);
+    if (!value) return {};
+    return clean({json_object_get_string(value), static_cast<size_t>(json_object_get_string_len(value))});
+}
+bool text(json_object* object, const char* name, std::string& result) {
+    result = optional_text(object, name);
+    return !result.empty();
+}
+// For text that is sent back in a request.
+bool secret(json_object* object, const char* name, std::string& result) {
+    return text(object, name, result) && std::ranges::all_of(result, [](unsigned char c) { return c > ' ' && c < 0x7f; });
+}
+
+bool number(json_object* object, const char* name, uint64_t least, uint64_t most, uint64_t& result) {
+    json_object* value = member(object, name, json_type_int);
+    if (!value || json_object_get_int64(value) < 0) return false;
+    result = json_object_get_uint64(value);
+    return result >= least && result <= most;
+}
+bool number(json_object* object, const char* name, uint64_t least, int& result) {
+    uint64_t value = 0;
+    if (!number(object, name, least, INT_MAX, value)) return false;
+    result = static_cast<int>(value);
+    return true;
+}
+
+bool boolean(json_object* object, const char* name, bool& result) {
+    json_object* value = member(object, name, json_type_boolean);
+    result = value && json_object_get_boolean(value);
+    return value != nullptr;
+}
+
+std::string hash(json_object* object, const char* name, size_t digits) {
+    std::string result = optional_text(object, name);
+    for (char& c : result)
+        if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
+    const bool valid = result.size() == digits && result.find_first_not_of("0123456789abcdef") == result.npos;
+    return valid ? result : "";
+}
+
+template <typename Item, typename Read>
+bool items(json_object* array, std::vector<Item>& result, Read read) {
+    if (!json_object_is_type(array, json_type_array)) return false;
+    for (size_t i = 0; i < json_object_array_length(array); ++i) {
+        Item item{};
+        if (!read(json_object_array_get_idx(array, i), item)) return false;
+        result.push_back(std::move(item));
+    }
+    return true;
+}
+
+bool read_platform(json_object* from, Platform& platform) {
+    platform.name = optional_text(from, "display_name");  // the player's own name for it, if there is one
+    return number(from, "id", 1, platform.id) && text(from, "slug", platform.slug) &&
+           (!platform.name.empty() || text(from, "name", platform.name)) &&
+           number(from, "rom_count", 0, platform.romCount);
+}
+
+bool read_file(json_object* from, RomFile& file) {
+    file.sha1 = hash(from, "sha1_hash", 40);
+    file.md5 = hash(from, "md5_hash", 32);
+    return number(from, "id", 1, file.id) && text(from, "file_name", file.name) &&
+           number(from, "file_size_bytes", 0, INT64_MAX, file.size) && text(from, "updated_at", file.updatedAt) &&
+           boolean(from, "missing_from_fs", file.missing);
+}
+
+bool read_rom(json_object* from, Rom& rom) {
+    std::string fileName;
+    bool missing = false;
+    if (!number(from, "id", 1, rom.id) || !text(from, "platform_slug", rom.platformSlug) ||
+        !text(from, "fs_name", fileName) || !boolean(from, "missing_from_fs", missing) ||
+        !items(member(from, "files", json_type_array), rom.files, read_file))
+        return false;
+    // When the whole game is gone, RomM leaves its files unmarked.
+    for (RomFile& file : rom.files) file.missing = file.missing || missing;
+    for (const char* name : {"name", "fs_name_no_ext"})
+        if (rom.name.empty()) rom.name = optional_text(from, name);
+    if (rom.name.empty()) rom.name = fileName;
+    rom.cover = optional_text(from, "path_cover_small");
+    return true;
+}
+
+// "5.5.2", with an optional "v" in front, last part left out, "-beta.1" or "+build" behind.
+std::optional<bool> is_supported(std::string_view version) {
+    if (version.starts_with('v')) version.remove_prefix(1);
+    unsigned parts[3] = {};
+    int count = 0;
+    do {
+        if (count > 0) version.remove_prefix(1);
+        const auto [end, error] = std::from_chars(version.data(), version.data() + version.size(), parts[count]);
+        if (error != std::errc()) return {};
+        version.remove_prefix(end - version.data());
+        ++count;
+    } while (count < 3 && version.starts_with('.'));
+
+    const bool preRelease = version.starts_with('-');
+    if (count < 2 || (!version.empty() && (version.size() == 1 || (!preRelease && version[0] != '+')))) return {};
+    const auto found = std::tie(parts[0], parts[1], parts[2]);
+    const auto least = std::tuple(5u, 5u, 2u);
+    return found > least || (found == least && !preRelease);
+}
+
+// A sign-in or error page where data was expected.
+bool is_html(std::string_view body) {
+    const size_t start = body.find_first_not_of(" \t\r\n");
+    return start != body.npos && body[start] == '<';
+}
+
+template <typename Result, typename Function>
+Result guarded(Result ifThrown, Function function) {
+    try {
+        return function();
+    } catch (...) {
+        return ifThrown;
+    }
+}
+
+}  // namespace
+
+Romm::Romm(Http& http, Account account) : http_(http), account_(std::move(account)) {
+    account_.origin = origin_of(account_.origin);
+}
+
+// The only place that sends anything.
+Api Romm::send(Request request, Reply& reply) {
+    reply = {};
+    if (account_.origin.empty() || origin_of(request.url) != account_.origin) return Api::BadReply;
+    switch (http_.send(request, reply)) {
+        case Net::Ok: break;
+        case Net::Offline:
+        case Net::Stopped: return Api::Offline;
+        case Net::BadCertificate: return Api::BadCertificate;
+        case Net::TooLarge:
+        case Net::Redirected: return Api::BadReply;
+    }
+    const long status = reply.status;
+    if (status == 401 || status == 403) return Api::SignedOut;
+    if (status == 408 || status == 429 || status >= 500) return Api::Busy;
+    return status >= 200 && status < 300 && !is_html(reply.body) ? Api::Ok : Api::BadReply;
+}
+
+Api Romm::version(std::string& found) {
+    found.clear();
+    return guarded(Api::BadReply, [&] {
+        Reply reply;
+        const Api api = send({"GET", account_.origin + "/api/heartbeat", "", ""}, reply);
+        if (api != Api::Ok) return api;
+        const Json root = parse(reply.body);
+        found = optional_text(member(root.get(), "SYSTEM", json_type_object), "VERSION");
+        const std::optional<bool> supported = is_supported(found);
+        if (!supported) return Api::BadReply;
+        return *supported ? Api::Ok : Api::TooOld;
+    });
+}
+
+Api Romm::pair_start(PairCode& code) {
+    code = {};
+    return guarded(Api::BadReply, [&] {
+        const Json body(json_object_new_object());
+        const auto add = [&](const char* name, const std::string& value) {
+            json_object_object_add(body.get(), name, json_object_new_string_len(value.data(), static_cast<int>(value.size())));
+        };
+        add("client_device_identifier", account_.installId);
+        add("name", "RomMBridge on PS3");
+        add("client", "rommbridge");
+        add("platform", "ps3");
+        add("client_version", appVersion);
+        json_object* scopes = json_object_new_array();
+        json_object_array_add(scopes, json_object_new_string("platforms.read"));
+        json_object_array_add(scopes, json_object_new_string("roms.read"));
+        json_object_object_add(body.get(), "requested_scopes", scopes);
+
+        Reply reply;
+        const Api api =
+            send({"POST", account_.origin + "/api/auth/device/init", json_object_to_json_string(body.get()), ""}, reply);
+        if (api != Api::Ok) return api;
+        const Json root = parse(reply.body);
+        PairCode read;
+        read.page = address_on(account_.origin, optional_text(root.get(), "verification_path"));
+        read.pageWithCode = address_on(account_.origin, optional_text(root.get(), "verification_path_complete"));
+        if (!secret(root.get(), "device_code", read.deviceCode) || !text(root.get(), "user_code", read.userCode) ||
+            !number(root.get(), "interval", 1, read.interval) || !number(root.get(), "expires_in", 1, read.expiresIn) ||
+            read.page.empty() || read.pageWithCode.empty())
+            return Api::BadReply;
+        code = std::move(read);
+        return Api::Ok;
+    });
+}
+
+PairState Romm::pair_poll(const PairCode& code, Account& account) {
+    account = {};
+    return guarded(PairState::Offline, [&] {
+        const Json body(json_object_new_object());
+        json_object_object_add(body.get(), "device_code", json_object_new_string(code.deviceCode.c_str()));
+        Reply reply;
+        const Api api =
+            send({"POST", account_.origin + "/api/auth/device/token", json_object_to_json_string(body.get()), ""}, reply);
+        if (reply.status == 429) return PairState::SlowDown;
+        const Json root = parse(reply.body);
+        if (reply.status == 400) {
+            const std::string detail = optional_text(root.get(), "detail");
+            if (detail == "authorization_pending") return PairState::Waiting;
+            if (detail == "slow_down") return PairState::SlowDown;
+            if (detail == "access_denied") return PairState::Denied;
+            if (detail == "expired_token") return PairState::Expired;
+        }
+        Account read{account_.origin, "", "", account_.installId, 0};
+        if (api != Api::Ok || !number(root.get(), "id", 1, read.tokenId) ||
+            !secret(root.get(), "access_token", read.token) || !text(root.get(), "device_id", read.deviceId))
+            return PairState::Offline;
+        account = std::move(read);
+        return PairState::Approved;
+    });
+}
+
+Api Romm::platforms(std::vector<Platform>& result) {
+    result.clear();
+    return guarded(Api::BadReply, [&] {
+        Reply reply;
+        const Api api = send({"GET", account_.origin + "/api/platforms", "", account_.token}, reply);
+        if (api != Api::Ok) return api;
+        std::vector<Platform> read;
+        if (!items(parse(reply.body).get(), read, read_platform)) return Api::BadReply;
+        result = std::move(read);
+        return Api::Ok;
+    });
+}
+
+Api Romm::roms(int platformId, std::string_view search, int offset, int limit, RomPage& page) {
+    page = {};
+    return guarded(Api::BadReply, [&] {
+        std::string url = account_.origin + "/api/roms?platform_ids=" + std::to_string(platformId) +
+                          "&with_files=true&with_char_index=false&with_rom_id_index=false&with_provider_metadata=false" +
+                          "&order_by=name&offset=" + std::to_string(offset) + "&limit=" + std::to_string(limit);
+        if (!search.empty()) url += "&search_term=" + percent_encode(search);
+        Reply reply;
+        const Api api = send({"GET", url, "", account_.token, maxRomsBytes}, reply);
+        if (api != Api::Ok) return api;
+        const Json root = parse(reply.body);
+        RomPage read{};
+        if (!number(root.get(), "total", 0, read.total) ||
+            !items(member(root.get(), "items", json_type_array), read.items, read_rom))
+            return Api::BadReply;
+        page = std::move(read);
+        return Api::Ok;
+    });
+}
+
+Api Romm::cover(const Rom& rom, std::string& png) {
+    png.clear();
+    return guarded(Api::BadReply, [&] {
+        Reply reply;
+        const Api api = send({"GET", address_on(account_.origin, rom.cover), "", account_.token, maxCoverBytes}, reply);
+        if (api != Api::Ok) return api;
+        png = std::move(reply.body);
+        return png.empty() ? Api::BadReply : Api::Ok;
+    });
+}
+
+Api Romm::disconnect() {
+    const std::string token = std::exchange(account_.token, "");
+    if (token.empty()) return Api::Ok;
+    return guarded(Api::BadReply, [&] {
+        Reply reply;
+        const std::string url = account_.origin + "/api/client-tokens/" + std::to_string(account_.tokenId);
+        const Api api = send({"DELETE", url, "", token}, reply);
+        return reply.status == 401 ? Api::Ok : api;
+    });
+}
+
+std::string Romm::file_url(const Rom& rom, const RomFile& file) const {
+    return file_address(account_.origin, rom.id, file.id, file.name);
+}
+
+}  // namespace rb

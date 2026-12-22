@@ -1,0 +1,88 @@
+#include "rb/account.hpp"
+
+#include "rb/http.hpp"
+
+#include <algorithm>
+#include <charconv>
+
+namespace rb {
+namespace {
+
+const std::string accountPath = std::string(dataFolder) + "/account.txt";
+const std::string installIdPath = std::string(dataFolder) + "/install-id.txt";
+constexpr size_t maxBytes = 64 << 10;
+
+FileResult read_text(Files& files, const std::string& path, std::string& text) {
+    text.assign(maxBytes, '\0');
+    size_t got = 0;
+    const FileResult result = files.read(path, 0, text.data(), text.size(), got);
+    text.resize(got);
+    return result;
+}
+
+// Takes the line "<name> <value>" off the text.
+bool take(std::string_view& text, std::string_view name, std::string& value) {
+    const size_t end = text.find('\n');
+    if (end == text.npos || !text.starts_with(name) || !text.substr(name.size()).starts_with(' ')) return false;
+    value = text.substr(0, end).substr(name.size() + 1);
+    text.remove_prefix(end + 1);
+    return !value.empty() && std::ranges::none_of(value, [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+}
+
+// The last line shows that nothing was cut off.
+std::string to_text(const Account& account) {
+    return "RomMBridge account 1\norigin " + account.origin + "\ntoken " + account.token + "\ntokenId " +
+           std::to_string(account.tokenId) + "\ndeviceId " + account.deviceId + "\ninstallId " + account.installId +
+           "\nend\n";
+}
+
+std::optional<Account> from_text(std::string_view text) {
+    Account account;
+    std::string version, tokenId;
+    if (!take(text, "RomMBridge account", version) || version != "1" || !take(text, "origin", account.origin) ||
+        !take(text, "token", account.token) || !take(text, "tokenId", tokenId) ||
+        !take(text, "deviceId", account.deviceId) || !take(text, "installId", account.installId) || text != "end\n")
+        return {};
+    const char* end = tokenId.data() + tokenId.size();
+    const auto [stop, error] = std::from_chars(tokenId.data(), end, account.tokenId);
+    if (error != std::errc() || stop != end || account.tokenId <= 0) return {};
+    if (origin_of(account.origin) != account.origin) return {};
+    return account;
+}
+
+bool valid_install_id(std::string_view id) {
+    return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == id.npos;
+}
+
+}  // namespace
+
+bool save_account(Files& files, const Account& account) {
+    Account normal = account;
+    normal.origin = origin_of(account.origin);
+    const std::string text = to_text(normal);
+    return from_text(text) == normal && files.write_atomic(accountPath, text);
+}
+
+std::optional<Account> load_account(Files& files) {
+    std::string text;
+    if (read_text(files, accountPath, text) != FileResult::Ok) return {};
+    return from_text(text);
+}
+
+bool delete_account(Files& files) { return files.remove(accountPath); }
+
+std::string install_id(Files& files, const std::array<uint8_t, 16>& random) {
+    std::string id;
+    const FileResult stored = read_text(files, installIdPath, id);
+    if (stored == FileResult::Ok && valid_install_id(id)) return id;
+
+    id.clear();
+    for (const uint8_t byte : random) {
+        id += "0123456789abcdef"[byte >> 4];
+        id += "0123456789abcdef"[byte & 15];
+    }
+    if (stored != FileResult::Failed) files.write_atomic(installIdPath, id);
+    return id;
+}
+
+}  // namespace rb

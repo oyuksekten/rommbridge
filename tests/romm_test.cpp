@@ -1,0 +1,533 @@
+#include "check.hpp"
+#include "memory_files.hpp"
+#include "rb/romm.hpp"
+#include "rb/url.hpp"
+
+#include <json-c/json.h>
+
+#include <cstdlib>
+#include <stdexcept>
+
+using rb::Account;
+using rb::Api;
+using rb::Net;
+using rb::PairState;
+
+namespace {
+
+std::string port(const std::string& server) {
+    const char* value = std::getenv(("RB_PORT_" + server).c_str());
+    if (!value) throw std::runtime_error("run the tests with tests/run.sh");
+    return value;
+}
+std::string main_origin() { return "http://127.0.0.1:" + port("MAIN"); }
+bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+// Sends to the fake server, with faults in front of the path, and keeps what was asked.
+struct FakeServer final : rb::Http {
+    std::string faults;
+    std::vector<rb::Request> asked;
+    std::unique_ptr<rb::Http> http = rb::curl_http("");
+
+    explicit FakeServer(std::string f = "") : faults(std::move(f)) {}
+    Net send(const rb::Request& request, rb::Reply& reply) override {
+        asked.push_back(request);
+        rb::Request changed = request;
+        const std::string origin = main_origin();
+        if (request.url.starts_with(origin)) changed.url.insert(origin.size(), faults);
+        return http->send(changed, reply);
+    }
+    rb::FetchEnd fetch(const rb::Fetch& request, const rb::Sink& sink) override { return http->fetch(request, sink); }
+    const rb::Request& last() const { return asked.at(asked.size() - 1); }
+};
+
+// Always gives the same answer, without a network.
+struct Canned final : rb::Http {
+    Net net = Net::Ok;
+    rb::Reply reply;
+    std::vector<rb::Request> asked;
+    bool throws = false;
+
+    explicit Canned(std::string body, long status = 200) : reply{status, std::move(body)} {}
+    explicit Canned(Net n) : net(n) {}
+    Net send(const rb::Request& request, rb::Reply& out) override {
+        asked.push_back(request);
+        if (throws) throw std::bad_alloc();
+        out = reply;
+        return net;
+    }
+    rb::FetchEnd fetch(const rb::Fetch&, const rb::Sink&) override { return rb::FetchEnd::Offline; }
+};
+
+const std::string installId = "0123456789abcdef0123456789abcdef";
+Account unpaired(const std::string& origin = main_origin()) { return {origin, "", "", installId, 0}; }
+Account paired(const std::string& origin = main_origin()) { return {origin, "rmm_made-up", "device-7", installId, 41}; }
+const std::string publicOrigin = "https://romm.example.com:443";
+
+Api version_of(const std::string& version, std::string& found) {
+    Canned http(R"({"SYSTEM":{"VERSION":")" + version + R"("}})");
+    return rb::Romm(http, unpaired(publicOrigin)).version(found);
+}
+
+std::string with(std::string text, const std::string& from, const std::string& to) {
+    const size_t at = text.find(from);
+    if (at == text.npos) throw std::runtime_error("not in the text: " + from);
+    return text.replace(at, from.size(), to);
+}
+
+const std::string initReply = R"({"device_code":"secret-code","user_code":"ABCD2345","verification_path":"/pair/device",
+    "verification_path_complete":"/pair/device?user_code=ABCD2345","expires_in":600,"interval":5})";
+const std::string tokenReply = R"({"id":41,"access_token":"rmm_made-up","device_id":"device-7",
+    "scopes":["platforms.read","roms.read"],"expires_at":null})";
+const std::string pageReply = R"({"items":[{"id":7,"name":"Game","fs_name":"game.pkg","platform_slug":"ps3",
+    "path_cover_small":"","missing_from_fs":false,"files":[{"id":70,"file_name":"file.pkg","file_size_bytes":123,
+    "updated_at":"2026-01-02T03:04:05+00:00","sha1_hash":null,"md5_hash":null,"missing_from_fs":false}]}],"total":1})";
+
+Api read_page(const std::string& body, rb::RomPage& page) {
+    Canned http(body);
+    return rb::Romm(http, paired(publicOrigin)).roms(1, "", 0, 50, page);
+}
+bool bad_page(const std::string& from, const std::string& to) {
+    rb::RomPage page{{rb::Rom{}}, 5};
+    const bool ok = read_page(with(pageReply, from, to), page) == Api::BadReply && page.items.empty() && page.total == 0;
+    if (!ok) std::printf("  accepted: %s\n", to.c_str());
+    return ok;
+}
+
+PairState poll(rb::Http& http, Account& account) {
+    return rb::Romm(http, unpaired(publicOrigin)).pair_poll({"secret-code", "ABCD2345", "", "", 5, 600}, account);
+}
+PairState poll(rb::Http&& http) {
+    Account account = paired();
+    const PairState state = poll(http, account);
+    CHECK(account == Account{});
+    return state;
+}
+
+}  // namespace
+
+TEST(version_from_server) {
+    std::string found;
+    FakeServer http;
+    CHECK(rb::Romm(http, paired()).version(found) == Api::Ok);
+    CHECK(found == "5.5.2");
+    CHECK(http.asked.at(0).url == main_origin() + "/api/heartbeat");
+    CHECK(http.asked.at(0).bearer.empty());
+    http.faults = "/version/5.5.1";
+    CHECK(rb::Romm(http, unpaired()).version(found) == Api::TooOld);
+    CHECK(found == "5.5.1");
+}
+
+TEST(versions) {
+    std::string found;
+    for (const char* text : {"5.5.2", "5.5.3", "5.6.0", "5.10.0", "10.0.0", "v5.5.2", "5.6", "6.0.0-beta.1", "5.5.2+build.7"}) {
+        CHECK(version_of(text, found) == Api::Ok);
+        CHECK(found == text);
+    }
+    for (const char* text : {"5.5.1", "5.5", "5.4.9", "4.99.99", "0.0.0", "5.5.2-beta.1", "v5.5.1"}) {
+        CHECK(version_of(text, found) == Api::TooOld);
+        CHECK(found == text);
+    }
+    for (const char* text : {"", "development", "5", "5.", "5.5.", "5.5.x", "5.5.2.1", "5.5.2beta", "5.5.2-", "5.-5.2", " 5.5.2",
+                             "99999999999.0.0", "-5.5.2"})
+        CHECK(version_of(text, found) == Api::BadReply);
+    for (const char* body : {"{}", R"({"SYSTEM":null})", R"({"SYSTEM":{"VERSION":5.6}})", R"({"SYSTEM":"5.5.2"})", "[]", "null"}) {
+        Canned http(body);
+        CHECK(rb::Romm(http, unpaired(publicOrigin)).version(found) == Api::BadReply);
+        CHECK(found.empty());
+    }
+}
+
+TEST(pairing) {
+    FakeServer http;
+    rb::Romm romm(http, unpaired());
+    rb::PairCode code{};
+    CHECK(romm.pair_start(code) == Api::Ok);
+    CHECK(code.userCode == "ABCD2345" && code.interval == 5 && code.expiresIn == 600 && code.deviceCode.size() == 64);
+    CHECK(code.page == main_origin() + "/pair/device");
+    CHECK(code.pageWithCode == main_origin() + "/pair/device?user_code=ABCD2345");
+
+    Account account;
+    CHECK(romm.pair_poll(code, account) == PairState::Waiting);
+    CHECK(account == Account{});
+    CHECK(romm.pair_poll(code, account) == PairState::Approved);
+    CHECK(account == paired());
+    Account again;
+    CHECK(romm.pair_poll(code, again) == PairState::Expired);
+    CHECK(again == Account{});
+    for (const rb::Request& request : http.asked) CHECK(request.bearer.empty() && !has(request.url, code.deviceCode));
+
+    std::vector<rb::Platform> platforms;
+    CHECK(rb::Romm(http, account).platforms(platforms) == Api::Ok);
+}
+
+TEST(pair_start_request) {
+    FakeServer http;
+    rb::PairCode code{};
+    CHECK(rb::Romm(http, paired()).pair_start(code) == Api::Ok);
+    const rb::Request& request = http.asked.at(0);
+    CHECK(request.method == "POST" && request.url == main_origin() + "/api/auth/device/init" && request.bearer.empty());
+    json_object* body = json_tokener_parse(request.body.c_str());
+    const auto text = [&](const char* key) { return std::string(json_object_get_string(json_object_object_get(body, key))); };
+    CHECK(text("client") == "rommbridge");
+    CHECK(text("platform") == "ps3");
+    CHECK(text("client_device_identifier") == installId);
+    CHECK(text("client_version") == rb::appVersion);
+    CHECK(!text("name").empty());
+    json_object* scopes = json_object_object_get(body, "requested_scopes");
+    CHECK(json_object_array_length(scopes) == 2);
+    CHECK(json_object_get_string(json_object_array_get_idx(scopes, 0)) == std::string("platforms.read"));
+    CHECK(json_object_get_string(json_object_array_get_idx(scopes, 1)) == std::string("roms.read"));
+    json_object_put(body);
+}
+
+TEST(pair_start_bad_replies) {
+    const auto start = [](const std::string& from, const std::string& to) {
+        Canned http(with(initReply, from, to), 201);
+        rb::PairCode code{"old", "old", "old", "old", 1, 1};
+        const Api api = rb::Romm(http, unpaired(publicOrigin)).pair_start(code);
+        CHECK(api == Api::Ok || (code.deviceCode.empty() && code.page.empty() && code.interval == 0));
+        return api;
+    };
+    CHECK(start("600", "601") == Api::Ok);
+    CHECK(start("\"/pair/device\"", "\"//evil.example.com/pair\"") == Api::BadReply);
+    CHECK(start("\"/pair/device\"", "\"https://evil.example.com/pair\"") == Api::BadReply);
+    CHECK(start("\"/pair/device?user_code=ABCD2345\"", "\"http://romm.example.com/pair\"") == Api::BadReply);
+    CHECK(start("secret-code", "") == Api::BadReply);
+    CHECK(start("secret-code", "a b") == Api::BadReply);
+    CHECK(start("\"ABCD2345\"", "null") == Api::BadReply);
+    CHECK(start("600", "0") == Api::BadReply);
+    CHECK(start("600", "\"600\"") == Api::BadReply);
+    CHECK(start(":5}", ":-5}") == Api::BadReply);
+    CHECK(start(":5}", ":5000000000}") == Api::BadReply);
+    CHECK(start(",\"interval\":5", "") == Api::BadReply);
+}
+
+TEST(poll_answers) {
+    const auto detail = [](const std::string& code, const std::string& text) {
+        Account account = paired();
+        FakeServer http("/detail/" + code + "/" + text);
+        const PairState state = rb::Romm(http, unpaired()).pair_poll({"made-up", "", "", "", 5, 600}, account);
+        CHECK(account == Account{});
+        return state;
+    };
+    CHECK(detail("400", "authorization_pending") == PairState::Waiting);
+    CHECK(detail("400", "slow_down") == PairState::SlowDown);
+    CHECK(detail("400", "access_denied") == PairState::Denied);
+    CHECK(detail("400", "expired_token") == PairState::Expired);
+    CHECK(detail("429", "Too-many-attempts") == PairState::SlowDown);
+}
+
+TEST(poll_survives_trouble) {
+    CHECK(poll(Canned("<html>Bad Gateway</html>", 502)) == PairState::Offline);
+    CHECK(poll(Canned(R"({"detail":"access_denied"})", 503)) == PairState::Offline);
+    CHECK(poll(Canned("<html>Sign in</html>")) == PairState::Offline);
+    CHECK(poll(Canned("<html>Bad Request</html>", 400)) == PairState::Offline);
+    CHECK(poll(Canned(R"({"detail":["expired_token"]})", 400)) == PairState::Offline);
+    CHECK(poll(Canned(R"({"detail":"other"})", 400)) == PairState::Offline);
+    for (const Net net : {Net::Offline, Net::BadCertificate, Net::Stopped, Net::TooLarge, Net::Redirected})
+        CHECK(poll(Canned(net)) == PairState::Offline);
+}
+
+TEST(approval_replies) {
+    Account account;
+    Canned good(with(tokenReply, "{", R"({"origin":"https://evil.example.com:443",)"));
+    CHECK(poll(good, account) == PairState::Approved);
+    CHECK(account == paired(publicOrigin));
+    CHECK(has(good.asked.at(0).body, "\"secret-code\""));
+
+    CHECK(poll(Canned(with(tokenReply, "41", "0"))) == PairState::Offline);
+    CHECK(poll(Canned(with(tokenReply, "41", "2147483648"))) == PairState::Offline);
+    CHECK(poll(Canned(with(tokenReply, "rmm_made-up", R"(rmm_\r\nX: 1)"))) == PairState::Offline);
+    CHECK(poll(Canned(with(tokenReply, "rmm_made-up", ""))) == PairState::Offline);
+    CHECK(poll(Canned(with(tokenReply, "\"device-7\"", "null"))) == PairState::Offline);
+
+    Canned lines(with(tokenReply, "device-7", R"(device\n7)"));
+    MemoryFiles files;
+    CHECK(poll(lines, account) == PairState::Approved);
+    CHECK(rb::save_account(files, account) && rb::load_account(files) == account);
+}
+
+TEST(platforms) {
+    FakeServer http;
+    std::vector<rb::Platform> platforms;
+    CHECK(rb::Romm(http, paired()).platforms(platforms) == Api::Ok);
+    CHECK(platforms.size() == 2);
+    CHECK(platforms.at(0).id == 1 && platforms[0].slug == "ps3");
+    CHECK(platforms.at(0).name == "PlayStation 3" && platforms[0].romCount == 3);
+    CHECK(platforms.at(1).name == "Süper");
+    CHECK(http.asked.at(0).url == main_origin() + "/api/platforms" && http.asked[0].bearer == "rmm_made-up");
+}
+
+TEST(platforms_bad_replies) {
+    const auto read = [](const std::string& body) {
+        Canned http(body);
+        std::vector<rb::Platform> platforms(3);
+        const Api api = rb::Romm(http, paired(publicOrigin)).platforms(platforms);
+        CHECK(api == Api::Ok || platforms.empty());
+        return api;
+    };
+    CHECK(read("[]") == Api::Ok);
+    CHECK(read(R"([{"id":1,"slug":"ps3","name":"PS3","rom_count":0}])") == Api::Ok);
+    CHECK(read(R"([{"id":1,"slug":"ps3","name":"PS3","rom_count":0},{}])") == Api::BadReply);
+    CHECK(read(R"([{"id":1,"slug":"ps3","name":"PS3","rom_count":-1}])") == Api::BadReply);
+    CHECK(read(R"([{"id":0,"slug":"ps3","name":"PS3","rom_count":1}])") == Api::BadReply);
+    CHECK(read(R"([{"id":1,"slug":null,"name":"PS3","rom_count":1}])") == Api::BadReply);
+    CHECK(read("[null]") == Api::BadReply);
+    CHECK(read("{}") == Api::BadReply);
+}
+
+TEST(rom_page) {
+    FakeServer http;
+    rb::RomPage page{};
+    CHECK(rb::Romm(http, paired()).roms(1, "", 0, 50, page) == Api::Ok);
+    CHECK(page.total == 3 && page.items.size() == 3);
+    const rb::Request& request = http.asked.at(0);
+    CHECK(request.method == "GET" && request.url.starts_with(main_origin() + "/api/roms?"));
+    for (const char* part : {"platform_ids=1", "with_files=true", "with_char_index=false", "with_rom_id_index=false",
+                             "with_provider_metadata=false", "order_by=name", "offset=0", "limit=50"})
+        CHECK(has(request.url + "&", part + std::string("&")));
+    CHECK(!has(request.url, "search_term"));
+
+    const rb::Rom& unnamed = page.items.at(0);
+    CHECK(unnamed.id == 13 && unnamed.name == "unmatched" && unnamed.cover.empty());
+    CHECK(unnamed.files.at(0).missing);  // RomM marks only the game when all of it is gone
+
+    const rb::Rom& big = page.items.at(1);
+    CHECK(big.id == 11 && big.name == "Example Quest" && big.platformSlug == "ps3" && !big.cover.empty());
+    const rb::RomFile& file = big.files.at(0);
+    CHECK(file.id == 101 && file.name == "Örnek oyun #1 ş.pkg" && file.size == 5'000'000'000);
+    CHECK(file.updatedAt == "2026-01-02T03:04:05+00:00" && file.sha1.empty() && file.md5.empty() && !file.missing);
+
+    const std::vector<rb::RomFile>& files = page.items.at(2).files;
+    CHECK(files.size() == 3);
+    CHECK(files.at(0).sha1 == "abababababababababababababababababababab");
+    CHECK(files.at(0).md5 == "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd");
+    CHECK(files.at(1).name == "extra.pkg" && files[1].sha1.empty() && files[1].md5.empty() && !files[1].missing);
+    CHECK(files.at(2).missing);
+}
+
+TEST(rom_paging_and_search) {
+    FakeServer http;
+    rb::RomPage page{};
+    rb::Romm romm(http, paired());
+    CHECK(romm.roms(1, "", 1, 1, page) == Api::Ok);
+    CHECK(page.total == 3 && page.items.size() == 1 && page.items.at(0).id == 11);
+    CHECK(romm.roms(1, "", 3, 50, page) == Api::Ok);
+    CHECK(page.total == 3 && page.items.empty());
+    CHECK(romm.roms(2, "", 0, 50, page) == Api::Ok);
+    CHECK(page.total == 1 && page.items.at(0).platformSlug == "snes");
+    CHECK(romm.roms(1, "folder game", 0, 50, page) == Api::Ok);
+    CHECK(page.total == 1 && page.items.at(0).id == 12);
+    CHECK(romm.roms(1, "a&limit=1#ş", 0, 50, page) == Api::Ok);
+    CHECK(page.total == 0);
+    CHECK(has(http.last().url, "search_term=a%26limit%3D1%23%C5%9F"));
+}
+
+TEST(rom_values) {
+    rb::RomPage page{};
+    CHECK(read_page(pageReply, page) == Api::Ok);
+    CHECK(read_page(with(pageReply, "123", "9223372036854775807"), page) == Api::Ok);
+    CHECK(page.items.at(0).files.at(0).size == 9223372036854775807ull);
+    CHECK(read_page(with(pageReply, "123", "0"), page) == Api::Ok);
+    CHECK(read_page(with(pageReply, "\"path_cover_small\":\"\"", "\"path_cover_small\":null"), page) == Api::Ok);
+    CHECK(read_page(with(pageReply, "\"path_cover_small\":\"\",", ""), page) == Api::Ok);
+    CHECK(read_page(pageReply + "\n", page) == Api::Ok);
+
+    for (const char* size : {"-1", "9223372036854775808", "99999999999999999999999", "-99999999999999999999999", "1.5", "1e3",
+                             "\"123\"", "null", "true", "[]"})
+        CHECK(bad_page("123", size));
+    for (const char* id : {"0", "-7", "2147483648", "4294967303", "7.0", "\"7\"", "null"})
+        CHECK(bad_page("7,", id + std::string(",")));
+    CHECK(bad_page("70,", "0,"));
+    CHECK(bad_page("\"total\":1", "\"total\":-1"));
+    CHECK(bad_page("\"total\":1", "\"total\":null"));
+    CHECK(bad_page("\"game.pkg\"", "null"));
+    CHECK(bad_page("\"file.pkg\"", "\"\""));
+    CHECK(bad_page("\"file.pkg\"", "[\"file.pkg\"]"));
+    CHECK(bad_page("\"file_name\"", "\"other\""));
+    CHECK(bad_page("\"updated_at\"", "\"other\""));
+    CHECK(bad_page("\"missing_from_fs\":false}]", "\"missing_from_fs\":0}]"));
+    CHECK(bad_page("\"files\"", "\"other\""));
+    CHECK(bad_page("\"items\"", "\"other\""));
+}
+
+TEST(broken_json) {
+    rb::RomPage page{};
+    for (const std::string& body :
+         {std::string(), std::string("{"), std::string("nonsense"), pageReply.substr(0, pageReply.size() - 1), pageReply + "x",
+          pageReply + "{}", std::string("null"), std::string("[]"), std::string("7"), std::string("<html></html>"),
+          std::string(100000, '['), "{\"a\":" + std::string(100000, '[')})
+        CHECK(read_page(body, page) == Api::BadReply);
+    std::string zero = pageReply;
+    zero += '\0';
+    CHECK(read_page(zero + "x", page) == Api::BadReply);
+}
+
+TEST(text_is_cleaned) {
+    const auto name = [](const std::string& sent) {
+        rb::RomPage page{};
+        CHECK(read_page(with(pageReply, "file.pkg", sent), page) == Api::Ok);
+        return page.items.empty() ? "" : page.items[0].files.at(0).name;
+    };
+    const std::string bad = "\xEF\xBF\xBD";
+    CHECK(name("ş 日本 😀") == "ş 日本 😀");
+    CHECK(name(R"(a\nb\tc\u0000d\u001be\u007ff\u0085g)") == "a b c d e f g");
+    CHECK(name("a\xff\x62") == "a" + bad + "b");
+    CHECK(name("a\xc5") == "a" + bad);
+    CHECK(name("\xe6\x97") == bad + bad);
+    CHECK(name("\xc0\xaf") == bad + bad);
+    CHECK(name("\xed\xa0\x80") == bad + bad + bad);
+    CHECK(name("\xf4\x90\x80\x80") == bad + bad + bad + bad);
+    CHECK(name(R"(a\ud800z)") == "a" + bad + "z");
+}
+
+TEST(file_urls) {
+    FakeServer http;
+    rb::Romm romm(http, paired("HTTP://127.0.0.1:" + port("MAIN") + "/"));
+    rb::RomPage page{};
+    CHECK(romm.roms(1, "quest", 0, 50, page) == Api::Ok);
+    const rb::Rom& rom = page.items.at(0);
+    const std::string url = romm.file_url(rom, rom.files.at(0));
+    CHECK(url == main_origin() + "/api/roms/11/content/%C3%96rnek%20oyun%20%231%20%C5%9F.pkg?file_ids=101");
+    std::string start;
+    rb::Fetch fetch;
+    fetch.url = url;
+    fetch.bearer = "rmm_made-up";
+    fetch.expectedSize = rom.files[0].size;
+    CHECK(http.fetch(fetch, [&](const char* data, size_t size) {
+        start.append(data, size);
+        return start.size() < 100;
+    }) == rb::FetchEnd::SinkFailed);
+    CHECK(start.size() >= 100);
+}
+
+TEST(covers) {
+    FakeServer http;
+    rb::Romm romm(http, paired());
+    rb::RomPage page{};
+    CHECK(romm.roms(1, "quest", 0, 50, page) == Api::Ok);
+    std::string png;
+    CHECK(romm.cover(page.items.at(0), png) == Api::Ok);
+    CHECK(png.starts_with("\x89PNG\r\n") && has(png, std::string("\0made-up", 8)));
+    CHECK(http.last().bearer == "rmm_made-up" && http.last().maxBytes == 1u << 20);
+}
+
+TEST(cover_elsewhere_is_not_asked_for) {
+    for (const std::string& cover :
+         {std::string(), "http://127.0.0.1:" + port("AWAY") + "/file/10/a", std::string("https://covers.example.com/1.jpg"),
+          "//127.0.0.1:" + port("MAIN") + "/a", "https://127.0.0.1:" + port("MAIN") + "/a",
+          "http://user@127.0.0.1:" + port("MAIN") + "/a", main_origin() + "@evil.example.com/a", std::string("/\\evil.example.com/a")}) {
+        FakeServer http;
+        std::string png = "old";
+        CHECK(rb::Romm(http, paired()).cover({1, "", "", cover, {}}, png) == Api::BadReply);
+        CHECK(http.asked.empty() && png.empty());
+    }
+}
+
+TEST(cover_replies) {
+    const auto cover = [](rb::Http& http) {
+        std::string png = "old";
+        const Api api = rb::Romm(http, paired()).cover({1, "", "", "/a.png", {}}, png);
+        CHECK(api == Api::Ok || png.empty());
+        return api;
+    };
+    Canned page("\n <!DOCTYPE html>"), empty("");
+    CHECK(cover(page) == Api::BadReply);
+    CHECK(cover(empty) == Api::BadReply);
+    FakeServer missing;
+    CHECK(cover(missing) == Api::BadReply);
+    FakeServer full("/file/1048576"), over("/file/1048577");
+    CHECK(cover(full) == Api::Ok);
+    CHECK(cover(over) == Api::BadReply);
+}
+
+TEST(answers_to_api) {
+    const auto ask = [](rb::Http&& http) {
+        std::vector<rb::Platform> platforms;
+        return rb::Romm(http, paired()).platforms(platforms);
+    };
+    CHECK(ask(Canned(Net::Offline)) == Api::Offline);
+    CHECK(ask(Canned(Net::Stopped)) == Api::Offline);
+    CHECK(ask(Canned(Net::BadCertificate)) == Api::BadCertificate);
+    CHECK(ask(Canned(Net::TooLarge)) == Api::BadReply);
+    CHECK(ask(Canned(Net::Redirected)) == Api::BadReply);
+    CHECK(ask(FakeServer("/away")) == Api::BadReply);
+    CHECK(ask(FakeServer("/login_page")) == Api::BadReply);
+    CHECK(ask(FakeServer("/busy")) == Api::Busy);
+    CHECK(ask(FakeServer("/drop/5")) == Api::Offline);
+    for (const long status : {401, 403}) CHECK(ask(Canned("[]", status)) == Api::SignedOut);
+    for (const long status : {408, 429, 500, 502, 503, 504}) CHECK(ask(Canned("[]", status)) == Api::Busy);
+    for (const long status : {0, 304, 400, 404, 410, 422}) CHECK(ask(Canned("[]", status)) == Api::BadReply);
+}
+
+TEST(token_is_refused) {
+    FakeServer http;
+    Account account = paired();
+    account.token = "wrong";
+    std::vector<rb::Platform> platforms;
+    CHECK(rb::Romm(http, account).platforms(platforms) == Api::SignedOut);
+}
+
+TEST(nothing_is_thrown) {
+    Canned http("");
+    http.throws = true;
+    rb::Romm romm(http, paired(publicOrigin));
+    std::string text;
+    rb::PairCode code{};
+    rb::RomPage page{};
+    std::vector<rb::Platform> platforms;
+    Account account;
+    CHECK(romm.version(text) == Api::BadReply);
+    CHECK(romm.pair_start(code) == Api::BadReply);
+    CHECK(romm.pair_poll(code, account) == PairState::Offline);
+    CHECK(romm.platforms(platforms) == Api::BadReply);
+    CHECK(romm.roms(1, "", 0, 50, page) == Api::BadReply);
+    CHECK(romm.cover({1, "", "", "/a", {}}, text) == Api::BadReply);
+    CHECK(romm.disconnect() == Api::BadReply);
+}
+
+TEST(account_without_a_valid_origin) {
+    Canned http("[]");
+    std::vector<rb::Platform> platforms;
+    CHECK(rb::Romm(http, paired("romm.example.com")).platforms(platforms) == Api::BadReply);
+    CHECK(rb::Romm(http, paired("")).file_url({}, {}).empty());
+    CHECK(http.asked.empty());
+}
+
+TEST(disconnect) {
+    MemoryFiles files;
+    CHECK(rb::save_account(files, paired()));
+    FakeServer http;
+    rb::Romm romm(http, paired());
+    CHECK(romm.disconnect() == Api::Ok);
+    CHECK(http.asked.size() == 1 && http.asked.at(0).method == "DELETE");
+    CHECK(http.asked.at(0).url == main_origin() + "/api/client-tokens/41" && http.asked[0].bearer == "rmm_made-up");
+    CHECK(rb::delete_account(files) && !rb::load_account(files));
+
+    CHECK(romm.disconnect() == Api::Ok);
+    CHECK(http.asked.size() == 1);
+    std::vector<rb::Platform> platforms;
+    CHECK(romm.platforms(platforms) == Api::SignedOut);
+    CHECK(http.last().bearer.empty());
+}
+
+TEST(disconnect_when_the_server_cannot_be_told) {
+    const auto disconnect = [](rb::Http&& http) {
+        MemoryFiles files;
+        CHECK(rb::save_account(files, paired()));
+        rb::Romm romm(http, paired());
+        const Api api = romm.disconnect();
+        CHECK(rb::delete_account(files) && !rb::load_account(files));
+        CHECK(romm.disconnect() == Api::Ok);
+        return api;
+    };
+    CHECK(disconnect(Canned(Net::Offline)) == Api::Offline);
+    CHECK(disconnect(Canned(Net::BadCertificate)) == Api::BadCertificate);
+    CHECK(disconnect(FakeServer("/busy")) == Api::Busy);
+    CHECK(disconnect(FakeServer("/login_page")) == Api::BadReply);
+    CHECK(disconnect(FakeServer("/detail/403/Forbidden")) == Api::SignedOut);
+    CHECK(disconnect(FakeServer("/detail/401/Gone")) == Api::Ok);
+}
+
+TEST_MAIN

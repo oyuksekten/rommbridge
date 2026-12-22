@@ -1,0 +1,45 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace rb {
+
+// The app's own files: account, settings and queue.
+inline constexpr std::string_view dataFolder = "/dev_hdd0/game/RMBR00001/USRDIR/data";
+
+// Failed: something may be there, but it could not be read.
+enum class FileResult { Ok, Missing, Failed };
+
+// Paths are absolute and nothing throws. Calls that create a file also create its missing folders.
+// A write_atomic, truncate, rename or remove that returned true survives a power loss.
+class Files {
+public:
+    virtual ~Files() = default;
+
+    // For files and folders. False only when there is certainly nothing.
+    virtual bool exists(const std::string& path) = 0;
+    virtual FileResult size(const std::string& path, uint64_t& bytes) = 0;
+    // Ok with got < length means the file ends there; from the end on, got is 0.
+    virtual FileResult read(const std::string& path, uint64_t offset, char* buffer, size_t length, size_t& got) = 0;
+    // Creates or replaces a small file. Even after a failure or a power loss it holds the old or the new content.
+    virtual bool write_atomic(const std::string& path, std::string_view content) = 0;
+    // Creates the file if needed. After false, any part of the data may have been added.
+    virtual bool append(const std::string& path, std::string_view data) = 0;
+    // True once everything appended so far is on the disk. Until then a power loss may take it back.
+    virtual bool flush(const std::string& path) = 0;
+    // Only shortens: false when the file is smaller than `bytes`.
+    virtual bool truncate(const std::string& path, uint64_t bytes) = 0;
+    // All or nothing, within one drive. Never replaces: false when something is at `to`. Doesn't flush.
+    virtual bool rename(const std::string& from, const std::string& to) = 0;
+    // For files. True when nothing is left there, also when nothing was.
+    virtual bool remove(const std::string& path) = 0;
+    // Free space on the drive that holds the path, which need not exist yet.
+    virtual FileResult free_bytes(const std::string& path, uint64_t& bytes) = 0;
+    // Names of the files and folders directly inside a folder, in any order.
+    virtual FileResult list(const std::string& folder, std::vector<std::string>& names) = 0;
+};
+
+}  // namespace rb

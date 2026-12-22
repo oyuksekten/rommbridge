@@ -1,0 +1,188 @@
+// Files in memory that can fail or lose power at a chosen call.
+#pragma once
+#include "rb/files.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <map>
+#include <set>
+
+class MemoryFiles final : public rb::Files {
+public:
+    struct File {
+        std::string data;
+        size_t flushed = 0;
+    };
+    std::map<std::string, File> files;
+    uint64_t space = 1ull << 40;
+
+    int calls = 0;  // every call counts, also the failed ones
+    // The number of the call that goes wrong, from 1. 0 is never.
+    int failAt = 0;       // only this call fails; a failed append still adds half of its data
+    int losePowerAt = 0;  // this call and all later ones fail, until restart()
+    // What the power loss leaves behind.
+    bool lastCallDone = false;   // whether the change being made reached the disk
+    uint64_t unflushedKept = 0;  // how many unflushed bytes of each file did
+
+    void restart() {
+        powered_ = true;
+        losePowerAt = 0;
+    }
+
+    bool exists(const std::string& path) override { return !works() || files.contains(path) || is_folder(path); }
+
+    rb::FileResult size(const std::string& path, uint64_t& bytes) override {
+        bytes = 0;
+        return look(path, [&](const File& file) { bytes = file.data.size(); });
+    }
+
+    rb::FileResult read(const std::string& path, uint64_t offset, char* buffer, size_t length, size_t& got) override {
+        got = 0;
+        return look(path, [&](const File& file) {
+            if (offset >= file.data.size()) return;
+            got = std::min<uint64_t>(length, file.data.size() - offset);
+            std::memcpy(buffer, file.data.data() + offset, got);
+        });
+    }
+
+    bool write_atomic(const std::string& path, std::string_view content) override {
+        return change([&] {
+            if (content.size() > space || is_folder(path)) return false;
+            File& file = files[path];
+            space = space + file.data.size() - content.size();
+            file = {std::string(content), content.size()};
+            return true;
+        });
+    }
+
+    bool append(const std::string& path, std::string_view data) override {
+        const auto add = [&](std::string_view part) {
+            if (is_folder(path)) return false;
+            const size_t fits = std::min<uint64_t>(part.size(), space);
+            files[path].data += part.substr(0, fits);
+            space -= fits;
+            return fits == part.size();
+        };
+        return change([&] { return add(data); }, [&] { add(data.substr(0, data.size() / 2)); });
+    }
+
+    bool flush(const std::string& path) override {
+        return change([&] {
+            const auto file = files.find(path);
+            if (file == files.end()) return false;
+            file->second.flushed = file->second.data.size();
+            return true;
+        });
+    }
+
+    bool truncate(const std::string& path, uint64_t bytes) override {
+        return change([&] {
+            const auto found = files.find(path);
+            if (found == files.end() || bytes > found->second.data.size()) return false;
+            File& file = found->second;
+            space += file.data.size() - bytes;
+            file.data.resize(bytes);
+            file.flushed = std::min<size_t>(file.flushed, bytes);
+            return true;
+        });
+    }
+
+    bool rename(const std::string& from, const std::string& to) override {
+        return change([&] {
+            if (!files.contains(from) || files.contains(to) || is_folder(to)) return false;
+            auto node = files.extract(from);
+            node.key() = to;
+            files.insert(std::move(node));
+            return true;
+        });
+    }
+
+    bool remove(const std::string& path) override {
+        return change([&] {
+            const auto file = files.find(path);
+            if (file == files.end()) return !is_folder(path);
+            space += file->second.data.size();
+            files.erase(file);
+            return true;
+        });
+    }
+
+    rb::FileResult free_bytes(const std::string&, uint64_t& bytes) override {
+        const bool ok = works();
+        bytes = ok ? space : 0;
+        return ok ? rb::FileResult::Ok : rb::FileResult::Failed;
+    }
+
+    rb::FileResult list(const std::string& folder, std::vector<std::string>& names) override {
+        names.clear();
+        if (!works()) return rb::FileResult::Failed;
+        std::set<std::string> found;
+        const std::string start = folder + "/";
+        for (const auto& [path, file] : files)
+            if (path.starts_with(start)) found.insert(path.substr(start.size(), path.find('/', start.size()) - start.size()));
+        names.assign(found.begin(), found.end());
+        return found.empty() ? rb::FileResult::Missing : rb::FileResult::Ok;
+    }
+
+private:
+    enum class Fate { Works, Fails, LosesPower };
+
+    // A folder exists while it holds something.
+    bool is_folder(const std::string& path) const {
+        const auto next = files.lower_bound(path + "/");
+        return next != files.end() && next->first.starts_with(path + "/");
+    }
+
+    Fate next_call() {
+        ++calls;
+        if (!powered_) return Fate::Fails;
+        if (calls == losePowerAt) return Fate::LosesPower;
+        return calls == failAt ? Fate::Fails : Fate::Works;
+    }
+
+    void lose_power() {
+        powered_ = false;
+        for (auto& [path, file] : files) {
+            const uint64_t unflushed = file.data.size() - file.flushed;
+            const uint64_t lost = unflushed - std::min(unflushedKept, unflushed);
+            file.data.resize(file.data.size() - lost);
+            file.flushed = file.data.size();
+            space += lost;
+        }
+    }
+
+    bool works() {
+        const Fate fate = next_call();
+        if (fate == Fate::LosesPower) lose_power();
+        return fate == Fate::Works;
+    }
+
+    template <typename Use>
+    rb::FileResult look(const std::string& path, Use use) {
+        if (!works()) return rb::FileResult::Failed;
+        const auto file = files.find(path);
+        if (file == files.end()) return is_folder(path) ? rb::FileResult::Failed : rb::FileResult::Missing;
+        use(file->second);
+        return rb::FileResult::Ok;
+    }
+
+    template <typename Whole>
+    bool change(Whole whole) {
+        return change(whole, [] {});
+    }
+    template <typename Whole, typename Partial>
+    bool change(Whole whole, Partial partial) {
+        const bool wasPowered = powered_;
+        const Fate fate = next_call();
+        if (fate == Fate::Works) return whole();
+        if (fate == Fate::LosesPower) {
+            if (lastCallDone) whole();
+            lose_power();
+        } else if (wasPowered) {
+            partial();
+        }
+        return false;
+    }
+
+    bool powered_ = true;
+};

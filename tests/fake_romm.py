@@ -4,10 +4,14 @@ A path is any number of faults followed by a resource, for example /drop/1000/fi
 the 5000-byte file a.bin, cut off after 1000 bytes. Byte i of every file is i * 7 % 251.
 Add a fault by writing a function under @fault; its extra parameters are path parts.
 
+/api/... and /assets/... answer like RomM 5.5.2 with made-up games. Any token that starts with rmm_ is signed in. A pairing
+code is pending when it is first asked for, then approved once, then expired.
+
 GET /_requests/<server>/<path> lists the requests that server ("main", "away", ...) got for that path.
 """
 import email.utils
 import inspect
+import json
 import os
 import re
 import ssl
@@ -17,6 +21,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
+from urllib.parse import parse_qs, unquote, urlsplit
 
 PERIOD = 251
 PATTERN = bytes(i * 7 % PERIOD for i in range(PERIOD)) * 1024
@@ -49,6 +54,7 @@ class Answer:
         self.use_range = True
         self.cut_after = self.stall_after = None
         self.silent = False
+        self.version = "5.5.2"
         self.after = []
 
     def page(self, status, body, content_type):
@@ -178,6 +184,23 @@ def notags(answer):
     answer.etag = answer.last_modified = ""
 
 
+@fault
+def version(answer, value):
+    answer.version = value
+
+
+@fault
+def detail(answer, code, text):
+    """An error in the form RomM gives it."""
+    answer.after.append(lambda a: send_json(a, {"detail": text}, int(code)))
+
+
+@fault
+def login_page(answer):
+    """A page with status 200, as a proxy in front of RomM may send."""
+    answer.after.append(lambda a: a.page(200, b"<!DOCTYPE html><html>Sign in</html>", "text/html"))
+
+
 @resource
 def file(answer, size, name):
     request = answer.request
@@ -212,6 +235,167 @@ def echo(answer, *_):
     request = answer.request
     kind = request.headers.get("Content-Type", "none")
     answer.page(200, f"{request.command} {kind} ".encode() + request.received, "text/plain")
+
+
+def send_json(answer, value, status=200):
+    answer.page(status, json.dumps(value, ensure_ascii=False).encode(), "application/json")
+
+
+WHEN = "2026-01-02T03:04:05+00:00"
+SCOPES = {"platforms.read", "roms.read"}
+TOKEN_ID = 41
+PNG = b"\x89PNG\r\n\x1a\n\0made-up picture"
+pairings = {}
+
+
+def a_platform(id, slug, name, custom_name, rom_count):
+    empty = ("igdb_slug", "moby_slug", "hltb_slug", "libretro_slug", "description", "igdb_id", "sgdb_id", "moby_id",
+             "launchbox_id", "ss_id", "ra_id", "hasheous_id", "tgdb_id", "flashpoint_id", "category", "generation",
+             "first_release_year", "family_name", "family_slug", "url", "url_logo")
+    return dict.fromkeys(empty) | {
+        "id": id, "slug": slug, "fs_slug": slug, "rom_count": rom_count, "name": name, "custom_name": custom_name,
+        "firmware": [], "created_at": WHEN, "updated_at": WHEN, "fs_size_bytes": 1, "is_unidentified": False,
+        "is_identified": True, "missing_from_fs": False, "display_name": custom_name or name, "abbreviation": slug,
+        "alternative_names": [], "firmware_count": 0}
+
+
+def a_file(id, name, size, folder="roms/ps3", top=True, category="game", sha1=None, md5=None, missing=False):
+    return {
+        "id": id, "rom_id": 0, "file_name": name, "file_path": folder, "file_size_bytes": size,
+        "full_path": f"{folder}/{name}", "is_top_level": top, "missing_from_fs": missing, "created_at": WHEN,
+        "updated_at": WHEN, "last_modified": WHEN, "crc_hash": None, "md5_hash": md5, "sha1_hash": sha1, "ra_hash": None,
+        "chd_sha1_hash": None, "archive_members": None, "category": category, "track_meta": None, "doc_meta": None}
+
+
+def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False):
+    empty = ("igdb_id", "sgdb_id", "moby_id", "ss_id", "ra_id", "launchbox_id", "hasheous_id", "tgdb_id", "flashpoint_id",
+             "hltb_id", "demozoo_id", "pouet_id", "csdb_id", "steam_id", "gamelist_id", "libretro_id",
+             "platform_custom_name", "slug", "summary", "youtube_video_id", "igdb_metadata", "moby_metadata",
+             "ss_metadata", "launchbox_metadata", "hasheous_metadata", "flashpoint_metadata", "hltb_metadata",
+             "demozoo_metadata", "pouet_metadata", "csdb_metadata", "steam_metadata", "gamelist_metadata",
+             "manual_metadata", "path_manual", "url_manual", "path_video", "revision", "version", "crc_hash", "md5_hash",
+             "sha1_hash", "ra_hash", "title_id", "save_target", "save_target_layout", "upc", "merged_ra_metadata",
+             "screenshot_path")
+    lists = ("alternative_names", "regions", "languages", "tags", "merged_screenshots", "sibling_roms")
+    no = ("has_manual", "has_soundtrack", "is_identifying", "is_unidentified", "has_nested_single_file",
+          "is_easyrpg_game", "has_jsdos_bundle", "is_physical", "has_notes")
+    # RomM puts a plain date after ?ts=, with its space.
+    cover = f"/assets/romm/resources/roms/{platform[0]}/{id}/cover/%s.png?ts=2026-01-02 03:04:05+00:00" if name else ""
+    return dict.fromkeys(empty) | {key: [] for key in lists} | dict.fromkeys(no, False) | {
+        "id": id, "platform_id": platform[0], "platform_slug": platform[1], "platform_fs_slug": platform[1],
+        "platform_display_name": platform[1], "fs_name": fs_name, "fs_name_no_tags": fs_name,
+        "fs_name_no_ext": fs_name.rsplit(".", 1)[0], "fs_extension": "", "fs_path": f"roms/{platform[1]}",
+        "fs_size_bytes": sum(f["file_size_bytes"] for f in files), "name": name, "name_sort_key": name and name.lower(),
+        "metadatum": {"rom_id": id, "genres": [], "franchises": [], "collections": [], "companies": [], "publishers": [],
+                      "developers": [], "game_modes": [], "age_ratings": [], "player_count": None,
+                      "first_release_date": None, "average_rating": None},
+        "path_cover_small": cover and cover % "small", "path_cover_large": cover and cover % "big",
+        "url_cover": "https://covers.example.com/1.jpg", "is_identified": True,
+        "has_simple_single_file": len(files) == 1, "has_multiple_files": len(files) > 1,
+        "full_path": f"roms/{platform[1]}/{fs_name}", "created_at": WHEN, "updated_at": WHEN, "missing_from_fs": missing,
+        "has_file_on_disk": not missing, "rom_user": {"id": -1, "user_id": -1, "rom_id": -1, "status": None},
+        "files": [f | {"rom_id": id} for f in files]}
+
+
+PLATFORMS = [a_platform(1, "ps3", "PlayStation 3", None, 3), a_platform(2, "snes", "Super Nintendo", "Süper", 1)]
+ROMS = [
+    a_rom(11, "Example Quest", "Example Quest.pkg", [a_file(101, "Örnek oyun #1 ş.pkg", 5_000_000_000)]),
+    a_rom(12, "Folder Game", "Folder Game", [
+        a_file(102, "base.pkg", 3000, "roms/ps3/Folder Game", sha1="AB" * 20, md5="cd" * 16),
+        a_file(103, "extra.pkg", 2000, "roms/ps3/Folder Game/dlc", False, "dlc", sha1="not a hash", md5=""),
+        a_file(104, "gone.pkg", 1000, "roms/ps3/Folder Game", missing=True)]),
+    a_rom(13, None, "unmatched.iso", [a_file(105, "unmatched.iso", 10)], missing=True),
+    a_rom(21, "Small Game", "small.sfc", [a_file(201, "small.sfc", 512, "roms/snes")], platform=(2, "snes")),
+]
+
+
+def pair_init(answer, sent):
+    texts = {"client_device_identifier": 255, "name": 255, "client": 50, "platform": 50, "client_version": 50}
+    scopes = sent.get("requested_scopes")
+    if not all(isinstance(sent.get(key), str) and 0 < len(sent[key]) <= most for key, most in texts.items()) \
+            or not scopes or not SCOPES.issuperset(scopes):
+        send_json(answer, {"detail": [{"type": "value_error", "loc": ["body"], "msg": "Value error"}]}, 422)
+        return
+    code = f"{len(pairings):064x}"
+    pairings[code] = ["pending", "approved"]
+    send_json(answer, {"device_code": code, "user_code": "ABCD2345", "verification_path": "/pair/device",
+                       "verification_path_complete": "/pair/device?user_code=ABCD2345", "expires_in": 600,
+                       "interval": 5}, 201)
+
+
+def pair_token(answer, sent):
+    states = pairings.get(sent.get("device_code"))
+    state = states.pop(0) if states else "expired"
+    if state == "approved":
+        send_json(answer, {"id": TOKEN_ID, "access_token": "rmm_made-up", "device_id": "device-7",
+                           "scopes": sorted(SCOPES), "expires_at": None})
+    else:
+        send_json(answer, {"detail": "authorization_pending" if state == "pending" else "expired_token"}, 400)
+
+
+def rom_list(answer, query):
+    def on(name):
+        return query.get(name, "true") == "true"
+    found = [rom for rom in ROMS if str(rom["platform_id"]) == query.get("platform_ids", str(rom["platform_id"]))
+             and query.get("search_term", "").lower() in (rom["name"] or rom["fs_name"]).lower()]
+    found.sort(key=lambda rom: rom["name_sort_key"] or "")
+    offset, limit = int(query.get("offset", 0)), int(query.get("limit", 50))
+    files = query.get("with_files") == "true"
+    send_json(answer, {
+        "items": [rom if files else rom | {"files": []} for rom in found[offset:offset + limit]],
+        "total": len(found), "limit": limit, "offset": offset, "char_index": {"E": 0} if on("with_char_index") else {},
+        "rom_id_index": [rom["id"] for rom in found] if on("with_rom_id_index") else []})
+
+
+def rom_content(answer, rom_id, query):
+    for rom in ROMS:
+        for f in rom["files"]:
+            if str(rom["id"]) == rom_id and str(f["id"]) == query.get("file_ids") and rom["has_file_on_disk"]:
+                file(answer, f["file_size_bytes"], str(f["id"]))
+                return
+    send_json(answer, {"detail": f"No files found for ROM {rom_id}"}, 404)
+
+
+@resource
+def api(answer, *parts):
+    request = answer.request
+    address = urlsplit("/".join(parts))
+    query = {name: values[-1] for name, values in parse_qs(address.query).items()}
+    path = tuple(unquote(part) for part in address.path.split("/"))
+    match request.command, path:
+        case "GET", ("heartbeat",):
+            send_json(answer, {"SYSTEM": {"VERSION": answer.version, "GIT_BRANCH": None, "SHOW_SETUP_WIZARD": False}})
+            return
+        case "POST", ("auth", "device", "init"):
+            pair_init(answer, json.loads(request.received))
+            return
+        case "POST", ("auth", "device", "token"):
+            pair_token(answer, json.loads(request.received))
+            return
+    if not request.headers.get("Authorization", "").startswith("Bearer rmm_"):
+        send_json(answer, {"detail": "Not authenticated"}, 401)
+        return
+    match request.command, path:
+        case "GET", ("platforms",):
+            send_json(answer, PLATFORMS)
+        case "GET", ("roms",):
+            rom_list(answer, query)
+        case "GET", ("roms", rom_id, "content", _):
+            rom_content(answer, rom_id, query)
+        case "DELETE", ("client-tokens", token_id):
+            own = token_id == str(TOKEN_ID)
+            send_json(answer, None if own else {"detail": "Forbidden"}, 200 if own else 403)
+        case _:
+            send_json(answer, {"detail": "Not Found"}, 404)
+
+
+@resource
+def assets(answer, *parts):
+    path = urlsplit("/".join(parts)).path
+    if any(rom["path_cover_small"].startswith(f"/assets/{path}?") for rom in ROMS):
+        answer.page(200, PNG, "image/png")
+    else:
+        answer.page(404, b"<html>404 Not Found</html>", "text/html")
 
 
 def answer_for(request):
