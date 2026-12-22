@@ -1,6 +1,6 @@
 #include "rb/account.hpp"
 
-#include "rb/http.hpp"
+#include "rb/url.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -60,7 +60,7 @@ bool save_account(Files& files, const Account& account) {
     Account normal = account;
     normal.origin = origin_of(account.origin);
     const std::string text = to_text(normal);
-    return from_text(text) == normal && files.write_atomic(accountPath, text);
+    return text.size() <= maxBytes && from_text(text) == normal && files.write_atomic(accountPath, text);
 }
 
 std::optional<Account> load_account(Files& files) {

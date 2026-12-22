@@ -12,6 +12,7 @@ public:
     struct File {
         std::string data;
         size_t flushed = 0;
+        bool onDisk = false;  // flushed at least once
     };
     std::map<std::string, File> files;
     uint64_t space = 1ull << 40;
@@ -23,6 +24,7 @@ public:
     // What the power loss leaves behind.
     bool lastCallDone = false;   // whether the change being made reached the disk
     uint64_t unflushedKept = 0;  // how many unflushed bytes of each file did
+    bool newFilesVanish = false;  // whether files that were never flushed are gone completely
 
     void restart() {
         powered_ = true;
@@ -50,7 +52,7 @@ public:
             if (content.size() > space || is_folder(path)) return false;
             File& file = files[path];
             space = space + file.data.size() - content.size();
-            file = {std::string(content), content.size()};
+            file = {std::string(content), content.size(), true};
             return true;
         });
     }
@@ -71,6 +73,7 @@ public:
             const auto file = files.find(path);
             if (file == files.end()) return false;
             file->second.flushed = file->second.data.size();
+            file->second.onDisk = true;
             return true;
         });
     }
@@ -142,11 +145,19 @@ private:
 
     void lose_power() {
         powered_ = false;
+        if (newFilesVanish) {
+            std::erase_if(files, [&](const auto& entry) {
+                const bool gone = !entry.second.onDisk;
+                if (gone) space += entry.second.data.size();
+                return gone;
+            });
+        }
         for (auto& [path, file] : files) {
             const uint64_t unflushed = file.data.size() - file.flushed;
             const uint64_t lost = unflushed - std::min(unflushedKept, unflushed);
             file.data.resize(file.data.size() - lost);
             file.flushed = file.data.size();
+            file.onDisk = true;
             space += lost;
         }
     }

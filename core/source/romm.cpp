@@ -82,12 +82,13 @@ json_object* member(json_object* object, const char* name, json_type type) {
     return json_object_is_type(value, type) ? value : nullptr;
 }
 
-// Empty also when the field is missing, null or not text.
-std::string optional_text(json_object* object, const char* name) {
+// Empty also when the field is missing, null or not text. The view is into the object.
+std::string_view raw_text(json_object* object, const char* name) {
     json_object* value = member(object, name, json_type_string);
     if (!value) return {};
-    return clean({json_object_get_string(value), static_cast<size_t>(json_object_get_string_len(value))});
+    return {json_object_get_string(value), static_cast<size_t>(json_object_get_string_len(value))};
 }
+std::string optional_text(json_object* object, const char* name) { return clean(raw_text(object, name)); }
 bool text(json_object* object, const char* name, std::string& result) {
     result = optional_text(object, name);
     return !result.empty();
@@ -142,7 +143,18 @@ bool read_platform(json_object* from, Platform& platform) {
            number(from, "rom_count", 0, platform.romCount);
 }
 
-bool read_file(json_object* from, RomFile& file) {
+// RomM gives the file's folder from the library's root. `gamePath` is the path of the game's own file or folder there.
+std::string folder_in_game(std::string_view gamePath, std::string_view folder, std::string_view name) {
+    const bool gameKnown = !gamePath.empty();
+    if (gameKnown && (folder == gamePath || std::string(folder) + "/" + std::string(name) == gamePath)) return {};
+    if (gameKnown && folder.size() > gamePath.size() + 1 && folder.starts_with(gamePath) && folder[gamePath.size()] == '/')
+        return clean(folder.substr(gamePath.size() + 1));
+    return folder.empty() ? "?" : clean(folder);
+}
+
+bool read_file(json_object* from, std::string_view gamePath, RomFile& file) {
+    file.folder = folder_in_game(gamePath, raw_text(from, "file_path"), raw_text(from, "file_name"));
+    file.category = optional_text(from, "category");
     file.sha1 = hash(from, "sha1_hash", 40);
     file.md5 = hash(from, "md5_hash", 32);
     return number(from, "id", 1, file.id) && text(from, "file_name", file.name) &&
@@ -153,9 +165,12 @@ bool read_file(json_object* from, RomFile& file) {
 bool read_rom(json_object* from, Rom& rom) {
     std::string fileName;
     bool missing = false;
+    const auto readFile = [&](json_object* file, RomFile& result) {
+        return read_file(file, raw_text(from, "full_path"), result);
+    };
     if (!number(from, "id", 1, rom.id) || !text(from, "platform_slug", rom.platformSlug) ||
         !text(from, "fs_name", fileName) || !boolean(from, "missing_from_fs", missing) ||
-        !items(member(from, "files", json_type_array), rom.files, read_file))
+        !items(member(from, "files", json_type_array), rom.files, readFile))
         return false;
     // When the whole game is gone, RomM leaves its files unmarked.
     for (RomFile& file : rom.files) file.missing = file.missing || missing;
@@ -345,13 +360,14 @@ Api Romm::cover(const Rom& rom, std::string& png) {
 
 Api Romm::disconnect() {
     const std::string token = std::exchange(account_.token, "");
-    if (token.empty()) return Api::Ok;
-    return guarded(Api::BadReply, [&] {
+    if (token.empty()) return disconnected_;
+    disconnected_ = guarded(Api::BadReply, [&] {
         Reply reply;
         const std::string url = account_.origin + "/api/client-tokens/" + std::to_string(account_.tokenId);
         const Api api = send({"DELETE", url, "", token}, reply);
         return reply.status == 401 ? Api::Ok : api;
     });
+    return disconnected_;
 }
 
 std::string Romm::file_url(const Rom& rom, const RomFile& file) const {

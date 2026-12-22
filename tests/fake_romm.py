@@ -299,11 +299,14 @@ def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False):
 
 PLATFORMS = [a_platform(1, "ps3", "PlayStation 3", None, 3), a_platform(2, "snes", "Super Nintendo", "Süper", 1)]
 ROMS = [
-    a_rom(11, "Example Quest", "Example Quest.pkg", [a_file(101, "Örnek oyun #1 ş.pkg", 5_000_000_000)]),
+    a_rom(11, "Example Quest", "Örnek oyun #1 ş.pkg", [a_file(101, "Örnek oyun #1 ş.pkg", 5_000_000_000)]),
     a_rom(12, "Folder Game", "Folder Game", [
         a_file(102, "base.pkg", 3000, "roms/ps3/Folder Game", sha1="AB" * 20, md5="cd" * 16),
         a_file(103, "extra.pkg", 2000, "roms/ps3/Folder Game/dlc", False, "dlc", sha1="not a hash", md5=""),
-        a_file(104, "gone.pkg", 1000, "roms/ps3/Folder Game", missing=True)]),
+        a_file(104, "gone.pkg", 1000, "roms/ps3/Folder Game", missing=True),
+        a_file(106, "guide.pdf", 50, "roms/ps3/Folder Game/manual", False, "manual"),
+        a_file(107, "track.bin", 60, "roms/ps3/Folder Game/discs/1", False),
+        a_file(108, "track.bin", 70, "roms/ps3/Folder Game/discs/2", False)]),
     a_rom(13, None, "unmatched.iso", [a_file(105, "unmatched.iso", 10)], missing=True),
     a_rom(21, "Small Game", "small.sfc", [a_file(201, "small.sfc", 512, "roms/snes")], platform=(2, "snes")),
 ]

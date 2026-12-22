@@ -28,11 +28,13 @@ public:
     virtual bool write_atomic(const std::string& path, std::string_view content) = 0;
     // Creates the file if needed. After false, any part of the data may have been added.
     virtual bool append(const std::string& path, std::string_view data) = 0;
-    // True once everything appended so far is on the disk. Until then a power loss may take it back.
+    // True once everything appended so far is on the disk. Until then a power loss may take it back,
+    // and with it the whole file if that is new.
     virtual bool flush(const std::string& path) = 0;
     // Only shortens: false when the file is smaller than `bytes`.
     virtual bool truncate(const std::string& path, uint64_t bytes) = 0;
-    // All or nothing, within one drive. Never replaces: false when something is at `to`. Doesn't flush.
+    // All or nothing, within one drive. Never replaces: false when something is at `to`. Doesn't flush, so a power
+    // loss can still cut or take an unflushed file under its new name.
     virtual bool rename(const std::string& from, const std::string& to) = 0;
     // For files. True when nothing is left there, also when nothing was.
     virtual bool remove(const std::string& path) = 0;

@@ -4,7 +4,11 @@
 
 namespace rb {
 
-// Keeps letters, digits and "-._~", so the result is safe as one path part or query value.
+// "https://host:port", default port included. Empty when the URL is not a valid http(s) one.
+std::string origin_of(std::string_view url);
+
+// Keeps letters, digits and "-._~", so the result can't end a path part or query value.
+// "." and ".." stay as they are: as a whole path part they still mean this folder and the one above.
 std::string percent_encode(std::string_view text);
 
 // The full address of something the server named, by path or by full address. Spaces and non-ASCII letters are encoded.

@@ -14,7 +14,8 @@ struct Account {
     bool operator==(const Account&) const = default;
 };
 
-// False when the file could not be written, or when a value is missing or holds a control character.
+// False when the file could not be written, or when load_account could not read it back: a value is
+// missing or holds a control character, or the whole is over 64 KB.
 bool save_account(Files&, const Account&);
 // Nothing when there is no account file, or it is incomplete or damaged.
 std::optional<Account> load_account(Files&);

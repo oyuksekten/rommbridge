@@ -1,10 +1,11 @@
 #include "rb/http.hpp"
 
+#include "text.hpp"
+
 #include <curl/curl.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <charconv>
 #include <fstream>
 #include <optional>
 #include <utility>
@@ -15,32 +16,6 @@ namespace {
 constexpr long connectTimeoutSeconds = 20;
 constexpr long stallSeconds = 30;
 constexpr int waitMilliseconds = 100;
-
-char lower(char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; }
-std::string lower(std::string_view text) {
-    std::string result(text);
-    for (char& c : result) c = lower(c);
-    return result;
-}
-
-template <typename Number>
-std::optional<Number> number(std::string_view text) {
-    Number value{};
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (text.empty() || text[0] == '-' || error != std::errc() || end != text.data() + text.size()) return {};
-    return value;
-}
-
-// Splits text at the first separator. Without one, the second part has no value.
-std::pair<std::string_view, std::optional<std::string_view>> split(std::string_view text, char separator) {
-    const size_t at = text.find(separator);
-    if (at == text.npos) return {text, {}};
-    return {text.substr(0, at), text.substr(at + 1)};
-}
-
-bool safe_in_header(std::string_view text) {
-    return std::ranges::none_of(text, [](unsigned char c) { return c < 0x20 || c == 0x7f; });
-}
 
 struct Head {
     long status = 0;
@@ -343,41 +318,8 @@ private:
     CURLM* multi_ = nullptr;
 };
 
-bool valid_host(std::string_view host) {
-    if (host.starts_with('[')) {
-        if (!host.ends_with(']')) return false;
-        host = host.substr(1, host.size() - 2);
-        return std::ranges::count(host, ':') >= 2 && host.find_first_not_of("0123456789abcdef:.") == host.npos;
-    }
-    return !host.empty() && host.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-._") == host.npos;
-}
-
 }  // namespace
 
 std::unique_ptr<Http> curl_http(std::string caFile) { return std::make_unique<CurlHttp>(std::move(caFile)); }
-
-// Stricter than curl on purpose: a URL that two parsers could read differently has no origin.
-std::string origin_of(std::string_view url) {
-    if (!safe_in_header(url) || url.find(' ') != url.npos) return {};
-    const size_t mark = url.find("://");
-    if (mark == url.npos) return {};
-    const std::string scheme = lower(url.substr(0, mark));
-    if (scheme != "http" && scheme != "https") return {};
-
-    std::string_view authority = url.substr(mark + 3);
-    authority = authority.substr(0, authority.find_first_of("/?#"));
-    if (authority.find('\\') != authority.npos) return {};
-    if (const auto [user, rest] = split(authority, '@'); rest) authority = *rest;
-
-    const size_t bracket = authority.rfind(']');
-    const size_t colon = authority.find(':', bracket == authority.npos ? 0 : bracket);
-    const std::string host = lower(authority.substr(0, colon));
-    if (!valid_host(host)) return {};
-    unsigned port = scheme == "https" ? 443 : 80;
-    if (colon != authority.npos && colon + 1 < authority.size())
-        port = number<uint16_t>(authority.substr(colon + 1)).value_or(0);
-    if (port == 0) return {};
-    return scheme + "://" + host + ":" + std::to_string(port);
-}
 
 }  // namespace rb

@@ -47,6 +47,18 @@ TEST(refuses_bad_values) {
     refused([](Account& a) { a.tokenId = -1; });
 }
 
+TEST(saves_only_what_it_can_load) {
+    MemoryFiles files;
+    CHECK(rb::save_account(files, sample));
+    Account account = sample;
+    account.token.append((64 << 10) - files.files.at(accountPath).data.size(), 'x');
+    CHECK(rb::save_account(files, account) && rb::load_account(files) == account);
+    Account longer = account;
+    longer.token += 'x';
+    CHECK(!rb::save_account(files, longer));
+    CHECK(rb::load_account(files) == account);
+}
+
 TEST(damaged_file_is_no_account) {
     MemoryFiles files;
     CHECK(rb::save_account(files, sample));

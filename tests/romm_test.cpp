@@ -80,7 +80,8 @@ const std::string initReply = R"({"device_code":"secret-code","user_code":"ABCD2
 const std::string tokenReply = R"({"id":41,"access_token":"rmm_made-up","device_id":"device-7",
     "scopes":["platforms.read","roms.read"],"expires_at":null})";
 const std::string pageReply = R"({"items":[{"id":7,"name":"Game","fs_name":"game.pkg","platform_slug":"ps3",
-    "path_cover_small":"","missing_from_fs":false,"files":[{"id":70,"file_name":"file.pkg","file_size_bytes":123,
+    "full_path":"roms/ps3/Game","path_cover_small":"","missing_from_fs":false,"files":[{"id":70,"file_name":"file.pkg",
+    "file_path":"roms/ps3/Game","category":"game","file_size_bytes":123,
     "updated_at":"2026-01-02T03:04:05+00:00","sha1_hash":null,"md5_hash":null,"missing_from_fs":false}]}],"total":1})";
 
 Api read_page(const std::string& body, rb::RomPage& page) {
@@ -300,11 +301,59 @@ TEST(rom_page) {
     CHECK(file.updatedAt == "2026-01-02T03:04:05+00:00" && file.sha1.empty() && file.md5.empty() && !file.missing);
 
     const std::vector<rb::RomFile>& files = page.items.at(2).files;
-    CHECK(files.size() == 3);
+    CHECK(files.size() == 6);
     CHECK(files.at(0).sha1 == "abababababababababababababababababababab");
     CHECK(files.at(0).md5 == "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd");
     CHECK(files.at(1).name == "extra.pkg" && files[1].sha1.empty() && files[1].md5.empty() && !files[1].missing);
     CHECK(files.at(2).missing);
+}
+
+TEST(folder_and_category_of_each_file) {
+    FakeServer http;
+    rb::RomPage page{};
+    CHECK(rb::Romm(http, paired()).roms(1, "", 0, 50, page) == Api::Ok);
+    const auto is = [](const rb::RomFile& file, const std::string& name, const std::string& folder, const std::string& category) {
+        return file.name == name && file.folder == folder && file.category == category;
+    };
+    CHECK(is(page.items.at(1).files.at(0), "Örnek oyun #1 ş.pkg", "", "game"));
+    const std::vector<rb::RomFile>& files = page.items.at(2).files;
+    CHECK(is(files.at(0), "base.pkg", "", "game"));
+    CHECK(is(files.at(1), "extra.pkg", "dlc", "dlc"));
+    CHECK(is(files.at(3), "guide.pdf", "manual", "manual"));
+    CHECK(is(files.at(4), "track.bin", "discs/1", "game"));
+    CHECK(is(files.at(5), "track.bin", "discs/2", "game"));
+}
+
+TEST(only_certain_files_are_top_level) {
+    const auto folder = [](const std::string& game, const std::string& filePath) {
+        rb::RomPage page{};
+        const std::string body = with(with(pageReply, R"("full_path":"roms/ps3/Game")", game),
+                                      R"("file_path":"roms/ps3/Game")", filePath);
+        CHECK(read_page(body, page) == Api::Ok);
+        return page.items.empty() ? "no page" : page.items[0].files.at(0).folder;
+    };
+    const std::string game = R"("full_path":"roms/ps3/Game")";
+    CHECK(folder(game, R"("file_path":"roms/ps3/Game")") == "");
+    CHECK(folder(R"("full_path":"roms/ps3/file.pkg")", R"("file_path":"roms/ps3")") == "");
+    CHECK(folder(game, R"("file_path":"roms/ps3/Game/a\nb")") == "a b");
+    CHECK(folder(game, R"("file_path":"roms/ps3/Game/../x")") == "../x");
+
+    CHECK(folder(game, R"("file_path":"roms/ps3/Game 2/dlc")") == "roms/ps3/Game 2/dlc");
+    CHECK(folder(game, R"("file_path":"roms/ps3")") == "roms/ps3");
+    CHECK(folder(game, R"("file_path":"roms/ps3/Game/")") == "roms/ps3/Game/");
+    CHECK(folder(R"("full_path":"roms/ps3/a b")", R"("file_path":"roms/ps3/a\nb")") == "roms/ps3/a b");
+    CHECK(folder(R"("full_path":"")", R"("file_path":"/dlc")") == "/dlc");
+    CHECK(folder(R"("full_path":"")", R"("file_path":"")") == "?");
+    CHECK(folder(R"("full_path":null)", R"("file_path":null)") == "?");
+    CHECK(folder(R"("other":1)", R"("other":1)") == "?");
+}
+
+TEST(category_can_be_missing) {
+    rb::RomPage page{};
+    for (const char* category : {R"("category":null)", R"("category":7)", R"("other":1)"}) {
+        CHECK(read_page(with(pageReply, R"("category":"game")", category), page) == Api::Ok);
+        CHECK(page.items.at(0).files.at(0).category.empty());
+    }
 }
 
 TEST(rom_paging_and_search) {
@@ -519,7 +568,7 @@ TEST(disconnect_when_the_server_cannot_be_told) {
         rb::Romm romm(http, paired());
         const Api api = romm.disconnect();
         CHECK(rb::delete_account(files) && !rb::load_account(files));
-        CHECK(romm.disconnect() == Api::Ok);
+        CHECK(romm.disconnect() == api);
         return api;
     };
     CHECK(disconnect(Canned(Net::Offline)) == Api::Offline);
@@ -528,6 +577,15 @@ TEST(disconnect_when_the_server_cannot_be_told) {
     CHECK(disconnect(FakeServer("/login_page")) == Api::BadReply);
     CHECK(disconnect(FakeServer("/detail/403/Forbidden")) == Api::SignedOut);
     CHECK(disconnect(FakeServer("/detail/401/Gone")) == Api::Ok);
+}
+
+TEST(second_disconnect_does_not_ask) {
+    Canned http(Net::Offline);
+    rb::Romm romm(http, paired());
+    CHECK(romm.disconnect() == Api::Offline && romm.disconnect() == Api::Offline);
+    CHECK(http.asked.size() == 1);
+    CHECK(rb::Romm(http, unpaired()).disconnect() == Api::Ok);
+    CHECK(http.asked.size() == 1);
 }
 
 TEST_MAIN

@@ -126,6 +126,38 @@ TEST(power_loss_during_append) {
     }
 }
 
+TEST(new_file_can_vanish) {
+    MemoryFiles files;
+    files.newFilesVanish = true;
+    files.unflushedKept = 99;
+    files.append("/new", "12345");
+    files.append("/moved", "12345");
+    files.rename("/moved", "/renamed");
+    files.append("/flushed", "123");
+    files.flush("/flushed");
+    files.append("/flushed", "45");
+    files.write_atomic("/written", "1");
+    files.append("/written", "2");
+    files.losePowerAt = files.calls + 1;
+    files.exists("/new");
+    files.restart();
+    CHECK(files.files.size() == 2);
+    CHECK(content(files, "/flushed") == "12345" && content(files, "/written") == "12");
+    CHECK(files.space == (1ull << 40) - 7);
+
+    // What a power loss left is on the disk, so the next one can't take it.
+    files.newFilesVanish = false;
+    files.append("/new", "1");
+    files.losePowerAt = files.calls + 1;
+    files.exists("/new");
+    files.restart();
+    files.newFilesVanish = true;
+    files.losePowerAt = files.calls + 1;
+    files.exists("/new");
+    files.restart();
+    CHECK(files.exists("/new"));
+}
+
 TEST(power_loss_during_flush) {
     for (const bool done : {false, true}) {
         MemoryFiles files;

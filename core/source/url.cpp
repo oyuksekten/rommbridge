@@ -1,8 +1,9 @@
 #include "rb/url.hpp"
 
-#include "rb/http.hpp"
+#include "text.hpp"
 
 #include <algorithm>
+#include <cstdint>
 
 namespace rb {
 namespace {
@@ -24,9 +25,42 @@ std::string encode(std::string_view text, Keep keep) {
     return result;
 }
 
+bool valid_host(std::string_view host) {
+    if (host.starts_with('[')) {
+        if (!host.ends_with(']')) return false;
+        host = host.substr(1, host.size() - 2);
+        return std::ranges::count(host, ':') >= 2 && host.find_first_not_of("0123456789abcdef:.") == host.npos;
+    }
+    return !host.empty() && host.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-._") == host.npos;
+}
+
 bool is_origin(std::string_view origin) { return !origin.empty() && origin_of(origin) == origin; }
 
 }  // namespace
+
+// Stricter than curl on purpose: a URL that two parsers could read differently has no origin.
+std::string origin_of(std::string_view url) {
+    if (!safe_in_header(url) || url.find(' ') != url.npos) return {};
+    const size_t mark = url.find("://");
+    if (mark == url.npos) return {};
+    const std::string scheme = lower(url.substr(0, mark));
+    if (scheme != "http" && scheme != "https") return {};
+
+    std::string_view authority = url.substr(mark + 3);
+    authority = authority.substr(0, authority.find_first_of("/?#"));
+    if (authority.find('\\') != authority.npos) return {};
+    if (const auto [user, rest] = split(authority, '@'); rest) authority = *rest;
+
+    const size_t bracket = authority.rfind(']');
+    const size_t colon = authority.find(':', bracket == authority.npos ? 0 : bracket);
+    const std::string host = lower(authority.substr(0, colon));
+    if (!valid_host(host)) return {};
+    unsigned port = scheme == "https" ? 443 : 80;
+    if (colon != authority.npos && colon + 1 < authority.size())
+        port = number<uint16_t>(authority.substr(colon + 1)).value_or(0);
+    if (port == 0) return {};
+    return scheme + "://" + host + ":" + std::to_string(port);
+}
 
 std::string percent_encode(std::string_view text) {
     return encode(text, [](unsigned char c) {

@@ -1,4 +1,6 @@
 #pragma once
+#include "rb/url.hpp"
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -52,8 +54,5 @@ public:
     virtual FetchEnd fetch(const Fetch&, const Sink&) = 0;
 };
 std::unique_ptr<Http> curl_http(std::string caFile);
-
-// "https://host:port", default port included. Empty when the URL is not a valid http(s) one.
-std::string origin_of(std::string_view url);
 
 }  // namespace rb
