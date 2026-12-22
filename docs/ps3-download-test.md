@@ -65,6 +65,8 @@ PS button and choose Quit Game.
 3. Don't press anything. Within about two minutes the log shows `trying again`, and then `going on
    from` with a number. Write it down. It must be above 4294967296.
 4. Wait for `A: PASS`. After the download the app reads the whole file back, which takes a few minutes.
+   Don't press Circle or quit while the screen says `reading the file back`. Starting again after
+   that ends in `FAIL`, although the file is right.
 5. Write down the "while receiving" speed.
 6. Press Square twice to delete the file.
 
@@ -75,7 +77,9 @@ PS button and choose Quit Game.
 3. Start the app again, choose B and press Cross.
 4. The log says `going on from` with a number up to 65 MiB lower than where it stopped. Write it down. It must be above 4294967296.
    The lower number is on purpose: the app goes on only from what it knows is on the disk, as after a power cut.
-5. Wait for `B: PASS`. Press Square twice.
+5. Wait for `B: PASS`. Don't press Circle or quit while the screen says `reading the file back`. Starting again after
+   that ends in `FAIL`, although the file is right.
+6. Press Square twice.
 
 ## Run C: HTTPS from RomM
 
