@@ -181,22 +181,30 @@ void name_files(std::vector<Candidate>& candidates) {
     }
 }
 
-// A disc track the app doesn't save, also a .bin or .iso whose ending cleaning has spoiled, such as "bin_".
-bool unsaved_track(std::string_view name) {
+// The ending as it was before cleaning spoiled it, such as "bin" for "bin_".
+std::string unspoiled_ending(std::string_view name) {
     std::string ending = lower(ending_of(name));
     ending.erase(ending.find_last_not_of("_ ") + 1);
-    return has_word("wav img mp3 ogg flac ape aiff bin iso", ending);
+    return ending;
+}
+// A disc track the app doesn't save.
+bool unsaved_track(std::string_view name) {
+    return has_word("wav img mp3 ogg flac ape aiff bin iso", unspoiled_ending(name));
 }
 
 // A .cue lists its track files by name, so it and the game's .bin and .iso files are saved unchanged and all together,
 // or not at all. Extras stay out of this.
-void check_disc_set(std::vector<Candidate>& candidates) {
+void check_disc_set(std::string_view slug, std::vector<Candidate>& candidates) {
     std::vector<Candidate*> set;
     bool cue = false, track = false, unsaved = false, gone = false, renamed = false;
     for (Candidate& c : candidates) {
         if (extra(*c.file)) continue;
         if (!c.row) {
             unsaved = unsaved || unsaved_track(c.name);
+            if (unspoiled_ending(c.name) == "cue" && row_for(slug, "cue")) {
+                cue = true;
+                (c.file->missing ? gone : renamed) = true;
+            }
             continue;
         }
         if (!c.is("cue") && !c.is("bin") && !c.is("iso")) continue;
@@ -253,7 +261,7 @@ Placement place(const Rom& rom, const Folders& folders) {
         candidates.push_back({&file, row, std::move(name), std::move(refusal)});
     }
     name_files(candidates);
-    check_disc_set(candidates);
+    check_disc_set(rom.platformSlug, candidates);
     std::ranges::stable_partition(candidates, [](const Candidate& c) { return !c.is("cue"); });
 
     for (const Candidate& c : candidates) {

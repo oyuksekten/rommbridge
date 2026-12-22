@@ -315,6 +315,26 @@ TEST(a_disc_with_tracks_we_dont_save_is_refused) {
     }
 }
 
+TEST(a_cue_with_a_spoiled_ending_is_a_changed_name) {
+    for (const char* slug : {"psx", "segacd"}) {
+        for (const char* cue : {"D2.cue?", "D2.CUE*", "D2.cue ?", "D2.cue\x01"}) {
+            for (const bool other : {false, true}) {
+                std::vector<RomFile> files = {file(cue), file("D2.bin")};
+                if (other) files.push_back(file("D1.cue"));
+                const auto result = placed(slug, files);
+                CHECK(result.files.empty() && result.refused.size() == files.size());
+                for (const auto& [from, why] : result.refused) CHECK(why == (from.name == cue ? badType : discNames));
+            }
+            CHECK(saved(placed(slug, {file("G.cue"), file("G.bin"), file(cue, "hack", "hack")})) ==
+                  Names{"G.bin", "G.cue"});
+        }
+        const auto lost = placed(slug, {missing("D2.cue?"), file("D2.bin")});
+        CHECK(lost.files.empty() && lost.refused.size() == 2 && lost.refused[1].second == discMissing);
+    }
+    // This platform has no discs.
+    CHECK(saved(placed("genesis", {file("a.cue?"), file("a.cue"), file("a.bin")})) == Names{"a.bin"});
+}
+
 TEST(harmless_extras_leave_the_set_alone) {
     for (const char* slug : {"psx", "segacd"}) {
         const auto result = placed(slug, {file("G.cue"), file("G.bin"), file("a.txt"), file("a.jpg"), file("a.m3u"),
