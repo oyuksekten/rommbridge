@@ -15,7 +15,7 @@ namespace {
 
 constexpr long connectTimeoutSeconds = 20;
 constexpr long stallSeconds = 30;
-constexpr int waitMilliseconds = 100;
+constexpr int waitMilliseconds = 50;
 
 struct Head {
     long status = 0;
@@ -66,12 +66,13 @@ struct Transfer {
     std::function<bool(const Head&)> onHead;
     std::function<bool(const char*, size_t)> onBody;
     const std::atomic<bool>* stop = nullptr;
+    std::function<bool()> keepGoing;
     Head head;
     bool headDone = false;
     bool stopped = false;
     bool threw = false;
 
-    bool stop_now() { return stopped = stopped || (stop && *stop); }
+    bool stop_now() { return stopped = stopped || (stop && *stop) || (keepGoing && !keepGoing()); }
 };
 
 // Nothing may throw through curl, which is C. Returning less than `size` makes curl end the transfer.
@@ -191,6 +192,7 @@ public:
         uint64_t position = request.offset, limit = request.offset;
         Transfer transfer;
         transfer.stop = request.stop;
+        transfer.keepGoing = request.keepGoing;
         transfer.onHead = [&](const Head& head) {
             end = refusal(head, request, limit);
             if (end) return false;

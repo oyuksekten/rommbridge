@@ -6,6 +6,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -122,6 +123,32 @@ bool stops_quickly(Fetch request) {
     const bool stoppedFirst = !stop;
     other.join();
     return result.end == FetchEnd::Stopped && !stoppedFirst && ended - asked < 1s;
+}
+
+struct Asked {
+    int times = 0;
+    Clock::duration longestGap{};
+};
+// Lets the fetch go on for half a second. Notes how often it was asked.
+FetchEnd fetch_for_a_while(Fetch request, Asked& asked) {
+    const auto start = Clock::now();
+    auto last = start;
+    request.keepGoing = [&] {
+        const auto now = Clock::now();
+        asked.longestGap = std::max(asked.longestGap, now - last);
+        last = now;
+        ++asked.times;
+        return now - start < 500ms;
+    };
+    const FetchEnd end = fetch(request, certificate("tls_good")).end;
+    asked.longestGap = std::max(asked.longestGap, Clock::now() - last);
+    return end;
+}
+bool keeps_asking(const Fetch& request) {
+    Asked asked;
+    const FetchEnd end = fetch_for_a_while(request, asked);
+    // 100 ms, and some time for a busy PC.
+    return end == FetchEnd::Stopped && asked.times >= 5 && asked.longestGap < 200ms;
 }
 
 }  // namespace
@@ -356,6 +383,35 @@ TEST(stop_flag_before_start) {
     request.stop = &stop;
     CHECK(refused(request, FetchEnd::Stopped));
     CHECK(requests("/file/10/never").empty());
+}
+
+TEST(keep_going_while_silent) { CHECK(keeps_asking(file(at("/silent/file/10/asked"), 10))); }
+TEST(keep_going_mid_body) { CHECK(keeps_asking(file(at("/stall/400/file/1000/asked"), 1000))); }
+
+TEST(keep_going_while_connecting) {
+    DeafServer server(0);
+    Socket first(SOCK_NONBLOCK), second(SOCK_NONBLOCK);
+    CHECK(server.answers(first));
+    CHECK(!server.answers(second));
+    CHECK(keeps_asking(file("http://" + server.host() + "/", 10)));
+}
+
+TEST(keep_going_false_before_start) {
+    Fetch request = file(at("/file/10/not-asked-for"), 10);
+    request.keepGoing = [] { return false; };
+    CHECK(refused(request, FetchEnd::Stopped));
+    CHECK(requests("/file/10/not-asked-for").empty());
+}
+
+TEST(keep_going_during_a_fast_transfer) {
+    Fetch request = file(at("/file/300000/busy"), 300000);
+    int asked = 0;
+    request.keepGoing = [&] { return ++asked > 0; };
+    CHECK(fetch(request).end == FetchEnd::Complete);
+    CHECK(asked > 1);
+    request.keepGoing = [&] { return --asked > 0; };
+    asked = 3;
+    CHECK(fetch(request).end == FetchEnd::Stopped);
 }
 
 TEST(sink_false) {
