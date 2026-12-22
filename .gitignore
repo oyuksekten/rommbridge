@@ -1,0 +1,12 @@
+/build/
+/out/
+/ps3/obj-*/
+*.pkg
+*.self
+*.elf
+*.map
+__pycache__/
+# Local notes and test settings: server addresses and tokens never go in this repository.
+/CLAUDE.local.md
+/.claude/
+probe.json
