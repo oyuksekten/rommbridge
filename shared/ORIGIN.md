@@ -1,0 +1,35 @@
+# Where copied files come from
+
+RomMBridge and SaveBridge are both GPL-3.0. No RomM code is used.
+
+## SaveBridge for PlayStation
+
+Repository `savebridge-ps`, branch `open-source`, commit `e35c47ab2eb7870cb53f984f6ff181d568f5c321`.
+
+| Here | There | Changed |
+| --- | --- | --- |
+| `docker/ps3.Dockerfile` | same path | no |
+| `docker/ps3-libs.Dockerfile` | same path | no |
+| `docker/ps3-sdl.Dockerfile` | same path | no |
+| `ps3/toolchain/build-jsonc.sh` | same path | no |
+| `ps3/toolchain/ppu-toolchain.cmake` | same path | no |
+| `ps3/sfo.xml` | same path | title, id, version and licence text |
+| `ps3/Makefile` | same path | rewritten: other sources, warnings are errors |
+| `ps3/build.sh` | same path | rewritten: no keys, secrets, engine or updates; doesn't build the images |
+| `ps3/source/probe.cpp` | `ps3/source/cellos/probe_main.cpp`, `system.cpp` | new program; the text drawing, screen and network start follow the original |
+| `shared/ps3/compat.hpp` | `ps3/source/compat.hpp` | shorter |
+| `shared/ps3/rsxutil.cpp`, `rsxutil.h` | `ps3/source/cellos/` | no; first from PSL1GHT's `samples/graphics/blitting` |
+| `shared/ps3/fontdata.h` | `ps3/source/cellos/` | no; first from PSL1GHT's `debugfont_renderer` sample |
+| `licenses/PSL1GHT.txt`, `curl-7.64.1.txt`, `Apache-2.0.txt`, `json-c.txt`, `zlib.txt` | same path | no |
+
+## SaveBridge for Switch
+
+Nothing yet.
+
+## Other sources
+
+| Here | From | Changed |
+| --- | --- | --- |
+| `shared/stb/stb_image.h` (2.30), `licenses/stb.txt` | github.com/nothings/stb, commit `4e9b368bfc071e97206ea5c6adba68dd0cbf8897` | no |
+| `ps3/assets/roots.pem` | Mozilla's root certificates as `certifi/cacert.pem` in github.com/certifi/python-certifi 2026.11.20, commit `bf6a4859116b0cba96673893e394298bbe529b1f`, SHA-256 `bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1` | no |
+| `licenses/MPL-2.0.txt` | mozilla.org/media/MPL/2.0/index.txt | no |

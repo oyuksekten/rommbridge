@@ -38,8 +38,8 @@ server=$!
 
 export out
 export flags="-std=c++23 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread"
-compile() { g++ $flags -Icore/include -Itests -c "$1" -o "$out/$(basename "$1" .cpp).o"; }
-link() { g++ $flags "$out/$1_test.o" "$out"/core.a -lcurl -o "$out/$1_test"; }
+compile() { g++ $flags -Icore/include -Ips3/source -Itests -c "$1" -o "$out/$(basename "$1" .cpp).o"; }
+link() { g++ $flags "$out/$1_test.o" "$out"/core.a -lcurl -ljson-c -o "$out/$1_test"; }
 run() {
   local code=0
   timeout 60 "$out/$1_test" >"$out/$1.log" 2>&1 || code=$?

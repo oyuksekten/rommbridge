@@ -1,0 +1,26 @@
+# Third-party notices
+
+RomMBridge is licensed under the GNU General Public License, version 3 (`LICENSE`). It uses the components below under their own
+licences. The texts are in `licenses/`. Every PS3 package carries `LICENSE`, this file and `licenses/` in `USRDIR/`.
+
+## In this repository
+
+`shared/ORIGIN.md` says where each copied file comes from.
+
+| Component | Where | Licence |
+| --- | --- | --- |
+| SaveBridge for PlayStation (Copyright (C) 2026 The SaveBridge authors) | see `shared/ORIGIN.md` | GPL-3.0, `LICENSE` |
+| PSL1GHT sample code: screen setup and debug font (Copyright (c) 2011 PSL1GHT Development Team) | `shared/ps3/rsxutil.cpp`, `rsxutil.h`, `fontdata.h` | MIT, `licenses/PSL1GHT.txt` |
+| stb_image 2.30 (Sean Barrett) | `shared/stb/stb_image.h` | MIT or public domain, `licenses/stb.txt` |
+| Mozilla's root certificates | `ps3/assets/roots.pem` | MPL-2.0, `licenses/MPL-2.0.txt` |
+
+## From the PS3 build image (`docker/ps3*.Dockerfile`)
+
+| Component | Version | Licence |
+| --- | --- | --- |
+| PSL1GHT runtime and its default package icon | ps3toolchain f671e11 | MIT, `licenses/PSL1GHT.txt` |
+| curl | 7.64.1 | curl (MIT-style), `licenses/curl-7.64.1.txt` |
+| mbedTLS | 2.28.10 | Apache-2.0, `licenses/Apache-2.0.txt` |
+| json-c | 0.17 | MIT, `licenses/json-c.txt` |
+| zlib | 1.2.13 | zlib, `licenses/zlib.txt` |
+| newlib | 1.20.0 | BSD-style, under each file's own notice |

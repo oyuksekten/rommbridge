@@ -1,0 +1,140 @@
+# PS3 download test
+
+This test decides whether the PS3 app is worth building as planned. It checks four things on a real console: a file over 4 GB over
+HTTP, going on after the app was closed, HTTPS with certificate checks, and drawing a page of covers.
+
+The test app and RomMBridge share the id `RMBR00001`. The test app writes only in `/dev_hdd0/game/RMBR00001/USRDIR/data`.
+
+## Pass rules
+
+| Run | Passes when |
+| --- | --- |
+| A | the log says `PASS`, it went on by itself after the cable was out for 60 s, and the speed "while receiving" is 3 MB/s or more |
+| B | the log says `going on from` a number above 0 after the app was reopened, and then `PASS` |
+| C | the log says `PASS` over an `https` address |
+| D | the log says `PASS` (12 covers decoded and drawn in under 2 s) and the lowest free memory is above 0 KB |
+
+If any run fails, stop and discuss it before building the app's screens. The name lookup and idle tests only record what happens.
+
+1 MB is 1,000,000 bytes. "While receiving" leaves out pauses of 5 s or more, so the unplugged minute doesn't count.
+
+## On the PC, before the session
+
+`<pc-address>` is the PC's address on the home network (`ipconfig`, "IPv4 Address"). `<test-folder>` needs 6 GB free. Keep it outside
+the repository.
+
+1. Build the package: `bash ps3/build.sh probe`. It writes `out/RomMBridgeProbe.pkg`.
+2. For run C, choose a game file of about 500 MB on the RomM server. Copy its download address from RomM. It looks like
+   `https://<romm-name>/api/roms/<id>/content/<file>?file_ids=<file-id>`. Use the server's name, not its IP address: the PS3 can't
+   check a certificate for an IP address.
+3. Make a token for a RomM test account that can read games. Put only the token in a text file, `<token-file>`.
+4. Make the test files, with run C:
+
+   ```
+   python tools/range_server.py make <test-folder> --address <pc-address>:8000 --romm-url "<file-address>" --token-file <token-file>
+   ```
+
+   Without the last two options there is no run C. The command writes a 4.5 GB random file, 12 pictures and `probe.json`. It reads the
+   RomM file once to learn its size and SHA-1. Running it again keeps the 4.5 GB file.
+5. Start the server and leave it running: `python tools/range_server.py serve <test-folder>`. If Windows asks, allow Python on
+   private networks. It serves only `<test-folder>/files`, so `probe.json` with the token is not reachable.
+6. Check it from a phone or another PC: `http://<pc-address>:8000/cover-01.png` shows a picture.
+
+## On the PS3, once
+
+1. Turn HEN on. Check that the date and time are right: HTTPS needs them. Use a network cable.
+2. Check for 10 GB of free space.
+3. Copy `RomMBridgeProbe.pkg` to a USB stick and install it from Game > Package Manager > Install Package Files > Standard.
+4. Start "RomMBridge Probe". It says `probe.json is missing`. That start also makes the data folder.
+5. Send `<test-folder>/probe.json` by FTP to `/dev_hdd0/game/RMBR00001/USRDIR/data/probe.json`.
+6. Press Triangle. The screen lists the runs A, B, C, D, Idle and DNS.
+
+Up and Down choose a run, Cross starts it, Circle stops it. Square, pressed twice, deletes the test files. To close the app, press the
+PS button and choose Quit Game.
+
+## Run A: over 4 GB, with the cable out
+
+1. Choose A and press Cross. Wait until about 2 GB are done.
+2. Pull the network cable out of the PS3. Wait 60 s by a clock. Put it back.
+3. Don't press anything. Within about two minutes the log shows `trying again`, and then `downloading` with a rising number.
+4. Wait for `A: PASS`. After the download the app reads the whole file back, which takes a few minutes.
+5. Write down the "while receiving" speed.
+6. Press Square twice to delete the file.
+
+## Run B: closing the app in the middle
+
+1. Choose B and press Cross. Wait until about 2.5 GB are done.
+2. Press the PS button and choose Quit Game. The app closes within a few seconds.
+3. Start the app again, choose B and press Cross.
+4. The log says `going on from` with a number up to 64 MiB lower than where it stopped. This is on purpose: the app goes on only from
+   what it knows is on the disk, as after a power cut.
+5. Wait for `B: PASS`. Press Square twice.
+
+## Run C: HTTPS from RomM
+
+1. Choose C and press Cross. Wait for `C: PASS`. Write down the speed.
+2. Press Square twice.
+
+`the server's certificate was refused` means the name, the date or the certificate is wrong. `the server is busy or sent a web page`
+means the address leads to a login page.
+
+## Run D: covers
+
+1. Choose D and press Cross. A page of 12 pictures appears.
+2. Press any button to go back. Write down the times and the lowest free memory.
+
+The pictures come from the PC and not from the data folder, because the app will get covers over the network too. Only decoding and
+drawing count towards the 2 s. The pictures are 1000 x 1500, the largest covers to expect.
+
+## Name lookup without a network
+
+This measures how long Circle can hang. The PS3's name lookup can't be interrupted.
+
+1. Choose DNS and press Cross. A line appears every 5 s. `not found` is the right answer: the names are made up.
+2. Pull the cable out. Wait for two more lines and write down their times.
+3. While the screen says `looking up a name`, press Circle. Write down the line `stopping took`.
+4. Put the cable back.
+
+## Idle and automatic power-off
+
+1. Write down the current value of Settings > Power Save Settings > System Auto-Off. Then set it to 1 hour.
+2. Start the app, choose Idle and press Cross. It downloads the 4.5 GB file again and again.
+3. Put the controller down for 90 minutes.
+4. If the PS3 is off, turn it on, turn HEN on and read the log: the last line before the new `---- start` gives the time it went
+   off. A line is written at least every 30 s. If it is still on, write that down and press Circle.
+5. Put the setting back.
+
+## Afterwards
+
+1. Get `/dev_hdd0/game/RMBR00001/USRDIR/data/probe.log` by FTP. Times in it are UTC. It holds no token, but it does hold the server's
+   name and the file name, so don't commit it.
+2. In the app, press Square twice. By FTP, delete `probe.json` from the data folder: it holds the token.
+3. On the PC, stop the server with Ctrl+C. Delete `<test-folder>` and `<token-file>`, and remove the token in RomM.
+
+## Results
+
+Date: &nbsp; Console model and firmware: &nbsp; Network (cable or Wi-Fi):
+
+| Run | Result | Speed while receiving | Speed with pauses | Free memory | Notes |
+| --- | --- | --- | --- | --- | --- |
+| A | | | | | retries: |
+| B | | | | | went on from: |
+| C | | | | | |
+
+| Run D | Value |
+| --- | --- |
+| Result | |
+| Decoding, 12 covers | |
+| Drawing, 12 covers | |
+| Copying the page to the screen | |
+| Lowest free memory | |
+
+| Other tests | Value |
+| --- | --- |
+| Name lookup with the cable in | |
+| Name lookup with the cable out | |
+| `stopping took`, cable out | |
+| Auto-off setting used | |
+| Minutes until the PS3 turned off, or still on after 90 | |
+
+Decision:
