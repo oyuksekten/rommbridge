@@ -21,6 +21,7 @@ public:
 
     // For files and folders. False only when there is certainly nothing.
     virtual bool exists(const std::string& path) = 0;
+    // Failed for a folder, and when the drive isn't there.
     virtual FileResult size(const std::string& path, uint64_t& bytes) = 0;
     // Ok with got < length means the file ends there; from the end on, got is 0.
     virtual FileResult read(const std::string& path, uint64_t offset, char* buffer, size_t length, size_t& got) = 0;

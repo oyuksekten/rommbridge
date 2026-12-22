@@ -34,6 +34,7 @@ TEST(sizes_names_and_folders) {
     uint64_t bytes = 0;
     CHECK(files.size("/d/a", bytes) == FileResult::Ok && bytes == 3);
     CHECK(files.size("/d/x", bytes) == FileResult::Missing && bytes == 0);
+    CHECK(files.size("/d", bytes) == FileResult::Failed && bytes == 0);
     std::vector<std::string> names;
     CHECK(files.list("/d", names) == FileResult::Ok && names == std::vector<std::string>{"a", "e"});
     CHECK(files.list("/x", names) == FileResult::Missing && names.empty());

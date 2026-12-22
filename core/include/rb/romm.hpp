@@ -23,7 +23,9 @@ struct Platform {
 struct RomFile {
     int id;
     std::string name;      // without its folder, so two files of one game can have the same name
-    std::string folder;    // inside the game, such as "dlc" or "discs/1". Empty only for a file certainly at its top level
+    // Inside the game, such as "dlc" or "discs/1". Empty only for a file certainly at its top level. When the game's own
+    // folder isn't known, the whole path in the library; "?" when RomM gave none.
+    std::string folder;
     std::string category;  // RomM's word, such as "game", "dlc", "update" or "manual". Can be empty
     uint64_t size;
     std::string updatedAt, sha1, md5;  // hashes in lower case, empty when RomM has none
