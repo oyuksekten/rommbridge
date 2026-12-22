@@ -691,6 +691,7 @@ TEST(part_that_does_not_fit_its_record_starts_again) {
         const size_t at = text.find("\t1000\t200\t");
         CHECK(at != text.npos);
         text.replace(at, 10, "\t1000\t150\t");
+        text = with_checks(text);
     };
     for (const auto& harm : std::vector<std::function<void(World&)>>{shorter, missing, otherPosition}) {
         World world;
@@ -893,10 +894,13 @@ TEST(one_bad_record_costs_one_item) {
         {"file\t", "\nfile\t"}};
     for (const auto& [from, to] : harm) {
         CHECK(good.find(from) != good.npos);
-        CHECK(survivors(std::string(good).replace(good.find(from), from.size(), to)) == "23");
+        const std::string text = std::string(good).replace(good.find(from), from.size(), to);
+        CHECK(survivors(text) == "23");
+        CHECK(survivors(with_checks(text)) == "23");
     }
+    CHECK(with_checks(good) == good);
     // The same id twice: the first one stays.
-    CHECK(survivors(std::string(good).replace(good.find("item\t2"), 6, "item\t1")) == "13");
+    CHECK(survivors(with_checks(std::string(good).replace(good.find("item\t2"), 6, "item\t1"))) == "13");
     // A line too few or too many.
     CHECK(survivors(good.substr(0, good.size() - 1)) == "123");
     CHECK(survivors(good + "x\n") == "123");

@@ -112,33 +112,45 @@ bool safe_place(const Place& place) {
     return (place.folder + "/").find("/../") == std::string::npos;
 }
 
-void write_entry(Writer& out, const Entry& entry) {
+// FNV-1a, 64 bits. One changed byte always gives another number.
+std::string check_number(std::string_view item, std::string_view files) {
+    uint64_t value = 14695981039346656037ull;
+    for (const std::string_view text : {item, files})
+        for (const char c : text) value = (value ^ static_cast<uint8_t>(c)) * 1099511628211ull;
+    return std::to_string(value);
+}
+
+// An empty line, the item's line with its check number at the end, and a line for each file. The empty line is there so
+// that a damaged line break joins no two items.
+void write_entry(std::string& text, const Entry& entry) {
+    std::string line, files;
+    Writer out(line), rows(files);
     const Item& item = entry.item;
     out.add("item");
-    for (const std::string* text : {&item.id, &item.rom.name, &item.rom.platformSlug, &item.rom.cover,
-                                    &item.place.whenReady, &item.origin, &item.reason})
-        out.add(*text);
+    for (const std::string* field : {&item.id, &item.rom.name, &item.rom.platformSlug, &item.rom.cover,
+                                     &item.place.whenReady, &item.origin, &item.reason})
+        out.add(*field);
     out.add(static_cast<uint64_t>(item.rom.id));
     out.add(states[state_index(item.state)]);
     out.add(stages[static_cast<size_t>(entry.stage)]);
     for (const bool flag : {item.replace, item.sizeOnly, entry.removed, entry.clash}) out.add(flag ? "1" : "0");
     out.add(entry.parts.size());
-    out.end_line();
     for (size_t i = 0; i < entry.parts.size(); ++i) {
         const auto& [file, place] = item.place.files[i];
         const Part& part = entry.parts[i];
-        out.add("file");
-        for (const std::string* text : {&file.name, &file.folder, &file.category, &file.updatedAt, &file.sha1, &file.md5,
-                                        &place.folder, &place.name, &part.hash, &part.validator})
-            out.add(*text);
-        out.add(static_cast<uint64_t>(file.id));
-        out.add(file.size);
-        out.add(part.position);
-        out.add(checks[static_cast<size_t>(place.check)]);
-        out.add(part.checked ? "1" : "0");
-        out.add(part.hadOld ? "1" : "0");
-        out.end_line();
+        rows.add("file");
+        for (const std::string* field : {&file.name, &file.folder, &file.category, &file.updatedAt, &file.sha1,
+                                         &file.md5, &place.folder, &place.name, &part.hash, &part.validator})
+            rows.add(*field);
+        rows.add(static_cast<uint64_t>(file.id));
+        rows.add(file.size);
+        rows.add(part.position);
+        rows.add(checks[static_cast<size_t>(place.check)]);
+        rows.add(part.checked ? "1" : "0");
+        rows.add(part.hadOld ? "1" : "0");
+        rows.end_line();
     }
+    text += '\n' + line + '\t' + check_number(line, files) + '\n' + files;
 }
 
 void read_file(Reader& in, Entry& entry) {
@@ -177,15 +189,25 @@ void read_entry(Reader& in, Entry& entry) {
                std::ranges::all_of(entry.parts, [](const Part& part) { return part.checked; }));
 }
 
-// Up to the next line that starts an item or ends the file. No line of an item looks like that.
+// The first line and all lines after it that belong to files.
 size_t record_size(std::string_view text) {
     size_t at = 0;
     do {
         const size_t end = text.find('\n', at);
         if (end == text.npos) return text.size();
         at = end + 1;
-    } while (!text.substr(at).starts_with("item\t") && !text.substr(at).starts_with("end"));
+    } while (text.substr(at).starts_with("file\t"));
     return at;
+}
+
+// The record without its check number, or nothing when that is wrong.
+std::string checked(std::string_view record) {
+    const size_t end = std::min(record.find('\n'), record.size());
+    const size_t at = record.substr(0, end).rfind('\t');
+    if (at == record.npos || end == record.size()) return {};
+    const std::string_view line = record.substr(0, at), files = record.substr(end + 1);
+    if (record.substr(at + 1, end - at - 1) != check_number(line, files)) return {};
+    return std::string(line) + '\n' + std::string(files);
 }
 
 }  // namespace
@@ -208,7 +230,7 @@ std::string to_text(const Entries& entries, bool allPaused) {
     out.add("paused");
     out.add(allPaused ? "1" : "0");
     out.end_line();
-    for (const auto& entry : entries) write_entry(out, *entry);
+    for (const auto& entry : entries) write_entry(text, *entry);
     // Shows that nothing was cut off.
     out.add("end");
     out.end_line();
@@ -232,8 +254,13 @@ Loaded from_text(std::string_view text, Entries& entries, bool& allPaused) {
     bool lost = false;
     while (text != "end\n") {
         if (text.empty()) return Loaded::SomeLost;
-        const std::string_view record = text.substr(0, record_size(text));
-        text.remove_prefix(record.size());
+        if (text.starts_with('\n')) {
+            text.remove_prefix(1);
+            continue;
+        }
+        const size_t size = record_size(text);
+        const std::string record = checked(text.substr(0, size));
+        text.remove_prefix(size);
         Reader in(record);
         in.next_line();
         in.require(in.text() == "item");

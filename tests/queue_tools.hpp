@@ -6,6 +6,7 @@
 #include "rb/sha1.hpp"
 #include "rb/url.hpp"
 
+#include <algorithm>
 #include <deque>
 #include <functional>
 #include <map>
@@ -28,6 +29,28 @@ inline std::string bytes(size_t size, int seed) {
     std::string text(size, '\0');
     for (size_t i = 0; i < size; ++i) text[i] = static_cast<char>((i * 7 + static_cast<size_t>(seed) * 31 + i / 251) % 251);
     return text;
+}
+
+// The text of queue.tsv after a change by a test, with the check numbers that make each record valid again.
+inline std::string with_checks(const std::string& text) {
+    std::string result;
+    for (size_t at = 0; at < text.size();) {
+        const auto line_end = [&](size_t from) { return std::min(text.find('\n', from), text.size() - 1) + 1; };
+        size_t end = line_end(at);
+        if (!text.substr(at).starts_with("item\t")) {
+            result += text.substr(at, end - at);
+            at = end;
+            continue;
+        }
+        const std::string line = text.substr(at, end - at), item = line.substr(0, line.rfind('\t'));
+        const size_t files = end;
+        while (text.substr(end, 5) == "file\t") end = line_end(end);
+        uint64_t check = 14695981039346656037ull;
+        for (const char c : item + text.substr(files, end - files)) check = (check ^ static_cast<uint8_t>(c)) * 1099511628211;
+        result += item + "\t" + std::to_string(check) + "\n" + text.substr(files, end - files);
+        at = end;
+    }
+    return result;
 }
 
 class FakeHttp final : public rb::Http {
