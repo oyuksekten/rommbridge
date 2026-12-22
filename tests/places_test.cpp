@@ -1,0 +1,290 @@
+#include "check.hpp"
+#include "rb/places.hpp"
+
+#include <string>
+#include <vector>
+
+using rb::Check;
+using rb::Placement;
+using rb::RomFile;
+using Names = std::vector<std::string>;
+
+namespace {
+
+const std::string sha1(40, 'a'), md5(32, 'b');
+
+RomFile file(std::string name, std::string folder = "", std::string category = "") {
+    return {1, std::move(name), std::move(folder), std::move(category), 1000, "2026-01-01", sha1, md5, false};
+}
+RomFile missing(std::string name) {
+    RomFile result = file(std::move(name));
+    result.missing = true;
+    return result;
+}
+Placement placed(const std::string& slug, std::vector<RomFile> files, const rb::Folders& folders = {}) {
+    return rb::place({1, "A game", slug, "", std::move(files)}, folders);
+}
+// The one place a single file gets, or an empty one when it is refused.
+rb::Place only(const std::string& slug, RomFile one, const rb::Folders& folders = {}) {
+    const Placement result = placed(slug, {std::move(one)}, folders);
+    if (result.files.size() != 1 || !result.refused.empty()) return {"", "", Check::SizeOnly};
+    return result.files[0].second;
+}
+std::string refusal(const std::string& slug, RomFile one) {
+    const Placement result = placed(slug, {std::move(one)});
+    return result.files.empty() && result.refused.size() == 1 ? result.refused[0].second : "";
+}
+Names saved(const Placement& result) {
+    Names names;
+    for (const auto& [from, to] : result.files) names.push_back(to.name);
+    return names;
+}
+bool all_refused(const Placement& result, size_t count, const std::string& reason) {
+    if (!result.files.empty() || result.refused.size() != count || !result.whenReady.empty()) return false;
+    for (const auto& [from, why] : result.refused)
+        if (why != reason) return false;
+    return true;
+}
+std::string repeated(std::string_view text, int times) {
+    std::string result;
+    while (times--) result += text;
+    return result;
+}
+
+const std::string badType = "This file type can't be downloaded";
+const std::string extra = "Only the game itself can be downloaded, not extras";
+const std::string folderGame = "PS3 folder games aren't supported yet";
+const std::string gone = "Missing on the server";
+const std::string discMissing = "Part of this disc is missing on the server";
+const std::string discNames = "This disc's file names can't be kept on the PS3";
+const std::string unsupported = "Not supported on this PS3 yet";
+
+}  // namespace
+
+TEST(playstation_rows) {
+    const auto pkg = placed("ps3", {file("Game.PKG")});
+    CHECK(pkg.files.size() == 1 && pkg.files[0].second.folder == "/dev_hdd0/packages");
+    CHECK(saved(pkg) == Names{"Game.PKG"} && pkg.files[0].second.check == Check::Package);
+    CHECK(pkg.whenReady == "Install it from Package Manager on the home screen.");
+
+    const auto iso = placed("ps3", {file("Game.iso")});
+    CHECK(iso.files.size() == 1 && iso.files[0].second.folder == "/dev_hdd0/PS3ISO");
+    CHECK(iso.files.size() == 1 && iso.files[0].second.check == Check::SizeOnly);
+    CHECK(iso.whenReady == "Refresh webMAN's games, then start it from there.");
+
+    for (const char* name : {"Game.bin", "Game.cue", "Game.iso"}) {
+        CHECK(only("psx", file(name)).folder == "/dev_hdd0/PSXISO");
+        CHECK(only("psx", file(name)).check == Check::RomHash);
+    }
+    CHECK(only("psp", file("Game.ISO")).folder == "/dev_hdd0/PSPISO");
+    CHECK(only("psp", file("Game.ISO")).check == Check::RomHash);
+    for (const char* slug : {"psx", "psp"})
+        CHECK(placed(slug, {file("a.iso")}).whenReady == "Refresh webMAN's games, then start it from there.");
+
+    for (const char* name : {"a.zip", "a.7z", "a.chd", "a.rap", "pkg", "a"}) CHECK(refusal("ps3", file(name)) == badType);
+    CHECK(refusal("psx", file("a.zip")) == badType);
+    CHECK(refusal("psp", file("a.cso")) == badType);
+}
+
+TEST(a_ps3_game_with_both_kinds_says_both) {
+    const auto both = placed("ps3", {file("a.iso"), file("b.pkg")});
+    CHECK(both.files.size() == 2);
+    CHECK(both.whenReady ==
+          "Install it from Package Manager on the home screen. Refresh webMAN's games, then start it from there.");
+}
+
+TEST(ps2_is_unsupported) {
+    std::string why;
+    CHECK(!rb::supported("ps2", why) && why == "PS2 discs don't start on PS3s with HEN");
+    CHECK(all_refused(placed("ps2", {file("a.iso"), file("b.bin")}), 2, why));
+}
+
+TEST(retro_slugs_and_endings) {
+    const std::vector<std::pair<Names, Names>> table{
+        {{"nes", "famicom"}, {"nes", "unf", "unif"}},
+        {{"fds"}, {"fds"}},
+        {{"snes", "sfam"}, {"sfc", "smc"}},
+        {{"gb"}, {"gb"}},
+        {{"gbc"}, {"gbc", "gb"}},
+        {{"gba"}, {"gba"}},
+        {{"virtualboy"}, {"vb"}},
+        {{"pokemon-mini"}, {"min"}},
+        {{"genesis"}, {"md", "gen", "smd", "bin"}},
+        {{"sms"}, {"sms"}},
+        {{"gamegear"}, {"gg"}},
+        {{"sg1000"}, {"sg"}},
+        {{"segacd", "turbografx-cd"}, {"cue", "bin", "iso", "chd"}},
+        {{"tg16", "supergrafx"}, {"pce", "sgx"}},
+        {{"atari2600"}, {"a26", "bin"}},
+        {{"atari5200"}, {"a52", "bin"}},
+        {{"atari7800"}, {"a78"}},
+        {{"lynx"}, {"lnx"}},
+        {{"jaguar"}, {"j64", "jag"}},
+        {{"atari-st"}, {"st", "msa", "stx"}},
+        {{"neogeoaes", "neogeomvs", "arcade"}, {}},
+        {{"neo-geo-pocket", "neo-geo-pocket-color"}, {"ngp", "ngc"}},
+        {{"wonderswan", "wonderswan-color"}, {"ws", "wsc"}},
+        {{"vectrex"}, {"vec"}},
+        {{"odyssey-2"}, {"bin"}},
+        {{"intellivision"}, {"int", "bin"}},
+        {{"amiga"}, {"adf", "ipf", "lha"}},
+        {{"acpc"}, {"dsk", "sna"}},
+        {{"zxs"}, {"tap", "tzx", "z80", "sna"}},
+    };
+    for (const auto& [slugs, endings] : table) {
+        for (const std::string& slug : slugs) {
+            std::string why = "old";
+            CHECK(rb::supported(slug, why) && why.empty());
+            Names accepted = endings;
+            accepted.insert(accepted.end(), {"zip", "7z"});
+            for (const std::string& ending : accepted) {
+                const rb::Place to = only(slug, file("Game." + ending));
+                if (to.folder != "/dev_hdd0/ROMS/" + slug || to.name != "Game." + ending)
+                    std::printf("  %s .%s\n", slug.c_str(), ending.c_str());
+                CHECK(to.folder == "/dev_hdd0/ROMS/" + slug && to.name == "Game." + ending);
+                const bool archive = ending == "zip" || ending == "7z" || ending == "chd";
+                CHECK(to.check == (archive ? Check::SizeOnly : Check::RomHash));
+            }
+            CHECK(refusal(slug, file("Game.txt")) == badType);
+            CHECK(refusal(slug, file("Game.pkg")) == badType);
+            CHECK(placed(slug, {file("a.zip")}).whenReady == "Open it from your emulator.");
+        }
+    }
+    CHECK(refusal("arcade", file("a.bin")) == badType);
+    CHECK(refusal("genesis", file("a.smd bin")) == badType);
+}
+
+TEST(unsupported_platforms) {
+    for (const char* slug : {"n64", "nds", "c64", "colecovision", "sega32", "switch", "", "NES", "ne", "nes fds"}) {
+        std::string why;
+        CHECK(!rb::supported(slug, why) && why == unsupported);
+        CHECK(all_refused(placed(slug, {file("a.zip")}), 1, unsupported));
+    }
+}
+
+TEST(hashes_decide_the_check) {
+    RomFile one = file("a.sfc");
+    one.sha1 = "";
+    CHECK(only("snes", one).check == Check::RomHash);
+    one.md5 = "";
+    CHECK(only("snes", one).check == Check::SizeOnly);
+    one.sha1 = sha1;
+    CHECK(only("snes", one).check == Check::RomHash);
+}
+
+TEST(missing_files_are_refused) {
+    CHECK(refusal("snes", missing("a.sfc")) == gone);
+    CHECK(refusal("ps3", missing("a.pkg")) == gone);
+    const auto some = placed("ps3", {missing("a.pkg"), file("b.pkg")});
+    CHECK(saved(some) == Names{"b.pkg"} && some.refused.size() == 1);
+}
+
+TEST(extras_are_refused_except_ps3_packages) {
+    for (const char* category : {"dlc", "update", "manual", "hack", "demo", "something-new"}) {
+        CHECK(refusal("snes", file("a.sfc", category, category)) == extra);
+        CHECK(refusal("ps3", file("a.iso", category, category)) == extra);
+        CHECK(only("ps3", file("a.pkg", category, category)).check == Check::Package);
+    }
+    CHECK(only("snes", file("a.sfc", "", "game")).name == "a.sfc");
+    CHECK(only("psx", file("a.bin", "game", "game")).name == "a.bin");
+}
+
+TEST(ps3_folder_games_are_refused_whole) {
+    for (const char* folder : {"PS3_GAME", "ps3_game/USRDIR", "Ps3_Game", "roms/ps3/A/PS3_GAME/USRDIR"})
+        CHECK(all_refused(placed("ps3", {file("a.pkg"), file("EBOOT.BIN", folder), file("b.iso")}), 3, folderGame));
+    CHECK(placed("ps3", {file("a.pkg", "MY_PS3_GAME"), file("b.pkg", "PS3_GAMES/x")}).files.size() == 2);
+    CHECK(only("snes", file("a.sfc", "PS3_GAME")).name == "a.sfc");
+}
+
+TEST(server_folders_are_not_used) {
+    for (const char* folder : {"sub", "../..", "?", "roms/ps3/game"})
+        CHECK(only("ps3", file("a.pkg", folder)).folder == "/dev_hdd0/packages");
+    CHECK(only("ps3", file("../../x.pkg")).name == ".._.._x.pkg");
+    CHECK(only("ps3", file("../../x.pkg")).folder == "/dev_hdd0/packages");
+}
+
+TEST(names_are_cleaned) {
+    CHECK(only("ps3", file("a/b\\c:d*e?f\"g<h>i|j.pkg")).name == "a_b_c_d_e_f_g_h_i_j.pkg");
+    using namespace std::string_literals;
+    CHECK(only("ps3", file("a\0b\x01" "c\nd\x1f" "e\x7f" "f\xc2\x85.pkg"s)).name == "a_b_c_d_e_f_.pkg");
+    const std::string kept = "\xc5\x9f \xc2\xa0 ゲーム (USA) [!] & 'x'.pkg";
+    CHECK(only("ps3", file(kept)).name == kept);
+}
+
+TEST(spaces_and_dots_around_names) {
+    CHECK(only("ps3", file("  a b .pkg  ")).name == "a b .pkg");
+    CHECK(only("ps3", file("a.pkg. . ")).name == "a.pkg");
+    CHECK(only("ps3", file(".hidden.pkg")).name == ".hidden.pkg");
+    CHECK(only("ps3", file(".pkg")).name == "game.pkg");
+    CHECK(only("ps3", file("  .PKG ")).name == "game.PKG");
+    for (const char* name : {"", ".", "..", "   ", " .. "}) CHECK(refusal("ps3", file(name)) == badType);
+}
+
+TEST(long_names_are_cut) {
+    CHECK(only("ps3", file(std::string(196, 'a') + ".pkg")).name == std::string(196, 'a') + ".pkg");
+    CHECK(only("ps3", file(std::string(300, 'a') + ".PKG")).name == std::string(196, 'a') + ".PKG");
+    // 3 bytes each: 65 fit in the 196 before the ending.
+    CHECK(only("ps3", file(repeated("ゲ", 100) + ".pkg")).name == repeated("ゲ", 65) + ".pkg");
+    CHECK(only("ps3", file("a" + repeated("ş", 100) + ".pkg")).name == "a" + repeated("ş", 97) + ".pkg");
+    CHECK(only("ps3", file(repeated("😀", 60) + ".pkg")).name == repeated("😀", 49) + ".pkg");
+}
+
+TEST(same_names_are_numbered) {
+    const auto three = placed("ps3", {file("Game.iso"), file("Game.iso", "a"), file("Game.iso", "b")});
+    CHECK(saved(three) == Names{"Game.iso", "Game (2).iso", "Game (3).iso"});
+    CHECK(saved(placed("ps3", {file("a:b.pkg"), file("a?b.pkg")})) == Names{"a_b.pkg", "a_b (2).pkg"});
+    // A number never takes another file's name, wherever that file is in the list.
+    CHECK(saved(placed("ps3", {file("a.pkg"), file("a.pkg"), file("a (2).pkg")})) ==
+          Names{"a.pkg", "a (3).pkg", "a (2).pkg"});
+    CHECK(saved(placed("ps3", {file("a.pkg"), file("a.PKG")})) == Names{"a.pkg", "a.PKG"});
+    CHECK(saved(placed("ps3", {missing("a.pkg"), file("a.pkg")})) == Names{"a.pkg"});
+    CHECK(saved(placed("ps3", {file(".pkg"), file("game.pkg")})) == Names{"game.pkg", "game (2).pkg"});
+
+    const std::string longName = repeated("ゲ", 100) + ".pkg";
+    CHECK(saved(placed("ps3", {file(longName), file(longName)})) ==
+          Names{repeated("ゲ", 65) + ".pkg", repeated("ゲ", 64) + " (2).pkg"});
+}
+
+TEST(a_cue_set_keeps_its_names) {
+    for (const char* slug : {"psx", "segacd", "turbografx-cd"}) {
+        const auto whole = placed(slug, {file("G.CUE"), file("G (1).bin"), file("G (2).BIN")});
+        CHECK(saved(whole) == Names{"G (1).bin", "G (2).BIN", "G.CUE"});
+        CHECK(whole.refused.empty());
+    }
+    CHECK(all_refused(placed("psx", {file("G.cue"), file("a:b.bin"), file("c.bin")}), 3, discNames));
+    CHECK(all_refused(placed("psx", {file("G?.cue"), file("c.bin")}), 2, discNames));
+    CHECK(all_refused(placed("psx", {file("G.cue"), file(std::string(300, 'a') + ".bin")}), 2, discNames));
+    CHECK(all_refused(placed("psx", {file("G.cue"), file(" c.bin")}), 2, discNames));
+    CHECK(all_refused(placed("psx", {file("G.cue"), file("track.bin", "disc1"), file("track.bin", "disc2")}), 3,
+                      discNames));
+
+    const auto holes = placed("psx", {file("G.cue"), missing("a.bin"), file("b.bin")});
+    CHECK(holes.files.empty() && holes.refused.size() == 3);
+    for (const auto& [from, why] : holes.refused) CHECK(why == (from.missing ? gone : discMissing));
+    const auto noCue = placed("psx", {missing("G.cue"), file("b.bin")});
+    CHECK(noCue.files.empty() && noCue.refused.size() == 2);
+}
+
+TEST(only_bin_and_cue_are_in_the_set) {
+    const auto mixed = placed("segacd", {file("G.cue"), file("a:b.bin"), file("other.iso"), file("x.zip")});
+    CHECK(saved(mixed) == Names{"other.iso", "x.zip"} && mixed.refused.size() == 2);
+    const auto extras = placed("psx", {file("G.cue"), file("G.bin"), file("a:b.bin", "hack", "hack")});
+    CHECK(saved(extras) == Names{"G.bin", "G.cue"} && extras.refused.size() == 1);
+    // Without a .cue, names may change.
+    CHECK(saved(placed("psx", {file("a:b.bin"), file("a:b.bin")})) == Names{"a_b.bin", "a_b (2).bin"});
+}
+
+TEST(retro_folders_from_settings) {
+    const auto chosen = [](const std::string& folder) {
+        return only("snes", file("a.sfc"), {{{"snes", folder}}}).folder;
+    };
+    CHECK(chosen("/dev_usb000/SNES") == "/dev_usb000/SNES");
+    CHECK(chosen("/dev_hdd0/my roms/...x/") == "/dev_hdd0/my roms/...x");
+    CHECK(chosen("/dev_usb000//") == "/dev_usb000");
+    for (const char* bad : {"", "/", "//", "roms", "dev_hdd0/x", "/a/../b", "/a/..", "/./a", "/a/."})
+        CHECK(chosen(bad) == "/dev_hdd0/ROMS/snes");
+    CHECK(only("nes", file("a.nes"), {{{"snes", "/x"}}}).folder == "/dev_hdd0/ROMS/nes");
+    CHECK(only("ps3", file("a.pkg"), {{{"ps3", "/x"}}}).folder == "/dev_hdd0/packages");
+}
+
+TEST_MAIN
