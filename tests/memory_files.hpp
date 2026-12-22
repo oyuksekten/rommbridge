@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <set>
 
@@ -26,19 +27,27 @@ public:
     uint64_t unflushedKept = 0;  // how many unflushed bytes of each file did
     bool newFilesVanish = false;  // whether files that were never flushed are gone completely
 
+    // Called before each call, with its name and path. It may set failAt or losePowerAt to calls + 1: this call.
+    std::function<void(std::string_view name, const std::string& path)> before;
+
     void restart() {
         powered_ = true;
         losePowerAt = 0;
     }
 
-    bool exists(const std::string& path) override { return !works() || files.contains(path) || is_folder(path); }
+    bool exists(const std::string& path) override {
+        note("exists", path);
+        return !works() || files.contains(path) || is_folder(path);
+    }
 
     rb::FileResult size(const std::string& path, uint64_t& bytes) override {
+        note("size", path);
         bytes = 0;
         return look(path, [&](const File& file) { bytes = file.data.size(); });
     }
 
     rb::FileResult read(const std::string& path, uint64_t offset, char* buffer, size_t length, size_t& got) override {
+        note("read", path);
         got = 0;
         return look(path, [&](const File& file) {
             if (offset >= file.data.size()) return;
@@ -48,6 +57,7 @@ public:
     }
 
     bool write_atomic(const std::string& path, std::string_view content) override {
+        note("write_atomic", path);
         return change([&] {
             if (content.size() > space || is_folder(path)) return false;
             File& file = files[path];
@@ -58,6 +68,7 @@ public:
     }
 
     bool append(const std::string& path, std::string_view data) override {
+        note("append", path);
         const auto add = [&](std::string_view part) {
             if (is_folder(path)) return false;
             const size_t fits = std::min<uint64_t>(part.size(), space);
@@ -69,6 +80,7 @@ public:
     }
 
     bool flush(const std::string& path) override {
+        note("flush", path);
         return change([&] {
             const auto file = files.find(path);
             if (file == files.end()) return false;
@@ -79,6 +91,7 @@ public:
     }
 
     bool truncate(const std::string& path, uint64_t bytes) override {
+        note("truncate", path);
         return change([&] {
             const auto found = files.find(path);
             if (found == files.end() || bytes > found->second.data.size()) return false;
@@ -91,6 +104,7 @@ public:
     }
 
     bool rename(const std::string& from, const std::string& to) override {
+        note("rename", from);
         return change([&] {
             if (!files.contains(from) || files.contains(to) || is_folder(to)) return false;
             auto node = files.extract(from);
@@ -101,6 +115,7 @@ public:
     }
 
     bool remove(const std::string& path) override {
+        note("remove", path);
         return change([&] {
             const auto file = files.find(path);
             if (file == files.end()) return !is_folder(path);
@@ -110,13 +125,15 @@ public:
         });
     }
 
-    rb::FileResult free_bytes(const std::string&, uint64_t& bytes) override {
+    rb::FileResult free_bytes(const std::string& path, uint64_t& bytes) override {
+        note("free_bytes", path);
         const bool ok = works();
         bytes = ok ? space : 0;
         return ok ? rb::FileResult::Ok : rb::FileResult::Failed;
     }
 
     rb::FileResult list(const std::string& folder, std::vector<std::string>& names) override {
+        note("list", folder);
         names.clear();
         if (!works()) return rb::FileResult::Failed;
         std::set<std::string> found;
@@ -128,6 +145,10 @@ public:
     }
 
 private:
+    void note(std::string_view name, const std::string& path) {
+        if (before) before(name, path);
+    }
+
     enum class Fate { Works, Fails, LosesPower };
 
     // A folder exists while it holds something.

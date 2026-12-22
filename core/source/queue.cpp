@@ -1,0 +1,783 @@
+#include "rb/queue.hpp"
+
+#include "cue.hpp"
+#include "lock.hpp"
+#include "queue_file.hpp"
+#include "rb/check.hpp"
+#include "rb/sha1.hpp"
+#include "rb/url.hpp"
+#include "text.hpp"
+
+#include <algorithm>
+#include <utility>
+
+namespace rb {
+namespace {
+
+const std::string queuePath = std::string(dataFolder) + "/queue.tsv";
+constexpr uint64_t maxQueueBytes = 16 << 20;
+constexpr size_t maxCueBytes = 64 << 10;
+constexpr uint64_t spareBytes = 1ull << 30;
+constexpr int busyTries = 5;
+
+constexpr char gone[] = "No longer on the server";
+constexpr char changed[] = "It changed on the server";
+constexpr char damaged[] = "The download was damaged";
+constexpr char noSpace[] = "Not enough space";
+constexpr char alreadyThere[] = "Already on this PS3";
+constexpr char refused[] = "The server couldn't send this game";
+constexpr char certificate[] = "Check the PS3's date and time, then the server's certificate";
+constexpr char otherServer[] = "This game is on another RomM server";
+constexpr char sameFile[] = "Another game in the queue has the same file name";
+constexpr char oldInTheWay[] = "An older file with .old after its name is in the way";
+constexpr char nothingToDownload[] = "This game has no file to download";
+constexpr char badCue[] = "This disc's .cue file doesn't match its other files";
+constexpr char cannotRead[] = "The PS3's drive couldn't be read";
+constexpr char cannotWrite[] = "The PS3's drive couldn't save this game";
+
+std::string final_path(const Place& place) { return place.folder + "/" + place.name; }
+std::string part_path(const Place& place) { return final_path(place) + ".part"; }
+std::string old_path(const Place& place) { return final_path(place) + ".old"; }
+bool is_cue(const Place& place) { return lower(place.name).ends_with(".cue"); }
+
+bool share_a_file(const Entry& a, const Entry& b) {
+    return std::ranges::any_of(a.item.place.files, [&](const auto& mine) {
+        return std::ranges::any_of(b.item.place.files, [&](const auto& other) {
+            return mine.second.name == other.second.name && mine.second.folder == other.second.folder;
+        });
+    });
+}
+
+struct Change {
+    enum Kind { Add, Pause, Resume, Remove, PauseAll, ResumeAll } kind;
+    std::string id;
+    Item item;  // for Add
+};
+
+}  // namespace
+
+// Which thread uses what:
+//   - Only run's thread uses files_, http_, lease_, `parts` and `stage` of the entries, and takes entries out of entries_.
+//   - lock_ guards entries_, the items and flags in them, changes_, allPaused_ and line_. It is never held during a file or
+//     network call. run's thread may read without it what no other thread changes.
+class Queue::Work {
+public:
+    Work(Files& files, Http& http, Lease& lease, std::function<Account()> account, std::function<void(int)> wait,
+         uint64_t saveEvery)
+        : files_(files), http_(http), lease_(lease), account_(std::move(account)), wait_(std::move(wait)),
+          saveEvery_(saveEvery) {
+        read_queue(entries_, allPaused_);
+    }
+
+    void change(Change change) {
+        const std::lock_guard<Lock> guard(lock_);
+        apply(change);
+        changes_.push_back(std::move(change));
+    }
+
+    void add(std::vector<Item> items) {
+        for (Item& item : items) {
+            if (item.origin.empty()) item.origin = account_().origin;
+            item.origin = origin_of(item.origin);
+            item.rom.files = {};
+            item.place.refused = {};
+            std::ranges::stable_partition(item.place.files, [](const auto& file) { return !is_cue(file.second); });
+            item.state = State::Waiting;
+            item.reason.clear();
+            item.sizeOnly = false;
+            std::string id = item.id;
+            change({Change::Add, std::move(id), std::move(item)});
+        }
+    }
+
+    std::vector<Item> items() const {
+        const std::lock_guard<Lock> guard(lock_);
+        std::vector<Item> result;
+        for (const auto& entry : entries_) {
+            if (entry->removed) continue;
+            result.push_back(entry->item);
+            State& state = result.back().state;
+            if (allPaused_ && state != State::Ready && state != State::NeedsAttention) state = State::Paused;
+        }
+        return result;
+    }
+
+    Line line() const {
+        const std::lock_guard<Lock> guard(lock_);
+        return line_;
+    }
+
+    void run(const std::atomic<bool>& stop) {
+        if (stop || !lease_.take()) return;
+        stop_ = &stop;
+        leaving_ = broken_ = false;
+        renewedAt_ = lastSecond_ = lease_.now();
+        failures_ = 0;
+        const bool signedOut = load() && work();
+        set_line(signedOut ? Line::SignedOut : Line::Idle);
+        lease_.give();  // does nothing when it was lost
+    }
+
+private:
+    // ---- Changes by the player
+
+    // Called with lock_ held.
+    void apply(const Change& change) {
+        if (change.kind == Change::PauseAll || change.kind == Change::ResumeAll) {
+            allPaused_ = change.kind == Change::PauseAll;
+            return;
+        }
+        const auto found = std::ranges::find_if(
+            entries_, [&](const auto& entry) { return !entry->removed && entry->item.id == change.id; });
+        Entry* entry = found == entries_.end() ? nullptr : found->get();
+        if (change.kind == Change::Add) {
+            if (entry && entry->item.state != State::Ready && entry->item.state != State::NeedsAttention) return;
+            if (entry) entry->removed = true;
+            auto added = std::make_unique<Entry>();
+            added->item = change.item;
+            added->parts.resize(change.item.place.files.size());
+            count(*added);
+            check_clash(*added);
+            entries_.push_back(std::move(added));
+            return;
+        }
+        if (!entry) return;
+        State& state = entry->item.state;
+        if (change.kind == Change::Remove) {
+            entry->removed = true;
+        } else if (change.kind == Change::Pause) {
+            if (state != State::Ready && state != State::NeedsAttention) state = State::Paused;
+        } else if (state == State::Paused || state == State::NeedsAttention) {
+            state = State::Waiting;
+            entry->item.reason.clear();
+            check_clash(*entry);
+        }
+    }
+
+    // Two items with the same file would write to the same .part file.
+    void check_clash(Entry& entry) {
+        entry.clash = std::ranges::any_of(entries_, [&](const auto& other) {
+            return other.get() != &entry && !other->removed && !other->clash && other->item.state != State::Ready &&
+                   share_a_file(*other, entry);
+        });
+        if (!entry.clash) return;
+        entry.item.state = State::NeedsAttention;
+        entry.item.reason = sameFile;
+    }
+
+    // Bytes that are certainly on the disk, or all when the item is ready.
+    static void count(Entry& entry) {
+        entry.item.done = entry.item.total = 0;
+        for (size_t i = 0; i < entry.parts.size(); ++i) {
+            entry.item.done += entry.parts[i].position;
+            entry.item.total += entry.item.place.files[i].first.size;
+        }
+    }
+
+    // ---- queue.tsv
+
+    enum class Read { Ok, Damaged, Failed };
+    Read read_queue(Entries& entries, bool& allPaused) {
+        uint64_t size = 0;
+        const FileResult found = files_.size(queuePath, size);
+        if (found == FileResult::Missing) return Read::Ok;
+        if (found == FileResult::Failed) return Read::Failed;
+        if (size > maxQueueBytes) return Read::Damaged;
+        std::string text(size, '\0');
+        size_t got = 0;
+        if (files_.read(queuePath, 0, text.data(), text.size(), got) != FileResult::Ok) return Read::Failed;
+        if (got != size || !from_text(text, entries, allPaused)) return Read::Damaged;
+        for (const auto& entry : entries) count(*entry);
+        return Read::Ok;
+    }
+
+    // Another owner may have worked on the queue since the last time.
+    bool load() {
+        Entries entries;
+        bool allPaused = false;
+        const Read result = read_queue(entries, allPaused);
+        if (result == Read::Failed || (result == Read::Damaged && !set_aside())) return false;
+        bool unsaved = false;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            entries_.swap(entries);
+            allPaused_ = allPaused;
+            for (const Change& change : changes_) apply(change);
+            unsaved = !changes_.empty();
+        }
+        return !unsaved || save();
+    }
+
+    bool set_aside() {
+        const std::string start = std::string(dataFolder) + "/queue.bad";
+        for (int number = 1; number < 1000; ++number) {
+            const std::string path = start + (number > 1 ? std::to_string(number) : "") + ".tsv";
+            if (!files_.exists(path)) return rename(queuePath, path);
+        }
+        return false;
+    }
+
+    // After false nothing more may be changed: the disk would no longer match the record.
+    bool save() {
+        std::string text;
+        size_t saved = 0;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            text = to_text(entries_, allPaused_);
+            saved = changes_.size();
+        }
+        if (!still_ours()) return false;
+        if (!files_.write_atomic(queuePath, text)) {
+            broken_ = true;
+            return false;
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        changes_.erase(changes_.begin(), changes_.begin() + static_cast<std::ptrdiff_t>(saved));
+        return true;
+    }
+    bool save_changes() {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (changes_.empty()) return true;
+        }
+        return save();
+    }
+
+    // ---- The lease, and when to stop
+
+    // Asked right before every change on the disk, because the call before it may have blocked for long. When the second
+    // is still the same, the lease was renewed less than a second ago.
+    bool still_ours() {
+        const uint64_t now = lease_.now();
+        if (!broken_ && now != renewedAt_) {
+            renewedAt_ = now;
+            broken_ = !lease_.renew();
+        }
+        return !broken_;
+    }
+
+    // Called at least every 100 ms, whatever run is doing. False when it has to leave what it is doing.
+    bool going() {
+        if (!still_ours()) return false;
+        leaving_ = leaving_ || *stop_;
+        if (!leaving_ && lastSecond_ != renewedAt_) {
+            lastSecond_ = renewedAt_;
+            leaving_ = lease_.asked();
+            if (!save_changes()) return false;
+        }
+        return !leaving_ && !dropped();
+    }
+
+    // Whether the player paused or removed the current item.
+    bool dropped() const {
+        const std::lock_guard<Lock> guard(lock_);
+        return current_ && (allPaused_ || current_->removed || current_->item.state == State::Paused);
+    }
+
+    bool removed(const Entry& entry) const {
+        const std::lock_guard<Lock> guard(lock_);
+        return entry.removed;
+    }
+
+    // Waits 5, 10, 20, 40, 60, 60... seconds.
+    void wait_to_retry(Entry& entry, const char* reason) {
+        const int seconds = std::min(5 << std::min(failures_, 4), 60);
+        ++failures_;
+        show(entry, State::Waiting, reason);
+        set_line(Line::WaitingForNetwork);
+        for (int i = 0; i < seconds && going(); ++i) wait_(1);
+    }
+
+    // ---- What the player sees
+
+    void set_line(Line line) {
+        const std::lock_guard<Lock> guard(lock_);
+        line_ = line;
+    }
+    // For the states while working. A pause by the player stays.
+    void show(Entry& entry, State state, std::string_view reason = {}) {
+        const std::lock_guard<Lock> guard(lock_);
+        if (entry.item.state != State::Paused) entry.item.state = state;
+        entry.item.reason = reason;
+    }
+    // Always false: the item is not going on.
+    bool needs_attention(Entry& entry, std::string_view reason) {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            entry.item.state = State::NeedsAttention;
+            entry.item.reason = reason;
+            count(entry);
+        }
+        entry.busy = 0;
+        entry.movedAt.reset();
+        save();
+        return false;
+    }
+    void recount(Entry& entry) {
+        const std::lock_guard<Lock> guard(lock_);
+        count(entry);
+    }
+
+    // ---- The queue
+
+    // True when the player has to sign in.
+    bool work() {
+        settle();
+        while (clean_up() && going()) {
+            const Account account = account_();
+            const std::string origin = origin_of(account.origin);
+            const bool signedOut = account.token.empty() || account.token == refusedToken_ || origin.empty();
+            Entry* entry = next(signedOut ? "" : origin);
+            if (!entry) return false;
+            if (signedOut) return true;
+            refusedToken_.clear();
+            current_ = entry;
+            if (entry->stage == Stage::Placing || fetch_all(*entry)) place(*entry);
+            current_ = nullptr;
+            const std::lock_guard<Lock> guard(lock_);
+            if (entry->item.state == State::Downloading || entry->item.state == State::Checking)
+                entry->item.state = State::Waiting;
+        }
+        return false;
+    }
+
+    // The next item to download from this server. An empty origin stands for any server.
+    Entry* next(const std::string& origin, const Entry* except = nullptr) {
+        const std::lock_guard<Lock> guard(lock_);
+        if (allPaused_) return nullptr;
+        for (const auto& entry : entries_) {
+            if (entry.get() == except || entry->removed || entry->item.state != State::Waiting) continue;
+            if (!origin.empty() && entry->item.origin != origin) {
+                entry->item.reason = otherServer;
+                continue;
+            }
+            // clean_up couldn't put its old game back yet.
+            const bool blocked = std::ranges::any_of(entries_, [&](const auto& other) {
+                return other->removed && other->stage == Stage::Placing && share_a_file(*other, *entry);
+            });
+            if (!blocked) return entry.get();
+        }
+        return nullptr;
+    }
+
+    // Goes on where a power loss interrupted the renaming, whatever the state of the item or the network.
+    void settle() {
+        std::vector<Entry*> unsettled;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            for (const auto& entry : entries_)
+                if (entry->stage == Stage::Placed || (entry->stage == Stage::Placing && !entry->removed))
+                    unsettled.push_back(entry.get());
+        }
+        for (Entry* entry : unsettled) {
+            if (entry->stage == Stage::Placing) place(*entry);
+            else delete_old(*entry);
+        }
+    }
+
+    // Saves the player's changes, then deletes the files of removed items and forgets the items. False when the disk
+    // can't be changed any more.
+    bool clean_up() {
+        std::vector<Entry*> removed;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            for (const auto& entry : entries_)
+                if (entry->removed) removed.push_back(entry.get());
+        }
+        if (broken_ || !save_changes()) return false;
+        if (removed.empty()) return true;
+        std::erase_if(removed, [&](Entry* entry) {
+            if (entry->stage == Stage::Placing && !put_back(*entry)) return true;
+            if (entry->stage == Stage::Fetching && !entry->clash)
+                for (const auto& [file, place] : entry->item.place.files) remove(part_path(place));
+            return false;
+        });
+        if (broken_) return false;
+        if (removed.empty()) return true;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            std::erase_if(entries_, [&](const auto& entry) {
+                return std::ranges::find(removed, entry.get()) != removed.end();
+            });
+        }
+        return save();
+    }
+
+    // ---- Downloading. These return false when the item can't go on now, and have said why.
+
+    bool fetch_all(Entry& entry) {
+        show(entry, State::Downloading);
+        if (entry.parts.empty()) return needs_attention(entry, nothingToDownload);
+        if (!names_free(entry)) return false;
+        for (size_t i = 0; i < entry.parts.size(); ++i) {
+            Sha1 received;
+            if (!prepare(entry, i, received)) return false;
+            if (entry.parts[i].checked) continue;
+            if (!fetch(entry, i, received) || !check(entry, i, received)) return false;
+        }
+        ++downloads_;
+        return check_cues(entry);
+    }
+
+    bool names_free(Entry& entry) {
+        for (const auto& [file, place] : entry.item.place.files) {
+            if (!files_.exists(final_path(place))) continue;
+            if (!entry.item.replace) return needs_attention(entry, alreadyThere);
+            if (files_.exists(old_path(place))) return needs_attention(entry, oldInTheWay);
+        }
+        return true;
+    }
+
+    // Makes the .part file match its record, or starts it again. received: the bytes it holds.
+    bool prepare(Entry& entry, size_t i, Sha1& received) {
+        const auto& [file, place] = entry.item.place.files[i];
+        const std::string path = part_path(place);
+        Part& part = entry.parts[i];
+        uint64_t size = 0;
+        const FileResult found = files_.size(path, size);
+        if (found == FileResult::Failed) return needs_attention(entry, cannotRead);
+
+        if (part.checked && size == file.size && found == FileResult::Ok) return true;
+        const auto saved = Sha1::load(part.hash);
+        if (!part.checked && part.position > 0 && found == FileResult::Ok && size >= part.position && saved &&
+            saved->length() == part.position) {
+            received = *saved;
+            if (size > part.position && !cut(path, part.position)) return needs_attention(entry, cannotWrite);
+        } else {
+            const bool recorded = part.position > 0;
+            part = {};
+            recount(entry);
+            // Before the file changes, or the old position could be believed for the new bytes.
+            if (recorded && !save()) return false;
+            if (found == FileResult::Ok && !remove(path)) return needs_attention(entry, cannotWrite);
+        }
+
+        uint64_t free = 0;
+        const uint64_t missing = file.size - part.position;
+        if (missing == 0) return true;
+        if (files_.free_bytes(path, free) != FileResult::Ok) return needs_attention(entry, cannotRead);
+        return (free >= spareBytes && free - spareBytes >= missing) || needs_attention(entry, noSpace);
+    }
+
+    bool fetch(Entry& entry, size_t i, Sha1& received) {
+        const RomFile& file = entry.item.place.files[i].first;
+        const std::string path = part_path(entry.item.place.files[i].second);
+        Part& part = entry.parts[i];
+        recount(entry);
+        const uint64_t others = entry.item.done - part.position;
+        bool diskFailed = false;
+        // An empty file is never given to the sink.
+        if (file.size == 0 && !(still_ours() && files_.append(path, "") && files_.flush(path)))
+            return needs_attention(entry, cannotWrite);
+
+        const auto sink = [&](const char* data, size_t size) {
+            // Asked again because saving a change can block.
+            if (!going() || !still_ours()) return false;
+            if (!files_.append(path, {data, size})) {
+                diskFailed = true;
+                return false;
+            }
+            received.add(data, size);
+            entry.busy = 0;
+            entry.movedAt.reset();
+            if (failures_ > 0) show(entry, State::Downloading);
+            failures_ = 0;
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                entry.item.done = others + received.length();
+                line_ = Line::Running;
+            }
+            if (received.length() - part.position < saveEvery_) return true;
+            return record(entry, i, received, diskFailed);
+        };
+
+        for (;;) {
+            const Account account = account_();
+            const bool ours = origin_of(account.origin) == entry.item.origin;
+            // The main loop finds out what to do about it.
+            if (!ours || account.token.empty()) return false;
+            if (failures_ == 0) {
+                show(entry, State::Downloading);
+                set_line(Line::Running);
+            }
+            Fetch request;
+            request.url = file_address(entry.item.origin, entry.item.rom.id, file.id, file.name);
+            request.bearer = account.token;
+            request.offset = received.length();
+            request.expectedSize = file.size;
+            request.validator = &part.validator;
+            request.keepGoing = [this] { return going(); };
+            const FetchEnd end = http_.fetch(request, sink);
+            if (broken_) return false;
+            if (!diskFailed && !removed(entry)) record(entry, i, received, diskFailed);
+            if (diskFailed) {
+                cut(path, part.position);
+                return needs_attention(entry, cannotWrite);
+            }
+            if (broken_) return false;
+            if (end == FetchEnd::Complete) return true;
+            if (!going()) return false;
+
+            switch (end) {
+                case FetchEnd::Unauthorized:
+                    refusedToken_ = account.token;
+                    return false;
+                case FetchEnd::Missing:
+                    return needs_attention(entry, gone);
+                case FetchEnd::Changed:
+                    part = {};
+                    return needs_attention(entry, changed);
+                case FetchEnd::ServerBusy:
+                case FetchEnd::Redirected:
+                    if (++entry.busy >= busyTries && !try_others_first(entry)) return false;
+                    wait_to_retry(entry, "");
+                    break;
+                case FetchEnd::BadCertificate:
+                    wait_to_retry(entry, certificate);
+                    break;
+                case FetchEnd::Offline:
+                    wait_to_retry(entry, "");
+                    break;
+                default:  // stopped for something that is over by now, such as a pause
+                    break;
+            }
+            if (!going()) return false;
+        }
+    }
+
+    // Records everything received so far. The order matters: the record may only name bytes that are on the disk.
+    bool record(Entry& entry, size_t i, const Sha1& received, bool& diskFailed) {
+        Part& part = entry.parts[i];
+        if (received.length() == part.position) return true;
+        if (!files_.flush(part_path(entry.item.place.files[i].second))) {
+            diskFailed = true;
+            return false;
+        }
+        part.position = received.length();
+        part.hash = received.save();
+        return save();
+    }
+
+    // An item the server keeps refusing. False when it no longer comes first.
+    bool try_others_first(Entry& entry) {
+        if (entry.movedAt && downloads_ > *entry.movedAt) return needs_attention(entry, refused);
+        if (!next(entry.item.origin, &entry)) return true;
+        entry.busy = 0;
+        if (!entry.movedAt) entry.movedAt = downloads_;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            const auto at = std::ranges::find_if(entries_, [&](const auto& other) { return other.get() == &entry; });
+            std::rotate(at, at + 1, entries_.end());
+        }
+        save();
+        return false;
+    }
+
+    bool check(Entry& entry, size_t i, const Sha1& received) {
+        const auto& [file, place] = entry.item.place.files[i];
+        Part& part = entry.parts[i];
+        show(entry, State::Checking);
+        std::atomic<bool> stop = !going();
+        const Verdict verdict = check_file(files_, part_path(place), file, place.check, received, &stop,
+                                           [&](uint64_t) { stop = !going(); });
+        if (broken_) return false;
+        switch (verdict) {
+            case Verdict::Stopped:
+                return false;
+            case Verdict::Unreadable:
+                return needs_attention(entry, cannotRead);
+            case Verdict::Damaged:
+                part = {};
+                needs_attention(entry, damaged);
+                if (!broken_) remove(part_path(place));
+                return false;
+            case Verdict::SizeOnly: {
+                const std::lock_guard<Lock> guard(lock_);
+                entry.item.sizeOnly = true;
+                break;
+            }
+            case Verdict::Verified:
+                break;
+        }
+        part.checked = true;
+        part.hash = {};
+        part.validator = {};
+        show(entry, State::Downloading);
+        return save();
+    }
+
+    // The placement can't see what a .cue names. A disc with a missing track must not look ready.
+    bool check_cues(Entry& entry) {
+        std::vector<std::string> tracks;
+        for (const auto& [file, place] : entry.item.place.files)
+            if (!is_cue(place)) tracks.push_back(place.name);
+        for (const auto& [file, place] : entry.item.place.files) {
+            if (!is_cue(place)) continue;
+            if (file.size > maxCueBytes) return needs_attention(entry, badCue);
+            std::string text(file.size, '\0');
+            size_t got = 0;
+            if (files_.read(part_path(place), 0, text.data(), text.size(), got) != FileResult::Ok || got != text.size())
+                return needs_attention(entry, cannotRead);
+            if (!cue_matches(text, tracks)) return needs_attention(entry, badCue);
+        }
+        return true;
+    }
+
+    // ---- Giving the files their names. A power loss can come between any two calls.
+
+    // Where the three names of one file stand. Unknown when one of them can't be looked at.
+    struct Names {
+        bool known = true, part = false, final = false, old = false;
+        // The final name is certainly the new file's: it had its .part name when Placing was recorded.
+        bool placed = false;
+    };
+    Names look(const Entry& entry, size_t i) {
+        const auto& [file, place] = entry.item.place.files[i];
+        Names names;
+        const auto there = [&](const std::string& path, uint64_t& size) {
+            const FileResult result = files_.size(path, size);
+            names.known = names.known && result != FileResult::Failed;
+            return result == FileResult::Ok;
+        };
+        uint64_t partSize = 0, finalSize = 0, oldSize = 0;
+        names.part = there(part_path(place), partSize);
+        names.final = there(final_path(place), finalSize);
+        names.old = there(old_path(place), oldSize);
+        names.placed = names.known && !names.part && names.final && finalSize == file.size &&
+                       (names.old || !entry.parts[i].hadOld);
+        return names;
+    }
+
+    void place(Entry& entry) {
+        if (entry.stage == Stage::Fetching) {
+            if (!names_free(entry)) return;
+            for (size_t i = 0; i < entry.parts.size(); ++i)
+                entry.parts[i].hadOld = entry.item.replace && files_.exists(final_path(entry.item.place.files[i].second));
+            entry.stage = Stage::Placing;
+            if (!save()) return;
+        }
+        const char* problem = move_all(entry);
+        if (broken_) return;
+        if (problem) {
+            if (put_back(entry)) forget_lost_parts(entry);
+            if (!broken_) needs_attention(entry, problem);
+            return;
+        }
+        entry.stage = Stage::Placed;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            entry.item.state = State::Ready;
+            entry.item.reason.clear();
+            entry.item.done = entry.item.total;
+        }
+        if (save()) delete_old(entry);
+    }
+
+    // Returns the problem, if any. The old files go first and the .cue leaves first and comes last, so a .cue never stands
+    // beside tracks of the other version.
+    const char* move_all(Entry& entry) {
+        const auto& files = entry.item.place.files;
+        for (size_t i = files.size(); i-- > 0;) {
+            const Place& place = files[i].second;
+            const Names names = look(entry, i);
+            if (!names.known) return cannotRead;
+            if (names.placed) continue;
+            if (!names.part) return damaged;
+            if (names.final && !entry.parts[i].hadOld) return alreadyThere;
+            if (names.final && names.old) return oldInTheWay;
+            if (names.final && !rename(final_path(place), old_path(place))) return cannotWrite;
+            if (!names.final && !names.old && entry.parts[i].hadOld) {
+                // Somebody deleted it. Without this, the new file could be taken for it later.
+                entry.parts[i].hadOld = false;
+                if (!save()) return cannotWrite;
+            }
+        }
+        for (size_t i = 0; i < files.size(); ++i) {
+            const Names names = look(entry, i);
+            if (!names.known) return cannotRead;
+            if (!names.placed && !rename(part_path(files[i].second), final_path(files[i].second))) return cannotWrite;
+        }
+        return nullptr;
+    }
+
+    // Undoes move_all. False when some file couldn't be put back; then the item stays in Placing and it is tried again.
+    bool put_back(Entry& entry) {
+        const auto& files = entry.item.place.files;
+        for (size_t i = files.size(); i-- > 0;)
+            if (look(entry, i).placed && !rename(final_path(files[i].second), part_path(files[i].second))) return false;
+        for (size_t i = 0; i < files.size(); ++i) {
+            const Names names = look(entry, i);
+            if (!names.known) return false;
+            if (entry.parts[i].hadOld && names.old && !names.final &&
+                !rename(old_path(files[i].second), final_path(files[i].second)))
+                return false;
+        }
+        for (Part& part : entry.parts) part.hadOld = false;
+        entry.stage = Stage::Fetching;
+        return save();
+    }
+
+    // So that the item doesn't count bytes that are gone.
+    void forget_lost_parts(Entry& entry) {
+        for (size_t i = 0; i < entry.parts.size(); ++i) {
+            const Names names = look(entry, i);
+            if (names.known && !names.part) entry.parts[i] = {};
+        }
+    }
+
+    // Every new file has its name by now.
+    void delete_old(Entry& entry) {
+        bool any = false;
+        for (size_t i = 0; i < entry.parts.size(); ++i) {
+            bool& hadOld = entry.parts[i].hadOld;
+            if (!hadOld || !remove(old_path(entry.item.place.files[i].second))) continue;
+            hadOld = false;
+            any = true;
+        }
+        if (any) save();
+    }
+
+    bool rename(const std::string& from, const std::string& to) { return still_ours() && files_.rename(from, to); }
+    bool remove(const std::string& path) { return still_ours() && files_.remove(path); }
+    bool cut(const std::string& path, uint64_t bytes) { return still_ours() && files_.truncate(path, bytes); }
+
+    Files& files_;
+    Http& http_;
+    Lease& lease_;
+    const std::function<Account()> account_;
+    const std::function<void(int)> wait_;
+    const uint64_t saveEvery_;
+
+    mutable Lock lock_;
+    Entries entries_;
+    std::vector<Change> changes_;  // not in queue.tsv yet
+    bool allPaused_ = false;
+    Line line_ = Line::Idle;
+
+    // Of run's thread.
+    const std::atomic<bool>* stop_ = nullptr;
+    bool leaving_ = false;  // stop, or the other owner asked
+    bool broken_ = false;   // the lease is lost or queue.tsv can't be written: change nothing more
+    uint64_t renewedAt_ = 0, lastSecond_ = 0;
+    Entry* current_ = nullptr;
+    int failures_ = 0;  // in a row, without a byte in between
+    uint64_t downloads_ = 0;  // items downloaded completely
+    std::string refusedToken_;
+};
+
+Queue::Queue(Files& files, Http& http, Lease& lease, std::function<Account()> account,
+             std::function<void(int seconds)> wait, uint64_t saveEvery)
+    : work_(std::make_unique<Work>(files, http, lease, std::move(account), std::move(wait), saveEvery)) {}
+Queue::~Queue() = default;
+
+void Queue::add(std::vector<Item> items) { work_->add(std::move(items)); }
+void Queue::pause(std::string_view id) { work_->change({Change::Pause, std::string(id), {}}); }
+void Queue::pause_all() { work_->change({Change::PauseAll, {}, {}}); }
+void Queue::resume_all() { work_->change({Change::ResumeAll, {}, {}}); }
+void Queue::resume(std::string_view id) { work_->change({Change::Resume, std::string(id), {}}); }
+void Queue::remove(std::string_view id) { work_->change({Change::Remove, std::string(id), {}}); }
+std::vector<Item> Queue::items() const { return work_->items(); }
+Line Queue::line() const { return work_->line(); }
+void Queue::run(const std::atomic<bool>& stop) { work_->run(stop); }
+
+}  // namespace rb

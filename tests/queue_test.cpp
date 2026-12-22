@@ -1,0 +1,1179 @@
+#include "queue_tools.hpp"
+
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+
+namespace {
+const std::string partOf1 = roms + "game1.sfc.part";
+std::vector<int> all_waits(size_t count) {
+    std::vector<int> result = {5, 10, 20, 40};
+    result.resize(count, 60);
+    return result;
+}
+}  // namespace
+
+namespace {
+// The app and the menu helper on the same disk.
+struct Both {
+    MemoryFiles files;
+    FakeHttp appHttp, helperHttp;
+    uint64_t clock = 1'700'000'000;
+    Console app{files, appHttp, clock, 100, "app"};
+    Console helper{files, helperHttp, clock, 100, "helper"};
+    std::string content(const std::string& path) { return files.files.contains(path) ? files.files[path].data : ""; }
+};
+}  // namespace
+
+// ---- Order and server answers
+
+TEST(runs_all_in_order) {
+    World world;
+    const std::vector<Item> games = {game(world.http, 3), game(world.http, 1), game(world.http, 2)};
+    world->queue.add(games);
+    CHECK(world->item("3").total == 1000 && world->item("3").done == 0);
+    world->run();
+    CHECK(world->all_ready());
+    CHECK(world->queue.line() == Line::Idle);
+    CHECK(world.http.fetches.size() == 3);
+    for (size_t i = 0; i < 3; ++i) {
+        CHECK(world.complete(games[i]));
+        CHECK(world.http.fetches[i].url == address(games[i]));
+        CHECK(world.http.fetches[i].bearer == token);
+        CHECK(!world->item(games[i].id).sizeOnly);
+    }
+}
+
+TEST(one_404_does_not_stop_the_rest) {
+    World world;
+    const std::vector<Item> games = {game(world.http, 1), game(world.http, 2), game(world.http, 3)};
+    world.http.served.erase(address(games[1]));
+    world->queue.add(games);
+    world->run();
+    CHECK(world.complete(games[0]) && world.complete(games[2]));
+    CHECK(world->state("2") == State::NeedsAttention && world->reason("2") == "No longer on the server");
+}
+
+TEST(server_restart) {
+    World world;
+    const std::vector<Item> games = {game(world.http, 1), game(world.http, 2), game(world.http, 3)};
+    world.http.next = {4, FetchEnd::ServerBusy};
+    world->onWait = [&] {
+        CHECK(world->queue.line() == Line::WaitingForNetwork);
+        CHECK(world->state("1") == State::Waiting);
+    };
+    world->queue.add(games);
+    world->run();
+    CHECK(world->all_ready());
+    CHECK(world->waits == (std::vector<int>{5, 10, 20, 40}));
+}
+
+TEST(offline_never_fails_items) {
+    World world;
+    world.http.next = {50, FetchEnd::Offline};
+    world->queue.add({game(world.http, 1), game(world.http, 2), game(world.http, 3)});
+    world->onWait = [&] {
+        for (const Item& item : world->queue.items())
+            CHECK((item.state == State::Waiting || item.state == State::Downloading) && item.reason.empty());
+        CHECK(world->queue.line() == Line::WaitingForNetwork);
+    };
+    world->run();
+    CHECK(world->waits == all_waits(50));
+    CHECK(world->all_ready());
+}
+
+TEST(received_bytes_start_the_waits_again) {
+    World world;
+    world.http.next = {3, FetchEnd::Offline};
+    world.http.dropAfter = 400;
+    const Item one = game(world.http, 1);
+    world->queue.add({one});
+    world->run();
+    CHECK(world->waits == (std::vector<int>{5, 10, 20, 5, 5}));
+    CHECK(world.http.fetches[4].offset == 400 && world.http.fetches[5].offset == 800);
+    CHECK(world.complete(one));
+}
+
+TEST(always_refused_file_does_not_block_the_night) {
+    for (const FetchEnd end : {FetchEnd::ServerBusy, FetchEnd::Redirected}) {
+        World world;
+        const std::vector<Item> games = {game(world.http, 1), game(world.http, 2), game(world.http, 3)};
+        world.http.refuses[address(games[0])] = end;
+        world->queue.add(games);
+        world->run();
+        CHECK(world.complete(games[1]) && world.complete(games[2]));
+        CHECK(world->state("1") == State::NeedsAttention && world->reason("1") == "The server couldn't send this game");
+        CHECK(world.http.fetches.size() == 5 + 2 + 5);
+        CHECK(world.http.fetches[5].url == address(games[1]));
+        CHECK(world->waited < 200);
+    }
+}
+
+TEST(long_server_restart_fails_nobody) {
+    World world;
+    const std::vector<Item> games = {game(world.http, 1), game(world.http, 2), game(world.http, 3)};
+    world.http.next = {40, FetchEnd::ServerBusy};
+    world->queue.add(games);
+    world->run();
+    CHECK(world->all_ready());
+}
+
+TEST(refused_alone_is_tried_without_end) {
+    World world;
+    const Item one = game(world.http, 1);
+    world.http.next = {60, FetchEnd::ServerBusy};
+    world->queue.add({one});
+    world->run();
+    CHECK(world.complete(one));
+    CHECK(world->waits == all_waits(60));
+}
+
+TEST(bad_certificate_waits_and_explains) {
+    World world;
+    world.http.next = {7, FetchEnd::BadCertificate};
+    world->queue.add({game(world.http, 1), game(world.http, 2)});
+    world->onWait = [&] {
+        CHECK(world->reason("1") == "Check the PS3's date and time, then the server's certificate");
+        CHECK(world->state("1") == State::Waiting && world->queue.line() == Line::WaitingForNetwork);
+    };
+    world->run();
+    CHECK(world->all_ready() && world->reason("1").empty());
+    CHECK(world->waits == all_waits(7));
+}
+
+TEST(signed_out_stops_line) {
+    World world;
+    const std::vector<Item> games = {game(world.http, 1), game(world.http, 2), game(world.http, 3)};
+    world.http.dropAfter = 320;
+    world->queue.add(games);
+    world->onWait = [&] { world.http.next = {FetchEnd::Unauthorized}; };
+    world->run();
+    CHECK(world->queue.line() == Line::SignedOut);
+    CHECK(world.content(partOf1) == bytes(1000, 1).substr(0, 320));
+    CHECK(world.http.fetches.size() == 2);
+    for (const Item& item : world->queue.items()) CHECK(item.state == State::Waiting);
+
+    world->run();
+    CHECK(world->queue.line() == Line::SignedOut && world.http.fetches.size() == 2);
+    world->account.token.clear();
+    world->run();
+    CHECK(world->queue.line() == Line::SignedOut && world.http.fetches.size() == 2);
+
+    world->account.token = "no server";
+    world->account.origin.clear();
+    world->run();
+    CHECK(world->queue.line() == Line::SignedOut && world.http.fetches.size() == 2);
+
+    world->account.origin = server;
+    world->account.token = "another";
+    world->onWait = {};
+    world.http.next.clear();
+    world->run();
+    CHECK(world.http.fetches[2].offset == 320 && world.http.fetches[2].bearer == "another");
+    CHECK(world->all_ready() && world->queue.line() == Line::Idle);
+}
+
+TEST(changed_on_server) {
+    World world;
+    const std::vector<Item> games = {game(world.http, 1), game(world.http, 2), game(world.http, 3)};
+    world.http.dropAfter = 480;
+    world->queue.add(games);
+    world->onWait = [&] {
+        world.http.served[address(games[0])] = {bytes(1000, 1), "\"v2\""};
+        world.http.dropAfter = 0;
+    };
+    world->run();
+    CHECK(world->state("1") == State::NeedsAttention && world->reason("1") == "It changed on the server");
+    CHECK(world.content(partOf1).size() == 480);
+    CHECK(world.complete(games[1]) && world.complete(games[2]));
+
+    world->run();
+    CHECK(world->state("1") == State::NeedsAttention);
+    world->queue.resume("1");
+    world->run();
+    CHECK(world.http.fetches.back().offset == 0);
+    CHECK(world.complete(games[0]) && world->all_ready());
+}
+
+TEST(other_server_is_left_alone) {
+    World world;
+    Item other = game(world.http, 1);
+    other.origin = "https://other.example/romm";
+    world->queue.add({other, game(world.http, 2)});
+    CHECK(world->item("1").origin == "https://other.example:443" && world->item("2").origin == server);
+    world->run();
+    CHECK(world->state("1") == State::Waiting && world->reason("1") == "This game is on another RomM server");
+    CHECK(world->state("2") == State::Ready && world.http.fetches.size() == 1);
+    CHECK(world->queue.line() == Line::Idle);
+
+    world.start();
+    world->account.origin = "https://other.example:443";
+    world->account.token = "other token";
+    world.http.served["https://other.example:443" + address(other).substr(server.size())] = {bytes(1000, 1)};
+    world->run();
+    CHECK(world->all_ready() && world->reason("1").empty());
+    CHECK(world.http.fetches.size() == 2 && world.http.fetches[1].bearer == "other token");
+    CHECK(world.http.fetches[1].url.starts_with("https://other.example:443/"));
+}
+
+TEST(new_account_during_a_download) {
+    World world;
+    world->queue.add({game(world.http, 1)});
+    world.http.dropAfter = 200;
+    world->onWait = [&] { world->account.origin = "http://other.example:80"; };
+    world->run();
+    CHECK(world.http.fetches.size() == 1);
+    CHECK(world->state("1") == State::Waiting && world->item("1").done == 200);
+}
+
+// ---- Files
+
+TEST(damaged) {
+    World world;
+    const std::vector<Item> games = {game(world.http, 1), game(world.http, 2), game(world.http, 3)};
+    world.http.served[address(games[0])].content[500] ^= 1;
+    world->queue.add(games);
+    world->run();
+    CHECK(world->state("1") == State::NeedsAttention && world->reason("1") == "The download was damaged");
+    CHECK(!world.has(roms + "game1.sfc"));
+    CHECK(world.complete(games[1]) && world.complete(games[2]));
+
+    world.http.served[address(games[0])].content[500] ^= 1;
+    world->queue.resume("1");
+    world->run();
+    CHECK(world.http.fetches.back().offset == 0 && world.complete(games[0]));
+}
+
+TEST(size_only) {
+    World world;
+    Item two = game(world.http, 1, {{"a.sfc", bytes(300, 1)}, {"b.zip", bytes(300, 2)}, {"c.sfc", bytes(300, 3)}});
+    two.place.files[1].second.check = rb::Check::SizeOnly;
+    world->queue.add({two});
+    world->run();
+    CHECK(world->all_ready() && world->item("1").sizeOnly);
+    CHECK(world.start().item("1").sizeOnly);
+}
+
+TEST(disk_full) {
+    World world;
+    const std::vector<Item> games = {game(world.http, 1, 500), game(world.http, 2, 9000), game(world.http, 3, 700)};
+    world.files.space = (1ull << 30) + 8000;
+    world->queue.add(games);
+    world->run();
+    CHECK(world.complete(games[0]) && world.complete(games[2]));
+    CHECK(world->state("2") == State::NeedsAttention && world->reason("2") == "Not enough space");
+    CHECK(world.http.fetches.size() == 2);
+}
+
+TEST(space_is_checked_before_each_file) {
+    World world;
+    const Item two = game(world.http, 1, {{"a.sfc", bytes(3000, 1)}, {"b.sfc", bytes(3000, 2)}});
+    world.files.space = (1ull << 30) + 5000;
+    world->queue.add({two});
+    world->run();
+    CHECK(world->reason("1") == "Not enough space" && world->item("1").done == 3000);
+    CHECK(!world.has(roms + "a.sfc") && world.http.fetches.size() == 1);
+    world.files.space = (1ull << 30) + 3900;  // only the rest counts
+    world->queue.resume("1");
+    world->run();
+    CHECK(world->all_ready() && world.http.fetches.size() == 2);
+}
+
+TEST(enormous_file_does_not_fit) {
+    World world;
+    Item one = game(world.http, 1);
+    one.place.files[0].first.size = ~0ull;
+    world->queue.add({one});
+    world->run();
+    CHECK(world->reason("1") == "Not enough space" && world.http.fetches.empty());
+}
+
+TEST(disk_fails_while_writing) {
+    World world;
+    const std::vector<Item> games = {game(world.http, 1), game(world.http, 2)};
+    world->queue.add(games);
+    world.http.onChunk = [&](size_t sent) {
+        if (sent == 560) world.files.failAt = world.files.calls + 1;  // the append
+    };
+    world.http.refuses[address(games[1])] = FetchEnd::Missing;
+    world->run();
+    CHECK(world->state("1") == State::NeedsAttention && world->reason("1") == "The PS3's drive couldn't save this game");
+    CHECK(world.content(partOf1) == bytes(1000, 1).substr(0, 480) && world->item("1").done == 480);
+    CHECK(world->reason("2") == "No longer on the server");
+    world.http.onChunk = {};
+    world->queue.resume("1");
+    world->run();
+    CHECK(world.http.fetches.back().offset == 480 && world.complete(games[0]));
+}
+
+TEST(disk_fills_up_while_writing) {
+    World world;
+    const std::vector<Item> games = {game(world.http, 1), game(world.http, 2, 100)};
+    world->queue.add(games);
+    world.http.onChunk = [&](size_t sent) {
+        if (sent == 560) world.files.space = 10;
+        if (sent == 0) world.files.space = 2ull << 30;
+    };
+    world->run();
+    CHECK(world->reason("1") == "The PS3's drive couldn't save this game");
+    CHECK(world.content(partOf1).size() == 480);
+}
+
+TEST(any_single_failed_call_is_survived) {
+    // Every call fails once. The queue may stop or give up on the item, but a later try must finish it.
+    int total = 0;
+    for (int at = 1; at == 1 || at <= total; ++at) {
+        World world;
+        const Item two = game(world.http, 1, {{"a.bin", bytes(300, 1)}, {"a.cue", "FILE \"a.bin\" BINARY\n"}});
+        Item wanted = two;
+        wanted.replace = true;
+        world.put(roms + "a.bin", "old");
+        world.files.failAt = at;
+        world->queue.add({wanted});
+        for (int i = 0; i < 4 && !world->all_ready(); ++i) {
+            world->run();
+            world->queue.resume("1");
+        }
+        world->run();
+        if (!world->all_ready() || !world.complete(two)) {
+            std::printf("  call %d: %s\n", at, world->reason("1").c_str());
+            CHECK(false);
+        }
+        if (at == 1) total = world.files.calls;
+    }
+    CHECK(total > 60);
+}
+
+TEST(half_a_disc) {
+    World world;
+    const Item disc = game(world.http, 1, {{"a.cue", "FILE \"a.bin\" BINARY\n"}, {"a.bin", bytes(900, 1)}});
+    CHECK(world->queue.items().empty());
+    world.http.refuses[address(disc, 0)] = FetchEnd::Missing;
+    world->queue.add({disc});
+    world->run();
+    CHECK(world->state("1") == State::NeedsAttention);
+    CHECK(world.has(roms + "a.bin.part"));
+    CHECK(!world.has(roms + "a.bin") && !world.has(roms + "a.cue"));
+    world.http.refuses.clear();
+    world->queue.resume("1");
+    world->run();
+    CHECK(world.complete(disc));
+    CHECK(world.http.fetches.size() == 3);  // the .bin only once
+}
+
+TEST(cue_that_names_another_track) {
+    for (const std::string& cue : std::vector<std::string>{"FILE \"b.bin\" BINARY\n", "REM nothing\n", "FILE \"a.cue\" BINARY\n",
+                                  "FILE \"a.bin\" BINARY\n" + std::string(64 << 10, ' ')}) {
+        World world;
+        world->queue.add({game(world.http, 1, {{"a.bin", bytes(300, 1)}, {"a.cue", cue}}), game(world.http, 2)});
+        world->run();
+        CHECK(world->state("1") == State::NeedsAttention);
+        CHECK(world->reason("1") == "This disc's .cue file doesn't match its other files");
+        CHECK(!world.has(roms + "a.bin") && !world.has(roms + "a.cue") && world.has(roms + "a.bin.part"));
+        CHECK(world->state("2") == State::Ready);
+    }
+}
+
+TEST(existing_without_replace) {
+    World world;
+    world.put(roms + "game1.sfc", "mine");
+    world->queue.add({game(world.http, 1), game(world.http, 2)});
+    world->run();
+    CHECK(world.content(roms + "game1.sfc") == "mine");
+    CHECK(world->state("1") == State::NeedsAttention && world->reason("1") == "Already on this PS3");
+    CHECK(world.http.fetches.size() == 1 && world->state("2") == State::Ready);
+}
+
+TEST(existing_since_the_download_began) {
+    World world;
+    const Item one = game(world.http, 1);
+    world.http.onChunk = [&](size_t) { world.put(roms + "game1.sfc", "mine"); };
+    world->queue.add({one});
+    world->run();
+    CHECK(world.content(roms + "game1.sfc") == "mine" && world->reason("1") == "Already on this PS3");
+    CHECK(world.content(partOf1) == bytes(1000, 1));
+    world.files.files.erase(roms + "game1.sfc");
+    world->queue.resume("1");
+    world->run();
+    CHECK(world.complete(one) && world.http.fetches.size() == 1);
+}
+
+TEST(foreign_old_file_since_the_download_began) {
+    World world;
+    Item disc = game(world.http, 1, {{"a.bin", bytes(300, 1)}, {"a.cue", "FILE \"a.bin\" BINARY\n"}});
+    disc.replace = true;
+    world.put(roms + "a.bin", "old bin");
+    world.put(roms + "a.cue", "old cue");
+    world.http.onChunk = [&](size_t) { world.put(roms + "a.bin.old", "mine"); };
+    world.files.before = [&](std::string_view call, const std::string&) { CHECK(call != "rename"); };
+    world->queue.add({disc});
+    world->run();
+    CHECK(world->reason("1") == "An older file with .old after its name is in the way");
+    CHECK(world.content(roms + "a.bin") == "old bin" && world.content(roms + "a.bin.old") == "mine");
+}
+
+TEST(replace) {
+    World world;
+    Item one = game(world.http, 1);
+    one.replace = true;
+    world.put(roms + "game1.sfc", "the old game");
+    world.http.onChunk = [&](size_t) { CHECK(world.content(roms + "game1.sfc") == "the old game"); };
+    world->queue.add({one});
+    world->run();
+    CHECK(world.complete(one) && world->all_ready());
+}
+
+TEST(foreign_old_file_is_never_touched) {
+    World world;
+    Item one = game(world.http, 1), two = game(world.http, 2);
+    one.replace = two.replace = true;
+    world.put(roms + "game1.sfc", "the old game");
+    world.put(roms + "game1.sfc.old", "mine");
+    world.put(roms + "game2.sfc.old", "mine too");  // not in the way
+    world->queue.add({one, two});
+    world->run();
+    CHECK(world->state("1") == State::NeedsAttention);
+    CHECK(world->reason("1") == "An older file with .old after its name is in the way");
+    CHECK(world.content(roms + "game1.sfc") == "the old game" && world.content(roms + "game1.sfc.old") == "mine");
+    CHECK(world->state("2") == State::Ready && world.content(roms + "game2.sfc.old") == "mine too");
+    world->queue.remove("1");
+    world->queue.remove("2");
+    world->run();
+    CHECK(world.content(roms + "game1.sfc.old") == "mine" && world.content(roms + "game2.sfc.old") == "mine too");
+}
+
+TEST(failed_rename_puts_the_old_files_back) {
+    // Each rename fails once: two old files go, two new ones come.
+    for (int which = 1; which <= 4; ++which) {
+        World world;
+        Item disc = game(world.http, 1, {{"a.bin", bytes(300, 1)}, {"a.cue", "FILE \"a.bin\" BINARY\n"}});
+        disc.replace = true;
+        world.put(roms + "a.bin", "old bin");
+        world.put(roms + "a.cue", "old cue");
+        world->queue.add({disc});
+        int renames = 0;
+        world.files.before = [&](std::string_view call, const std::string&) {
+            if (call == "rename" && ++renames == which) world.files.failAt = world.files.calls + 1;
+        };
+        world->run();
+        CHECK(world->state("1") == State::NeedsAttention);
+        CHECK(world->reason("1") == "The PS3's drive couldn't save this game");
+        CHECK(world.content(roms + "a.bin") == "old bin" && world.content(roms + "a.cue") == "old cue");
+        CHECK(!world.has(roms + "a.bin.old") && !world.has(roms + "a.cue.old"));
+        CHECK(world.has(roms + "a.bin.part") && world.has(roms + "a.cue.part"));
+        world->queue.resume("1");
+        world->run();
+        CHECK(world.complete(disc) && world->all_ready() && world.http.fetches.size() == 2);
+    }
+}
+
+TEST(resume_after_the_old_files_could_not_be_put_back) {
+    World world;
+    Item disc = game(world.http, 1, {{"a.bin", bytes(300, 1)}, {"a.cue", "FILE \"a.bin\" BINARY\n"}});
+    disc.replace = true;
+    world.put(roms + "a.bin", "old bin");
+    world.put(roms + "a.cue", "old cue");
+    int renames = 0;
+    world.files.before = [&](std::string_view call, const std::string&) {
+        // Both old files go and the new .bin comes. Then the .cue can't come and the .bin can't go back.
+        if (call == "rename" && (++renames == 4 || renames == 5)) world.files.failAt = world.files.calls + 1;
+    };
+    world.http.onChunk = [&](size_t sent) {
+        if (sent != 280 || world.http.fetches.size() != 3) return;
+        CHECK(world->state("1") == State::NeedsAttention);
+        CHECK(world.content(roms + "a.bin.old") == "old bin" && world.content(roms + "a.cue.old") == "old cue");
+        world->queue.resume("1");
+    };
+    world->queue.add({disc, game(world.http, 2)});
+    world->run();
+    CHECK(world->all_ready() && world.complete(disc) && world.http.fetches.size() == 3);
+}
+
+TEST(cue_leaves_first_and_comes_last) {
+    World world;
+    Item disc = game(world.http, 1, {{"a.cue", "FILE \"a.bin\" BINARY\n"}, {"a.bin", bytes(300, 1)}});
+    disc.replace = true;
+    world.put(roms + "a.bin", "old bin");
+    world.put(roms + "a.cue", "old cue");
+    std::vector<std::string> renamed;
+    world.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "rename") renamed.push_back(path.substr(roms.size()));
+    };
+    world->queue.add({disc});
+    world->run();
+    CHECK(renamed == (std::vector<std::string>{"a.cue", "a.bin", "a.bin.part", "a.cue.part"}));
+    CHECK(world.complete(disc));
+}
+
+TEST(two_games_with_the_same_file) {
+    World world;
+    const Item one = game(world.http, 1, {{"same.sfc", bytes(500, 1)}});
+    const Item two = game(world.http, 2, {{"other.sfc", bytes(300, 2)}, {"same.sfc", bytes(400, 3)}});
+    world->queue.add({one, two});
+    CHECK(world->state("1") == State::Waiting && world->state("2") == State::NeedsAttention);
+    CHECK(world->reason("2") == "Another game in the queue has the same file name");
+    world->queue.resume("2");
+    CHECK(world->state("2") == State::NeedsAttention);
+    world.http.dropAfter = 200;
+    world->onWait = [&] {
+        world->queue.remove("2");
+        world.http.dropAfter = 0;
+    };
+    world->run();
+    CHECK(world.http.fetches[1].offset == 200);  // removing the second left the first one's part alone
+    CHECK(world.complete(one) && world->queue.items().size() == 1);
+    world->queue.add({two});
+    CHECK(world->state("2") == State::Waiting);
+    world->run();
+    CHECK(world->reason("2") == "Already on this PS3");
+}
+
+TEST(adding_the_same_game_again) {
+    World world;
+    const Item one = game(world.http, 1);
+    world->queue.add({one, one, game(world.http, 2)});
+    CHECK(world->queue.items().size() == 2);
+    world.http.dropAfter = 200;
+    world->onWait = [&] {
+        world->queue.add({one});
+        world.http.dropAfter = 0;
+    };
+    world->run();
+    CHECK(world->all_ready() && world->queue.items().size() == 2);
+    CHECK(world.http.fetches.size() == 3 && world.http.fetches[1].offset == 200);
+
+    Item again = one;
+    again.replace = true;
+    world->queue.add({again});
+    CHECK(world->queue.items().size() == 2 && world->state("1") == State::Waiting && world->item("1").done == 0);
+    world->run();
+    CHECK(world->all_ready() && world.http.fetches.size() == 4 && world.complete(one));
+}
+
+TEST(nothing_to_download) {
+    World world;
+    world->queue.add({game(world.http, 1, std::vector<Made>{})});
+    world->run();
+    CHECK(world->state("1") == State::NeedsAttention && world->reason("1") == "This game has no file to download");
+}
+
+TEST(empty_file) {
+    World world;
+    const Item one = game(world.http, 1, {{"empty.sfc", ""}, {"full.sfc", "x"}});
+    world->queue.add({one});
+    world->run();
+    CHECK(world->all_ready() && world.complete(one));
+}
+
+TEST(part_without_a_record_starts_again) {
+    World world;
+    world.put(partOf1, "from something else");
+    const Item one = game(world.http, 1);
+    world->queue.add({one});
+    world->run();
+    CHECK(world.http.fetches[0].offset == 0 && world.complete(one));
+}
+
+TEST(part_that_does_not_fit_its_record_starts_again) {
+    const auto shorter = [](World& world) { world.files.files[partOf1].data.resize(150); };
+    const auto missing = [](World& world) { world.files.files.erase(partOf1); };
+    const auto otherPosition = [](World& world) {
+        // The saved hash belongs to 200.
+        std::string& text = world.files.files[queueFile].data;
+        const size_t at = text.find("\t1000\t200\t");
+        CHECK(at != text.npos);
+        text.replace(at, 10, "\t1000\t150\t");
+    };
+    for (const auto& harm : std::vector<std::function<void(World&)>>{shorter, missing, otherPosition}) {
+        World world;
+        const Item one = game(world.http, 1);
+        world.http.dropAfter = 200;
+        world->queue.add({one});
+        world->onWait = [&] { world->stop = true; };
+        world->run();
+        harm(world);
+        world.http.dropAfter = 0;
+        world.start().run();
+        CHECK(world.http.fetches.back().offset == 0 && world.complete(one));
+    }
+}
+
+TEST(record_is_gone_before_the_part_starts_again) {
+    // The power goes at each call after the new download has begun.
+    for (int at = 1; at < 20; ++at) {
+        World world;
+        world.http.dropAfter = 200;
+        world->queue.add({game(world.http, 1)});
+        world->onWait = [&] { world->stop = true; };
+        world->run();
+        world.files.files[partOf1].data.resize(150);
+        world.start();
+        world.http.onFetch = [&] { world.files.losePowerAt = world.files.calls + at; };
+        world->run();
+        world.files.restart();
+        world.start();
+        CHECK(world->item("1").done <= (world.has(partOf1) ? world.content(partOf1).size() : 0));
+    }
+}
+
+TEST(longer_part_is_cut_back) {
+    World world;
+    const Item one = game(world.http, 1);
+    world.http.dropAfter = 200;
+    world->queue.add({one});
+    world->onWait = [&] { world->stop = true; };
+    world->run();
+    world.files.files[partOf1].data += "bytes that were never recorded";
+    world.http.dropAfter = 0;
+    world.start().run();
+    CHECK(world.http.fetches.back().offset == 200 && world.complete(one));
+}
+
+TEST(default_save_interval) {
+    // 150 MiB of zeros into files that keep only their size.
+    struct Sizes final : rb::Files {
+        MemoryFiles small;
+        uint64_t part = 0, flushed = 0;
+        std::vector<uint64_t> saves;
+        static bool is_part(const std::string& path) { return path.ends_with(".part"); }
+        bool exists(const std::string& path) override { return is_part(path) ? part > 0 : small.exists(path); }
+        rb::FileResult size(const std::string& path, uint64_t& bytes) override {
+            if (!is_part(path)) return small.size(path, bytes);
+            bytes = part;
+            return part > 0 ? rb::FileResult::Ok : rb::FileResult::Missing;
+        }
+        rb::FileResult read(const std::string& path, uint64_t offset, char* buffer, size_t length, size_t& got) override {
+            return is_part(path) ? rb::FileResult::Failed : small.read(path, offset, buffer, length, got);
+        }
+        bool write_atomic(const std::string& path, std::string_view text) override {
+            if (path == queueFile && flushed != 0 && (saves.empty() || saves.back() != flushed)) saves.push_back(flushed);
+            return small.write_atomic(path, text);
+        }
+        bool append(const std::string&, std::string_view text) override { return (part += text.size()) > 0; }
+        bool flush(const std::string&) override { return (flushed = part) > 0; }
+        bool truncate(const std::string&, uint64_t bytes) override { return (part = bytes) > 0; }
+        bool rename(const std::string& from, const std::string& to) override { return small.rename(from, to); }
+        bool remove(const std::string& path) override { return small.remove(path); }
+        rb::FileResult free_bytes(const std::string& path, uint64_t& bytes) override {
+            return small.free_bytes(path, bytes);
+        }
+        rb::FileResult list(const std::string& path, std::vector<std::string>& names) override {
+            return small.list(path, names);
+        }
+    } files;
+    struct Zeros final : rb::Http {
+        const std::string block = std::string(1 << 20, '\0');
+        rb::Net send(const rb::Request&, rb::Reply&) override { return rb::Net::Offline; }
+        FetchEnd fetch(const rb::Fetch& request, const rb::Sink& sink) override {
+            for (uint64_t at = request.offset; at < request.expectedSize; at += block.size())
+                if (!sink(block.data(), block.size())) return FetchEnd::SinkFailed;
+            return FetchEnd::Complete;
+        }
+    } http;
+    FakeHttp unused;
+    Item one = game(unused, 1);
+    one.place.files[0].first.size = 150ull << 20;
+    rb::Lease lease(files, "app", [] { return 1; });
+    rb::Queue queue(files, http, lease, Console::signed_in, [](int) {});
+    queue.add({one});
+    queue.run(false);
+    CHECK(files.saves == (std::vector<uint64_t>{64ull << 20, 128ull << 20, 150ull << 20}));
+}
+
+TEST(unreadable_part_is_kept) {
+    World world;
+    const Item one = game(world.http, 1);
+    world->queue.add({one});
+    bool broken = false;
+    world.http.onChunk = [&](size_t sent) {
+        // After the last chunk: append, flush, and the record; then the check looks at the size and reads.
+        if (sent == 960 && !broken) {
+            broken = true;
+            world.files.failAt = world.files.calls + 5;
+        }
+    };
+    world->run();
+    CHECK(world->state("1") == State::NeedsAttention && world->reason("1") == "The PS3's drive couldn't be read");
+    CHECK(world.content(partOf1).size() == 1000 && world->item("1").done == 1000);
+    world->queue.resume("1");
+    world->run();
+    CHECK(world.complete(one) && world.http.fetches.size() == 2 && world.http.fetches[1].offset == 1000);
+}
+
+// ---- queue.tsv
+
+TEST(corrupt_queue_file) {
+    const auto saved = [](World& world) {
+        world->queue.add({game(world.http, 1), game(world.http, 2)});
+        world->queue.pause_all();
+        world->run();
+        return world.content(queueFile);
+    };
+    World example;
+    const std::string good = saved(example);
+    std::vector<std::string> bad = {"", "x", good.substr(0, good.size() - 1), good + "x\n", good.substr(good.find('\n') + 1)};
+    for (size_t at = good.find('\n'); at < good.size(); at = good.find('\n', at + 1)) bad.push_back(good.substr(0, at));
+    const auto with = [&](const std::string& from, const std::string& to) {
+        CHECK(good.find(from) != good.npos);
+        bad.push_back(std::string(good).replace(good.find(from), from.size(), to));
+    };
+    with("queue\t1", "queue\t2");
+    with("waiting", "sleeping");
+    with("ROMS/snes\tgame1.sfc", "ROMS/snes\t../game1.sfc");
+    with("/dev_hdd0/ROMS", "/dev_hdd0/../ROMS");
+    with("/dev_hdd0/ROMS", "dev_hdd0/ROMS");
+    with("\t1000\t0\t", "\t1000\t1001\t");
+    with("\t1000\t", "\t-1\t");
+    with("\t1000\t", "\t99999999999999999999\t");
+    with("fetching", "placed");
+    with("Game 1", "Game\\x1");
+    with("Game 1", "Game\t1");
+    with("item\t2", "item\t1");
+    for (const std::string& text : bad) {
+        World world;
+        world.put(queueFile, text);
+        world.put(partOf1, "part");
+        world.put(data + "/queue.bad.tsv", "an older one");
+        world.start();
+        if (!world->queue.items().empty()) std::printf("  accepted: %s\n", text.c_str());
+        CHECK(world->queue.items().empty());
+        world->run();
+        CHECK(world.content(data + "/queue.bad2.tsv") == text);
+        CHECK(world.content(data + "/queue.bad.tsv") == "an older one");
+        CHECK(world.content(partOf1) == "part");
+        world->queue.add({game(world.http, 7)});
+        world->run();
+        CHECK(world->all_ready());
+    }
+    World world;
+    world.put(queueFile, "x");
+    world.start().run();
+    CHECK(world.content(data + "/queue.bad.tsv") == "x");
+}
+
+TEST(every_field_survives) {
+    World world;
+    Item odd = game(world.http, 1, {{"tab\there\\n.sfc", bytes(100, 1)}, {"b.zip", bytes(50, 2)}});
+    odd.rom.name = "A\\B\tC\nD\r\\t\xc5\x9f";
+    odd.rom.cover = "/cover?a=1\t";
+    odd.place.whenReady = "Line one\nline two";
+    odd.replace = true;
+    auto& [file, place] = odd.place.files[1];
+    file.folder = "discs/1";
+    file.category = "dlc";
+    file.updatedAt = "2026-01-02T03:04:05Z";
+    file.md5 = "0123";
+    file.sha1.clear();
+    place.check = rb::Check::Package;
+    world->queue.add({odd, game(world.http, 2)});
+    world->queue.pause("1");
+    world->queue.pause("2");
+    world->run();
+    const Item found = world.start().item("1");
+    CHECK(found.rom.id == 1 && found.rom.name == odd.rom.name && found.rom.cover == odd.rom.cover);
+    CHECK(found.rom.platformSlug == "snes" && found.place.whenReady == odd.place.whenReady);
+    CHECK(found.replace && found.state == State::Paused && found.origin == server && found.total == 150);
+    CHECK(found.place.files.size() == 2);
+    for (size_t i = 0; i < 2; ++i) {
+        const auto& [a, whereA] = found.place.files[i];
+        const auto& [b, whereB] = odd.place.files[i];
+        CHECK(a.id == b.id && a.name == b.name && a.folder == b.folder && a.category == b.category && a.size == b.size);
+        CHECK(a.updatedAt == b.updatedAt && a.sha1 == b.sha1 && a.md5 == b.md5);
+        CHECK(whereA.folder == whereB.folder && whereA.name == whereB.name && whereA.check == whereB.check);
+    }
+    CHECK(!world->item("2").replace && world->item("2").place.files.size() == 1);
+}
+
+TEST(token_never_saved) {
+    World world;
+    world->queue.add({game(world.http, 1), game(world.http, 2)});
+    world.http.next = {FetchEnd::Offline, FetchEnd::Unauthorized};
+    world->onWait = [&] {
+        for (const auto& [path, file] : world.files.files) CHECK(file.data.find(token) == file.data.npos);
+    };
+    world->run();
+    world->onWait();
+    CHECK(world.has(queueFile));
+}
+
+TEST(queue_that_cannot_be_read_is_not_replaced) {
+    World world;
+    world->queue.add({game(world.http, 1)});
+    world->queue.pause_all();
+    world->run();
+    const std::string before = world.content(queueFile);
+    world.start();
+    CHECK(world->queue.items().size() == 1);
+    // lease: read, ask: read, write, read back; then the queue's size.
+    world.files.failAt = world.files.calls + 5;
+    world->queue.add({game(world.http, 2)});
+    world->run();
+    CHECK(world.content(queueFile) == before && !world.has(data + "/queue.bad.tsv"));
+    world->run();
+    CHECK(world.start().queue.items().size() == 2);
+}
+
+// ---- Pause and remove
+
+TEST(pause_one) {
+    World world;
+    const std::vector<Item> games = {game(world.http, 1), game(world.http, 2), game(world.http, 3)};
+    world->queue.add(games);
+    world.http.onChunk = [&](size_t sent) {
+        if (sent == 280 && world.http.fetches.size() == 1) world->queue.pause("1");
+    };
+    world->run();
+    CHECK(world->state("1") == State::Paused && world->item("1").done == 280);
+    CHECK(world.content(partOf1) == bytes(1000, 1).substr(0, 280));
+    CHECK(world.complete(games[1]) && world.complete(games[2]));
+    world.start().run();
+    CHECK(world->state("1") == State::Paused && world->item("1").done == 280 && world.http.fetches.size() == 3);
+    world->queue.resume("1");
+    world->run();
+    CHECK(world.http.fetches[3].offset == 280 && world.complete(games[0]));
+}
+
+TEST(pause_all) {
+    World world;
+    const std::vector<Item> games = {game(world.http, 1), game(world.http, 2), game(world.http, 3)};
+    world->queue.add(games);
+    world->queue.pause("2");
+    world.http.onChunk = [&](size_t sent) {
+        if (sent == 280) world->queue.pause_all();
+        CHECK(sent <= 280);
+    };
+    world->run();
+    CHECK(world.http.fetches.size() == 1 && world.content(partOf1).size() == 280);
+    CHECK(world->queue.line() == Line::Idle);
+    for (const Item& item : world->queue.items()) CHECK(item.state == State::Paused);
+    world.start().run();
+    world->queue.resume("1");
+    world->run();
+    CHECK(world.http.fetches.size() == 1);
+    for (const Item& item : world->queue.items()) CHECK(item.state == State::Paused);
+
+    world.http.onChunk = {};
+    world->queue.resume_all();
+    world->run();
+    CHECK(world.http.fetches[1].offset == 280);
+    CHECK(world.complete(games[0]) && world.complete(games[2]) && world->state("2") == State::Paused);
+}
+
+TEST(waits_end_within_a_second) {
+    const std::vector<std::function<void(World&)>> ways = {
+        [](World& world) { world->stop = true; }, [](World& world) { world->queue.pause_all(); },
+        [](World& world) { world->queue.pause("1"); }, [](World& world) { world->queue.remove("1"); },
+        [](World& world) { rb::Lease(world.files, "helper", [&] { return world.clock; }).ask(); }};
+    for (const auto& way : ways) {
+        World world;
+        world.http.next = {9, FetchEnd::Offline};
+        world->queue.add({game(world.http, 1)});
+        world->onWait = [&] {
+            if (world->waited == 40) way(world);
+            CHECK(world->waited <= 40);
+        };
+        world->run();
+        CHECK(world->waited == 40);
+    }
+}
+
+TEST(stop_saves_the_position) {
+    World world(1 << 20);
+    const Item one = game(world.http, 1);
+    world->queue.add({one});
+    world.http.onChunk = [&](size_t sent) {
+        if (sent == 520) world->stop = true;
+    };
+    world->run();
+    world.http.onChunk = {};
+    CHECK(world.start().item("1").done == 520 && world->state("1") == State::Waiting);
+    world->run();
+    CHECK(world.http.fetches[1].offset == 520 && world.complete(one));
+}
+
+TEST(pause_during_the_check) {
+    World world;
+    const Item one = game(world.http, 1, 300'000);
+    world.http.chunk = 100'000;
+    world->queue.add({one});
+    int reads = 0;
+    world.files.before = [&](std::string_view call, const std::string& path) {
+        if (call != "read" || !path.ends_with(".part")) return;
+        CHECK(world->state("1") == State::Checking);
+        if (++reads == 2) world->queue.pause("1");
+    };
+    world->run();
+    CHECK(reads == 2 && world->state("1") == State::Paused && world->item("1").done == 300'000);
+    world.files.before = {};
+    world.start();
+    world->queue.resume("1");
+    world->run();
+    CHECK(world.complete(one));
+    CHECK(world.http.fetches.size() == 2 && world.http.fetches[1].offset == 300'000);
+}
+
+TEST(lease_is_kept_during_the_check) {
+    // Each piece takes 3 seconds to read. The other owner looks each time and never gets in.
+    Both both;
+    const Item one = game(both.appHttp, 1, 900'000);
+    both.appHttp.chunk = 100'000;
+    both.app.queue.add({one});
+    bool inside = false;
+    both.files.before = [&](std::string_view call, const std::string& path) {
+        if (inside || call != "read" || !path.ends_with(".part")) return;
+        inside = true;
+        both.clock += 3;
+        both.helper.run();
+        inside = false;
+    };
+    both.app.run();
+    CHECK(both.app.all_ready() && both.helperHttp.fetches.empty());
+}
+
+TEST(remove_while_running) {
+    World world;
+    const std::vector<Item> games = {game(world.http, 1), game(world.http, 2)};
+    world->queue.add(games);
+    world.http.onChunk = [&](size_t sent) {
+        if (sent == 280 && world.http.fetches.size() == 1) world->queue.remove("1");
+    };
+    world->run();
+    CHECK(!world.has(partOf1) && world->queue.items().size() == 1 && world.complete(games[1]));
+    CHECK(world.start().queue.items().size() == 1);
+}
+
+TEST(remove_keeps_finished_games) {
+    World world;
+    const std::vector<Item> games = {game(world.http, 1), game(world.http, 2)};
+    world->queue.add(games);
+    world->run();
+    // The first one is downloading again, for another item with the same file.
+    Item again = game(world.http, 3, {{"game1.sfc", bytes(1000, 3)}});
+    again.replace = true;
+    world->queue.add({again});
+    world.http.onChunk = [&](size_t sent) {
+        if (sent == 200) world->queue.remove("1");
+        if (sent == 400) world->stop = true;
+    };
+    world->run();
+    CHECK(world.content(roms + "game1.sfc") == bytes(1000, 1) && world.content(partOf1).size() == 400);
+    CHECK(world->queue.items().size() == 2 && world.has(roms + "game2.sfc"));
+}
+
+TEST(remove_and_add_again_at_once) {
+    World world;
+    const Item one = game(world.http, 1);
+    world->queue.add({one});
+    world.http.onChunk = [&](size_t sent) {
+        if (sent != 280 || world.http.fetches.size() != 1) return;
+        world->queue.remove("1");
+        world->queue.add({one});
+    };
+    world->run();
+    CHECK(world.http.fetches.size() == 2 && world.http.fetches[1].offset == 0);
+    CHECK(world.complete(one) && world->queue.items().size() == 1);
+}
+
+TEST(changes_without_a_run_are_kept) {
+    World world;
+    world->queue.add({game(world.http, 1), game(world.http, 2)});
+    rb::Lease other(world.files, "helper", [&] { return world.clock; });
+    CHECK(other.take());
+    world->queue.add({game(world.http, 3)});
+    world->queue.pause("2");
+    world->run();
+    CHECK(world.http.fetches.empty() && !world.has(queueFile) && world->queue.items().size() == 3);
+    other.give();
+    world->run();
+    CHECK(world->state("1") == State::Ready && world->state("2") == State::Paused && world->state("3") == State::Ready);
+}
+
+TEST(changes_are_saved_while_downloading) {
+    World world(1 << 20);
+    world->queue.add({game(world.http, 1), game(world.http, 2)});
+    world.http.onChunk = [&](size_t sent) {
+        if (sent == 200) world->queue.pause("2");
+        if (sent >= 200) ++world.clock;
+        if (sent == 280) {
+            World copy;
+            copy.files = world.files;
+            CHECK(copy.start().state("2") == State::Paused);
+        }
+    };
+    world->run();
+    CHECK(world->state("2") == State::Paused);
+}
+
+// ---- Two owners
+
+TEST(two_owners) {
+    // Never both: each time the holder is busy, the other one tries, and changes nothing.
+    Both both;
+    std::vector<Item> games;
+    for (int id = 1; id <= 3; ++id) {
+        games.push_back(game(both.appHttp, id));
+        game(both.helperHttp, id);
+    }
+    both.app.queue.add(games);
+    both.appHttp.onChunk = [&](size_t) {
+        ++both.clock;
+        both.helper.run();
+        CHECK(both.helperHttp.fetches.empty());
+    };
+    both.app.run();
+    CHECK(both.app.all_ready());
+
+    // The holder gives way within 5 seconds, with its position saved.
+    both.app.queue.add({game(both.appHttp, 4, 4000)});
+    game(both.helperHttp, 4, 4000);
+    int seconds = 0;
+    both.appHttp.onChunk = [&](size_t sent) {
+        ++both.clock;
+        if (sent == 400) both.helper.lease.ask();
+        if (sent >= 400) ++seconds;
+    };
+    both.app.run();
+    CHECK(seconds <= 2 && both.app.state("4") == State::Waiting);
+    const size_t position = both.content(roms + "game4.sfc.part").size();
+    both.app.run();
+    ++both.clock;
+    both.helper.run();
+    CHECK(both.helperHttp.fetches.size() == 1 && both.helperHttp.fetches[0].offset == position && position >= 400);
+    CHECK(both.helper.all_ready());
+
+    // The app finds what the helper did.
+    both.app.run();
+    CHECK(both.app.all_ready() && both.app.queue.items().size() == 4);
+}
+
+TEST(dead_owner_is_replaced) {
+    for (const int64_t jump : {0, -100000}) {
+        Both both;
+        both.helper.queue.add({game(both.helperHttp, 1)});
+        game(both.appHttp, 1);
+        both.helperHttp.onChunk = [&](size_t sent) {
+            if (sent == 440) both.files.losePowerAt = both.files.calls + 1;
+        };
+        both.helper.run();
+        both.files.restart();
+        both.clock += static_cast<uint64_t>(jump);
+        Console app(both.files, both.appHttp, both.clock);
+        int seconds = 0;
+        while (seconds < 60 && both.appHttp.fetches.empty()) {
+            ++seconds;
+            ++both.clock;
+            app.run();
+        }
+        CHECK(seconds >= 10 && seconds <= 12);
+        CHECK(app.all_ready() && both.appHttp.fetches[0].offset == 360);
+    }
+}
+
+TEST(holder_that_was_blocked_writes_nothing) {
+    // The call to the server blocks for a minute. Meanwhile the helper takes over and starts to work.
+    for (const int way : {0, 1, 2, 3}) {
+        const bool finishes = way % 2;
+        Both both;
+        const Item one = game(both.appHttp, 1);
+        game(both.helperHttp, 1);
+        both.app.queue.add({one});
+        std::map<std::string, MemoryFiles::File> after;
+        both.helperHttp.onChunk = [&](size_t sent) {
+            if (sent == 200 && !finishes) both.files.losePowerAt = both.files.calls + 1;
+        };
+        bool blocked = false;
+        (way < 2 ? both.appHttp.onChunk : both.appHttp.beforeSink) = [&](size_t sent) {
+            CHECK(!blocked);
+            if (sent != 520) return;
+            blocked = true;
+            for (int i = 0; i < 60 && both.helperHttp.fetches.empty(); ++i) {
+                ++both.clock;
+                both.helper.run();
+            }
+            both.files.restart();
+            CHECK(both.helperHttp.fetches.size() == 1);
+            after = both.files.files;
+        };
+        both.app.run();
+        CHECK(blocked && both.files.files.size() == after.size());
+        for (const auto& [path, file] : after) CHECK(both.content(path) == file.data);
+        both.appHttp.onChunk = both.appHttp.beforeSink = both.helperHttp.onChunk = {};
+        for (int i = 0; i < 20; ++i) {
+            ++both.clock;
+            both.app.run();
+        }
+        CHECK(both.app.all_ready() && both.content(roms + "game1.sfc") == bytes(1000, 1));
+    }
+}
+
+// ---- Another thread
+
+TEST(other_methods_never_wait_for_the_network) {
+    World world;
+    world->queue.add({game(world.http, 1), game(world.http, 2)});
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool inFetch = false, answered = false;
+    world.http.onFetch = [&] {
+        std::unique_lock lock(mutex);
+        inFetch = true;
+        changed.notify_all();
+        // Ends only when the other thread got all its answers during this call.
+        CHECK(changed.wait_for(lock, std::chrono::seconds(20), [&] { return answered; }));
+    };
+    std::thread runner([&] { world->run(); });
+    {
+        std::unique_lock lock(mutex);
+        changed.wait(lock, [&] { return inFetch; });
+    }
+    CHECK(world->state("1") == State::Downloading && world->queue.line() == Line::Running);
+    world->queue.pause("1");
+    world->queue.add({game(world.http, 3)});
+    world->queue.resume("1");
+    world->queue.remove("2");
+    world->queue.pause_all();
+    world->queue.resume_all();
+    CHECK(world->queue.items().size() == 2);
+    {
+        const std::lock_guard lock(mutex);
+        answered = true;
+        changed.notify_all();
+    }
+    runner.join();
+    CHECK(world->all_ready() && world->queue.items().size() == 2);
+}
+
+TEST(many_changes_from_another_thread) {
+    World world;
+    FakeHttp forItems;  // the fake server itself is for one thread
+    std::vector<Item> games;
+    for (int id = 1; id <= 8; ++id) {
+        games.push_back(game(world.http, id, 4000));
+        game(forItems, id, 4000);
+    }
+    world->queue.add(games);
+    std::atomic<bool> done = false;
+    std::thread runner([&] {
+        while (!done) world->run();
+        world->run();
+    });
+    for (int round = 0; round < 300; ++round) {
+        const std::string id = std::to_string(round % 8 + 1);
+        world->queue.pause(id);
+        if (round % 7 == 0) world->queue.remove(id);
+        if (round % 5 == 0) world->queue.pause_all();
+        (void)world->queue.line();
+        CHECK(world->queue.items().size() <= 8);
+        world->queue.add({game(forItems, round % 8 + 1, 4000)});
+        world->queue.resume_all();
+        world->queue.resume(id);
+    }
+    done = true;
+    runner.join();
+    for (const Item& item : world->queue.items())
+        CHECK(item.state == State::Ready || item.reason == "Already on this PS3");
+    for (const Item& item : games)
+        CHECK(world.content(roms + item.place.files[0].second.name) == world.http.served[address(item)].content);
+}
+
+TEST_MAIN

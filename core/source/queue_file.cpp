@@ -1,0 +1,219 @@
+#include "queue_file.hpp"
+
+#include "text.hpp"
+
+#include <algorithm>
+#include <array>
+#include <utility>
+
+namespace rb {
+namespace {
+
+constexpr std::string_view firstLine = "RomMBridge queue\t1\n";
+constexpr std::array<std::string_view, 4> states = {"waiting", "ready", "paused", "attention"};
+constexpr std::array<std::string_view, 3> stages = {"fetching", "placing", "placed"};
+constexpr std::array<std::string_view, 3> checks = {"package", "hash", "size"};
+
+// An item that is being downloaded or checked is waiting again after a restart.
+size_t state_index(State state) {
+    return state == State::Ready ? 1 : state == State::Paused ? 2 : state == State::NeedsAttention ? 3 : 0;
+}
+constexpr std::array<State, 4> stateValues = {State::Waiting, State::Ready, State::Paused, State::NeedsAttention};
+
+// Lines of fields with a tab between them. A field never holds a tab or line break itself.
+class Writer {
+public:
+    explicit Writer(std::string& text) : text_(text) {}
+    void add(std::string_view value) {
+        if (!lineStart_) text_ += '\t';
+        lineStart_ = false;
+        for (const char c : value) {
+            if (c == '\\') text_ += "\\\\";
+            else if (c == '\t') text_ += "\\t";
+            else if (c == '\n') text_ += "\\n";
+            else if (c == '\r') text_ += "\\r";
+            else text_ += c;
+        }
+    }
+    void add(uint64_t value) { add(std::string_view(std::to_string(value))); }
+    void end_line() {
+        text_ += '\n';
+        lineStart_ = true;
+    }
+
+private:
+    std::string& text_;
+    bool lineStart_ = true;
+};
+
+// After the first problem, ok() is false and everything reads as empty.
+class Reader {
+public:
+    explicit Reader(std::string_view text) : text_(text) {}
+
+    void next_line() {
+        const size_t end = text_.find('\n');
+        ok_ = ok_ && !line_ && end != text_.npos;
+        if (!ok_) return;
+        line_ = text_.substr(0, end);
+        text_.remove_prefix(end + 1);
+    }
+    std::string text() {
+        std::string value;
+        if (!ok_ || !line_) {
+            ok_ = false;
+            return value;
+        }
+        const auto [field, rest] = split(*line_, '\t');
+        line_ = rest;
+        value.reserve(field.size());
+        for (size_t i = 0; i < field.size(); ++i) {
+            if (field[i] != '\\') {
+                value += field[i];
+                continue;
+            }
+            const size_t which = ++i < field.size() ? std::string_view("\\tnr").find(field[i]) : std::string_view::npos;
+            if (which == std::string_view::npos) {
+                ok_ = false;
+                return {};
+            }
+            value += "\\\t\n\r"[which];
+        }
+        return value;
+    }
+    template <typename Number>
+    Number number() {
+        const auto value = rb::number<Number>(text());
+        ok_ = ok_ && value;
+        return value.value_or(0);
+    }
+    bool flag() { return choice(std::array<std::string_view, 2>{"0", "1"}) == 1; }
+    template <size_t size>
+    size_t choice(const std::array<std::string_view, size>& words) {
+        const auto found = std::ranges::find(words, text());
+        ok_ = ok_ && found != words.end();
+        return ok_ ? static_cast<size_t>(found - words.begin()) : 0;
+    }
+    void require(bool good) { ok_ = ok_ && good; }
+    bool ok() const { return ok_; }
+    bool line_done() const { return !line_; }
+    bool all_done() const { return !line_ && text_.empty(); }
+
+private:
+    std::string_view text_;
+    std::optional<std::string_view> line_;  // what is left of the line
+    bool ok_ = true;
+};
+
+bool safe_place(const Place& place) {
+    if (place.name.empty() || place.name == "." || place.name == ".." || place.name.find('/') != place.name.npos ||
+        !place.folder.starts_with('/'))
+        return false;
+    return (place.folder + "/").find("/../") == std::string::npos;
+}
+
+void write_entry(Writer& out, const Entry& entry) {
+    const Item& item = entry.item;
+    out.add("item");
+    for (const std::string* text : {&item.id, &item.rom.name, &item.rom.platformSlug, &item.rom.cover,
+                                    &item.place.whenReady, &item.origin, &item.reason})
+        out.add(*text);
+    out.add(static_cast<uint64_t>(item.rom.id));
+    out.add(states[state_index(item.state)]);
+    out.add(stages[static_cast<size_t>(entry.stage)]);
+    for (const bool flag : {item.replace, item.sizeOnly, entry.removed, entry.clash}) out.add(flag ? "1" : "0");
+    out.add(entry.parts.size());
+    out.end_line();
+    for (size_t i = 0; i < entry.parts.size(); ++i) {
+        const auto& [file, place] = item.place.files[i];
+        const Part& part = entry.parts[i];
+        out.add("file");
+        for (const std::string* text : {&file.name, &file.folder, &file.category, &file.updatedAt, &file.sha1, &file.md5,
+                                        &place.folder, &place.name, &part.hash, &part.validator})
+            out.add(*text);
+        out.add(static_cast<uint64_t>(file.id));
+        out.add(file.size);
+        out.add(part.position);
+        out.add(checks[static_cast<size_t>(place.check)]);
+        out.add(part.checked ? "1" : "0");
+        out.add(part.hadOld ? "1" : "0");
+        out.end_line();
+    }
+}
+
+void read_file(Reader& in, Entry& entry) {
+    in.next_line();
+    in.require(in.text() == "file");
+    auto& [file, place] = entry.item.place.files.emplace_back();
+    Part& part = entry.parts.emplace_back();
+    file.missing = false;
+    for (std::string* text : {&file.name, &file.folder, &file.category, &file.updatedAt, &file.sha1, &file.md5,
+                              &place.folder, &place.name, &part.hash, &part.validator})
+        *text = in.text();
+    file.id = in.number<int>();
+    file.size = in.number<uint64_t>();
+    part.position = in.number<uint64_t>();
+    place.check = static_cast<Check>(in.choice(checks));
+    part.checked = in.flag();
+    part.hadOld = in.flag();
+    in.require(in.line_done() && safe_place(place) && part.position <= file.size &&
+               (!part.checked || part.position == file.size));
+}
+
+void read_entry(Reader& in, Entry& entry) {
+    Item& item = entry.item;
+    for (std::string* text : {&item.id, &item.rom.name, &item.rom.platformSlug, &item.rom.cover, &item.place.whenReady,
+                              &item.origin, &item.reason})
+        *text = in.text();
+    item.rom.id = in.number<int>();
+    item.state = stateValues[in.choice(states)];
+    entry.stage = static_cast<Stage>(in.choice(stages));
+    for (bool* flag : {&item.replace, &item.sizeOnly, &entry.removed, &entry.clash}) *flag = in.flag();
+    const size_t files = in.number<size_t>();
+    in.require(in.line_done() && !item.id.empty() && (item.state == State::Ready) == (entry.stage == Stage::Placed));
+    for (size_t i = 0; i < files && in.ok(); ++i) read_file(in, entry);
+    in.require(entry.stage == Stage::Fetching ||
+               std::ranges::all_of(entry.parts, [](const Part& part) { return part.checked; }));
+}
+
+}  // namespace
+
+std::string to_text(const Entries& entries, bool allPaused) {
+    std::string text(firstLine);
+    Writer out(text);
+    out.add("paused");
+    out.add(allPaused ? "1" : "0");
+    out.end_line();
+    for (const auto& entry : entries) write_entry(out, *entry);
+    // Shows that nothing was cut off.
+    out.add("end");
+    out.end_line();
+    return text;
+}
+
+bool from_text(std::string_view text, Entries& entries, bool& allPaused) {
+    entries.clear();
+    allPaused = false;
+    if (!text.starts_with(firstLine)) return false;
+    Reader in(text.substr(firstLine.size()));
+    in.next_line();
+    in.require(in.text() == "paused");
+    allPaused = in.flag();
+    while (in.ok() && in.line_done()) {
+        in.next_line();
+        const std::string kind = in.text();
+        if (kind == "end" && in.all_done()) return in.ok();
+        in.require(kind == "item");
+        auto entry = std::make_unique<Entry>();
+        read_entry(in, *entry);
+        in.require(entry->removed || std::ranges::none_of(entries, [&](const auto& other) {
+                       return !other->removed && other->item.id == entry->item.id;
+                   }));
+        entries.push_back(std::move(entry));
+    }
+    entries.clear();
+    allPaused = false;
+    return false;
+}
+
+}  // namespace rb

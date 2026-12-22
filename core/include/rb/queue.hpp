@@ -1,0 +1,113 @@
+#pragma once
+#include "rb/account.hpp"
+#include "rb/files.hpp"
+#include "rb/http.hpp"
+#include "rb/places.hpp"
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace rb {
+
+enum class State { Waiting, Downloading, Checking, Ready, Paused, NeedsAttention };
+struct Item {
+    std::string id;  // the game's id in RomM, as text
+    Rom rom;
+    Placement place;
+    bool replace = false;  // whether the player chose to replace a game that is already there
+    State state = State::Waiting;
+    std::string reason;  // to show the player; can also explain why an item is still waiting
+    uint64_t done = 0, total = 0;  // bytes, of all files together
+    bool sizeOnly = false;  // no checksum was available for at least one file
+    std::string origin;  // the server it came from
+};
+// WaitingForNetwork also covers a server that is busy or whose certificate is refused.
+enum class Line { Running, WaitingForNetwork, SignedOut, Idle };
+
+// Says which of two programs, the app and the menu helper, may change the queue and its files. The file queue.lease holds
+// the owner's name and a time. `seconds` is a clock both read, such as the system time; it may be set back or forward.
+// Use a Lease only on the thread that calls Queue::run.
+class Lease {
+public:
+    // The owner's name is fixed for each program and has no tabs or line breaks.
+    Lease(Files&, std::string owner, std::function<uint64_t()> seconds);
+
+    // True when it was free, already this owner's, or not renewed for 10 seconds. An owner seen for the first time also
+    // has to stay silent while take is called about once a second for 5 seconds, because the clock could be wrong.
+    bool take();
+    // Call it each second. False when this owner no longer has the lease, or can't be sure.
+    bool renew();
+    // Asks the other owner to give the lease away. Then call take, or Queue::run, each second until it works.
+    void ask();
+    // Whether the other owner has asked for it.
+    bool asked() const;
+    void give();
+    uint64_t now() const { return seconds_(); }
+
+private:
+    // How long a file has been seen with the same content.
+    struct Watch {
+        std::optional<std::string> text;
+        uint64_t last = 0, unchanged = 0;
+        bool stale(const std::string& content, std::optional<uint64_t> written, uint64_t now);
+    };
+    std::string line(bool held);
+
+    Files& files_;
+    std::string owner_;
+    std::function<uint64_t()> seconds_;
+    bool held_ = false, asking_ = false;
+    uint64_t renewed_ = 0, count_ = 0;
+    Watch lease_, ask_;
+};
+
+// Downloads its items one after another, checks them and gives them their names. It is kept in queue.tsv, so it continues
+// after a restart or a power loss.
+//
+// run may be called on one thread while others call the other methods. Those return quickly and use no files: run does the
+// work for them, and saves it. A change made while run isn't working or has no lease is kept and saved by the next run.
+class Queue {
+public:
+    // account is called on every thread that calls add or run. Its token may be empty when signed out.
+    // wait sleeps for the given seconds, always 1.
+    // saveEvery: how many bytes a power loss may cost.
+    Queue(Files&, Http&, Lease&, std::function<Account()> account, std::function<void(int seconds)> wait,
+          uint64_t saveEvery = 64ull << 20);
+    ~Queue();
+
+    // Needs id, rom and place; replace and origin are optional. An id that is already queued is ignored, unless that
+    // item is Ready or NeedsAttention: then the new one takes over, at the end of the queue.
+    void add(std::vector<Item>);
+    void pause(std::string_view id);
+    // Until resume_all, nothing starts and unfinished items are shown as Paused. Items paused singly stay paused after it.
+    void pause_all();
+    void resume_all();
+    // For Paused and NeedsAttention. A file that was damaged or changed on the server starts again from zero.
+    void resume(std::string_view id);
+    // Also deletes what was downloaded, but never a finished game.
+    void remove(std::string_view id);
+
+    // Without rom.files and place.refused, which the queue doesn't keep.
+    std::vector<Item> items() const;
+    Line line() const;
+
+    // Works while it holds the lease, and gives it back at the end. Returns when
+    //   - nothing is left that it can do,
+    //   - stop is set or the other owner asked for the lease,
+    //   - the player has to sign in again: line() is SignedOut until account returns another token,
+    //   - the lease or queue.tsv can't be had or was lost.
+    // In every case call it again later, about once a second while something is unfinished.
+    void run(const std::atomic<bool>& stop);
+
+private:
+    class Work;
+    std::unique_ptr<Work> work_;
+};
+
+}  // namespace rb

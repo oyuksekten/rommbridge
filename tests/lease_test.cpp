@@ -1,0 +1,159 @@
+#include "queue_tools.hpp"
+
+using rb::Lease;
+
+namespace {
+struct Two {
+    MemoryFiles files;
+    uint64_t clock = 1'700'000'000;
+    Lease app{files, "app", [this] { return clock; }};
+    Lease helper{files, "helper", [this] { return clock; }};
+
+    // Tries once a second. Returns the number of tries, or 0 when it never worked.
+    int seconds_until_taken(Lease& lease, const std::function<void()>& meanwhile = {}, int limit = 40) {
+        for (int i = 1; i <= limit; ++i) {
+            ++clock;
+            if (meanwhile) meanwhile();
+            if (lease.take()) return i;
+        }
+        return 0;
+    }
+};
+const std::string askFile = data + "/queue.ask";
+}  // namespace
+
+TEST(free_or_ours) {
+    Two two;
+    CHECK(two.app.take() && two.app.renew());
+    CHECK(!two.helper.take() && !two.helper.renew());
+    CHECK(two.app.take());
+    Lease afterCrash(two.files, "app", [&] { return two.clock; });
+    CHECK(afterCrash.take());
+    afterCrash.give();
+    CHECK(two.helper.take());
+    CHECK(!two.app.renew());
+    two.app.give();
+    CHECK(two.helper.renew());
+}
+
+TEST(silent_owner_is_replaced) {
+    Two two;
+    CHECK(two.helper.take());
+    const int seconds = two.seconds_until_taken(two.app);
+    CHECK(seconds >= 10 && seconds <= 11);
+    CHECK(!two.helper.renew());
+}
+
+TEST(long_dead_owner_is_replaced_sooner) {
+    Two two;
+    CHECK(two.helper.take());
+    two.clock += 3600;
+    const int seconds = two.seconds_until_taken(two.app);
+    CHECK(seconds > 1 && seconds <= 7);
+}
+
+TEST(living_owner_is_never_replaced) {
+    for (const int64_t jump : {0, -100000, 100000}) {
+        Two two;
+        CHECK(two.helper.take());
+        int second = 0;
+        CHECK(two.seconds_until_taken(two.app, [&] {
+            if (++second == 15) two.clock += static_cast<uint64_t>(jump);
+            CHECK(two.helper.renew());
+        }) == 0);
+    }
+}
+
+TEST(jump_between_two_looks) {
+    Two two;
+    CHECK(two.helper.take());
+    CHECK(!two.app.take());
+    for (int i = 0; i < 3; ++i) CHECK(!two.app.take());
+    two.clock += 100000;
+    CHECK(!two.app.take());
+    CHECK(two.helper.renew());
+}
+
+TEST(clock_set_back_after_a_crash) {
+    Two two;
+    CHECK(two.helper.take());
+    two.clock -= 1'000'000;
+    const int seconds = two.seconds_until_taken(two.app);
+    CHECK(seconds >= 10 && seconds <= 12);
+}
+
+TEST(owner_that_renews_while_the_clock_stands_still) {
+    Two two;
+    CHECK(two.helper.take());
+    const std::string first = two.files.files[leaseFile].data;
+    CHECK(two.helper.renew());
+    CHECK(two.files.files[leaseFile].data != first);
+}
+
+TEST(damaged_file_locks_nobody_out) {
+    for (const std::string text : {"", "x", "helper\t12\n", "helper\t12\t1\theld", "\t1\t1\theld\n", "helper\tx\t1\theld\n"}) {
+        Two two;
+        two.files.write_atomic(leaseFile, text);
+        const int seconds = two.seconds_until_taken(two.app);
+        CHECK(seconds > 1 && seconds <= 12);
+        two.files.write_atomic(leaseFile, text);
+        CHECK(two.app.renew());
+    }
+}
+
+TEST(asking) {
+    Two two;
+    CHECK(two.helper.take() && !two.helper.asked());
+    two.app.ask();
+    CHECK(two.helper.asked() && !two.app.asked());
+    CHECK(!two.app.take());
+    two.helper.give();
+    ++two.clock;
+    // The one that gave way doesn't get in first.
+    CHECK(!two.helper.take());
+    CHECK(two.app.take());
+    CHECK(!two.app.asked());
+    two.app.give();
+    CHECK(two.helper.take() && !two.helper.asked());
+}
+
+TEST(asking_and_dying) {
+    Two two;
+    CHECK(two.helper.take());
+    two.app.ask();
+    two.helper.give();
+    const int seconds = two.seconds_until_taken(two.helper);
+    CHECK(seconds >= 10 && seconds <= 12);
+    CHECK(!two.helper.asked());
+}
+
+TEST(waiting_asker_keeps_its_place) {
+    Two two;
+    CHECK(two.helper.take());
+    two.app.ask();
+    for (int i = 0; i < 30; ++i) {
+        ++two.clock;
+        CHECK(two.helper.renew());
+        CHECK(!two.app.take());
+    }
+    two.helper.give();
+    ++two.clock;
+    CHECK(!two.helper.take() && two.app.take());
+    CHECK(!two.files.files.contains(askFile));
+}
+
+TEST(full_disk) {
+    Two two;
+    CHECK(two.app.take());
+    two.files.space = 0;
+    for (int i = 0; i < 7; ++i) {
+        ++two.clock;
+        CHECK(two.app.renew());
+    }
+    // From here on somebody else could have it soon.
+    ++two.clock;
+    CHECK(!two.app.renew());
+    CHECK(!two.app.take());
+}
+
+TEST_MAIN
