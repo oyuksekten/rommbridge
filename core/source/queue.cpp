@@ -68,9 +68,13 @@ public:
          uint64_t saveEvery)
         : files_(files), http_(http), lease_(lease), account_(std::move(account)), wait_(std::move(wait)),
           saveEvery_(saveEvery) {
+        if (!ready()) return;
         std::string text;
         read_queue(entries_, allPaused_, text);
     }
+
+    // Without it, none of the methods below may be called.
+    bool ready() const { return lock_.ready(); }
 
     void change(Change change) {
         const std::lock_guard<Lock> guard(lock_);
@@ -871,14 +875,29 @@ Queue::Queue(Files& files, Http& http, Lease& lease, std::function<Account()> ac
     : work_(std::make_unique<Work>(files, http, lease, std::move(account), std::move(wait), saveEvery)) {}
 Queue::~Queue() = default;
 
-void Queue::add(std::vector<Item> items) { work_->add(std::move(items)); }
-void Queue::pause(std::string_view id) { work_->change({Change::Pause, std::string(id), {}}); }
-void Queue::pause_all() { work_->change({Change::PauseAll, {}, {}}); }
-void Queue::resume_all() { work_->change({Change::ResumeAll, {}, {}}); }
-void Queue::resume(std::string_view id) { work_->change({Change::Resume, std::string(id), {}}); }
-void Queue::remove(std::string_view id) { work_->change({Change::Remove, std::string(id), {}}); }
-std::vector<Item> Queue::items() const { return work_->items(); }
-Line Queue::line() const { return work_->line(); }
-void Queue::run(const std::atomic<bool>& stop) { work_->run(stop); }
+bool Queue::ready() const { return work_->ready(); }
+void Queue::add(std::vector<Item> items) {
+    if (ready()) work_->add(std::move(items));
+}
+void Queue::pause(std::string_view id) {
+    if (ready()) work_->change({Change::Pause, std::string(id), {}});
+}
+void Queue::pause_all() {
+    if (ready()) work_->change({Change::PauseAll, {}, {}});
+}
+void Queue::resume_all() {
+    if (ready()) work_->change({Change::ResumeAll, {}, {}});
+}
+void Queue::resume(std::string_view id) {
+    if (ready()) work_->change({Change::Resume, std::string(id), {}});
+}
+void Queue::remove(std::string_view id) {
+    if (ready()) work_->change({Change::Remove, std::string(id), {}});
+}
+std::vector<Item> Queue::items() const { return ready() ? work_->items() : std::vector<Item>(); }
+Line Queue::line() const { return ready() ? work_->line() : Line::Idle; }
+void Queue::run(const std::atomic<bool>& stop) {
+    if (ready()) work_->run(stop);
+}
 
 }  // namespace rb

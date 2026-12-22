@@ -27,15 +27,15 @@ std::unique_ptr<rb::Entry> entry(int id, rb::State state, size_t files) {
     return made;
 }
 
-}  // namespace
-
-TEST(one_damaged_byte_costs_at_most_its_own_item) {
+void damage_every_byte(bool allPaused) {
     Entries three;
     three.push_back(entry(1, rb::State::Waiting, 2));
     three.push_back(entry(2, rb::State::Paused, 1));
     three.push_back(entry(3, rb::State::NeedsAttention, 3));
-    const std::string good = rb::to_text(three, false);
-    const size_t records = rb::to_text({}, false).size() - 4;  // without "end\n"
+    const std::string good = rb::to_text(three, allPaused);
+    // Both without "end\n".
+    const size_t records = rb::to_text({}, allPaused).size() - 4, startOfOne = rb::to_text({}, false).size() - 4;
+    const size_t pauseLine = good.find('\n') + 1;
 
     std::array<std::string, 3> alone;
     std::array<size_t, 3> ends;
@@ -44,7 +44,7 @@ TEST(one_damaged_byte_costs_at_most_its_own_item) {
         Entries one;
         one.push_back(std::make_unique<rb::Entry>(*three[i]));
         alone[i] = rb::to_text(one, false);
-        ends[i] = end += alone[i].size() - records - 4;
+        ends[i] = end += alone[i].size() - startOfOne - 4;
     }
     CHECK(end + 4 == good.size());
 
@@ -69,6 +69,10 @@ TEST(one_damaged_byte_costs_at_most_its_own_item) {
             fine = fine && (there || damaged || noStart);
         }
         fine = fine && next == found.size() && (found.size() == 3 || loaded != Loaded::All);
+        // Never unpaused by damage. A lost pause is reported.
+        const bool pauseLost = at >= pauseLine && at < records && loaded == Loaded::SomeLost && paused;
+        fine = fine && (paused == allPaused || pauseLost || loaded == Loaded::None);
+        fine = fine && (at < pauseLine || loaded != Loaded::None);
         if (!fine && ++wrong <= 5) std::printf("  byte %zu: %s\n", at, text.substr(at < 20 ? 0 : at - 20, 40).c_str());
     };
     for (size_t at = 0; at < good.size(); ++at) {
@@ -84,5 +88,10 @@ TEST(one_damaged_byte_costs_at_most_its_own_item) {
     if (wrong > 0) std::printf("  %d damaged files were read wrongly\n", wrong);
     CHECK(wrong == 0);
 }
+
+}  // namespace
+
+TEST(one_damaged_byte_costs_at_most_its_own_item) { damage_every_byte(false); }
+TEST(one_damaged_byte_never_starts_a_paused_queue) { damage_every_byte(true); }
 
 TEST_MAIN

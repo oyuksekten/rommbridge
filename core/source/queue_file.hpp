@@ -42,7 +42,8 @@ using Entries = std::vector<std::unique_ptr<Entry>>;
 bool usable(const Item&);
 
 std::string to_text(const Entries&, bool allPaused);
-// SomeLost: damaged records were left out, each with the rest of its item. None: the start is damaged or of a newer version.
+// SomeLost: damaged records were left out, each with the rest of its item, or it isn't known whether all was paused, and
+// then allPaused is true. None: the first line is damaged or of a newer version.
 enum class Loaded { All, SomeLost, None };
 Loaded from_text(std::string_view text, Entries&, bool& allPaused);
 

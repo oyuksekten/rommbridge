@@ -120,6 +120,11 @@ std::string check_number(std::string_view item, std::string_view files) {
     return std::to_string(value);
 }
 
+std::string pause_line(bool paused) {
+    const std::string line = paused ? "paused\t1" : "paused\t0";
+    return line + '\t' + check_number(line, {}) + '\n';
+}
+
 // An empty line, the item's line with its check number at the end, and a line for each file. The empty line is there so
 // that a damaged line break joins no two items.
 void write_entry(std::string& text, const Entry& entry) {
@@ -226,15 +231,9 @@ bool usable(const Item& item) {
 
 std::string to_text(const Entries& entries, bool allPaused) {
     std::string text(firstLine);
-    Writer out(text);
-    out.add("paused");
-    out.add(allPaused ? "1" : "0");
-    out.end_line();
+    text += pause_line(allPaused);
     for (const auto& entry : entries) write_entry(text, *entry);
-    // Shows that nothing was cut off.
-    out.add("end");
-    out.end_line();
-    return text;
+    return text + "end\n";  // shows that nothing was cut off
 }
 
 Loaded from_text(std::string_view text, Entries& entries, bool& allPaused) {
@@ -242,16 +241,13 @@ Loaded from_text(std::string_view text, Entries& entries, bool& allPaused) {
     allPaused = false;
     if (!text.starts_with(firstLine)) return Loaded::None;
     text.remove_prefix(firstLine.size());
-    const size_t second = std::min(text.find('\n'), text.size() - 1) + 1;
-    Reader start(text.substr(0, second));
-    start.next_line();
-    start.require(start.text() == "paused");
-    const bool paused = start.flag();
-    if (!start.ok() || !start.all_done()) return Loaded::None;
-    allPaused = paused;
-    text.remove_prefix(second);
+    if (text.empty()) return Loaded::None;
+    const std::string_view second = text.substr(0, std::min(text.find('\n'), text.size() - 1) + 1);
+    text.remove_prefix(second.size());
+    // When it can't be known, nothing starts by itself.
+    allPaused = second != pause_line(false);
+    bool lost = allPaused && second != pause_line(true);
 
-    bool lost = false;
     while (text != "end\n") {
         if (text.empty()) return Loaded::SomeLost;
         if (text.starts_with('\n')) {

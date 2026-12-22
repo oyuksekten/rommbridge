@@ -1,3 +1,4 @@
+#include "../core/source/lock.hpp"
 #include "queue_tools.hpp"
 
 #include <condition_variable>
@@ -827,7 +828,6 @@ TEST(corrupt_queue_file) {
         bad.push_back(std::string(good).replace(good.find(from), from.size(), to));
     };
     with("queue\t1", "queue\t2");
-    with("paused\t1", "paused\t2");
     for (const std::string& text : bad) {
         World world;
         world.put(queueFile, text);
@@ -849,6 +849,63 @@ TEST(corrupt_queue_file) {
     world.put(queueFile, "x");
     world.start().run();
     CHECK(world.content(data + "/queue.bad.tsv") == "x");
+}
+
+TEST(damaged_pause_line_counts_as_paused) {
+    for (const bool paused : {false, true}) {
+        World example;
+        example->queue.add({game(example.http, 1), game(example.http, 2)});
+        if (paused) example->queue.pause_all();
+        example->onWait = [&] { example->stop = true; };
+        example.http.next = {FetchEnd::Offline};
+        example->run();
+        const std::string good = example.content(queueFile), line = paused ? "paused\t1" : "paused\t0";
+        CHECK(good.find(line) != good.npos);
+        for (const std::string& harm : {std::string("paused\t0"), std::string("paused\t1"), std::string("paused\t2"),
+                                        std::string("pau\ned\t0"), std::string()}) {
+            if (harm == line) continue;
+            const std::string text = std::string(good).replace(good.find(line), line.size(), harm);
+            World world;
+            world.put(queueFile, text);
+            const Item one = game(world.http, 1), two = game(world.http, 2);
+            world.start();
+            CHECK(world->state("1") == State::Paused && world->state("2") == State::Paused);
+            world->run();
+            CHECK(world.http.fetches.empty() && world.content(data + "/queue.bad.tsv") == text);
+            world.start().run();
+            CHECK(world.http.fetches.empty() && !world.has(data + "/queue.bad2.tsv"));
+            world->queue.resume_all();
+            world->run();
+            CHECK(world.complete(one) && world.complete(two));
+        }
+    }
+}
+
+TEST(queue_without_a_lock_does_nothing) {
+    World world;
+    const Item one = game(world.http, 1);
+    CHECK(world->queue.ready());
+    world->queue.add({one});
+    world->queue.pause("1");
+    world->run();
+    const auto before = world.content(queueFile);
+    const int calls = world.files.calls;
+    rb::Lock::failForTest = true;
+    world.start();
+    rb::Lock::failForTest = false;
+    CHECK(!world->queue.ready());
+    world->queue.add({one, game(world.http, 2)});
+    world->queue.pause("1");
+    world->queue.resume("1");
+    world->queue.pause_all();
+    world->queue.resume_all();
+    world->queue.remove("1");
+    CHECK(world->queue.items().empty() && world->queue.line() == Line::Idle);
+    world->run();
+    CHECK(world->queue.items().empty() && world->queue.line() == Line::Idle);
+    CHECK(world.files.calls == calls && world.http.fetches.empty() && world.content(queueFile) == before);
+    world.start();
+    CHECK(world->queue.ready() && world->state("1") == State::Paused);
 }
 
 TEST(one_bad_record_costs_one_item) {

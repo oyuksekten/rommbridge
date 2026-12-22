@@ -80,10 +80,13 @@ public:
     // account is called on every thread that calls add or run. Its token may be empty when signed out.
     // wait sleeps for the given seconds, always 1.
     // saveEvery: how many bytes a power loss may cost.
-    // Throws when the PS3 can't create its lock.
     Queue(Files&, Http&, Lease&, std::function<Account()> account, std::function<void(int seconds)> wait,
           uint64_t saveEvery = 64ull << 20);
     ~Queue();
+
+    // False when the PS3 could not create the lock between the threads. Such a queue stays empty and Idle, and its calls do
+    // nothing. Only a new Queue can be ready.
+    bool ready() const;
 
     // Needs id, rom and place; replace and origin are optional: without an origin it is the account's, now or when there is
     // one. An item without an id is not taken. One whose files can't be saved safely is kept without them, as

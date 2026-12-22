@@ -36,6 +36,13 @@ LIBS     := -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -ljson-c -lz -lnetctl -lnet
             -lsysmodule -lrt -llv2 -lm
 LD       := $(CXX)
 
+# What the menu helper will use. The console's menu process has no exceptions. Run by ps3/check-helper.sh.
+HELPER := account batch check cue lease md5 places queue queue_file sha1 url
+.PHONY: helper
+helper: $(HELPER:%=helper__%.o)
+helper__%.o: $(REPO)/core/source/%.cpp
+	$(CXX) $(CXXFLAGS) -fno-exceptions $(WARNINGS) -c $< -o $@
+
 .PHONY: pkg
 pkg: $(TARGET).pkg
 define cxx_rule
