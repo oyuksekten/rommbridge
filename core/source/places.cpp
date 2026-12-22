@@ -245,9 +245,9 @@ Placement place(const Rom& rom, const Folders& folders) {
         const Row* row = row_for(rom.platformSlug, ending_of(name));
         std::string refusal;
         if (!row)
-            refusal = "This file type can't be downloaded";
+            refusal = badType;
         else if (extra(file) && row->check != Check::Package)
-            refusal = "Only the game itself can be downloaded, not extras";
+            refusal = extraFile;
         else if (file.missing)
             refusal = "Missing on the server";
         candidates.push_back({&file, row, std::move(name), std::move(refusal)});

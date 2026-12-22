@@ -25,6 +25,10 @@ struct Folders {
     std::map<std::string, std::string> retro;  // slug -> folder chosen in Settings
 };
 
+// Two of the reasons in refused. Every other one says more about the game.
+inline constexpr char badType[] = "This file type can't be downloaded";
+inline constexpr char extraFile[] = "Only the game itself can be downloaded, not extras";
+
 // why is the reason to show when the answer is false.
 bool supported(std::string_view slug, std::string& why);
 Placement place(const Rom&, const Folders&);
