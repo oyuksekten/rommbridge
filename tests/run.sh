@@ -56,9 +56,14 @@ printf '%s\n' "${core[@]}" "${tests[@]/%/_test.cpp}" | in_parallel compile
 for source in "${core[@]}"; do echo "$out/$(basename "$source" .cpp).o"; done | xargs ar rcs "$out/core.a"
 printf '%s\n' "${names[@]}" | in_parallel link
 
+give_up=$((SECONDS + 20))
 until [ -f "$out/server/ports.env" ]; do
   if ! kill -0 "$server" 2>/dev/null; then
     echo "the fake server did not start" >&2
+    exit 1
+  fi
+  if [ $SECONDS -ge $give_up ]; then
+    echo "the fake server was not ready after 20 s" >&2
     exit 1
   fi
   sleep 0.05
