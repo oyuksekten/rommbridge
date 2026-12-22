@@ -190,4 +190,122 @@ TEST(removed_after_a_power_loss) {
     }
 }
 
+// ---- One failed call, with the power on
+
+namespace {
+
+struct Flow {
+    const char* name;
+    const char* loss;  // before the flow, the power goes at the call with this name...
+    int lossCount;     // ...the time it comes for the lossCount-th time; 0: never
+    int failRename;    // this rename of the flow fails too; 0: none
+    bool remove;       // the player removes the item
+};
+
+// Every .part and .old belongs to an item in queue.tsv.
+void check_records(Disc& disc) {
+    for (const auto& [path, file] : disc.world.files.files)
+        if ((path.ends_with(".part") || path.ends_with(".old")) &&
+            disc.world.content(queueFile).find("item\t1\t") == std::string::npos)
+            disc.fail("a file without a record", path);
+}
+
+// Prepares the disc, then lets one call of the flow fail. Returns how many calls the flow made.
+int run_flow(const Flow& flow, int failing, bool& good) {
+    Disc disc(true);
+    disc.add();
+    int renames = 0, count = 0;
+    if (flow.lossCount > 0) {
+        disc.world.files.before = [&](std::string_view call, const std::string&) {
+            if (call == flow.loss && ++count == flow.lossCount) disc.world.files.losePowerAt = disc.world.files.calls + 1;
+        };
+        disc.world->run();
+        disc.restart();
+        CHECK(count >= flow.lossCount);
+    }
+    const bool finished = disc.finals_done();
+    const int start = disc.world.files.calls;
+    disc.world.files.before = [&](std::string_view call, const std::string&) {
+        disc.look();
+        const bool rename = call == "rename" && ++renames == flow.failRename;
+        if (rename || disc.world.files.calls + 1 == start + failing) disc.world.files.failAt = disc.world.files.calls + 1;
+    };
+    if (flow.remove) disc.world->queue.remove("1");
+    disc.world->run();
+    check_records(disc);
+    const int calls = disc.world.files.calls - start;
+    for (int i = 0; i < 4; ++i) {
+        disc.world->queue.resume("1");
+        if (i == 1) disc.world.start();  // the app starts again
+        disc.world->run();
+        check_records(disc);
+    }
+    if (flow.remove) {
+        const bool old = disc.world.content(roms + "a.bin") == "the old a.bin" &&
+                         disc.world.content(roms + "a.cue") == "the old a.cue";
+        good = disc.good && (old || finished) && disc.world->queue.items().empty();
+        for (const auto& [path, file] : disc.world.files.files)
+            good = good && !path.ends_with(".part") && !path.ends_with(".old");
+    } else {
+        good = disc.finished();
+    }
+    return calls;
+}
+
+}  // namespace
+
+TEST(one_failed_call_in_every_flow) {
+    std::vector<Flow> flows = {{"replace", "", 0, 0, false}, {"remove at once", "", 0, 0, true}};
+    for (int rename = 1; rename <= 4; ++rename) flows.push_back({"put back", "", 0, rename, false});
+    // While downloading, while renaming, and while deleting the old files.
+    const std::pair<const char*, int> losses[] = {{"append", 5}, {"append", 10}, {"rename", 1}, {"rename", 2},
+                                                  {"rename", 3}, {"rename", 4},  {"remove", 1}, {"remove", 2}};
+    for (const auto& [loss, count] : losses) {
+        for (const bool remove : {false, true}) {
+            flows.push_back({"after a power loss", loss, count, 0, remove});
+            flows.push_back({"after a power loss, with a failed rename", loss, count, 1, remove});
+        }
+    }
+    for (const Flow& flow : flows) {
+        bool good = false;
+        const int calls = run_flow(flow, 0, good);
+        CHECK(good);
+        // Some more: a failed call makes the flow longer.
+        for (int failing = 1; failing <= calls + 10; ++failing) {
+            run_flow(flow, failing, good);
+            if (good) continue;
+            std::printf("  %s (%s %d, rename %d fails, removed %d): call %d of %d\n", flow.name, flow.loss,
+                        flow.lossCount, flow.failRename, flow.remove, failing, calls);
+            CHECK(false);
+            break;
+        }
+    }
+}
+
+TEST(removed_while_a_new_file_cannot_be_looked_at) {
+    // The new .bin has its name and the .cue hasn't. The player removes the item, and one look at the .bin fails.
+    Disc disc(true);
+    disc.add();
+    int renames = 0;
+    disc.world.files.before = [&](std::string_view call, const std::string&) {
+        if (call == "rename" && ++renames == 4) disc.world.files.losePowerAt = disc.world.files.calls + 1;
+    };
+    disc.world->run();
+    disc.restart();
+    CHECK(disc.world.content(roms + "a.bin") == bytes(330, 1) && !disc.world.has(roms + "a.cue"));
+    bool failed = false;
+    disc.world.files.before = [&](std::string_view call, const std::string& path) {
+        if (failed || call != "size" || path != roms + "a.bin") return;
+        failed = true;
+        disc.world.files.failAt = disc.world.files.calls + 1;
+    };
+    disc.world->queue.remove("1");
+    disc.world->run();
+    CHECK(failed && disc.world.content(roms + "a.bin.old") == "the old a.bin");
+    CHECK(!disc.world.has(roms + "a.cue") && disc.world->queue.items().empty());
+    disc.world->run();
+    CHECK(disc.world.content(roms + "a.bin") == "the old a.bin" && disc.world.content(roms + "a.cue") == "the old a.cue");
+    CHECK(!disc.world.has(roms + "a.bin.old") && !disc.world.has(roms + "a.bin.part"));
+}
+
 TEST_MAIN

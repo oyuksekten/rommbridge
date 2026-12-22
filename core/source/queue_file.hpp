@@ -33,12 +33,17 @@ struct Entry {
 
     // Not saved.
     int busy = 0;  // tries in a row that the server refused without sending a byte
-    std::optional<uint64_t> movedAt;  // how many items were downloaded when it was moved behind the others for that
+    std::optional<uint64_t> movedAt;  // the count of downloads when it was moved behind the others for that
+    bool stuck = false;  // removed, but its files couldn't be deleted yet. The next run tries again
 };
 using Entries = std::vector<std::unique_ptr<Entry>>;
 
+// Whether from_text would accept the item again: it has an id, no negative numbers, and safe and different file names.
+bool usable(const Item&);
+
 std::string to_text(const Entries&, bool allPaused);
-// False when any of it is damaged or of a newer version.
-bool from_text(std::string_view text, Entries&, bool& allPaused);
+// SomeLost: damaged records were left out, each with the rest of its item. None: the start is damaged or of a newer version.
+enum class Loaded { All, SomeLost, None };
+Loaded from_text(std::string_view text, Entries&, bool& allPaused);
 
 }  // namespace rb

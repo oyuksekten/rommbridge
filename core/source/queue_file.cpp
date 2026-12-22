@@ -156,7 +156,7 @@ void read_file(Reader& in, Entry& entry) {
     place.check = static_cast<Check>(in.choice(checks));
     part.checked = in.flag();
     part.hadOld = in.flag();
-    in.require(in.line_done() && safe_place(place) && part.position <= file.size &&
+    in.require(in.line_done() && part.position <= file.size &&
                (!part.checked || part.position == file.size));
 }
 
@@ -170,13 +170,37 @@ void read_entry(Reader& in, Entry& entry) {
     entry.stage = static_cast<Stage>(in.choice(stages));
     for (bool* flag : {&item.replace, &item.sizeOnly, &entry.removed, &entry.clash}) *flag = in.flag();
     const size_t files = in.number<size_t>();
-    in.require(in.line_done() && !item.id.empty() && (item.state == State::Ready) == (entry.stage == Stage::Placed));
+    in.require(in.line_done() && (item.state == State::Ready) == (entry.stage == Stage::Placed));
     for (size_t i = 0; i < files && in.ok(); ++i) read_file(in, entry);
+    in.require(usable(item));
     in.require(entry.stage == Stage::Fetching ||
                std::ranges::all_of(entry.parts, [](const Part& part) { return part.checked; }));
 }
 
+// Up to the next line that starts an item or ends the file. No line of an item looks like that.
+size_t record_size(std::string_view text) {
+    size_t at = 0;
+    do {
+        const size_t end = text.find('\n', at);
+        if (end == text.npos) return text.size();
+        at = end + 1;
+    } while (!text.substr(at).starts_with("item\t") && !text.substr(at).starts_with("end"));
+    return at;
+}
+
 }  // namespace
+
+bool usable(const Item& item) {
+    if (item.id.empty() || item.rom.id < 0) return false;
+    const auto& files = item.place.files;
+    for (size_t i = 0; i < files.size(); ++i) {
+        const auto& [file, place] = files[i];
+        if (file.id < 0 || !safe_place(place)) return false;
+        for (size_t other = 0; other < i; ++other)
+            if (files[other].second.name == place.name && files[other].second.folder == place.folder) return false;
+    }
+    return true;
+}
 
 std::string to_text(const Entries& entries, bool allPaused) {
     std::string text(firstLine);
@@ -191,29 +215,37 @@ std::string to_text(const Entries& entries, bool allPaused) {
     return text;
 }
 
-bool from_text(std::string_view text, Entries& entries, bool& allPaused) {
+Loaded from_text(std::string_view text, Entries& entries, bool& allPaused) {
     entries.clear();
     allPaused = false;
-    if (!text.starts_with(firstLine)) return false;
-    Reader in(text.substr(firstLine.size()));
-    in.next_line();
-    in.require(in.text() == "paused");
-    allPaused = in.flag();
-    while (in.ok() && in.line_done()) {
+    if (!text.starts_with(firstLine)) return Loaded::None;
+    text.remove_prefix(firstLine.size());
+    const size_t second = std::min(text.find('\n'), text.size() - 1) + 1;
+    Reader start(text.substr(0, second));
+    start.next_line();
+    start.require(start.text() == "paused");
+    const bool paused = start.flag();
+    if (!start.ok() || !start.all_done()) return Loaded::None;
+    allPaused = paused;
+    text.remove_prefix(second);
+
+    bool lost = false;
+    while (text != "end\n") {
+        if (text.empty()) return Loaded::SomeLost;
+        const std::string_view record = text.substr(0, record_size(text));
+        text.remove_prefix(record.size());
+        Reader in(record);
         in.next_line();
-        const std::string kind = in.text();
-        if (kind == "end" && in.all_done()) return in.ok();
-        in.require(kind == "item");
+        in.require(in.text() == "item");
         auto entry = std::make_unique<Entry>();
         read_entry(in, *entry);
-        in.require(entry->removed || std::ranges::none_of(entries, [&](const auto& other) {
-                       return !other->removed && other->item.id == entry->item.id;
-                   }));
-        entries.push_back(std::move(entry));
+        in.require(in.all_done() && (entry->removed || std::ranges::none_of(entries, [&](const auto& other) {
+                                         return !other->removed && other->item.id == entry->item.id;
+                                     })));
+        if (in.ok()) entries.push_back(std::move(entry));
+        else lost = true;
     }
-    entries.clear();
-    allPaused = false;
-    return false;
+    return lost ? Loaded::SomeLost : Loaded::All;
 }
 
 }  // namespace rb

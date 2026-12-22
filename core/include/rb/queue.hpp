@@ -81,14 +81,17 @@ public:
           uint64_t saveEvery = 64ull << 20);
     ~Queue();
 
-    // Needs id, rom and place; replace and origin are optional. An id that is already queued is ignored, unless that
+    // Needs id, rom and place; replace and origin are optional: without an origin it is the account's, now or when there is
+    // one. An item without an id is not taken. One whose files can't be saved safely is kept without them, as
+    // NeedsAttention with a reason; resume can't repair it. An id that is already queued is ignored, unless that
     // item is Ready or NeedsAttention: then the new one takes over, at the end of the queue.
     void add(std::vector<Item>);
     void pause(std::string_view id);
     // Until resume_all, nothing starts and unfinished items are shown as Paused. Items paused singly stay paused after it.
     void pause_all();
     void resume_all();
-    // For Paused and NeedsAttention. A file that was damaged or changed on the server starts again from zero.
+    // For Paused and NeedsAttention. A file that was damaged or changed on the server starts again from zero. When its size
+    // changed on the server that fails again: add the game with fresh details from RomM instead, which replaces the item.
     void resume(std::string_view id);
     // Also deletes what was downloaded, but never a finished game.
     void remove(std::string_view id);
