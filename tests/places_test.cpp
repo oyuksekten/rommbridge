@@ -56,7 +56,9 @@ const std::string extra = "Only the game itself can be downloaded, not extras";
 const std::string folderGame = "PS3 folder games aren't supported yet";
 const std::string gone = "Missing on the server";
 const std::string discMissing = "Part of this disc is missing on the server";
-const std::string discNames = "This disc's file names can't be kept on the PS3";
+const std::string discNames = "This game's disc file names can't be kept on the PS3";
+const std::string discTracks = "This app can't save all of this disc's tracks";
+const std::string noTrack = "This disc has no track file to download";
 const std::string unsupported = "Not supported on this PS3 yet";
 
 }  // namespace
@@ -72,7 +74,7 @@ TEST(playstation_rows) {
     CHECK(iso.files.size() == 1 && iso.files[0].second.check == Check::SizeOnly);
     CHECK(iso.whenReady == "Refresh webMAN's games, then start it from there.");
 
-    for (const char* name : {"Game.bin", "Game.cue", "Game.iso"}) {
+    for (const char* name : {"Game.bin", "Game.iso"}) {
         CHECK(only("psx", file(name)).folder == "/dev_hdd0/PSXISO");
         CHECK(only("psx", file(name)).check == Check::RomHash);
     }
@@ -138,7 +140,11 @@ TEST(retro_slugs_and_endings) {
             Names accepted = endings;
             accepted.insert(accepted.end(), {"zip", "7z"});
             for (const std::string& ending : accepted) {
-                const rb::Place to = only(slug, file("Game." + ending));
+                // A .cue is only saved with a track; it is listed last.
+                std::vector<RomFile> files{file("Game." + ending)};
+                if (ending == "cue") files.push_back(file("Game.bin"));
+                const Placement result = placed(slug, files);
+                const rb::Place to = result.files.size() == files.size() ? result.files.back().second : rb::Place{};
                 if (to.folder != "/dev_hdd0/ROMS/" + slug || to.name != "Game." + ending)
                     std::printf("  %s .%s\n", slug.c_str(), ending.c_str());
                 CHECK(to.folder == "/dev_hdd0/ROMS/" + slug && to.name == "Game." + ending);
@@ -265,23 +271,94 @@ TEST(a_cue_set_keeps_its_names) {
     CHECK(noCue.files.empty() && noCue.refused.size() == 2);
 }
 
-TEST(only_bin_and_cue_are_in_the_set) {
-    const auto mixed = placed("segacd", {file("G.cue"), file("a:b.bin"), file("other.iso"), file("x.zip")});
-    CHECK(saved(mixed) == Names{"other.iso", "x.zip"} && mixed.refused.size() == 2);
-    const auto extras = placed("psx", {file("G.cue"), file("G.bin"), file("a:b.bin", "hack", "hack")});
-    CHECK(saved(extras) == Names{"G.bin", "G.cue"} && extras.refused.size() == 1);
+TEST(iso_files_are_in_the_set) {
+    for (const char* slug : {"psx", "segacd"}) {
+        const auto whole = placed(slug, {file("G.cue"), file("G.iso")});
+        CHECK(saved(whole) == Names{"G.iso", "G.cue"} && whole.refused.empty());
+        CHECK(all_refused(placed(slug, {file("G.cue"), file("a:b.iso")}), 2, discNames));
+        CHECK(all_refused(placed(slug, {file("G.cue"), file("a:b.bin"), file("c.iso")}), 3, discNames));
+        CHECK(all_refused(placed(slug, {file("G.cue"), file("c.iso", "a"), file("c.iso", "b")}), 3, discNames));
+        const auto holes = placed(slug, {file("G.cue"), missing("a.iso"), file("b.bin")});
+        CHECK(holes.files.empty() && holes.refused.size() == 3);
+        for (const auto& [from, why] : holes.refused) CHECK(why == (from.missing ? gone : discMissing));
+        // Without a .cue each .iso is its own disc.
+        CHECK(saved(placed(slug, {file("a:b.iso"), missing("c.iso")})) == Names{"a_b.iso"});
+    }
+}
+
+TEST(a_cue_needs_a_track) {
+    for (const char* slug : {"psx", "segacd"}) {
+        CHECK(refusal(slug, file("G.cue")) == noTrack);
+        CHECK(all_refused(placed(slug, {file("G.cue"), file("H.cue")}), 2, noTrack));
+        const auto hack = placed(slug, {file("G.cue"), file("G.bin", "hack", "hack")});
+        CHECK(hack.files.empty() && hack.refused.size() == 2);
+        CHECK(hack.refused.size() == 2 && hack.refused[0].second == extra && hack.refused[1].second == noTrack);
+        const auto text = placed(slug, {file("G.cue"), file("notes.txt")});
+        CHECK(text.files.empty() && text.refused.size() == 2);
+        CHECK(text.refused.size() == 2 && text.refused[1].second == noTrack);
+    }
+}
+
+TEST(a_disc_with_tracks_we_dont_save_is_refused) {
+    for (const char* slug : {"psx", "segacd"}) {
+        for (const char* track : {"t.wav", "t.img", "t.mp3", "t.OGG", "t.Flac", "t.ape", "t.AIFF", "G2.bin?", "G2.ISO*",
+                                  "G2.bin ?", "t.wav\x01"}) {
+            for (const std::string& category : {std::string(), std::string("game")}) {
+                const auto result = placed(slug, {file("G.cue"), file("G.bin"), file(track, "", category)});
+                CHECK(result.files.empty() && result.refused.size() == 3);
+                for (const auto& [from, why] : result.refused) CHECK(why == (from.name == track ? badType : discTracks));
+            }
+            const auto hack = placed(slug, {file("G.cue"), file("G.bin"), file(track, "hack", "hack")});
+            CHECK(saved(hack) == Names{"G.bin", "G.cue"});
+        }
+        const auto onlyUnsaved = placed(slug, {file("G.cue"), file("G.img")});
+        CHECK(onlyUnsaved.files.empty() && onlyUnsaved.refused.size() == 2);
+        CHECK(onlyUnsaved.refused.size() == 2 && onlyUnsaved.refused[1].second == discTracks);
+        // Without a .cue nothing is a set.
+        CHECK(saved(placed(slug, {file("G.bin"), file("t.wav")})) == Names{"G.bin"});
+    }
+}
+
+TEST(harmless_extras_leave_the_set_alone) {
+    for (const char* slug : {"psx", "segacd"}) {
+        const auto result = placed(slug, {file("G.cue"), file("G.bin"), file("a.txt"), file("a.jpg"), file("a.m3u"),
+                                          file("a.sbi"), file("a?.txt"), file("a:b.bin", "hack", "hack")});
+        CHECK(saved(result) == Names{"G.bin", "G.cue"} && result.refused.size() == 6);
+    }
+    const auto other = placed("segacd", {file("G.cue"), file("G.bin"), file("a:b.chd"), file("x.zip")});
+    CHECK(saved(other) == Names{"G.bin", "a_b.chd", "x.zip", "G.cue"});
     // Without a .cue, names may change.
     CHECK(saved(placed("psx", {file("a:b.bin"), file("a:b.bin")})) == Names{"a_b.bin", "a_b (2).bin"});
+}
+
+TEST(a_replaced_byte_counts_as_a_changed_name) {
+    // What the RomM client makes of a byte that is not valid UTF-8.
+    const std::string name = "G\xEF\xBF\xBD.bin";
+    for (const char* slug : {"psx", "segacd"}) {
+        CHECK(all_refused(placed(slug, {file("G.cue"), file(name)}), 2, discNames));
+        CHECK(all_refused(placed(slug, {file("G\xEF\xBF\xBD.cue"), file("G.bin")}), 2, discNames));
+        CHECK(only(slug, file(name)).name == name);
+    }
+}
+
+TEST(thousands_of_equal_names_are_numbered) {
+    std::vector<RomFile> files(4000, file("a.pkg"));
+    files.push_back(file("a (3).pkg"));
+    const Names names = saved(placed("ps3", files));
+    CHECK(names.size() == 4001 && names[0] == "a.pkg" && names[1] == "a (2).pkg" && names[2] == "a (4).pkg");
+    CHECK(names.size() == 4001 && names[3999] == "a (4001).pkg" && names[4000] == "a (3).pkg");
 }
 
 TEST(retro_folders_from_settings) {
     const auto chosen = [](const std::string& folder) {
         return only("snes", file("a.sfc"), {{{"snes", folder}}}).folder;
     };
-    CHECK(chosen("/dev_usb000/SNES") == "/dev_usb000/SNES");
+    CHECK(chosen("/dev_hdd0/SNES") == "/dev_hdd0/SNES");
     CHECK(chosen("/dev_hdd0/my roms/...x/") == "/dev_hdd0/my roms/...x");
-    CHECK(chosen("/dev_usb000//") == "/dev_usb000");
-    for (const char* bad : {"", "/", "//", "roms", "dev_hdd0/x", "/a/../b", "/a/..", "/./a", "/a/."})
+    CHECK(chosen("/dev_hdd0/x//") == "/dev_hdd0/x");
+    for (const char* bad : {"", "/", "//", "roms", "dev_hdd0/x", "/dev_usb000/SNES", "/dev_hdd0", "/dev_hdd0/",
+                            "/dev_hdd0//", "/dev_hdd0x/a", "/DEV_HDD0/a", "/a/b", "/dev_hdd0/a/../b",
+                            "/dev_hdd0/..", "/dev_hdd0/./a", "/dev_hdd0/a/."})
         CHECK(chosen(bad) == "/dev_hdd0/ROMS/snes");
     CHECK(only("nes", file("a.nes"), {{{"snes", "/x"}}}).folder == "/dev_hdd0/ROMS/nes");
     CHECK(only("ps3", file("a.pkg"), {{{"ps3", "/x"}}}).folder == "/dev_hdd0/packages");

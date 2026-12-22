@@ -2,13 +2,13 @@
 
 #include "text.hpp"
 
+#include <map>
 #include <set>
 
 namespace rb {
 namespace {
 
 constexpr size_t maxNameBytes = 200;
-constexpr char missingReason[] = "Missing on the server";
 
 struct Row {
     std::string_view slugs, endings;  // words with spaces between them
@@ -123,7 +123,9 @@ std::string numbered(const std::string& name, int number) {
 
 std::string retro_folder(const Folders& folders, const std::string& slug) {
     const auto chosen = folders.retro.find(slug);
-    if (chosen != folders.retro.end() && chosen->second.starts_with('/')) {
+    // Only the internal drive: a USB drive can take "Game.sfc" and "game.sfc" for one file.
+    constexpr std::string_view drive = "/dev_hdd0/";
+    if (chosen != folders.retro.end() && chosen->second.starts_with(drive)) {
         std::string_view path = chosen->second;
         while (path.ends_with('/')) path.remove_suffix(1);
         bool dots = false;
@@ -133,7 +135,7 @@ std::string retro_folder(const Folders& folders, const std::string& slug) {
             dots = dots || part == "." || part == "..";
             rest = others;
         }
-        if (!path.empty() && !dots) return std::string(path);
+        if (path.size() > drive.size() && !dots) return std::string(path);
     }
     return "/dev_hdd0/ROMS/" + slug;
 }
@@ -148,6 +150,9 @@ bool in_ps3_game(std::string_view folder) {
     return false;
 }
 
+// A category other than the game itself: DLC, a hack, a manual and so on.
+bool extra(const RomFile& file) { return !file.category.empty() && file.category != "game"; }
+
 struct Candidate {
     const RomFile* file;
     const Row* row;       // null when the type is refused
@@ -155,19 +160,19 @@ struct Candidate {
     std::string refusal;  // empty when it is accepted
 
     bool is(std::string_view ending) const { return lower(ending_of(name)) == ending; }
-    bool in_disc_set() const { return row && (is("bin") || is("cue")); }
 };
 
 // Gives each accepted file a name that no other accepted file has.
 void name_files(std::vector<Candidate>& candidates) {
     std::set<std::string> wanted, taken;
+    std::map<std::string, int> next;  // per name: the numbers below are all in use
     for (const Candidate& c : candidates)
         if (c.refusal.empty()) wanted.insert(numbered(c.name, 1));
     for (Candidate& c : candidates) {
         if (!c.refusal.empty()) continue;
         std::string name = numbered(c.name, 1);
         if (taken.contains(name)) {
-            int number = 2;
+            int& number = next.try_emplace(name, 2).first->second;
             do name = numbered(c.name, number++);
             while (taken.contains(name) || wanted.contains(name));  // never another file's own name
         }
@@ -176,21 +181,41 @@ void name_files(std::vector<Candidate>& candidates) {
     }
 }
 
-// The .bin files a .cue lists are found by name, so they are saved unchanged and all together, or not at all.
+// A disc track the app doesn't save, also a .bin or .iso whose ending cleaning has spoiled, such as "bin_".
+bool unsaved_track(std::string_view name) {
+    std::string ending = lower(ending_of(name));
+    ending.erase(ending.find_last_not_of("_ ") + 1);
+    return has_word("wav img mp3 ogg flac ape aiff bin iso", ending);
+}
+
+// A .cue lists its track files by name, so it and the game's .bin and .iso files are saved unchanged and all together,
+// or not at all. Extras stay out of this.
 void check_disc_set(std::vector<Candidate>& candidates) {
-    bool cue = false, gone = false, renamed = false;
-    for (const Candidate& c : candidates) {
-        // A missing file is part of the set, an extra is not.
-        if (!c.in_disc_set() || (!c.refusal.empty() && c.refusal != missingReason)) continue;
+    std::vector<Candidate*> set;
+    bool cue = false, track = false, unsaved = false, gone = false, renamed = false;
+    for (Candidate& c : candidates) {
+        if (extra(*c.file)) continue;
+        if (!c.row) {
+            unsaved = unsaved || unsaved_track(c.name);
+            continue;
+        }
+        if (!c.is("cue") && !c.is("bin") && !c.is("iso")) continue;
+        set.push_back(&c);
         cue = cue || c.is("cue");
+        track = track || !c.is("cue");
         gone = gone || c.file->missing;
-        renamed = renamed || (!c.file->missing && c.name != c.file->name);
+        // U+FFFD: the RomM client has already replaced a byte of the name.
+        renamed = renamed || (!c.file->missing && (c.name != c.file->name || c.name.find("\uFFFD") != c.name.npos));
     }
-    if (!cue || (!gone && !renamed)) return;
-    for (Candidate& c : candidates)
-        if (c.in_disc_set() && c.refusal.empty())
-            c.refusal = gone ? "Part of this disc is missing on the server"
-                             : "This disc's file names can't be kept on the PS3";
+    if (!cue) return;
+    const char* reason = unsaved   ? "This app can't save all of this disc's tracks"
+                         : gone    ? "Part of this disc is missing on the server"
+                         : !track  ? "This disc has no track file to download"
+                         : renamed ? "This game's disc file names can't be kept on the PS3"
+                                   : nullptr;
+    if (!reason) return;
+    for (Candidate* c : set)
+        if (c->refusal.empty()) c->refusal = reason;
 }
 
 }  // namespace
@@ -221,10 +246,10 @@ Placement place(const Rom& rom, const Folders& folders) {
         std::string refusal;
         if (!row)
             refusal = "This file type can't be downloaded";
-        else if (!file.category.empty() && file.category != "game" && row->check != Check::Package)
+        else if (extra(file) && row->check != Check::Package)
             refusal = "Only the game itself can be downloaded, not extras";
         else if (file.missing)
-            refusal = missingReason;
+            refusal = "Missing on the server";
         candidates.push_back({&file, row, std::move(name), std::move(refusal)});
     }
     name_files(candidates);
