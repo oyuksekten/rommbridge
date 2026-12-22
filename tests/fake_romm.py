@@ -51,7 +51,7 @@ class Answer:
         self.size = self.start = self.end = 0
         self.etag = None
         self.last_modified = LAST_MODIFIED
-        self.use_range = True
+        self.use_range = self.use_if_range = True
         self.cut_after = self.stall_after = None
         self.silent = False
         self.version = "5.5.2"
@@ -100,6 +100,12 @@ def norange(answer):
 
 
 @fault
+def noifrange(answer):
+    """Sends the rest of the file even when If-Range names another version."""
+    answer.use_if_range = False
+
+
+@fault
 def shift(answer):
     def move(a):
         a.start -= 1
@@ -131,6 +137,12 @@ def contentrange(answer, value):
         if value != "none":
             a.headers["Content-Range"] = value.replace("_", " ").replace("~", "/")
     answer.after.append(replace)
+
+
+@fault
+def length(answer, value):
+    """A Content-Length that may be wrong."""
+    answer.after.append(lambda a: a.headers.update({"Content-Length": value}))
 
 
 @fault
@@ -217,7 +229,7 @@ def file(answer, size, name):
     condition = request.headers.get("If-Range")
     if not asked or not answer.use_range:
         return
-    if condition and condition not in (answer.etag, answer.last_modified):
+    if condition and answer.use_if_range and condition not in (answer.etag, answer.last_modified):
         return
     start = int(asked[1])
     if start >= answer.size:

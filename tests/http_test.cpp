@@ -109,20 +109,26 @@ struct DeafServer {
     }
 };
 
-bool stops_quickly(Fetch request) {
+// Stops the fetch a moment after `bodyBytes` have arrived, and checks that no others did.
+bool stops_quickly(Fetch request, size_t bodyBytes = 0) {
     std::atomic<bool> stop = false;
+    std::atomic<size_t> arrived = 0;
     request.stop = &stop;
     Clock::time_point asked;
     std::thread other([&] {
+        for (int i = 0; i < 500 && arrived < bodyBytes; ++i) std::this_thread::sleep_for(10ms);
         std::this_thread::sleep_for(200ms);
         asked = Clock::now();
         stop = true;
     });
-    const Result result = fetch(request, certificate("tls_good"));
+    const FetchEnd end = rb::curl_http(certificate("tls_good"))->fetch(request, [&](const char*, size_t size) {
+        arrived += size;
+        return true;
+    });
     const auto ended = Clock::now();
-    const bool stoppedFirst = !stop;
+    const bool endedBeforeStop = !stop;
     other.join();
-    return result.end == FetchEnd::Stopped && !stoppedFirst && ended - asked < 1s;
+    return end == FetchEnd::Stopped && !endedBeforeStop && ended - asked < 1s && arrived == bodyBytes;
 }
 
 struct Asked {
@@ -159,6 +165,20 @@ TEST(whole_file) {
     CHECK(result.body.size() == 300000);
     CHECK(matches(result.body, 0));
     CHECK(!has(requests("/file/300000/whole"), "range:"));
+}
+
+TEST(starts_a_file_over_4gib) {
+    std::atomic<bool> stop = false;
+    Fetch request = file(at("/file/5368709120/large"), 5ull << 30);
+    request.stop = &stop;
+    std::string body;
+    const FetchEnd end = rb::curl_http("")->fetch(request, [&](const char* data, size_t length) {
+        body.append(data, length);
+        stop = true;
+        return true;
+    });
+    CHECK(end == FetchEnd::Stopped);
+    CHECK(!body.empty() && matches(body, 0));
 }
 
 TEST(resume_past_4gib) {
@@ -201,6 +221,11 @@ TEST(no_range_support) { CHECK(refused(file(at("/norange/file/1000/a"), 1000, 10
 TEST(wrong_offset) { CHECK(refused(file(at("/shift/file/1000/a"), 1000, 100), FetchEnd::Changed)); }
 TEST(size_differs) { CHECK(refused(file(at("/total/1001/file/1000/a"), 1000, 100), FetchEnd::Changed)); }
 TEST(unknown_total) { CHECK(refused(file(at("/total/unknown/file/1000/a"), 1000, 100), FetchEnd::Changed)); }
+
+TEST(length_disagrees_with_the_range) {
+    for (const std::string length : {"899", "901", "1000"})
+        CHECK(refused(file(at("/length/" + length + "/file/1000/a"), 1000, 100), FetchEnd::Changed));
+}
 
 TEST(bad_content_range) {
     for (const std::string value : {"none", "bytes", "bytes_100-999", "bytes_-100-999~1000", "bytes_100-~1000",
@@ -247,6 +272,27 @@ TEST(changed_file_of_same_size) {
     CHECK(refused(request, FetchEnd::Changed));
     CHECK(validator == saved);
     CHECK(has(requests("/changing/drop/400/file/1000/edited"), "if-range: " + saved));
+}
+
+TEST(changed_file_when_the_server_ignores_if_range) {
+    std::string validator = "\"an older version\"";
+    Fetch request = file(at("/noifrange/file/1000/ignored"), 1000, 400);
+    request.validator = &validator;
+    CHECK(refused(request, FetchEnd::Changed));
+    CHECK(validator == "\"an older version\"");
+}
+
+TEST(resumes_when_versions_cant_be_compared) {
+    const std::string tag = "\"an older version\"", date = "Mon, 01 Jan 2001 00:00:00 GMT";
+    const std::pair<std::string, std::string> cases[] = {{"/notags", tag}, {"/weaktag", tag}, {"", date}};
+    for (const auto& [fault, saved] : cases) {
+        std::string validator = saved;
+        Fetch request = file(at("/noifrange" + fault + "/file/1000/unknown"), 1000, 400);
+        request.validator = &validator;
+        const Result result = fetch(request);
+        CHECK(result.end == FetchEnd::Complete);
+        CHECK(result.body.size() == 600 && matches(result.body, 400));
+    }
 }
 
 TEST(unchanged_file_resumes) {
@@ -362,7 +408,7 @@ TEST(proxy_settings_are_ignored) {
 }
 
 TEST(stop_flag) { CHECK(stops_quickly(file(at("/silent/file/10/a"), 10))); }
-TEST(stop_flag_mid_body) { CHECK(stops_quickly(file(at("/stall/400/file/1000/a"), 1000))); }
+TEST(stop_flag_mid_body) { CHECK(stops_quickly(file(at("/stall/400/file/1000/a"), 1000), 400)); }
 
 TEST(stop_flag_while_connecting) {
     DeafServer server(0);

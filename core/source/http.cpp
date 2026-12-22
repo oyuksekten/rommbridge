@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <fstream>
 #include <optional>
 #include <utility>
@@ -16,6 +17,8 @@ namespace {
 constexpr long connectTimeoutSeconds = 20;
 constexpr long stallSeconds = 30;
 constexpr int waitMilliseconds = 50;
+
+bool strong_tag(std::string_view text) { return text.size() > 2 && text.starts_with('"') && text.ends_with('"'); }
 
 struct Head {
     long status = 0;
@@ -42,8 +45,7 @@ struct Head {
     }
 
     std::string validator() const {
-        const bool strong = etag.size() > 2 && etag.starts_with('"') && etag.ends_with('"');
-        const std::string& best = strong ? etag : lastModified;
+        const std::string& best = strong_tag(etag) ? etag : lastModified;
         return safe_in_header(best) ? best : "";
     }
 };
@@ -258,6 +260,10 @@ private:
         } else {
             const auto range = parse_range(head.contentRange);
             if (status != 206 || !range || range->first != request.offset || range->total != request.expectedSize)
+                return FetchEnd::Changed;
+            // Some servers ignore If-Range.
+            if (request.validator && strong_tag(*request.validator) && strong_tag(head.etag) &&
+                *request.validator != head.etag)
                 return FetchEnd::Changed;
             limit = range->last + 1;
         }

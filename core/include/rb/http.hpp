@@ -11,7 +11,8 @@
 
 namespace rb {
 
-// GET, POST or DELETE. The body is JSON and is only sent with POST.
+// GET, POST or DELETE. The body is JSON and is only sent with POST. A bearer with control characters is left out, here and
+// in Fetch, so the server answers 401.
 struct Request {
     std::string method, url, body, bearer;
     size_t maxBytes = 4u << 20;
@@ -51,7 +52,7 @@ using Sink = std::function<bool(const char*, size_t)>;
 class Http {
 public:
     virtual ~Http() = default;
-    // Ok means a whole reply arrived, whatever its status.
+    // Ok means a whole reply arrived, whatever its status. Offline also for another method or an invalid address.
     virtual Net send(const Request&, Reply&) = 0;
     // Gives the sink the bytes from offset on, and nothing that isn't part of the expected file.
     virtual FetchEnd fetch(const Fetch&, const Sink&) = 0;
