@@ -155,16 +155,34 @@ TEST(hex) {
     CHECK(!from_hex("00fg10", back, 3));
 }
 
-TEST(receive_speed_leaves_out_pauses) {
+TEST(receive_speed_counts_stalls) {
     Meter meter;
     meter.begin(1000000);
     meter.add(3000000, 2000000);
-    meter.add(3000000, 3000000);
-    meter.add(3000000, 63000000);  // the network was away for a minute
-    meter.add(3000000, 64000000);
-    CHECK(meter.receiving() == 3000000 * 4 / 3);
-    CHECK(meter.overall(64000000) == 12000000 / 63);
+    meter.add(3000000, 12000000);  // a slow disk or server is part of the speed
+    CHECK(meter.receiving() == 6000000 / 11);
     CHECK(Meter{}.receiving() == 0);
+}
+
+TEST(receive_speed_leaves_out_failed_connections) {
+    Meter meter;
+    meter.begin(1000000);
+    meter.add(3000000, 2000000);
+    meter.failed(4000000);         // two seconds passed before the failure was noticed
+    meter.failed(20000000);        // the second try got nothing
+    meter.add(3000000, 63000000);  // the network is back
+    meter.add(3000000, 64000000);
+    CHECK(meter.receiving() == 9000000 / 4);
+    CHECK(meter.overall(64000000) == 9000000 / 63);
+}
+
+TEST(resume_past_4gib_is_needed_for_big_files) {
+    constexpr uint64_t limit = 4294967296;
+    CHECK(!resume_proven(5500000000, 0));
+    CHECK(!resume_proven(5500000000, limit));
+    CHECK(resume_proven(5500000000, limit + 1));
+    CHECK(resume_proven(limit, 0));  // too small to test it
+    CHECK(!resume_proven(limit + 1, 0));
 }
 
 TEST_MAIN

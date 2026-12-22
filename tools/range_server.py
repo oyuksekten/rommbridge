@@ -29,7 +29,7 @@ COVER_WIDTH, COVER_HEIGHT, COVERS = 1000, 1500, 12
 def parse_size(text):
     match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(B|KB|MB|GB)?", text.strip(), re.IGNORECASE)
     if not match:
-        raise argparse.ArgumentTypeError("use a size like 4.5GB, 20MB or 123456")
+        raise argparse.ArgumentTypeError("use a size like 5.5GB, 20MB or 123456")
     size = round(float(match[1]) * {"B": 1, "KB": 10**3, "MB": 10**6, "GB": 10**9}[(match[2] or "B").upper()])
     if size < 1:
         raise argparse.ArgumentTypeError("the size must be at least 1 byte")
@@ -267,7 +267,7 @@ def main():
     maker = commands.add_parser("make", help="write the test files and probe.json")
     maker.add_argument("folder")
     maker.add_argument("--address", required=True, help="this PC as the PS3 reaches it: <pc-address>:8000")
-    maker.add_argument("--size", type=parse_size, default="4.5GB", help="size of test.bin (default 4.5GB)")
+    maker.add_argument("--size", type=parse_size, default="5.5GB", help="size of test.bin (default 5.5GB)")
     maker.add_argument("--romm-url", help="https address of a file on the RomM server, for run C")
     maker.add_argument("--token-file", help="text file with the RomM token, for run C")
     maker.add_argument("--auto", action="store_true", help="the probe starts every run by itself, then closes")
@@ -280,6 +280,8 @@ def main():
     options = parser.parse_args()
     if options.run is make and bool(options.romm_url) != bool(options.token_file):
         parser.error("--romm-url and --token-file go together")
+    if options.run is make and options.romm_url and not options.romm_url.lower().startswith("https://"):
+        parser.error("--romm-url must start with https://, or the token could be read on the way")
     options.run(options)
 
 

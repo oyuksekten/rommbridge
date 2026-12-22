@@ -23,4 +23,4 @@ licences. The texts are in `licenses/`. Every PS3 package carries `LICENSE`, thi
 | mbedTLS | 2.28.10 | Apache-2.0, `licenses/Apache-2.0.txt` |
 | json-c | 0.17 | MIT, `licenses/json-c.txt` |
 | zlib | 1.2.13 | zlib, `licenses/zlib.txt` |
-| newlib | 1.20.0 | BSD-style, under each file's own notice |
+| newlib | 1.20.0 | BSD-style and others, `licenses/newlib.txt` |

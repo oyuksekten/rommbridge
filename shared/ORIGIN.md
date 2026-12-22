@@ -32,4 +32,5 @@ Nothing yet.
 | --- | --- | --- |
 | `shared/stb/stb_image.h` (2.30), `licenses/stb.txt` | github.com/nothings/stb, commit `4e9b368bfc071e97206ea5c6adba68dd0cbf8897` | no |
 | `ps3/assets/roots.pem` | Mozilla's root certificates as `certifi/cacert.pem` in github.com/certifi/python-certifi 2026.11.20, commit `bf6a4859116b0cba96673893e394298bbe529b1f`, SHA-256 `bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1` | no |
+| `licenses/newlib.txt` | `COPYING.NEWLIB` of newlib 1.20.0, from the build image | no |
 | `licenses/MPL-2.0.txt` | mozilla.org/media/MPL/2.0/index.txt | no |

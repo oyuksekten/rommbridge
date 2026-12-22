@@ -9,18 +9,23 @@ The test app and RomMBridge share the id `RMBR00001`. The test app writes only i
 
 | Run | Passes when |
 | --- | --- |
-| A | the log says `PASS`, it went on by itself after the cable was out for 60 s, and the speed "while receiving" is 3 MB/s or more |
-| B | the log says `going on from` a number above 0 after the app was reopened, and then `PASS` |
+| A | after the cable was out for 60 s, the log says by itself `going on from` a number above 4294967296, then `PASS`, and the speed "while receiving" is 3 MB/s or more |
+| B | after the app was reopened, the log says `going on from` a number above 4294967296, and then `PASS` |
 | C | the log says `PASS` over an `https` address |
-| D | the log says `PASS` (12 covers decoded and drawn in under 2 s) and the lowest free memory is above 0 KB |
+| D | the log says `PASS` (12 covers decoded and drawn in under 2 s) |
+
+4294967296 bytes (4 GiB) is the largest size that old 32-bit code can handle, so going on from below it proves little. For A and B
+the app itself writes `FAIL` instead of `PASS` when that number was never passed. In run D the lowest free memory is only recorded:
+a picture that doesn't fit in memory fails the run by itself.
 
 If any run fails, stop and discuss it before building the app's screens. The name lookup and idle tests only record what happens.
 
-1 MB is 1,000,000 bytes. "While receiving" leaves out pauses of 5 s or more, so the unplugged minute doesn't count.
+1 MB is 1,000,000 bytes. "While receiving" leaves out only the time from a failed connection to the next received
+byte. The app needs up to 30 s to notice a pulled cable, and those seconds count.
 
 ## On the PC, before the session
 
-`<pc-address>` is the PC's address on the home network (`ipconfig`, "IPv4 Address"). `<test-folder>` needs 6 GB free. Keep it outside
+`<pc-address>` is the PC's address on the home network (`ipconfig`, "IPv4 Address"). `<test-folder>` needs 7 GB free. Keep it outside
 the repository.
 
 1. Build the package: `bash ps3/build.sh probe`. It writes `out/RomMBridgeProbe.pkg`.
@@ -34,8 +39,8 @@ the repository.
    python tools/range_server.py make <test-folder> --address <pc-address>:8000 --romm-url "<file-address>" --token-file <token-file>
    ```
 
-   Without the last two options there is no run C. The command writes a 4.5 GB random file, 12 pictures and `probe.json`. It reads the
-   RomM file once to learn its size and SHA-1. Running it again keeps the 4.5 GB file.
+   Without the last two options there is no run C. The command writes a 5.5 GB random file, 12 pictures and `probe.json`. It reads the
+   RomM file once to learn its size and SHA-1. Running it again keeps the 5.5 GB file. The RomM address must start with `https://`.
 5. Start the server and leave it running: `python tools/range_server.py serve <test-folder>`. If Windows asks, allow Python on
    private networks. It serves only `<test-folder>/files`, so `probe.json` with the token is not reachable.
 6. Check it from a phone or another PC: `http://<pc-address>:8000/cover-01.png` shows a picture.
@@ -43,7 +48,7 @@ the repository.
 ## On the PS3, once
 
 1. Turn HEN on. Check that the date and time are right: HTTPS needs them. Use a network cable.
-2. Check for 10 GB of free space.
+2. Check for 7 GB of free space. Each run needs 5.6 GB, so delete the test files after each one.
 3. Copy `RomMBridgeProbe.pkg` to a USB stick and install it from Game > Package Manager > Install Package Files > Standard.
 4. Start "RomMBridge Probe". It says `probe.json is missing`. That start also makes the data folder.
 5. Send `<test-folder>/probe.json` by FTP to `/dev_hdd0/game/RMBR00001/USRDIR/data/probe.json`.
@@ -54,20 +59,22 @@ PS button and choose Quit Game.
 
 ## Run A: over 4 GB, with the cable out
 
-1. Choose A and press Cross. Wait until about 2 GB are done.
+1. Choose A and press Cross. Wait until about 4.8 GB are done (4800000000 bytes), but no more
+   than 5.2 GB.
 2. Pull the network cable out of the PS3. Wait 60 s by a clock. Put it back.
-3. Don't press anything. Within about two minutes the log shows `trying again`, and then `downloading` with a rising number.
+3. Don't press anything. Within about two minutes the log shows `trying again`, and then `going on
+   from` with a number. Write it down. It must be above 4294967296.
 4. Wait for `A: PASS`. After the download the app reads the whole file back, which takes a few minutes.
 5. Write down the "while receiving" speed.
 6. Press Square twice to delete the file.
 
 ## Run B: closing the app in the middle
 
-1. Choose B and press Cross. Wait until about 2.5 GB are done.
+1. Choose B and press Cross. Wait until about 4.8 GB are done, but no more than 5.2 GB.
 2. Press the PS button and choose Quit Game. The app closes within a few seconds.
 3. Start the app again, choose B and press Cross.
-4. The log says `going on from` with a number up to 64 MiB lower than where it stopped. This is on purpose: the app goes on only from
-   what it knows is on the disk, as after a power cut.
+4. The log says `going on from` with a number up to 65 MiB lower than where it stopped. Write it down. It must be above 4294967296.
+   The lower number is on purpose: the app goes on only from what it knows is on the disk, as after a power cut.
 5. Wait for `B: PASS`. Press Square twice.
 
 ## Run C: HTTPS from RomM
@@ -80,7 +87,8 @@ means the address leads to a login page.
 
 ## Run D: covers
 
-1. Choose D and press Cross. A page of 12 pictures appears.
+1. Choose D and press Cross. A page of 12 pictures appears. If the network is dead, Circle or Quit Game can take up to 30 s here,
+   because a cover request can't be interrupted.
 2. Press any button to go back. Write down the times and the lowest free memory.
 
 The pictures come from the PC and not from the data folder, because the app will get covers over the network too. Only decoding and
@@ -98,7 +106,7 @@ This measures how long Circle can hang. The PS3's name lookup can't be interrupt
 ## Idle and automatic power-off
 
 1. Write down the current value of Settings > Power Save Settings > System Auto-Off. Then set it to 1 hour.
-2. Start the app, choose Idle and press Cross. It downloads the 4.5 GB file again and again.
+2. Start the app, choose Idle and press Cross. It downloads the 5.5 GB file again and again.
 3. Put the controller down for 90 minutes.
 4. If the PS3 is off, turn it on, turn HEN on and read the log: the last line before the new `---- start` gives the time it went
    off. A line is written at least every 30 s. If it is still on, write that down and press Circle.
@@ -117,7 +125,7 @@ Date: &nbsp; Console model and firmware: &nbsp; Network (cable or Wi-Fi):
 
 | Run | Result | Speed while receiving | Speed with pauses | Free memory | Notes |
 | --- | --- | --- | --- | --- | --- |
-| A | | | | | retries: |
+| A | | | | | retries: &nbsp; went on from: |
 | B | | | | | went on from: |
 | C | | | | | |
 

@@ -293,6 +293,7 @@ public:
         for (int failures = 0;;) {
             const uint64_t before = position();
             job_.phase = "downloading";
+            resuming_ = before > 0 && before < run_.size;
             const auto sink = [this](const char* data, size_t size) { return add(data, size); };
             const rb::FetchEnd end = http.fetch({.url = run_.url,
                                                  .bearer = run_.bearer,
@@ -316,6 +317,7 @@ public:
                 job_.note(std::string("FAIL ") + name_of(end));
                 return false;
             }
+            meter_.failed(now());
             const int seconds = probe::retry_seconds(failures++);
             job_.note(format("%s at %llu (%s): trying again in %d s", name_of(end), ull(position()), network().c_str(),
                             seconds));
@@ -324,8 +326,8 @@ public:
         }
         if (!write_buffer() || !flush()) return disk_failed();
         file_.close();
-        job_.note(format("received all %llu bytes in %lld s: %s while receiving, %s with pauses", ull(run_.size),
-                        ms(now() - start) / 1000, speed(meter_.receiving()).c_str(),
+        job_.note(format("all %llu bytes are here. Since this start: %llu bytes in %lld s, %s while receiving, %s with pauses",
+                        ull(run_.size), ull(session_), ms(now() - start) / 1000, speed(meter_.receiving()).c_str(),
                         speed(meter_.overall(now())).c_str()));
         if (hash_.finish() != run_.sha1) {
             remove_records();
@@ -359,7 +361,11 @@ public:
         const int64_t time = std::max<int64_t>(now() - start, 1);
         if (sysLv2FsRename((base_ + ".part").c_str(), (base_ + ".bin").c_str()) != 0)
             return job_.note("FAIL could not rename the file");
-        job_.note("PASS the file on the disk matches too, read at " + speed(size * 1000000 / static_cast<uint64_t>(time)));
+        job_.note("the file on the disk matches too, read at " + speed(size * 1000000 / static_cast<uint64_t>(time)));
+        if (probe::resume_proven(run_.size, highestResume_))
+            job_.note("PASS");
+        else
+            job_.note("FAIL the file is right, but this start never went on from above 4294967296 bytes: run it again");
     }
 
     void remove_records() {
@@ -400,7 +406,7 @@ private:
         sequence_ = saved->sequence;
         validator_ = saved->validator;
         job_.position = at;
-        job_.note(format("going on from %llu; the part file had %llu bytes", ull(at), ull(partSize)));
+        job_.note(format("the part file has %llu bytes, cut back to %llu", ull(partSize), ull(at)));
         return true;
     }
     bool start_over() {
@@ -408,13 +414,19 @@ private:
         if (!file_.open(base_ + ".part", SYS_O_WRONLY | SYS_O_CREAT | SYS_O_TRUNC)) return disk_failed();
         hash_.reset();
         validator_.clear();
-        written_ = flushed_ = sequence_ = buffered_ = 0;
+        written_ = flushed_ = sequence_ = buffered_ = highestResume_ = 0;
         job_.position = 0;
         job_.note("starting from the beginning");
         return true;
     }
     bool add(const char* data, size_t size) {
+        if (resuming_) {
+            resuming_ = false;
+            highestResume_ = std::max(highestResume_, position());
+            job_.note(format("going on from %llu", ull(position())));
+        }
         meter_.add(size, now());
+        session_ += size;
         job_.received += size;
         job_.receiving = meter_.receiving();
         while (size > 0) {
@@ -460,7 +472,8 @@ private:
     Sha1 hash_;
     std::string validator_;
     probe::Meter meter_;
-    uint64_t written_ = 0, flushed_ = 0, sequence_ = 0;
+    uint64_t written_ = 0, flushed_ = 0, sequence_ = 0, session_ = 0, highestResume_ = 0;
+    bool resuming_ = false;
     size_t buffered_ = 0;
 };
 
@@ -558,11 +571,13 @@ void run_covers(Job& job, rb::Http& http) {
         const int size = static_cast<int>(reply.body.size());
         int width = 0, height = 0, channels = 0;
         std::unique_ptr<unsigned char, void (*)(void*)> pixels(nullptr, free);
-        if (stbi_info_from_memory(data, size, &width, &height, &channels) && width <= 1000 && height <= 1500)
-            pixels.reset(stbi_load_from_memory(data, size, &width, &height, &channels, 3));
+        const bool known = stbi_info_from_memory(data, size, &width, &height, &channels);
+        const bool fits = width <= 1000 && height <= 1500;
+        if (known && fits) pixels.reset(stbi_load_from_memory(data, size, &width, &height, &channels, 3));
         const int64_t decoded = now();
         if (!pixels) {
-            job.note(format("FAIL %s: not a PNG of at most 1000 x 1500 (%d x %d)", number.c_str(), width, height));
+            job.note(format("FAIL %s: %d x %d, %s", number.c_str(), width, height,
+                            fits ? stbi_failure_reason() : "larger than 1000 x 1500"));
             ++failed;
             continue;
         }

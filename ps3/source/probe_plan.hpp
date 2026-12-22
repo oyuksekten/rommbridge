@@ -227,24 +227,38 @@ inline uint64_t resume_at(const std::optional<Position>& position, const Run& ru
     return position->offset;
 }
 
+// A file over 4 GiB is only a full test if a download went on from beyond what 32 bits can hold.
+inline bool resume_proven(uint64_t size, uint64_t highestResume) {
+    constexpr uint64_t limit = uint64_t{1} << 32;
+    return size <= limit || highestResume > limit;
+}
+
 // Average speeds in bytes a second. Times are in microseconds.
 class Meter {
 public:
     void begin(int64_t now) { start_ = last_ = now; }
     void add(uint64_t bytes, int64_t now) {
-        constexpr int64_t pause = 5000000;
-        if (now - last_ < pause) active_ += now - last_;
-        last_ = now;
+        count_to(now);
+        waiting_ = false;
         bytes_ += bytes;
     }
-    // Leaves out pauses of 5 seconds or more, such as an unplugged network.
+    void failed(int64_t now) {
+        count_to(now);
+        waiting_ = true;
+    }
+    // Leaves out only the time from a failed connection to the next received byte.
     uint64_t receiving() const { return rate(active_); }
     uint64_t overall(int64_t now) const { return rate(now - start_); }
 
 private:
+    void count_to(int64_t now) {
+        if (!waiting_) active_ += now - last_;
+        last_ = now;
+    }
     uint64_t rate(int64_t time) const { return time > 0 ? bytes_ * 1000000 / static_cast<uint64_t>(time) : 0; }
     int64_t start_ = 0, last_ = 0, active_ = 0;
     uint64_t bytes_ = 0;
+    bool waiting_ = false;
 };
 
 }  // namespace probe
