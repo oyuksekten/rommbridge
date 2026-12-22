@@ -1,13 +1,11 @@
 #include "md5.hpp"
 
-#include <algorithm>
+#include "blocks.hpp"
+
 #include <bit>
-#include <cstring>
 
 namespace rb {
 namespace {
-
-constexpr size_t blockSize = 64;
 
 // The whole part of 2^32 * |sin(i + 1)|.
 constexpr uint32_t sines[64] = {
@@ -58,30 +56,13 @@ void Md5::block(const uint8_t* data) {
 }
 
 void Md5::add(const void* data, size_t size) {
-    if (size == 0) return;
-    const uint8_t* from = static_cast<const uint8_t*>(data);
-    const size_t held = length_ % blockSize;
-    length_ += size;
-    if (held > 0) {
-        const size_t part = std::min(size, blockSize - held);
-        std::memcpy(rest_.data() + held, from, part);
-        if (held + part < blockSize) return;
-        block(rest_.data());
-        from += part;
-        size -= part;
-    }
-    for (; size >= blockSize; from += blockSize, size -= blockSize) block(from);
-    std::memcpy(rest_.data(), from, size);
+    add_blocks(rest_, length_, data, size, [this](const uint8_t* full) { block(full); });
 }
 
 std::array<uint8_t, 16> Md5::done() const {
     Md5 end = *this;
-    const size_t held = length_ % blockSize;
-    uint8_t padding[blockSize + 8] = {0x80};
-    const size_t zerosEnd = held < 56 ? 56 - held : 120 - held;
-    store32(padding + zerosEnd, static_cast<uint32_t>(length_ * 8));
-    store32(padding + zerosEnd + 4, static_cast<uint32_t>(length_ * 8 >> 32));
-    end.add(padding, zerosEnd + 8);
+    const Padding last = padding(length_, std::endian::little);
+    end.add(last.bytes.data(), last.size);
     std::array<uint8_t, 16> hash;
     for (size_t i = 0; i < 4; ++i) store32(hash.data() + 4 * i, end.state_[i]);
     return hash;

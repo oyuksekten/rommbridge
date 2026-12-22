@@ -1,16 +1,15 @@
 // SHA-1 from FIPS 180-4.
 #include "rb/sha1.hpp"
 
+#include "blocks.hpp"
 #include "text.hpp"
 
-#include <algorithm>
 #include <bit>
 #include <cstring>
 
 namespace rb {
 namespace {
 
-constexpr size_t blockSize = 64;
 constexpr std::string_view version = "1:";
 constexpr size_t stateSize = 20, lengthSize = 8, checksumLength = 8;
 static_assert(Sha1::maxSaved == version.size() + 2 * (stateSize + lengthSize + blockSize - 1) + checksumLength);
@@ -75,29 +74,13 @@ void Sha1::block(const uint8_t* data) {
 }
 
 void Sha1::add(const void* data, size_t size) {
-    if (size == 0) return;
-    const uint8_t* from = static_cast<const uint8_t*>(data);
-    const size_t held = length_ % blockSize;
-    length_ += size;
-    if (held > 0) {
-        const size_t part = std::min(size, blockSize - held);
-        std::memcpy(rest_.data() + held, from, part);
-        if (held + part < blockSize) return;
-        block(rest_.data());
-        from += part;
-        size -= part;
-    }
-    for (; size >= blockSize; from += blockSize, size -= blockSize) block(from);
-    std::memcpy(rest_.data(), from, size);
+    add_blocks(rest_, length_, data, size, [this](const uint8_t* full) { block(full); });
 }
 
 std::array<uint8_t, 20> Sha1::done() const {
     Sha1 end = *this;
-    const size_t held = length_ % blockSize;
-    uint8_t padding[blockSize + 8] = {0x80};
-    const size_t zerosEnd = held < 56 ? 56 - held : 120 - held;
-    store64(padding + zerosEnd, length_ * 8);
-    end.add(padding, zerosEnd + 8);
+    const Padding last = padding(length_, std::endian::big);
+    end.add(last.bytes.data(), last.size);
     std::array<uint8_t, 20> hash;
     for (size_t i = 0; i < 5; ++i) store32(hash.data() + 4 * i, end.state_[i]);
     return hash;

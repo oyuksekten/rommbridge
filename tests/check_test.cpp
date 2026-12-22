@@ -1,3 +1,4 @@
+#include "../core/source/blocks.hpp"
 #include "check.hpp"
 #include "memory_files.hpp"
 #include "rb/check.hpp"
@@ -45,14 +46,16 @@ std::string flipped(std::string data, size_t at) {
 }
 std::string with_checksum(std::string text) { return text + sha1(text).substr(0, 8); }
 
-// "\x7fPKG", a revision, the type (1 is PS3) and then anything.
-std::string package_body(size_t size, char type = 1) {
+// "\x7fPKG", a revision, the type (1 is PS3), the size of the whole package at 24 and otherwise anything.
+std::string package_body(size_t size, char type = 1, uint64_t stated = 0) {
     std::string body = pattern(size);
     body.replace(0, 8, std::string("\x7fPKG\x80\0\0", 7) + type);
+    if (stated == 0) stated = size + 32;
+    for (int i = 0; i < 8; ++i) body[24 + i] = static_cast<char>(stated >> (56 - 8 * i));
     return body;
 }
-std::string package(size_t size, char type = 1) {
-    const std::string body = package_body(size - 32, type);
+std::string package(size_t size, char type = 1, uint64_t stated = 0) {
+    const std::string body = package_body(size - 32, type, stated);
     return body + raw_sha1(body) + std::string(12, '\0');
 }
 
@@ -137,6 +140,7 @@ TEST(sha1_saved_and_loaded_at_every_position) {
         CHECK(hash.has_value());
         if (!hash) continue;
         CHECK(hash->save() == text);
+        CHECK(hash->length() == at);
         hash->add(data.data() + at, data.size() - at);
         CHECK(hex(hash->done()) == whole);
     }
@@ -182,7 +186,17 @@ TEST(sha1_counts_beyond_4_gib) {
     if (!hash) return;
     CHECK(hex(hash->done()) == "eefbcb3989b1c28c2bd6139c30f4fc99a18763fb");
     hash->add("abc", 3);
+    CHECK(hash->length() == (1ull << 32) + 13);
     CHECK(hex(hash->done()) == "00d8a53cb8822202e98a62269f66510fc71ec411");
+}
+
+TEST(padding_holds_lengths_beyond_4_gib) {
+    const auto end = [](std::endian order) {
+        const rb::Padding last = rb::padding((1ull << 32) + 10, order);
+        return hex(std::string(last.bytes.begin(), last.bytes.begin() + last.size).substr(46));
+    };
+    CHECK(end(std::endian::big) == "0000000800000050");
+    CHECK(end(std::endian::little) == "5000000008000000");
 }
 
 TEST(md5_vectors_and_block_edges) {
@@ -243,9 +257,32 @@ TEST(rom_hashes) {
     // MD5 only counts without a SHA-1.
     CHECK(verdict(rightSha1, flipped(rightMd5, 0)) == Verdict::Verified);
     CHECK(verdict(flipped(rightSha1, 0), rightMd5) == Verdict::Damaged);
-    // RomM's hash of an archive is of a file inside it, so it doesn't count for the other kinds.
+    // RomM's hash of an archive is of a file inside it, so it doesn't count there.
     CHECK(verdict(flipped(rightSha1, 0), flipped(rightMd5, 0), Check::SizeOnly) == Verdict::SizeOnly);
-    CHECK(verdict(flipped(rightSha1, 0), flipped(rightMd5, 0), Check::Package) == Verdict::SizeOnly);
+}
+
+TEST(packages_with_a_hash_from_romm) {
+    const std::string good = package(1000), badFooter = flipped(good, 970);
+    const std::string noFooter = package_body(968) + std::string(32, '\0');
+    const auto verdict = [](const std::string& data, bool right) {
+        Download one(data);
+        one.file.sha1 = flipped(sha1(data), 0);
+        if (right) one.file.sha1 = sha1(data);
+        return one.check(Check::Package);
+    };
+    CHECK(verdict(good, true) == Verdict::Verified);
+    CHECK(verdict(good, false) == Verdict::Damaged);
+    CHECK(verdict(badFooter, true) == Verdict::Damaged);
+    CHECK(verdict(noFooter, true) == Verdict::Verified);
+    CHECK(verdict(noFooter, false) == Verdict::Damaged);
+    CHECK(verdict(pattern(1000), true) == Verdict::Verified);
+    CHECK(verdict(pattern(1000), false) == Verdict::Damaged);
+
+    Download one("abc");
+    one.file.md5 = "900150983cd24fb0d6963f7d28e17f72";
+    CHECK(one.check(Check::Package) == Verdict::Verified);
+    one.file.md5[0] = '8';
+    CHECK(one.check(Check::Package) == Verdict::Damaged);
 }
 
 TEST(size_only_never_says_verified) {
@@ -267,13 +304,36 @@ TEST(package_footers) {
     CHECK(checked(package_body(968) + std::string(32, '\0'), Check::Package) == Verdict::SizeOnly);
 }
 
+// Cut before it was sent, so it matches what arrived.
+TEST(a_package_shorter_than_it_states) {
+    const std::string empty = package_body(200000 - 32) + std::string(32, '\0');
+    for (const std::string& whole : {package(200000), empty}) {
+        for (const size_t size : {size_t{8}, size_t{24}, size_t{31}, size_t{32}, size_t{159}, size_t{160}, size_t{161},
+                                  size_t{65536}, size_t{131072}, whole.size() - 32, whole.size() - 1})
+            CHECK(checked(whole.substr(0, size), Check::Package) == Verdict::Damaged);
+        CHECK(checked(whole.substr(0, 7), Check::Package) == Verdict::SizeOnly);
+        CHECK(checked(whole.substr(0, 100000), Check::SizeOnly) == Verdict::SizeOnly);
+    }
+    // Also when everything else is right.
+    CHECK(checked(package(1000, 1, 1001), Check::Package) == Verdict::Damaged);
+    CHECK(checked(package(1000, 1, 1ull << 32), Check::Package) == Verdict::Damaged);
+    CHECK(checked(package(1000, 1, UINT64_MAX), Check::Package) == Verdict::Damaged);
+}
+
+TEST(a_package_longer_than_it_states) {
+    CHECK(checked(package(1000) + pattern(50), Check::Package) == Verdict::SizeOnly);
+    CHECK(checked(package(1000) + std::string(48, '\0'), Check::Package) == Verdict::SizeOnly);
+    // The footer at the end of the file still decides.
+    CHECK(checked(package(1000, 1, 1), Check::Package) == Verdict::Verified);
+    CHECK(checked(flipped(package(1000, 1, 999), 500), Check::Package) == Verdict::Damaged);
+}
+
 TEST(files_that_are_not_ps3_packages) {
     CHECK(checked(flipped(package(1000), 0), Check::Package) == Verdict::SizeOnly);
     CHECK(checked(flipped(package(1000), 3), Check::Package) == Verdict::SizeOnly);
     CHECK(checked(package(1000, 2), Check::Package) == Verdict::SizeOnly);
     CHECK(checked(pattern(1000), Check::Package) == Verdict::SizeOnly);
-    const std::string start = package_body(40);
-    for (size_t size = 0; size < 40; ++size) CHECK(checked(start.substr(0, size), Check::Package) == Verdict::SizeOnly);
+    for (size_t size = 0; size < 200; ++size) CHECK(checked(pattern(size), Check::Package) == Verdict::SizeOnly);
 }
 
 // Every way the footer can lie across an edge of the usual buffer sizes.
@@ -309,6 +369,11 @@ TEST(a_file_cut_or_taken_away_while_it_is_read) {
     Download cut(pattern(300000));
     CHECK(rb::check_file(cut.files, path, cut.file, Check::SizeOnly, cut.received, nullptr, [&](uint64_t bytes) {
               cut.files.files[path].data.resize(bytes);
+          }) == Verdict::Damaged);
+    // The buffer still holds zeros after an empty read, so the hash alone wouldn't notice.
+    Download zeros(std::string(300000, '\0'));
+    CHECK(rb::check_file(zeros.files, path, zeros.file, Check::SizeOnly, zeros.received, nullptr, [&](uint64_t bytes) {
+              zeros.files.files[path].data.resize(bytes);
           }) == Verdict::Damaged);
     Download gone(pattern(300000));
     CHECK(rb::check_file(gone.files, path, gone.file, Check::SizeOnly, gone.received, nullptr, [&](uint64_t) {

@@ -13,6 +13,8 @@ public:
     static constexpr size_t maxSaved = 192;
 
     void add(const void* data, size_t size);
+    // The number of bytes added so far.
+    uint64_t length() const { return length_; }
     // The hash of everything added so far. More can be added afterwards.
     std::array<uint8_t, 20> done() const;
     // Text of at most maxSaved letters, digits and colons, the same on every machine.

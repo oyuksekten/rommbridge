@@ -15,8 +15,9 @@ namespace rb {
 // Unreadable: nothing is known about the file, which may be fine.
 enum class Verdict { Verified, SizeOnly, Damaged, Unreadable, Stopped };
 
-// Reads the file once. received: of all bytes as they arrived. stop can be null and progress empty; progress gets the
-// number of bytes read so far.
+// Reads the file once. A package must pass its own checks and also match RomM's hash when there is one.
+// received: of all bytes as they arrived. stop can be null and progress empty; progress gets the number of
+// bytes read so far.
 Verdict check_file(Files&, const std::string& path, const RomFile&, Check, const Sha1& received,
                    const std::atomic<bool>* stop, std::function<void(uint64_t)> progress);
 
