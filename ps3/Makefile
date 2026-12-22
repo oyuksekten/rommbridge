@@ -8,7 +8,7 @@ REPO := $(abspath $(ROOT)/..)
 APP  ?= app
 
 ifeq ($(APP),probe)
-SRCS := $(REPO)/core/source/http.cpp $(ROOT)/source/probe.cpp $(REPO)/shared/ps3/rsxutil.cpp
+SRCS := $(REPO)/core/source/http.cpp $(REPO)/core/source/url.cpp $(ROOT)/source/probe.cpp $(REPO)/shared/ps3/rsxutil.cpp
 else
 $(error "APP must be probe")
 endif
