@@ -1,0 +1,139 @@
+#include "library.hpp"
+
+#include <algorithm>
+#include <utility>
+
+namespace rb {
+namespace {
+
+constexpr size_t mostPictures = 24;
+
+int part_of(int place) { return place - place % GameList::perLoad; }
+int row_of(int place) { return place - place % GameList::columns; }
+
+// The last letter that begins at or before the place.
+std::vector<Letter>::const_iterator letter_at(const std::vector<Letter>& letters, int place) {
+    const auto next = std::ranges::upper_bound(letters, place, {}, &Letter::first);
+    return next == letters.begin() ? letters.end() : next - 1;
+}
+
+}  // namespace
+
+GameList::GameList(bool withLetters) : withLetters_(withLetters), lettersWanted_(withLetters) {}
+
+bool GameList::loaded(int place) const {
+    return place >= 0 && place < total_ && parts_.contains(part_of(place));
+}
+
+const Game* GameList::at(int place) const {
+    if (!loaded(place)) return nullptr;
+    const auto& game = parts_.at(part_of(place))[static_cast<size_t>(place % perLoad)];
+    return game ? &*game : nullptr;
+}
+
+// The parts to have here, the most urgent first: at most four.
+std::vector<int> GameList::near() const {
+    if (total_ < 0) return {0};
+    if (total_ == 0) return {};
+    std::vector<int> parts = {part_of(cursor_)};
+    const int top = part_of(first_), bottom = part_of(std::min(first_ + shown, total_) - 1);
+    for (int part = top; part <= bottom; part += perLoad)
+        if (part != parts.front()) parts.push_back(part);
+    const int before = top - perLoad, after = bottom + perLoad;
+    for (const int part : {forward_ ? after : before, forward_ ? before : after})
+        if (part >= 0 && part < total_) parts.push_back(part);
+    return parts;
+}
+
+std::optional<int> GameList::wanted() const {
+    const std::vector<int> parts = near();
+    for (const int part : parts)
+        if (!parts_.contains(part)) return part;
+    if (lettersWanted_ && !parts.empty()) return parts.front();
+    return {};
+}
+
+void GameList::put(int first, GamePart part) {
+    if (!std::ranges::contains(near(), first)) return;
+    const int total = std::max(part.total, 0);
+    if (total_ >= 0 && total != total_) {
+        parts_.clear();
+        letters_.clear();
+        lettersWanted_ = withLetters_;
+    }
+    total_ = total;
+    if (part.letters) {
+        letters_ = std::move(*part.letters);
+        lettersWanted_ = false;
+    }
+    // Always a full part: places that the answer left out can't be shown, and aren't asked for again.
+    part.games.resize(perLoad);
+    parts_[first] = std::move(part.games);
+    go_to(std::clamp(cursor_, 0, std::max(total_ - 1, 0)));
+}
+
+// Scrolls no more than needed, and forgets the parts that are no longer near.
+void GameList::go_to(int place, bool toTop) {
+    cursor_ = place;
+    const int row = row_of(place);
+    first_ = toTop ? row : std::clamp(first_, std::max(row - columns, 0), row);
+    first_ = std::min(first_, std::max(row_of(std::max(total_ - 1, 0)) - columns, 0));
+    const std::vector<int> parts = near();
+    std::erase_if(parts_, [&](const auto& part) { return !std::ranges::contains(parts, part.first); });
+}
+
+bool GameList::move(sbui::Move move) {
+    if (total_ <= 0) return move != sbui::Move::Left;
+    const int next = sbui::grid_move(cursor_, total_, columns, move);
+    if (next < 0) return false;
+    if (row_of(next) != row_of(cursor_)) forward_ = next > cursor_;
+    go_to(next);
+    return true;
+}
+
+void GameList::jump(bool forward) {
+    auto to = letters_.cend();
+    if (forward) {
+        to = std::ranges::upper_bound(letters_, cursor_, {}, &Letter::first);
+    } else {
+        to = letter_at(letters_, cursor_);
+        if (to != letters_.cend() && to != letters_.cbegin()) --to;
+    }
+    if (to == letters_.cend() || to->first == cursor_ || to->first >= total_) return;
+    forward_ = forward;
+    go_to(to->first, true);
+}
+
+char GameList::letter() const {
+    const auto found = letter_at(letters_, cursor_);
+    return found == letters_.end() ? '\0' : found->name;
+}
+
+std::vector<int> GameList::pictures() const {
+    const int row = row_of(cursor_);
+    std::vector<int> rows = {row};
+    for (int other = first_; other < first_ + shown; other += columns)
+        if (other != row) rows.push_back(other);
+    const int before = first_ - columns, after = first_ + shown;
+    rows.push_back(forward_ ? after : before);
+    rows.push_back(forward_ ? before : after);
+
+    std::vector<int> places;
+    const auto add = [&](int place) {
+        if (at(place) && places.size() < mostPictures) places.push_back(place);
+    };
+    add(cursor_);
+    // From left to right wherever the cursor is, so that moving inside a row drops no picture.
+    for (const int start : rows)
+        for (int place = start; place < start + columns; place++)
+            if (place != cursor_) add(place);
+    return places;
+}
+
+void GameList::each(const std::function<void(Game&)>& change) {
+    for (auto& [first, games] : parts_)
+        for (std::optional<Game>& game : games)
+            if (game) change(*game);
+}
+
+}  // namespace rb

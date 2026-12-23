@@ -1,6 +1,7 @@
 #include "rb/app.hpp"
 
 #include "app_text.hpp"
+#include "library.hpp"
 #include "lock.hpp"
 #include "rb/account.hpp"
 #include "rb/batch.hpp"
@@ -39,14 +40,6 @@ struct Pairing {
     int interval = 0;
     uint64_t age = 0, sinceAnswer = 0;  // seconds
     bool asking = false;
-};
-
-struct Game {
-    Rom rom;
-    uint64_t bytes = 0;  // of what would be downloaded
-    bool downloadable = false;
-    bool onThisPs3 = false;
-    std::set<int> licencesHere = {};  // its licence files that are on this PS3, by their id in RomM
 };
 
 // A row of a game's own page. file: its id, for the rows of files.
