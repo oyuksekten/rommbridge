@@ -280,40 +280,69 @@ private:
 // Both calls are kernel functions, so their addresses come from the list of exports of the display driver.
 class Screen {
 public:
-    bool is_off() const { return off_; }
+    using State = probe::ScreenSwitch::State;
+    bool is_off() const { return switch_.state() == State::Off; }
 
     // False when it can't be done. The screen is on then.
     bool turn_off() {
-        if (off_) return true;
+        if (switch_.state() != State::On) return is_off();
         if (!enable_ && !find()) return false;
         // The buttons are read with each picture on the screen, and there may be none while it is off. This takes a timer instead.
         if (const int code = sceCtrlSetSamplingCycle(10000); code < 0) {
             note(format("screen: the buttons can't be read without it (0x%08x)", static_cast<unsigned>(code)));
             return false;
         }
-        off_ = true;
-        KernelCallArg values = {};
-        const int code = kuKernelCall(disable_, &values);
-        if (code != 0) turn_on();
-        note(format("screen off: call %d, answer 0x%08x", code, static_cast<unsigned>(values.ret1)));
-        return code == 0;
+        const unsigned before = pictures();
+        const bool off = switch_.turn_off([this](bool on) { return call(on); }, now());
+        if (!off) after_turning_on();
+        const unsigned after = pictures();
+        note(format("%sscreen off: call %d, answer 0x%08x; pictures in 0.1 s: %u before, %u after", off ? "" : "FAIL ", offAnswer_.call,
+                    static_cast<unsigned>(offAnswer_.result), before, after));
+        if (!off) note_on();
+        return off;
     }
+    // Does nothing when the screen is on. Never throws. The log comes last, because it needs memory.
     void turn_on() {
-        if (!off_) return;
-        KernelCallArg values = {};
-        int code = -1;
-        for (int tries = 0; tries < 3 && code != 0; ++tries) {
-            values = {};
-            code = kuKernelCall(enable_, &values);
+        if (switch_.state() == State::On) return;
+        switch_.turn_on([this](bool on) { return call(on); }, now());
+        after_turning_on();
+        try {
+            note_on();
+        } catch (const std::exception&) {
         }
-        sceCtrlSetSamplingCycle(0);
-        off_ = false;
-        // The PSP's own timer may have turned the light off meanwhile. This turns it on.
-        scePowerTick(PSP_POWER_TICK_ALL);
-        note(format("%sscreen on: call %d, answer 0x%08x", code == 0 ? "" : "FAIL ", code, static_cast<unsigned>(values.ret1)));
+    }
+    // For the main loop: turns the screen on, or tries again now and then when it refused.
+    void keep_on() {
+        if (switch_.state() == State::Off || switch_.due(now())) turn_on();
     }
 
 private:
+    // The PSP counts the pictures it shows. Nobody wrote down what the two calls answer, so this goes into the log beside it.
+    static unsigned pictures() {
+        const unsigned start = sceDisplayGetVcount();
+        sceKernelDelayThread(100000);
+        return sceDisplayGetVcount() - start;
+    }
+    probe::ScreenAnswer call(bool on) {
+        KernelCallArg values = {};
+        const int code = kuKernelCall(on ? enable_ : disable_, &values);
+        return (on ? onAnswer_ : offAnswer_) = {code, static_cast<int32_t>(values.ret1)};
+    }
+    void after_turning_on() {
+        // The timer goes on reading the buttons as long as the screen may be off.
+        if (switch_.state() == State::On) sceCtrlSetSamplingCycle(0);
+        // The PSP's own timer may have turned the light off meanwhile. This turns it on.
+        scePowerTick(PSP_POWER_TICK_ALL);
+    }
+    void note_on() {
+        constexpr int mostLines = 3;
+        const bool on = switch_.state() == State::On;
+        if (switch_.failures() > mostLines) return;
+        note(format("%sscreen on: call %d, answer 0x%08x; pictures in 0.1 s: %u%s", on ? "" : "FAIL ", onAnswer_.call,
+                    static_cast<unsigned>(onAnswer_.result), pictures(),
+                    on ? "" : switch_.failures() == mostLines ? "; trying on without more lines" : "; trying again"));
+    }
+
     bool find() {
         // Room for a longer record than the SDK knows.
         union {
@@ -351,11 +380,14 @@ private:
     }
 
     void *enable_ = nullptr, *disable_ = nullptr;
-    bool off_ = false;
+    probe::ScreenSwitch switch_;
+    probe::ScreenAnswer onAnswer_, offAnswer_;
 };
 Screen screen;
 
 enum class Dark { Waiting, Off, Unavailable };
+// Why the dark part ended early.
+enum class Wake { None, Button, Sleep, Limit };
 
 // What the worker does now. The main thread reads the atomics.
 struct Job {
@@ -370,7 +402,10 @@ struct Job {
     std::atomic<uint32_t> received{0}, position{0}, size{0};
     std::atomic<const char*> phase{"starting"};
     std::atomic<int> step{0};
-    // The worker asks for a dark screen, the main thread answers in screen. Any button takes the request back.
+    // The worker asks for a dark screen for some minutes, the main thread answers in screen. It takes the request back for the reason
+    // in wake.
+    std::atomic<int> darkMinutes{0};
+    std::atomic<Wake> wake{Wake::None};
     std::atomic<bool> dark{false};
     std::atomic<Dark> screen{Dark::Waiting};
 
@@ -871,6 +906,7 @@ public:
                 if (!server_ || !router_) find_addresses();
                 job_.phase = "downloading";
                 uint64_t position = 0;
+                silences_.connecting(now());
                 end = http->fetch({.url = run_.url,
                                    .bearer = run_.bearer,
                                    .expectedSize = run_.size,
@@ -907,19 +943,21 @@ public:
             job_.phase = "waiting to try again";
             for (const int64_t until = now() + retrySeconds * second; now() < until && poll();) sceKernelDelayThread(100000);
         }
-        if (joined_) report(silences_.data(now()), true);
+        if (joined_) report(silences_.end(now()), true);
     }
 
     void note_summary() {
         const std::string sent =
             announce_ ? format(", %d datagrams sent, %d not (last error %d)", sent_, unsent_, lastError_) : std::string(", nothing sent");
         job_.note(format("%d silences of 20 s or more, %lld s together, the longest %lld s; %d of them with joining Wi-Fi again",
-                         silences_.count(), ms(silences_.total()) / 1000, ms(silences_.longest()) / 1000, silences_.joined_count()));
+                         silences_.count(), ms(silences_.total()) / 1000, ms(silences_.longest()) / 1000, silences_.joined_count()) +
+                  (silences_.open() ? format("; one more was still open at the end, after %lld s", ms(silences_.open()) / 1000) : ""));
         job_.note(format("%d whole downloads, %d broken off, Wi-Fi joined %d times", files_, breaks_, joins_) + sent);
     }
     uint64_t bytes() const { return bytes_; }
     int64_t first() const { return first_; }  // 0 until something came
     int64_t last() const { return last_; }
+    probe::Silences& silences() { return silences_; }
 
 private:
     void report(const std::optional<probe::Silences::Silence>& silence, bool atEnd = false) {
@@ -929,7 +967,10 @@ private:
         job_.note(format("silence of %lld s, from %lld to %lld s after the start, ", ms(silence->length) / 1000, seconds(silence->from),
                          seconds(silence->from + silence->length)) +
                   (silence->joined ? "Wi-Fi was joined again" : "without joining Wi-Fi again") +
-                  (atEnd ? ", still silent at the end" : "") + (silenceLines_ == 0 ? " (later ones are only counted)" : ""));
+                  (atEnd ? ", still silent at the end" : "") + "; " +
+                  (announce_ ? probe::contact_text("datagram", silence->datagrams, silence->datagramBefore) + "; " : std::string()) +
+                  probe::contact_text("new connection", silence->connections, silence->connectionBefore) +
+                  (silenceLines_ == 0 ? " (later ones are only counted)" : ""));
     }
     // Also when nothing will be sent, so that both halves of the test do the same.
     void find_addresses() {
@@ -950,6 +991,7 @@ private:
             job_.note_detail(std::string("no address to announce to: ") + (server_ ? "" : "server ") + (router_ ? "" : "router"));
     }
     void announce() {
+        const int before = sent_;
         for (const auto& address : {server_, router_}) {
             if (!address) continue;
             int error = 0;
@@ -970,6 +1012,7 @@ private:
             ++(error ? unsent_ : sent_);
             if (error) lastError_ = error;
         }
+        if (sent_ > before) silences_.datagrams(now(), sent_ - before);
     }
 
     Job& job_;
@@ -1013,7 +1056,7 @@ void run_screen(Job& job, const Run& run, const Step& step) {
     const int64_t length = step.minutes * 60 * Endless::second;
     int64_t from = 0, silent = 0;
     uint64_t bytesFrom = 0;
-    bool button = false;
+    probe::Silences::Part quiet;
     // With a line a minute from the main thread an hour gives about 100 lines.
     Endless download(job, run, false, 15, 15);
     const auto finish = [&](auto& result, int64_t time) {
@@ -1023,7 +1066,7 @@ void run_screen(Job& job, const Run& run, const Step& step) {
         bytesFrom = download.bytes();
     };
     const auto finish_dark = [&](int64_t time) {
-        button = !job.dark;
+        quiet = download.silences().part(time);
         silent = time - std::max(download.last(), from);
         finish(dark, time);
         job.dark = false;
@@ -1036,6 +1079,8 @@ void run_screen(Job& job, const Run& run, const Step& step) {
                 if (time - from < 60 * Endless::second) return true;
                 finish(before, time);
                 job.screen = Dark::Waiting;
+                job.wake = Wake::None;
+                job.darkMinutes = step.minutes;
                 job.dark = true;
                 part = Part::Asking;
                 return true;
@@ -1043,6 +1088,7 @@ void run_screen(Job& job, const Run& run, const Step& step) {
                 if (job.screen == Dark::Waiting) return true;
                 from = time;
                 bytesFrom = download.bytes();
+                download.silences().begin_part(time);
                 part = Part::Dark;
                 return true;
             case Part::Dark:
@@ -1062,16 +1108,24 @@ void run_screen(Job& job, const Run& run, const Step& step) {
         job.note("ended before the screen was turned off");
     } else {
         const bool own = job.screen == Dark::Unavailable;
+        const Wake wake = job.wake;
+        const char* until = wake == Wake::Button  ? " until a button"
+                            : wake == Wake::Sleep ? " until the PSP woke from sleep"
+                            : wake == Wake::Limit ? " until the main thread's limit"
+                                                  : "";
+        const std::string silences = format(", %d silences in that time, %lld s together", quiet.count, ms(quiet.total) / 1000);
         job.note("RESULT " + before.text() + " before, " + dark.text() +
                  (own ? " with the screen left to the PSP's own timer" : " with the screen off") +
-                 format(" for %lld of %d minutes%s, ", ms(dark.time) / 60000, step.minutes, button ? " until a button" : "") +
+                 format(" for %lld of %d minutes%s, ", ms(dark.time) / 60000, step.minutes, until) +
                  (after.time ? after.text() + " after" : std::string("not measured after")));
         if (own)
-            job.note("the screen could not be turned off by the program: see the lines above");
-        else if (dark.bytes > 0 && silent < probe::Silences::least)
-            job.note("PASS the download went on with the screen off");
+            job.note("the screen could not be turned off by the program: see the lines above" + silences);
+        else if (probe::went_on(dark.bytes, silent, quiet.joined))
+            job.note("PASS the download went on with the screen off" + silences);
+        else if (quiet.joined)
+            job.note("FAIL Wi-Fi had to be joined again with the screen off" + silences);
         else
-            job.note(format("FAIL nothing had come for %lld s when the screen came on", ms(silent) / 1000));
+            job.note(format("FAIL nothing had come for %lld s when the screen came on", ms(silent) / 1000) + silences);
     }
     download.note_summary();
     job.note(battery() + ", " + signal() + ", " + memory());
@@ -1137,8 +1191,15 @@ int exit_asked(int, int, void*) {
     exitAsked = true;
     return 0;
 }
+// The events since the main thread last looked.
+std::atomic<uint32_t> powerEvents{0};
+int power_changed(int, int events, void*) {
+    powerEvents |= static_cast<uint32_t>(events);
+    return 0;
+}
 int callback_thread(SceSize, void*) {
     sceKernelRegisterExitCallback(sceKernelCreateCallback("rb-exit", exit_asked, nullptr));
+    scePowerRegisterCallback(0, sceKernelCreateCallback("rb-power", power_changed, nullptr));
     sceKernelSleepThreadCB();
     return 0;
 }
@@ -1146,6 +1207,23 @@ int callback_thread(SceSize, void*) {
 class App {
 public:
     void run() {
+        try {
+            loop();
+        } catch (const std::exception& error) {
+            // The screen first: everything after it can fail again. The worker still uses its job, so that is never deleted.
+            screen.turn_on();
+            Job* const job = job_.release();
+            if (job) job->stop = true;
+            try {
+                note(std::string("FAIL ") + error.what());
+            } catch (const std::exception&) {
+            }
+            for (int i = 0; job && !job->done && i < 200; ++i) sceKernelDelayThread(100000);
+        }
+    }
+
+private:
+    void loop() {
         find_profiles();
         load_plan();
         const bool automatic = plan_.automatic;
@@ -1153,6 +1231,10 @@ public:
         int64_t lastTick = 0, lastDraw = 0;
         for (;;) {
             finish_job();
+            if (waking_.woke(powerEvents.exchange(0), now())) {
+                end_dark(Wake::Sleep);
+                note("the PSP woke from sleep");
+            }
             update_screen();
             if (automatic && !job_) break;
             if (exitAsked) {
@@ -1179,7 +1261,6 @@ public:
         }
     }
 
-private:
     void find_profiles() {
         for (int id = 1; id <= 10; ++id) {
             if (sceUtilityCheckNetParam(id) != 0) continue;
@@ -1214,11 +1295,26 @@ private:
     void update_screen() {
         const bool dark = job_ && job_->dark && !job_->done && !stopAsked_ && !exitAsked;
         if (!dark) {
-            screen.turn_on();
-        } else if (job_->screen == Dark::Waiting) {
+            screen.keep_on();
+        } else if (job_->screen != Dark::Waiting) {
+            if (!probe::dark_too_long(darkSince_, now(), job_->darkMinutes)) return;
+            end_dark(Wake::Limit);
+            note("FAIL the test did not end the dark part in time");
+        } else {
+            darkSince_ = now();
             const bool off = screen.turn_off();
             job_->screen = off ? Dark::Off : Dark::Unavailable;
         }
+    }
+
+    // The screen comes on before anything else.
+    void end_dark(Wake reason) {
+        if (job_ && job_->dark && job_->screen != Dark::Waiting) {
+            job_->wake = reason;
+            job_->dark = false;
+        }
+        screen.turn_on();
+        scePowerTick(PSP_POWER_TICK_ALL);
     }
 
     void press() {
@@ -1232,12 +1328,12 @@ private:
                                      PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_TRIANGLE | PSP_CTRL_CIRCLE | PSP_CTRL_CROSS |
                                      PSP_CTRL_SQUARE | PSP_CTRL_HOME;
             if (!(fresh & any)) return;
-            if (job_) job_->dark = false;
-            screen.turn_on();
-            scePowerTick(PSP_POWER_TICK_ALL);
+            end_dark(Wake::Button);
             note("a button turned the screen on");
             return;
         }
+        // When the screen refused to come on, each button tries again. It also does its own work: the screen may be on after all.
+        if (fresh) screen.turn_on();
         constexpr unsigned known = PSP_CTRL_UP | PSP_CTRL_DOWN | PSP_CTRL_CROSS | PSP_CTRL_CIRCLE | PSP_CTRL_SQUARE |
                                    PSP_CTRL_TRIANGLE | PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER;
         if (!(fresh & known)) return;
@@ -1275,6 +1371,7 @@ private:
         reportedBytes_ = 0;
         speed_ = 0;
         stopAsked_ = 0;
+        reports_ = 0;
         psp::dns_set_stop(&job_->stop);
         thread_ = sceKernelCreateThread("rb-probe", worker, workerPriority, workerStack, THREAD_ATTR_USER | THREAD_ATTR_VFPU, nullptr);
         Job* job = job_.get();
@@ -1309,8 +1406,10 @@ private:
         speed_ = uint64_t{received - reportedBytes_} * 1000000 / static_cast<uint64_t>(time);
         reported_ = now();
         reportedBytes_ = received;
-        // One line a minute is enough for a whole night.
-        if (++reports_ % 6 == 0) note("now: " + progress() + ", " + battery());
+        // One line a minute, or fewer in a long test.
+        const auto step = static_cast<size_t>(std::max(job_->step.load(), 1) - 1);
+        const int minutes = step < job_->item.steps.size() ? job_->item.steps[step].minutes : 0;
+        if (++reports_ % (6 * probe::minutes_between_lines(minutes)) == 0) note("now: " + progress() + ", " + battery());
     }
     std::string progress() const {
         std::string text = format("step %d of %d, %s", job_->step.load(), static_cast<int>(job_->item.steps.size()), job_->phase.load());
@@ -1394,7 +1493,8 @@ private:
     int drawnLines_ = 0, reports_ = 0;
     std::unique_ptr<Job> job_;
     SceUID thread_ = -1;
-    int64_t stopAsked_ = 0, reported_ = 0;
+    int64_t stopAsked_ = 0, reported_ = 0, darkSince_ = 0;
+    probe::Waking waking_;
     uint32_t reportedBytes_ = 0;
     uint64_t speed_ = 0;
 };
@@ -1424,13 +1524,12 @@ int main(int argc, char* argv[]) {
     psp::net_set_log([](const char* line) { note_detail(std::string("net: ") + line); });
     psp::dns_set_log([](const char* line) { note_detail(std::string("dns: ") + line); });
 
-    try {
-        App().run();
-    } catch (const std::exception& error) {
+    App().run();
+    // More tries than the loop had time for. Does nothing when the screen is on.
+    for (int i = 0; i < 10; ++i) {
         screen.turn_on();
-        note(std::string("FAIL ") + error.what());
+        sceKernelDelayThread(20000);
     }
-    screen.turn_on();
 
     // The largest block says how much memory an app like this one would have.
     size_t low = 0, high = 64 * MiB;

@@ -42,13 +42,18 @@ They are in the menu only when `probe.json` asks for them. "Everything" has "Cov
 - **Cover** decodes two PNG files with stb_image and scales them to 126 x 190. The PC makes them: a gradient with blocks and noise,
   compressed, about 1 MB for 600 x 900 and 2.7 MB for 1000 x 1500. The noise makes them as slow to decode as large real covers.
 - **Screen off** downloads the first file of `probe.json` over and over and keeps nothing. After a minute it turns the screen off for the
-  time asked for, then it turns it on and goes on for half a minute. Any button turns the screen on and does nothing else, and the
-  test ends half a minute later. The volume, screen and note buttons don't count: a program can't see them. Before pressing HOME,
-  turn the screen on with another button. If the program can't turn the screen off, the log says why and the PSP's own timer does it, so
-  set one in Power Save Settings. On the charger that timer may not run.
+  time asked for, then it turns it on and goes on for half a minute. Putting the PSP to sleep ends the dark time when it wakes. Any button
+  turns the screen on and does nothing else, and the test ends half a minute later. The volume, screen and note buttons don't count: a
+  program can't see them. Before pressing HOME, turn the screen on with another button. If the program can't turn the screen off, the log
+  says why and the PSP's own timer does it, so set one in Power Save Settings. On the charger that timer may not run.
 - **No announce** and **Announce** download the same file in the same way for 20 minutes each. "Announce" also sends one small datagram to
-  the server and one to the router every 60 seconds (UDP, port 9). Compare the silences of the two: only those that ended without
-  joining Wi-Fi again can show that announcing helps, because joining makes the PSP known again by itself.
+  the server and one to the router every 60 seconds (UDP, port 9). How to compare the two:
+  - Leave the server on the PC running all the time. A stopped server looks the same as a PSP that can't be reached.
+  - Several minutes into each half, clear the PC's record of the PSP: `arp -d <psp-address>` as administrator.
+  - Compare only the silences that ended "without joining Wi-Fi again". Joining makes the PSP known again by itself, and the program
+    does it after about 80 seconds without an answer.
+  - Both halves open new connections during a silence, as the app would, and that can help by itself. So "no difference" means that
+    announcing adds nothing to a downloader that already tries again. The app would only use it together with that.
 
 ## Reading the log
 
@@ -59,10 +64,14 @@ They are in the menu only when `probe.json` asks for them. "Everything" has "Cov
 - `speed ... RESULT`: 30 seconds each. "own" is the PSP's own receive buffer, "64K" a larger one. "receive only" throws the bytes away.
 - `whole ... PASS`: the file on the stick is right. The program cuts the download at half and goes on from what the stick holds.
 - `cover ... RESULT`: "most memory" is what decoding held at once; the file itself comes on top of it.
-- `screen off ... RESULT`: the speed before, during and after. `PASS` means that data still came when the screen came on again.
-- `silence of`: nothing came for 20 seconds or more, with the times, and whether Wi-Fi was joined again meanwhile. The last lines of the
-  test count them all. After a break the program tries again every 5 seconds, and joins Wi-Fi again after every third failure in a row.
-  These tests leave out some lines about the network, to stay near 100 lines.
+- `screen off ... RESULT`: the speed before, during and after. `PASS` means that data still came when the screen came on again,
+  and that Wi-Fi was never joined again meanwhile. The line also counts the silences in that time.
+- `screen off:` and `screen on:`: what the PSP answered, and how many pictures its display counted in 0.1 seconds (about 6 when it
+  runs). A negative answer (0x8... or higher) counts as refused.
+- `silence of`: nothing came for 20 seconds or more, with the times, and whether Wi-Fi was joined again meanwhile. It also says how many
+  datagrams and new connections there were during the silence, and how long before its end the last one was. The last lines of the test
+  count them all; one that is still open at the end is counted by itself. After a break the program tries again every 5 seconds, and joins
+  Wi-Fi again after every third failure in a row. These tests leave out some lines about the network, to stay near 100 lines.
 - `back after`: how long nothing answered, although Wi-Fi was up or while it joined again.
 
 1 MB is 1,000,000 bytes.

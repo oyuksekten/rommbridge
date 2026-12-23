@@ -115,6 +115,136 @@ TEST(silences) {
     CHECK(silences.longest() == 38 * second + 1 && silences.total() == 58 * second + 2);
 }
 
+TEST(silence_still_open_at_the_end) {
+    constexpr int64_t second = 1000000;
+    Silences silences;
+    silences.begin(0);
+    silences.data(30 * second);
+    CHECK(!silences.end(40 * second) && silences.open() == 0);
+    const auto last = silences.end(75 * second);
+    CHECK(last && last->length == 45 * second && silences.open() == 45 * second);
+    CHECK(silences.count() == 1 && silences.total() == 30 * second && silences.longest() == 30 * second);
+}
+
+TEST(silence_with_what_was_sent) {
+    constexpr int64_t second = 1000000;
+    Silences silences;
+    silences.begin(0);
+    silences.connecting(1 * second);
+    silences.datagrams(5 * second, 2);
+    const auto quiet = silences.data(25 * second);
+    CHECK(quiet && quiet->datagrams == 2 && quiet->connections == 1);
+    CHECK(quiet && quiet->datagramBefore == 20 * second && quiet->connectionBefore == 24 * second);
+    // Sent before the silence: not in it, but its time is still known.
+    silences.datagrams(26 * second, 2);
+    CHECK(!silences.data(27 * second));
+    silences.connecting(40 * second);
+    silences.connecting(50 * second);
+    const auto next = silences.data(57 * second);
+    CHECK(next && next->datagrams == 0 && next->datagramBefore == 31 * second);
+    CHECK(next && next->connections == 2 && next->connectionBefore == 7 * second);
+
+    CHECK(contact_text("datagram", 2, 3450000) == "2 datagrams in it, the last 3.4 s before its end");
+    CHECK(contact_text("datagram", 1, 3450000) == "1 datagram in it, 3.4 s before its end");
+    CHECK(contact_text("new connection", 0, 31 * second) == "no new connection in it, the last 31.0 s before its end");
+    CHECK(contact_text("datagram", 0, {}) == "no datagram so far");
+}
+
+TEST(silences_in_a_part) {
+    constexpr int64_t second = 1000000;
+    Silences silences;
+    silences.begin(0);
+    silences.joining();
+    silences.begin_part(10 * second);
+    CHECK(silences.part(19 * second).count == 0);
+    silences.data(30 * second);  // 20 of its 30 seconds are in the part
+    silences.data(40 * second);
+    auto part = silences.part(65 * second);  // and 25 that are not over yet
+    CHECK(part.count == 2 && part.total == 45 * second && !part.joined);
+    silences.data(66 * second);
+    silences.joining();
+    part = silences.part(67 * second);
+    CHECK(part.count == 2 && part.total == 46 * second && part.joined);
+    silences.begin_part(67 * second);
+    CHECK(silences.part(70 * second).count == 0 && !silences.part(70 * second).joined);
+}
+
+TEST(download_with_the_screen_off) {
+    CHECK(went_on(1000, 0, false));
+    CHECK(went_on(1000, Silences::least - 1, false));
+    CHECK(!went_on(1000, Silences::least, false));
+    CHECK(!went_on(0, 0, false));
+    CHECK(!went_on(1000, 0, true));
+}
+
+TEST(screen_goes_off_and_on) {
+    ScreenSwitch screen;
+    std::vector<bool> calls;
+    const auto works = [&](bool on) {
+        calls.push_back(on);
+        return ScreenAnswer{0, 0};
+    };
+    CHECK(screen.turn_on(works, 0) && calls.empty());
+    CHECK(screen.turn_off(works, 0) && screen.state() == ScreenSwitch::State::Off);
+    CHECK(screen.turn_off(works, 0) && calls.size() == 1);
+    CHECK(screen.turn_on(works, 0) && screen.state() == ScreenSwitch::State::On);
+    CHECK(calls == std::vector<bool>({false, true}));
+}
+
+TEST(screen_that_refuses_to_go_off) {
+    for (const ScreenAnswer refusal : {ScreenAnswer{0, -1}, ScreenAnswer{-1, 0}}) {
+        ScreenSwitch screen;
+        int on = 0;
+        CHECK(!screen.turn_off([&](bool wantsOn) { return on += wantsOn, wantsOn ? ScreenAnswer{0, 0} : refusal; }, 0));
+        CHECK(on == 1 && screen.state() == ScreenSwitch::State::On);
+    }
+}
+
+TEST(screen_that_refuses_to_come_on) {
+    constexpr int64_t second = 1000000;
+    ScreenSwitch screen;
+    int calls = 0, refusals = 4;
+    const auto call = [&](bool on) {
+        if (on) ++calls;
+        return ScreenAnswer{0, on && refusals-- > 0 ? -5 : 0};
+    };
+    CHECK(screen.turn_off(call, 0));
+    CHECK(!screen.turn_on(call, 10 * second) && calls == 3);
+    CHECK(screen.state() == ScreenSwitch::State::Stuck && screen.failures() == 1);
+    // The loop tries again after a while, a button at once.
+    CHECK(!screen.due(11 * second) && screen.due(12 * second));
+    CHECK(screen.turn_on(call, 12 * second) && calls == 5);
+    CHECK(screen.state() == ScreenSwitch::State::On && screen.failures() == 0 && !screen.due(99 * second));
+}
+
+TEST(dark_time_has_a_limit) {
+    constexpr int64_t minute = 60000000;
+    CHECK(!dark_too_long(5 * minute, 67 * minute, 60));
+    CHECK(dark_too_long(5 * minute, 67 * minute + 1, 60));
+}
+
+TEST(waking_from_sleep) {
+    constexpr int64_t second = 1000000;
+    constexpr uint32_t resuming = Waking::resuming, complete = Waking::complete;
+    Waking waking;
+    CHECK(!waking.woke(0, 1 * second));
+    CHECK(!waking.woke(0x00010000 | 0x1000, 2 * second));  // going to sleep, on the charger
+    CHECK(!waking.woke(resuming, 10 * second));
+    CHECK(waking.woke(complete, 11 * second));
+    CHECK(!waking.woke(0, 20 * second));
+    // The second event doesn't always come.
+    CHECK(!waking.woke(resuming, 30 * second));
+    CHECK(!waking.woke(0, 31 * second));
+    CHECK(waking.woke(0, 32 * second));
+    CHECK(!waking.woke(0, 40 * second));
+    CHECK(waking.woke(resuming | complete, 50 * second));
+}
+
+TEST(progress_lines) {
+    CHECK(minutes_between_lines(0) == 1 && minutes_between_lines(20) == 1 && minutes_between_lines(60) == 1);
+    CHECK(minutes_between_lines(61) == 2 && minutes_between_lines(600) == 10);
+}
+
 namespace {
 
 // A module's exports as they lie in the PSP's memory.

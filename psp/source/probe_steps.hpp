@@ -71,18 +71,37 @@ class Silences {
 public:
     static constexpr int64_t least = 20000000;
     struct Silence {
-        int64_t from, length;
-        bool joined;  // Wi-Fi was joined again meanwhile
+        int64_t from = 0, length = 0;
+        bool joined = false;  // Wi-Fi was joined again meanwhile
+        // What was sent and opened during the silence, and how long before its end the last one was, even if before the silence.
+        int datagrams = 0, connections = 0;
+        std::optional<int64_t> datagramBefore, connectionBefore;
+    };
+    struct Part {
+        int count = 0;
+        int64_t total = 0;  // only what lies in the part
+        bool joined = false;
     };
     void begin(int64_t now) {
+        *this = {};
+        last_ = partFrom_ = now;
+    }
+    void joining() { joined_ = part_.joined = true; }
+    void datagrams(int64_t now, int count) {
+        datagrams_ += count;
+        lastDatagram_ = now;
+    }
+    void connecting(int64_t now) {
+        ++connections_;
+        lastConnection_ = now;
+    }
+    // Something came. Gives the silence that this ended, if it was one.
+    std::optional<Silence> data(int64_t now) {
+        part_ = part(now);
+        const Silence silence = current(now);
         last_ = now;
         joined_ = false;
-    }
-    void joining() { joined_ = true; }
-    // Something came, or the test ends. Gives the silence that this ended, if it was one.
-    std::optional<Silence> data(int64_t now) {
-        const Silence silence = {last_, now - last_, std::exchange(joined_, false)};
-        last_ = now;
+        datagrams_ = connections_ = 0;
         if (silence.length < least) return {};
         ++count_;
         joinedCount_ += silence.joined ? 1 : 0;
@@ -90,16 +109,127 @@ public:
         longest_ = std::max(longest_, silence.length);
         return silence;
     }
+    // The test ends. A silence that is not over is counted by itself, because its real length is not known.
+    std::optional<Silence> end(int64_t now) {
+        const Silence silence = current(now);
+        if (silence.length < least) return {};
+        open_ = silence.length;
+        return silence;
+    }
+    // For the silences of one part of the test. part() includes one that is not over.
+    void begin_part(int64_t now) {
+        part_ = {};
+        partFrom_ = now;
+    }
+    Part part(int64_t now) const {
+        Part result = part_;
+        if (now - last_ >= least && now > partFrom_) {
+            ++result.count;
+            result.total += now - std::max(last_, partFrom_);
+        }
+        return result;
+    }
+    int64_t open() const { return open_; }
     int count() const { return count_; }
     int joined_count() const { return joinedCount_; }
     int64_t total() const { return total_; }
     int64_t longest() const { return longest_; }
 
 private:
-    int64_t last_ = 0, total_ = 0, longest_ = 0;
-    int count_ = 0, joinedCount_ = 0;
+    Silence current(int64_t now) const {
+        Silence silence = {.from = last_, .length = now - last_, .joined = joined_, .datagrams = datagrams_,
+                           .connections = connections_, .datagramBefore = {}, .connectionBefore = {}};
+        if (lastDatagram_) silence.datagramBefore = now - *lastDatagram_;
+        if (lastConnection_) silence.connectionBefore = now - *lastConnection_;
+        return silence;
+    }
+
+    int64_t last_ = 0, total_ = 0, longest_ = 0, open_ = 0, partFrom_ = 0;
+    int count_ = 0, joinedCount_ = 0, datagrams_ = 0, connections_ = 0;
+    std::optional<int64_t> lastDatagram_, lastConnection_;
+    Part part_;
     bool joined_ = false;
 };
+
+// "2 datagrams in it, the last 3.4 s before its end"
+inline std::string contact_text(const std::string& what, int count, std::optional<int64_t> before) {
+    if (!before) return "no " + what + " so far";
+    const int64_t tenths = *before / 100000;
+    return (count ? std::to_string(count) : "no") + " " + what + (count > 1 ? "s" : "") + " in it, " + (count == 1 ? "" : "the last ") +
+           std::to_string(tenths / 10) + "." + std::to_string(tenths % 10) + " s before its end";
+}
+
+// Whether a download survived the screen being off: `silent` is how long nothing had come when the screen came on.
+inline bool went_on(uint64_t bytes, int64_t silent, bool joined) { return bytes > 0 && silent < Silences::least && !joined; }
+
+// What a kernel call gave: the result of kuKernelCall itself, and what the function answered.
+struct ScreenAnswer {
+    int call = -1;
+    int32_t result = 0;
+    bool ok() const { return call == 0 && result >= 0; }
+};
+
+// Decides when the screen's two calls are made, so that a screen that is off is never taken for one that is on.
+// `call(true)` turns it on, `call(false)` off.
+class ScreenSwitch {
+public:
+    enum class State { On, Off, Stuck };  // Stuck: it did not come on when it should
+
+    // False when it was refused. Then the screen is turned on, to be sure.
+    template <typename Call>
+    bool turn_off(const Call& call, int64_t now) {
+        if (state_ != State::On) return state_ == State::Off;
+        state_ = State::Off;
+        if (call(false).ok()) return true;
+        turn_on(call, now);
+        return false;
+    }
+    template <typename Call>
+    bool turn_on(const Call& call, int64_t now) {
+        if (state_ == State::On) return true;
+        for (int tries = 0; tries < 3; ++tries) {
+            if (!call(true).ok()) continue;
+            state_ = State::On;
+            failures_ = 0;
+            return true;
+        }
+        state_ = State::Stuck;
+        ++failures_;
+        next_ = now + 2000000;
+        return false;
+    }
+    State state() const { return state_; }
+    int failures() const { return failures_; }
+    // When stuck: time to try again.
+    bool due(int64_t now) const { return state_ == State::Stuck && now >= next_; }
+
+private:
+    State state_ = State::On;
+    int failures_ = 0;
+    int64_t next_ = 0;
+};
+
+// The main thread's own limit for a dark screen, in case the worker hangs.
+inline bool dark_too_long(int64_t since, int64_t now, int minutes) { return now - since > (int64_t{minutes} + 2) * 60000000; }
+
+// Tells from the PSP's power events when it woke from sleep. The last event of waking doesn't always come.
+class Waking {
+public:
+    static constexpr uint32_t resuming = 0x00020000, complete = 0x00040000;  // PSP_POWER_CB_RESUMING and _RESUME_COMPLETE
+    // `events`: the flags that came since the last call.
+    bool woke(uint32_t events, int64_t now) {
+        if (events & resuming) since_ = now;
+        if (!(events & complete) && !(since_ && now - *since_ >= 2000000)) return false;
+        since_.reset();
+        return true;
+    }
+
+private:
+    std::optional<int64_t> since_;
+};
+
+// So that a test of any length writes about 60 progress lines at most.
+constexpr int minutes_between_lines(int minutes) { return std::max(1, (minutes + 59) / 60); }
 
 // Looks up a kernel function in the list of exports of a loaded module. Nothing in the list is trusted: a wrong address would
 // crash the PSP. `read(address, into, size)` copies kernel memory. `numbers`: the function's NID in each firmware that is known.
