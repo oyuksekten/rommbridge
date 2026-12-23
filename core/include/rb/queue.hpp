@@ -107,7 +107,7 @@ public:
     // one. An item without an id is not taken. One whose files can't be saved safely is kept without them, as
     // NeedsAttention with a reason; resume can't repair it. An id that is already queued is ignored, unless that
     // item is Ready or NeedsAttention: then the new one takes over, at the end of the queue. A whole game also takes over
-    // from a download of only its licence that is NeedsAttention.
+    // from each download of only a licence that is NeedsAttention and is its own or has the same file.
     void add(std::vector<Item>);
     void pause(std::string_view id);
     // Until resume_all, nothing starts and unfinished items are shown as Paused. Items paused singly stay paused after it.

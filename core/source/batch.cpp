@@ -49,9 +49,12 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
     std::set<std::string> unfinished;                    // keys of queued items that can't be chosen again
     std::set<std::string> gamesHere;                     // ids of whole games from this server that aren't Ready
     std::map<std::string, uint64_t> parts;               // id of a failed item -> bytes that Queue::add frees with its part
-    std::map<std::string, std::set<std::string>> taken;  // target -> keys of the items that have it
+    using Owners = std::map<std::string, std::set<std::string>>;  // target -> keys of the items that have it
+    // failedLicences: of downloads of only a licence that are NeedsAttention. Queue::add replaces them with a whole game.
+    Owners taken, failedLicences;
     const auto take = [&](const Item& item) {
-        for (const auto& [file, place] : item.place.files) taken[target(place)].insert(key(item));
+        Owners& owners = is_licence_only(item) && item.state == State::NeedsAttention ? failedLicences : taken;
+        for (const auto& [file, place] : item.place.files) owners[target(place)].insert(key(item));
     };
     for (const Item& item : queued) {
         if (item.state == State::Ready) continue;
@@ -108,9 +111,12 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
             continue;
         }
         // Its own failed item is replaced by Queue::add, so that one's names are free for it.
+        const auto others_have = [&](const Owners& owners, const Place& place) {
+            const auto found = owners.find(target(place));
+            return found != owners.end() && !std::ranges::includes(own, found->second);
+        };
         if (std::ranges::any_of(item.place.files, [&](const auto& file) {
-                const auto found = taken.find(target(file.second));
-                return found != taken.end() && !std::ranges::includes(own, found->second);
+                return others_have(taken, file.second) || (onlyLicence && others_have(failedLicences, file.second));
             })) {
             plan.nameClash.push_back(rom.name);
             continue;

@@ -108,7 +108,7 @@ void keep_chosen_files(const Item& item, Rom& fresh) {
         const auto ends = [](const RomFile& file, std::string_view ending) { return lower(file.name).ends_with(ending); };
         const auto queued = [&](const RomFile& file) {
             return wanted(file) || std::ranges::any_of(item.place.files, [&](const auto& was) {
-                       return was.first.name == file.name;
+                       return was.first.name == file.name && was.first.folder == file.folder;
                    });
         };
         const std::string_view main = is_licence_only(item) ? ".rap" : ".pkg";

@@ -1805,6 +1805,29 @@ TEST(a_whole_game_takes_over_from_its_failed_licence) {
     CHECK(world->all_ready() && world.complete(one));
 }
 
+TEST(a_whole_game_takes_over_from_a_failed_licence_with_the_same_file) {
+    for (const int id : {1, 7}) {  // the game's id on the other server
+        for (const bool failed : {true, false}) {
+            World world;
+            const Item one = store_game(world.http);
+            Item theirs = only_licence(store_game(world.http, id));
+            theirs.origin = "http://other.example:80";
+            world->account.origin = theirs.origin;
+            world->queue.add({theirs});
+            if (failed) world.http.next = {FetchEnd::Missing};
+            else world->queue.pause(theirs.id);
+            world->run();
+            CHECK(world->state(theirs.id) == (failed ? State::NeedsAttention : State::Paused));
+            world->account.origin = server;
+            world->queue.add({one});
+            CHECK(world->queue.items().size() == (failed ? 1 : 2));
+            world->run();
+            if (failed) CHECK(world->all_ready() && world.complete(one));
+            else CHECK(world->reason("1") == "Another game in the queue has the same file name");
+        }
+    }
+}
+
 TEST(a_whole_game_leaves_the_failed_licence_of_another_server) {
     World world;
     const Item one = store_game(world.http);

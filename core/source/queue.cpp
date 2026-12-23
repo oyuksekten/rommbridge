@@ -154,12 +154,15 @@ private:
         if (change.kind == Change::Add) {
             if (entry && entry->item.state != State::Ready && entry->item.state != State::NeedsAttention) return;
             if (entry) entry->removed = true;
-            for (const auto& other : entries_)  // it can have the same licence
-                if (other->item.id == change.id + std::string(licenceOnly) && other->item.state == State::NeedsAttention &&
-                    other->item.origin == change.item.origin)
-                    other->removed = true;
             auto added = std::make_unique<Entry>();
             added->item = change.item;
+            for (const auto& other : entries_) {
+                if (is_licence_only(added->item) || !is_licence_only(other->item) ||
+                    other->item.state != State::NeedsAttention)
+                    continue;
+                const bool own = game_id(other->item) == change.id && other->item.origin == change.item.origin;
+                if (own || share_a_file(*other, *added)) other->removed = true;
+            }
             added->parts.resize(change.item.place.files.size());
             count(*added);
             check_clash(*added);

@@ -32,7 +32,7 @@ struct GameFile {
     int id;
     std::string name;
     uint64_t size;
-    std::string updated = "2026-01-02", category = "game";
+    std::string updated = "2026-01-02", category = "game", folder = "roms/x";
 };
 struct Game {
     int id;
@@ -120,7 +120,7 @@ private:
         std::string files;
         for (const GameFile& f : game.files)
             files += std::string(files.empty() ? "" : ",") + R"({"id":)" + std::to_string(f.id) + R"(,"file_name":")" + f.name +
-                     R"(","file_path":"roms/x","category":")" + f.category + R"(","file_size_bytes":)" +
+                     R"(","file_path":")" + f.folder + R"(","category":")" + f.category + R"(","file_size_bytes":)" +
                      std::to_string(f.size) + R"(,"updated_at":")" + f.updated + R"(","missing_from_fs":false})";
         const std::string id = std::to_string(game.id);
         return R"({"id":)" + id + R"(,"name":")" + game.name + R"(","fs_name":"x","platform_slug":")" + game.slug +
@@ -1084,6 +1084,23 @@ TEST(trying_again_never_adds_a_package_that_was_left_out) {
         CHECK(!ps3.files.files.contains("/dev_hdd0/packages/extra.pkg"));
         CHECK(ps3.files.files.contains(licencePath) == back);
     }
+}
+
+TEST(trying_again_tells_packages_of_one_name_apart) {
+    Ps3 ps3;
+    const std::string name = licencePath.substr(licencePath.rfind('/') + 1);
+    ps3.site.games = {{31, "Pack", "ps3", {{311, "base.pkg", 3000, "2026", "game", "roms/x/31/a"},
+                                           {312, "base.pkg", 2000, "2026", "game", "roms/x/31/b"},
+                                           {313, name, 16}}}};
+    ps3.serve();
+    ps3.downloads.refuses[rb::file_address(origin, 31, 313, name)] = FetchEnd::Missing;
+    ps3.start().open_platform("PlayStation 3").press(Key::Ok).go_to("base (2).pkg").press(Key::Select);
+    ps3.go_to("Download").press({Key::Ok, Key::Ok}).download();
+    CHECK(ps3.view().rows.at(0).detail == "Licence: No longer on the server, 2.9 KB");
+    ps3.site.games.at(0).files.pop_back();
+    ps3.press(Key::Ok).download();
+    CHECK(ps3.view().bar == "1 ready" && ps3.files.files.at(packageFile).data.size() == 3000);
+    CHECK(!ps3.files.files.contains("/dev_hdd0/packages/base (2).pkg"));
 }
 
 TEST(a_licence_that_came_while_the_page_was_open) {

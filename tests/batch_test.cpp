@@ -402,7 +402,11 @@ TEST(a_licence_and_the_same_id_on_another_server) {
         // Two licences have one id in the queue, so only a failed one is replaced.
         CHECK(ask(only, queued_licence(whole, state), "https://there:443").start.size() == (failed ? 1 : 0));
         CHECK(ask(whole, queued_licence(other, state), "https://there:443").start.size() == 1);
-        CHECK(ask(whole, queued_licence(whole, state), "https://there:443").nameClash.size() == 1);
+        // A failed licence with the same file is replaced too, whatever its server and its game's id.
+        CHECK(ask(whole, queued_licence(whole, state), "https://there:443").start.size() == (failed ? 1 : 0));
+        CHECK(ask(whole, queued_licence(whole, state), "https://there:443").nameClash.size() == (failed ? 0 : 1));
+        CHECK(ask(store_game(2), queued_licence(whole, state), "https://there:443").start.size() == (failed ? 1 : 0));
+        CHECK(ask(licence_of(store_game(2)), queued_licence(whole, state), "https://there:443").nameClash.size() == 1);
         CHECK(ask(whole, queued_licence(whole, state), "https://here:443").start.size() == (failed ? 1 : 0));
         // Whole games are told apart by their id alone.
         CHECK(ask(whole, queued(other, state), "https://there:443").start.size() == (failed ? 1 : 0));
