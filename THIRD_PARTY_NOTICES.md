@@ -12,6 +12,9 @@ licences. The texts are in `licenses/`. Every PS3 package carries `LICENSE`, thi
 | SaveBridge for PlayStation (Copyright (C) 2026 The SaveBridge authors) | see `shared/ORIGIN.md` | GPL-3.0, `LICENSE` |
 | PSL1GHT sample code: screen setup and debug font (Copyright (c) 2011 PSL1GHT Development Team) | `shared/ps3/rsxutil.cpp`, `rsxutil.h`, `fontdata.h` | MIT, `licenses/PSL1GHT.txt` |
 | stb_image 2.30 (Sean Barrett) | `shared/stb/stb_image.h` | MIT or public domain, `licenses/stb.txt` |
+| stb_truetype 1.26 (Sean Barrett) | `shared/stb/stb_truetype.h` | MIT or public domain, `licenses/stb.txt` |
+| QR Code generator (Copyright (c) Project Nayuki) | `shared/qrcodegen/` | MIT, `licenses/qrcodegen.txt` |
+| IBM Plex Sans (Copyright (c) 2017 IBM Corp., reserved font name "Plex") | `shared/fonts/` | OFL-1.1, `licenses/OFL.txt` |
 | Mozilla's root certificates | `ps3/assets/roots.pem` | MPL-2.0, `licenses/MPL-2.0.txt` |
 
 ## From the PS3 build image (`docker/ps3*.Dockerfile`)
@@ -23,4 +26,5 @@ licences. The texts are in `licenses/`. Every PS3 package carries `LICENSE`, thi
 | mbedTLS | 2.28.10 | Apache-2.0, `licenses/Apache-2.0.txt` |
 | json-c | 0.17 | MIT, `licenses/json-c.txt` |
 | zlib | 1.2.13 | zlib, `licenses/zlib.txt` |
+| SDL (Copyright (C) 1997-2025 Sam Lantinga) | 2.0.13 for PSL1GHT | zlib, `licenses/SDL2.txt` |
 | newlib | 1.20.0 | BSD-style and others, `licenses/newlib.txt` |

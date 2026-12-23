@@ -14,10 +14,10 @@ namespace {
 constexpr size_t bufferBytes = 1 << 20;
 
 // "/dev_hdd0" of "/dev_hdd0/game/...".
-std::string drive_of(const std::string& path) { return path.substr(0, path.find('/', 1)); }
-bool drive_there(const std::string& path) {
+std::string root_of(const std::string& path) { return path.substr(0, path.find('/', 1)); }
+bool disk_there(const std::string& path) {
     disk::Info info;
-    return disk::info(drive_of(path), info) == Error::None && info.folder;
+    return disk::info(root_of(path), info) == Error::None && info.folder;
 }
 // write_atomic is only for the app's own files, and only those can have a .new beside them.
 bool own(const std::string& path) { return path.starts_with(rb::dataFolder) && path.substr(rb::dataFolder.size(), 1) == "/"; }
@@ -28,8 +28,8 @@ bool gone(const std::string& path) {
 }
 
 bool make_folders_for(const std::string& path) {
-    if (!drive_there(path)) return false;
-    for (size_t end = path.find('/', drive_of(path).size() + 1); end != path.npos; end = path.find('/', end + 1)) {
+    if (!disk_there(path)) return false;
+    for (size_t end = path.find('/', root_of(path).size() + 1); end != path.npos; end = path.find('/', end + 1)) {
         const Error error = disk::make_folder(path.substr(0, end));
         if (error != Error::None && error != Error::Exists) return false;
     }
@@ -89,7 +89,7 @@ bool Ps3Files::replace(const std::string& path, std::string_view content) {
 }
 
 FileResult Ps3Files::nothing_at(const std::string& path) {
-    return drive_there(path) ? FileResult::Missing : FileResult::Failed;
+    return disk_there(path) ? FileResult::Missing : FileResult::Failed;
 }
 
 bool Ps3Files::open_or_create(const std::string& path, Mode mode, int& handle) {
@@ -144,7 +144,7 @@ bool Ps3Files::exists(const std::string& path) {
     const std::lock_guard<rb::Lock> guard(lock_);
     disk::Info info;
     if (!settle(path)) return true;
-    return disk::info(path, info) != Error::Missing || !drive_there(path);
+    return disk::info(path, info) != Error::Missing || !disk_there(path);
 }
 
 FileResult Ps3Files::size(const std::string& path, uint64_t& bytes) {
@@ -255,17 +255,17 @@ bool Ps3Files::remove(const std::string& path) {
     if (lost_ == path) lost_.clear();
     if (!settle(path)) return false;
     const Error error = disk::remove_file(path);
-    return error == Error::None || (error == Error::Missing && drive_there(path));
+    return error == Error::None || (error == Error::Missing && disk_there(path));
 }
 
 FileResult Ps3Files::free_bytes(const std::string& path, uint64_t& bytes) {
     bytes = 0;
     if (!lock_.ready()) return FileResult::Failed;
     const std::lock_guard<rb::Lock> guard(lock_);
-    if (!drive_there(path)) return FileResult::Failed;
+    if (!disk_there(path)) return FileResult::Failed;
     std::string folder = path;
     disk::Info info;
-    while (folder.size() > drive_of(path).size() && (disk::info(folder, info) != Error::None || !info.folder))
+    while (folder.size() > root_of(path).size() && (disk::info(folder, info) != Error::None || !info.folder))
         folder.resize(folder.rfind('/'));
     if (disk::free_bytes(folder, bytes)) return FileResult::Ok;
     bytes = 0;

@@ -1,6 +1,7 @@
-// Force-included into every PS3 source: newlib 1.20 with GCC 13's libstdc++ has no std::snprintf, and the single-threaded libstdc++
+// Force-included into every PS3 source: newlib 1.20 with GCC 13's libstdc++ has no std::snprintf or std::lround, and the single-threaded libstdc++
 // has no std::mutex or std::thread. Reference counts are not atomic there either, so threads must not share a std::shared_ptr.
 #pragma once
+#include <cmath>
 #include <cstdio>
 #include <mutex>
 #include <ppu-lv2.h>
@@ -8,6 +9,7 @@
 namespace std
 {
     using ::snprintf;
+    using ::lround;
 
     /// A std::mutex on lv2's mutex: FIFO, not recursive (what the host's std::mutex is). Static ones are never destroyed
     /// before the process exits, so a leaked one costs nothing.

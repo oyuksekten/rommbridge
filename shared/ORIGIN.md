@@ -19,12 +19,26 @@ Repository `savebridge-ps`, branch `open-source`, commit `e35c47ab2eb7870cb53f98
 | `ps3/source/probe.cpp` | `ps3/source/cellos/probe_main.cpp`, `system.cpp` | new program; the text drawing, screen and network start follow the original |
 | `shared/ps3/compat.hpp` | `ps3/source/compat.hpp` | shorter |
 | `shared/ps3/rsxutil.cpp`, `rsxutil.h` | `ps3/source/cellos/` | no; first from PSL1GHT's `samples/graphics/blitting` |
+| `shared/ps3/keyboard.hpp`, `keyboard.cpp` | `ps3/include/ps3/keyboard.hpp`, `ps3/source/cellos/keyboard.cpp` | the include path |
+| `shared/ui/ps/gfx.hpp`, `gfx_sdl.cpp` | `common/sdl/include/ps/gfx.hpp`, `common/sdl/gfx_sdl.cpp` | shorter: no logos, no pictures from files |
+| `shared/ui/ps/bar_glyph.hpp`, `bar_glyph.cpp`, `texture_pixels.hpp`, `texture_pixels.cpp`, `ui_size.hpp`, `keyboard_text.hpp`, `keyboard_text.cpp` | `common/include/ps/`, `common/source/` | no |
+| `shared/ui/sbui/widgets.hpp`, `widgets.cpp` | `common/sdl/sbui/` | only rounded boxes, button glyphs and the colour of a missing cover |
+| `shared/qrcodegen/`, `licenses/qrcodegen.txt` | `common/vendor/qrcodegen/` | no; Project Nayuki's QR Code generator |
+| `shared/stb/stb_truetype.h` (1.26) | `common/vendor/stb/stb_truetype.h` | no |
+| `shared/fonts/`, `licenses/OFL.txt` | `common/assets/fonts/` | no; IBM Plex Sans |
+| `licenses/SDL2.txt` | same path | no |
 | `shared/ps3/fontdata.h` | `ps3/source/cellos/` | no; first from PSL1GHT's `debugfont_renderer` sample |
 | `licenses/PSL1GHT.txt`, `curl-7.64.1.txt`, `Apache-2.0.txt`, `json-c.txt`, `zlib.txt` | same path | no |
 
 ## SaveBridge for Switch
 
-Nothing yet.
+SaveBridge's repository for Switch, branch `open-source`, commit `a301819cba051c603624449d37a73886288a2b4e`.
+
+| Here | There | Changed |
+| --- | --- | --- |
+| `shared/ui/sb/gfx.hpp`, `image.hpp` | `app/include/sb/` | no |
+| `shared/ui/sbui/theme.hpp`, `nav.hpp`, `nav.cpp` | `app/include/sbui/`, `app/source/sbui/` | no |
+| `shared/ui/sbui/qr.hpp`, `qr.cpp` | `app/include/sbui/`, `app/source/sbui/` | takes the size of the whole code |
 
 ## Other sources
 
