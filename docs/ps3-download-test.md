@@ -113,7 +113,8 @@ This measures how long Circle can hang. The PS3's name lookup can't be interrupt
 
 ## Idle and automatic power-off
 
-1. Write down the current value of Settings > Power Save Settings > System Auto-Off. Then set it to 1 hour.
+1. Write down the current value of Settings > Power Save Settings > System Auto-Off. Then set it to 1 hour. Leave the menu, open it
+   again and check that it still says 1 hour. Check it once more after the test, before changing it.
 2. Start the app, choose Idle and press Cross. It downloads the 5.5 GB file again and again.
 3. Put the controller down for 90 minutes.
 4. If the PS3 is off, turn it on, turn HEN on and read the log: the last line before the new `---- start` gives the time it went
@@ -150,8 +151,8 @@ Date: 2026-12-23. Firmware: 4.91 with HEN. Network: cable.
 | Name lookup with the cable in | 7 to 16 ms, once 1013 ms |
 | Name lookup with the cable out | 0 ms |
 | `stopping took`, cable out | 80 ms |
-| Auto-off setting used | 1 hour, for both kinds of use |
-| Minutes until the PS3 turned off, or still on after 90 | still on and downloading after 93 |
+| Auto-off setting used | unclear: set to 1 hour before the test, but it read Off afterwards |
+| Minutes until the PS3 turned off, or still on after 90 | still on after 93, which proves nothing if the setting was Off |
 
 What the runs showed:
 
@@ -163,4 +164,5 @@ What the runs showed:
 - A download that starts just after a 5.5 GB file was deleted runs at about 1 MB/s for the first 80 s. Seen twice.
 - After the cable was back, the app waited out its full 60 s pause. It should try again as soon as the network is ready.
 
-Decision: pass. D2 decides for the covers. The idle test only records: a download kept the console on past its automatic power-off time.
+Decision: pass. D2 decides for the covers. The idle test only records, and whether a
+download keeps the console on is still open.
