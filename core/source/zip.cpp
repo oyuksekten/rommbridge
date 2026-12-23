@@ -333,7 +333,7 @@ Zip unpack(Files& files, const std::string& path, const ZipEntry& entry, const s
         stream.zalloc = take;
         stream.zfree = give_back;
         stream.opaque = memory.get();
-        // Unreadable stands for "not enough of `memory`", which only another zlib could need.
+        // Not Ok, here or as Z_MEM_ERROR below, only with another zlib that needs more of `memory`.
         if (inflateInit2(&stream, -MAX_WBITS) != Z_OK) return Zip::Unreadable;
         for (int code = Z_OK; code != Z_STREAM_END;) {
             if (!keepGoing(done)) return Zip::Stopped;

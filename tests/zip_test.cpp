@@ -62,7 +62,9 @@ struct Item {
     // What the zip says instead of the truth.
     std::optional<uint64_t> size = {}, packed = {}, at = {};
     std::optional<uint32_t> crc = {};
-    std::optional<int> frontMethod = {}, frontFlags = {};
+    std::optional<int> frontMethod = {}, frontFlags = {};  // only in the header in front
+    int disk = 0;
+    std::string rest = {};  // after the packed data, and counted with it
 };
 struct Shape {
     std::string comment = {};
@@ -75,7 +77,7 @@ struct Shape {
 std::string make(const std::vector<Item>& items, const Shape& shape = {}) {
     std::string zip, list;
     for (const Item& item : items) {
-        const std::string packed = item.method == 8 ? deflated(item.data) : item.data;
+        const std::string packed = (item.method == 8 ? deflated(item.data) : item.data) + item.rest;
         const uint64_t size = item.size.value_or(item.data.size()), packedSize = item.packed.value_or(packed.size());
         const uint64_t at = item.at.value_or(zip.size());
         const auto crc = item.crc.value_or(static_cast<uint32_t>(
@@ -95,7 +97,8 @@ std::string make(const std::vector<Item>& items, const Shape& shape = {}) {
             item.zip64 ? little(1, 2) + little(24, 2) + little(size, 8) + little(packedSize, 8) + little(at, 8) : "";
         list += "PK\x01\x02" + little(20, 2) + little(20, 2) + little(static_cast<uint64_t>(flags), 2) +
                 little(static_cast<uint64_t>(item.method), 2) + little(0, 4) + sizes(true) + little(item.name.size(), 2) +
-                little(item.listExtra.size() + listBig.size(), 2) + little(item.entryComment.size(), 2) + little(0, 2) + little(0, 6) +
+                little(item.listExtra.size() + listBig.size(), 2) + little(item.entryComment.size(), 2) +
+                little(static_cast<uint64_t>(item.disk), 2) + little(0, 6) +
                 little(item.zip64 ? full32 : at, 4) + item.name + item.listExtra + listBig + item.entryComment;
     }
     const uint64_t count = shape.count.value_or(items.size()), listSize = shape.listSize.value_or(list.size());
@@ -220,6 +223,11 @@ TEST(a_long_list) {
               .entryComment = std::string(65535, 'c')};
     wide.listExtra = wide.extra;
     CHECK(holds(make({wide, stored, wide}), {wide, stored, wide}));
+    // Names that end just before, at and after the end of the 64 KB that are read at once.
+    for (size_t size = 65536 - 46 - 1; size <= 65536 - 46 + 1; ++size) {
+        const Item edge{.name = std::string(size, 'e'), .data = "edge"};
+        CHECK(holds(make({edge, wide}), {edge, wide}));
+    }
 }
 
 TEST(comment_at_the_end) {
@@ -258,6 +266,33 @@ TEST(zip64) {
     CHECK(list(make({lost})).result == Zip::Damaged);
 }
 
+// The field has only the numbers that are missing in the entry itself.
+TEST(zip64_for_some_numbers) {
+    const std::string plain = make({stored, packed});
+    const ZipEntry real = list(plain).entries.at(1);
+    for (int missing = 1; missing < 16; ++missing) {
+        Item item = packed;
+        std::string numbers;
+        if (missing & 1) item.size = full32, numbers += little(real.size, 8);
+        if (missing & 2) item.packed = full32, numbers += little(real.packed, 8);
+        if (missing & 4) item.at = full32, numbers += little(real.at, 8);
+        if (missing & 8) item.disk = 0xffff, numbers += little(0, 4);
+        const auto zip_with = [&](const std::string& field) {
+            item.listExtra = little(1, 2) + little(field.size(), 2) + field;
+            return make({stored, item});
+        };
+        CHECK(holds(zip_with(numbers), {stored, packed}));
+        CHECK(list(zip_with(numbers.substr(0, numbers.size() - 1))).result == Zip::Damaged);
+        CHECK(list(zip_with("")).result == Zip::Damaged);
+    }
+    Item part = packed;
+    part.disk = 0xffff;
+    part.listExtra = little(1, 2) + little(4, 2) + little(1, 4);
+    CHECK(list(make({part})).result == Zip::Unsupported);
+    part.disk = 1;
+    CHECK(list(make({part})).result == Zip::Unsupported);
+}
+
 TEST(empty_file) {
     for (const int method : {0, 8}) {
         const Item empty{.name = "empty.gb", .data = "", .method = method};
@@ -277,6 +312,9 @@ TEST(names) {
     CHECK(name("\x80\x9b\x9e\xb0\xdb\xe0\xe3\xfe\xff", 0) == "Ç¢₧░█απ■\u00a0");
     // Not UTF-8: too long a form, half of a pair, beyond the last character, cut off.
     CHECK(name("\xc0\xaf", 0x800) == "└»");
+    CHECK(name("\xe0\x80\xaf", 0x800) == "αÇ»");
+    CHECK(name("\xf0\x80\x80\xaf", 0x800) == "≡ÇÇ»");
+    CHECK(name("\xf5\x80\x80\x80", 0x800) == "⌡ÇÇÇ");
     CHECK(name("\xed\xa0\x80", 0x800) == "φáÇ");
     CHECK(name("\xf4\x90\x80\x80", 0x800) == "⌠ÉÇÇ");
     CHECK(name("a\xe2\x82", 0x800) == "aΓé");
@@ -366,6 +404,13 @@ TEST(places_outside_or_overlapping) {
     wrong.at = 1;
     wrong.packed = wrong.size = 5;
     CHECK(first(make({wrong})).result == Zip::Damaged);
+    // A header takes its fixed part and the name also when there is no data: no other entry may start in it.
+    const Item bare{.name = "a", .data = "", .method = 0};
+    for (uint64_t at = 0; at <= 31; ++at) {
+        Item inside = bare;
+        inside.at = at;
+        CHECK(list(make({bare, inside, stored})).result == (at < 31 ? Zip::Damaged : Zip::Ok));
+    }
     // The same file many times.
     std::vector<Item> same(100, stored);
     for (Item& one : same) one.at = 0;
@@ -427,6 +472,16 @@ TEST(unsupported) {
     lockedStored.flags = 1;
     lockedStored.size = 1;
     CHECK(first(make({lockedStored})).result == Zip::Unsupported);
+    // What counts is the header in front of the data: 1 is encrypted, 64 strongly encrypted, 32 a patch.
+    for (Item item : {stored, packed}) {
+        for (const int flags : {1, 64, 32}) {
+            item.frontFlags = flags;
+            CHECK(first(make({item})).result == Zip::Unsupported);
+        }
+        item.flags = 1;
+        item.frontFlags = 0;
+        CHECK(first(make({item})).data == item.data);
+    }
     // Several parts.
     CHECK(list(make({stored}, {.disk = 1})).result == Zip::Unsupported);
     CHECK(list(make({stored}, {.zip64 = true, .disk = 1})).result == Zip::Unsupported);
@@ -459,6 +514,60 @@ TEST(failed_reads) {
     std::vector<ZipEntry> entries;
     CHECK(rb::list_zip(none, path, entries) == Zip::Unreadable);
     CHECK(unpack(none, entry).result == Zip::Unreadable);
+}
+
+TEST(failed_or_short_reads_anywhere) {
+    // Names and extra fields so long that each needs a read of its own.
+    const std::string field = little(0x7777, 2) + little(65000, 2) + std::string(65000, 'x');
+    Item wide{.name = std::string(65535, 'n'), .data = noise(200000), .entryComment = std::string(65000, 'c')};
+    wide.zip64 = true;
+    wide.listExtra = field;
+    for (const int method : {0, 8}) {
+        wide.method = method;
+        const std::string zip = make({wide, wide});
+        const ZipEntry entry = list(zip).entries.at(1);
+        // What happens at one read, the others work. Returns the result, or nothing when there are fewer reads.
+        const auto result_with = [&](int at, bool listing, const std::function<void(MemoryFiles&)>& change) -> std::optional<Zip> {
+            MemoryFiles files = with(zip);
+            int reads = 0;
+            files.before = [&](std::string_view call, const std::string&) {
+                if (call == "read" && ++reads == at) change(files);
+            };
+            std::vector<ZipEntry> entries;
+            const Zip result = listing ? rb::list_zip(files, path, entries) : unpack(files, entry).result;
+            CHECK(entries.empty() || reads < at);
+            return reads < at ? std::nullopt : std::optional(result);
+        };
+        for (const bool listing : {true, false}) {
+            int at = 1;
+            while (const auto result = result_with(at, listing, [](MemoryFiles& files) { files.failAt = files.calls + 1; })) {
+                CHECK(*result == Zip::Unreadable);
+                // The file became shorter since its size was asked: nothing is left at this place, or a part.
+                CHECK(result_with(at, listing, [](MemoryFiles& files) { files.files[path].data.clear(); }) == Zip::Damaged);
+                ++at;
+            }
+            CHECK(at > (listing ? 6 : 4));
+        }
+        // Only the last byte of a read is missing.
+        const uint64_t data = entry.at + 30 + entry.name.size() + 20;
+        for (const auto& [at, end] : {std::pair<int, uint64_t>{1, entry.at + 30}, {2, data + 65536}, {3, data + 131072}, {5, data + entry.packed}})
+            CHECK(result_with(at, false, [&](MemoryFiles& files) { files.files[path].data.resize(end - 1); }) == Zip::Damaged);
+        CHECK(result_with(1, true, [](MemoryFiles& files) { files.files[path].data.pop_back(); }) == Zip::Damaged);
+    }
+}
+
+// Bytes that belong to the file's packed data but come after the end of its deflate stream are ignored.
+TEST(bytes_after_the_stream) {
+    for (const size_t size : {1u, 100000u}) {
+        Item item = packed;
+        item.rest = noise(size);
+        CHECK(holds(make({item, stored}), {packed, stored}));
+        item.crc = 12345;
+        CHECK(first(make({item})).result == Zip::Damaged);
+    }
+    Item item = stored;
+    item.rest = "x";
+    CHECK(first(make({item})).result == Zip::Damaged);
 }
 
 TEST(stopped_or_not_saved) {
