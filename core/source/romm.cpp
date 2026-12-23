@@ -347,6 +347,20 @@ Api Romm::roms(int platformId, std::string_view search, int offset, int limit, R
     });
 }
 
+Api Romm::rom(int id, Rom& rom) {
+    rom = {};
+    return guarded(Api::BadReply, [&] {
+        Reply reply;
+        const std::string url = account_.origin + "/api/roms/" + std::to_string(id);
+        const Api api = send({"GET", url, "", account_.token, maxRomsBytes}, reply);
+        if (api != Api::Ok) return api;
+        Rom read{};
+        if (!read_rom(parse(reply.body).get(), read)) return Api::BadReply;
+        rom = std::move(read);
+        return Api::Ok;
+    });
+}
+
 Api Romm::cover(const Rom& rom, std::string& png) {
     png.clear();
     return guarded(Api::BadReply, [&] {

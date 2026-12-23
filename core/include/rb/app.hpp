@@ -1,0 +1,109 @@
+#pragma once
+#include "rb/files.hpp"
+#include "rb/http.hpp"
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace rb {
+
+// The games of one page, in gridRows rows.
+inline constexpr int gridColumns = 8, gridRows = 3, gamesPerPage = gridColumns * gridRows;
+// The most rows of a list in one View.
+inline constexpr int rowsShown = 12;
+
+// Select is Square, Search is Triangle and Downloads is Start. View::keys says what each one does now.
+enum class Key { Up, Down, Left, Right, Ok, Back, Select, Search, Downloads };
+
+enum class Tick { None, Off, On };
+struct Row {
+    std::string text, detail = {};  // detail: such as a size, or "43%, 7.5 MB/s, 12 min left"
+    std::string note = {};          // a second line, such as how to start a finished game
+    bool heading = false;           // the cursor is never on one
+    Tick tick = Tick::None;         // a box in front of it
+    int percent = -1;               // for a progress bar; -1 without one
+    bool operator==(const Row&) const = default;
+};
+struct Cell {
+    int id = 0;  // the game's id in RomM
+    std::string name, size;
+    std::string cover;        // for App::cover; empty when the game has none. Another picture has another one
+    bool coverReady = false;  // App::cover has it now
+    bool onThisPs3 = false;
+    bool selected = false;  // chosen for the next batch
+    bool operator==(const Cell&) const = default;
+};
+struct Keyboard {
+    std::string title, text;  // text: what is already filled in
+    bool operator==(const Keyboard&) const = default;
+};
+// All there is to draw. It holds only what fits on the screen, and never the token or the device code.
+struct View {
+    std::string title;
+    // A list, a grid of games, or both on a game's own page, where the only cell is that game.
+    std::vector<Row> rows;
+    std::vector<Cell> cells;
+    int cursor = -1;           // index in rows, or in cells when there are no rows; -1 without either
+    int first = 0, total = 0;  // the place of rows[0] in the whole list, and the length of that, for a scroll bar
+    std::string message;       // may be long
+    std::string bar;           // the line at the bottom
+    std::string qr;            // the text for a QR code; empty without one
+    std::vector<std::pair<Key, std::string>> keys;  // what they do now, except the arrows
+    // While it is there, show the on-screen keyboard. Answer with App::text, or with Key::Back when the player cancelled.
+    std::optional<Keyboard> keyboard;
+    bool operator==(const View&) const = default;
+};
+
+// What App needs from the console.
+struct Outside {
+    Files& files;  // used by the Jobs and Downloads threads at the same time
+    std::function<std::unique_ptr<Http>()> http;  // called three times by the constructor: one for each thread
+    std::function<uint64_t()> seconds;            // the system time, called by the main and the Downloads thread
+    std::function<void(int seconds)> wait;        // sleeps; called by the Downloads thread, always with 1
+    std::array<uint8_t, 16> random;               // from the system's random number source, see install_id
+};
+
+// Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures. Downloads runs the queue.
+enum class Worker { Jobs, Covers, Downloads };
+
+// The app without drawing: keys go in and a View comes out.
+//
+// The main thread calls key, text and tick, and draws view(). None of them waits for the network or the drive. App
+// starts no threads: the shell makes one for each Worker, which calls work(worker) again and again until stop was called.
+// Destroy App after those threads have ended.
+class App {
+public:
+    // Reads the account and the queue from the drive.
+    explicit App(Outside);
+    ~App();
+
+    void key(Key);
+    // The answer to View::keyboard; ignored without one.
+    void text(std::string);
+    // Call it for each frame, or at least once a second.
+    void tick();
+    View view() const;
+
+    // The picture file for Cell::cover, a PNG or WebP; empty when it isn't here now. For any thread.
+    std::string cover(const std::string& cover) const;
+
+    // Does one piece of work, which can take long. After false there was nothing left to do: wait before the next call, about
+    // 0.1 seconds for Jobs and Covers, and 1 second for Downloads.
+    bool work(Worker);
+    // Ends the download in progress within 0.1 seconds, keeping what has arrived. A request to the server that Jobs or
+    // Covers is waiting for ends by itself, at the latest after Http's own time limit.
+    void stop();
+
+private:
+    class Work;
+    std::unique_ptr<Work> work_;
+};
+
+}  // namespace rb

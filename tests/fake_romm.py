@@ -395,6 +395,9 @@ def api(answer, *parts):
             send_json(answer, PLATFORMS)
         case "GET", ("roms",):
             rom_list(answer, query)
+        case "GET", ("roms", rom_id):
+            found = [rom for rom in ROMS if str(rom["id"]) == rom_id]
+            send_json(answer, found[0] if found else {"detail": f"Rom {rom_id} not found"}, 200 if found else 404)
         case "GET", ("roms", rom_id, "content", _):
             rom_content(answer, rom_id, query)
         case "DELETE", ("client-tokens", token_id):

@@ -73,6 +73,8 @@ public:
     // Up to 1000 at a time. BadReply can also mean the page is over 16 MB, which takes many thousands of files:
     // ask for fewer games.
     Api roms(int platformId, std::string_view search, int offset, int limit, RomPage&);
+    // One game with fresh details. BadReply also when it is no longer on the server.
+    Api rom(int id, Rom&);
     // The picture file as it is, at most 1 MB. RomM names it .png, but it can also be a WebP.
     Api cover(const Rom&, std::string& png);
     // Revokes the token on the server and forgets it here. Ok also when the server had revoked it before.

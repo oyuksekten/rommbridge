@@ -356,6 +356,19 @@ TEST(category_can_be_missing) {
     }
 }
 
+TEST(one_rom) {
+    FakeServer http;
+    rb::Romm romm(http, paired());
+    rb::Rom rom;
+    CHECK(romm.rom(12, rom) == Api::Ok);
+    CHECK(http.last().url == main_origin() + "/api/roms/12" && http.last().bearer == "rmm_made-up");
+    CHECK(rom.id == 12 && rom.name == "Folder Game" && rom.files.size() == 6);
+    CHECK(romm.rom(99, rom) == Api::BadReply);
+    CHECK(rom.id == 0 && rom.files.empty());
+    Canned other(pageReply);
+    CHECK(rb::Romm(other, paired(publicOrigin)).rom(7, rom) == Api::BadReply);  // not a game
+}
+
 TEST(rom_paging_and_search) {
     FakeServer http;
     rb::RomPage page{};

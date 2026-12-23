@@ -1,0 +1,163 @@
+#include "app_text.hpp"
+
+#include <algorithm>
+#include <cstdio>
+
+namespace rb {
+namespace {
+
+constexpr std::string_view certificateReason = "Check the PS3's date and time, then the server's certificate";
+
+std::string count_text(size_t count, const char* one, const char* more) {
+    return std::to_string(count) + " " + (count == 1 ? one : more);
+}
+
+void add_part(std::string& line, const std::string& part) { line += (line.empty() ? "" : ", ") + part; }
+
+// Only origins, which always have a port.
+bool is_ip_address(std::string_view origin) {
+    const size_t start = origin.find("://");
+    if (start == origin.npos) return false;
+    const std::string_view host = origin.substr(start + 3, origin.rfind(':') - start - 3);
+    return host.starts_with('[') || host.find_first_not_of("0123456789.") == host.npos;
+}
+
+std::string time_left(uint64_t seconds) {
+    const uint64_t minutes = seconds / 60;
+    if (minutes == 0) return "less than a minute left";
+    if (minutes < 60) return std::to_string(minutes) + " min left";
+    return std::to_string(minutes / 60) + " h " + std::to_string(minutes % 60) + " min left";
+}
+
+int percent(const Item& item) {
+    if (item.total == 0) return 0;
+    return std::min(100, static_cast<int>(static_cast<double>(item.done) * 100 / static_cast<double>(item.total)));
+}
+
+}  // namespace
+
+std::string size_text(uint64_t bytes) {
+    double size = static_cast<double>(bytes);
+    const char* const units[] = {" B", " KB", " MB", " GB"};
+    size_t unit = 0;
+    for (; unit < 3 && size >= 1024; ++unit) size /= 1024;
+    char text[32];
+    // One decimal below 10, unless it is a zero.
+    const double tenths = static_cast<double>(static_cast<uint64_t>(size * 10 + 0.5));
+    const bool decimal = tenths < 100 && static_cast<uint64_t>(tenths) % 10 != 0;
+    std::snprintf(text, sizeof text, decimal ? "%.1f%s" : "%.0f%s", decimal ? tenths / 10 : size, units[unit]);
+    return text;
+}
+
+std::string games_text(size_t count) { return count_text(count, "game", "games"); }
+
+std::string selection_text(size_t count, uint64_t bytes, std::optional<uint64_t> freeBytes) {
+    std::string line;
+    if (count > 0) line = games_text(count) + ", " + size_text(bytes);
+    if (freeBytes) add_part(line, size_text(*freeBytes) + " free");
+    return line;
+}
+
+std::string shown_address(std::string_view url) {
+    const size_t start = url.find("://");
+    if (start == url.npos) return std::string(url);
+    const std::string_view port = url.starts_with("https:") ? ":443" : ":80";
+    const size_t end = std::min(url.find('/', start + 3), url.size());
+    std::string_view server = url.substr(0, end);
+    if (server.ends_with(port)) server.remove_suffix(port.size());
+    return std::string(server) + std::string(url.substr(end));
+}
+
+std::string shown_server(std::string_view origin) {
+    const std::string address = shown_address(origin);
+    const size_t start = address.find("://");
+    return start == address.npos ? address : address.substr(start + 3);
+}
+
+std::string certificate_text(std::string_view origin) {
+    std::string text(certificateReason);
+    if (is_ip_address(origin))
+        text += ". Also use the server's name instead of its number: the PS3 can't check certificates for IP addresses.";
+    return text;
+}
+
+std::string problem_text(Api api, std::string_view origin) {
+    switch (api) {
+        case Api::Offline: return "The server can't be reached. Check the network and the server.";
+        case Api::BadCertificate: return certificate_text(origin);
+        case Api::Busy: return "The server is busy. Try again in a moment.";
+        default: return "The server's answer couldn't be read.";
+    }
+}
+
+bool unfinished(const Item& item) { return item.state != State::Ready && item.state != State::NeedsAttention; }
+
+std::string queue_text(const std::vector<Item>& items) {
+    size_t ready = 0, attention = 0, paused = 0, others = 0;
+    for (const Item& item : items)
+        ++(item.state == State::Ready            ? ready
+           : item.state == State::NeedsAttention ? attention
+           : item.state == State::Paused         ? paused
+                                                 : others);
+    std::string line;
+    if (ready > 0) add_part(line, std::to_string(ready) + " ready");
+    if (attention > 0) add_part(line, count_text(attention, "needs attention", "need attention"));
+    if (paused > 0) add_part(line, std::to_string(paused) + " paused");
+    if (others > 0) add_part(line, std::to_string(others) + " to go");
+    return line;
+}
+
+Row item_row(const Item& item, uint64_t bytesPerSecond) {
+    Row row{item.rom.name};
+    const std::string done = std::to_string(percent(item)) + "%";
+    if (unfinished(item) && item.done > 0) row.percent = percent(item);
+    switch (item.state) {
+        case State::Waiting:
+            row.detail = item.reason.empty()                ? "Waiting"
+                         : item.reason == certificateReason ? certificate_text(item.origin)
+                                                            : item.reason;
+            break;
+        case State::Downloading:
+            row.percent = percent(item);
+            row.detail = done;
+            if (bytesPerSecond > 0) {
+                const uint64_t left = item.total > item.done ? item.total - item.done : 0;
+                row.detail += ", " + size_text(bytesPerSecond) + "/s, " + time_left(left / bytesPerSecond);
+            }
+            break;
+        case State::Checking: row.detail = "Checking"; break;
+        case State::Paused: row.detail = item.done > 0 ? "Paused, " + done : "Paused"; break;
+        case State::Ready:
+            row.detail = item.sizeOnly ? "Size checked; RomM has no checksum for this game" : "Ready";
+            row.note = item.place.whenReady;
+            break;
+        case State::NeedsAttention:
+            row.detail = item.reason;
+            row.note = "Try again, or remove it from the list.";
+            break;
+    }
+    return row;
+}
+
+std::vector<Row> summary_rows(const BatchPlan& plan, const std::vector<std::string>& queued) {
+    std::vector<Row> rows;
+    const auto heading = [&](const char* text, bool any) {
+        if (any) rows.push_back({.text = text, .heading = true});
+    };
+    heading("Already on this PS3, will be skipped", !plan.existing.empty());
+    for (const Rom& rom : plan.existing) rows.push_back({rom.name});
+    heading("Not enough space", !plan.noSpace.empty());
+    for (const Rom& rom : plan.noSpace) rows.push_back({rom.name});
+    heading("Can't be downloaded", !plan.unsupported.empty());
+    for (const auto& [rom, why] : plan.unsupported) rows.push_back({rom.name, why});
+    heading("Same file name as another game", !plan.nameClash.empty());
+    for (const std::string& name : plan.nameClash) rows.push_back({name});
+    heading("Already in your downloads", !queued.empty());
+    for (const std::string& name : queued) rows.push_back({name});
+    heading(plan.noSpace.empty() ? "Will be downloaded" : "These fit", !plan.start.empty());
+    for (const Item& item : plan.start)
+        rows.push_back({item.rom.name, item.replace ? "Replaces the one on this PS3" : size_text(item.total)});
+    return rows;
+}
+
+}  // namespace rb

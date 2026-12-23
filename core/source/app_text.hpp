@@ -1,0 +1,40 @@
+// What the app says to the player: numbers, reasons and the rows of a list. None of it keeps anything.
+#pragma once
+#include "rb/app.hpp"
+#include "rb/batch.hpp"
+#include "rb/queue.hpp"
+#include "rb/romm.hpp"
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace rb {
+
+// "4.7 GB". A GB is 1024 MB, as in the PS3's own menu.
+std::string size_text(uint64_t bytes);
+std::string games_text(size_t count);  // "1 game", "12 games"
+// "12 games, 38 GB, 120 GB free", without the parts that aren't there.
+std::string selection_text(size_t count, uint64_t bytes, std::optional<uint64_t> freeBytes);
+
+// The address without a default port, which browsers don't show.
+std::string shown_address(std::string_view url);
+// The same without its "https://", to name a server.
+std::string shown_server(std::string_view origin);
+
+std::string certificate_text(std::string_view origin);
+// What to tell the player when the server at `origin` didn't give what was asked. Not for Ok, SignedOut and TooOld.
+std::string problem_text(Api, std::string_view origin);
+
+bool unfinished(const Item&);
+// "10 ready, 2 need attention" when all is finished.
+std::string queue_text(const std::vector<Item>&);
+// bytesPerSecond: 0 when it isn't known.
+Row item_row(const Item&, uint64_t bytesPerSecond);
+
+// The part of the summary below its choices. queued: names of games that were left out because they are in the queue.
+std::vector<Row> summary_rows(const BatchPlan&, const std::vector<std::string>& queued);
+
+}  // namespace rb
