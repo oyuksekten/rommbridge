@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 # Draws the screens with the real App and Shell on a PC, for looking at them. From Git Bash:  bash tests/preview.sh [folder]
+# Each run installs libsdl2-dev from the network, inside its container.
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 out=${1:-E:/savebridge-tmp/rb-ui}
 
-if [ -d /c ] && [ "$(df -k /c | awk 'END {print $4}')" -lt $((30 * 1024 * 1024)) ]; then
-  echo "less than 30 GB free on C:" >&2
-  exit 1
+if [ -d /c ]; then
+  free=$(df -k /c 2>/dev/null | awk 'END {print $4}') || free=
+  if ! [[ $free =~ ^[0-9]+$ ]]; then
+    echo "the free space on C: can't be read" >&2
+    exit 1
+  fi
+  if [ "$free" -lt $((30 * 1024 * 1024)) ]; then
+    echo "less than 30 GB free on C:" >&2
+    exit 1
+  fi
 fi
 mkdir -p "$out"
 windows_path() { (cd "$1" && { pwd -W 2>/dev/null || pwd; }); }

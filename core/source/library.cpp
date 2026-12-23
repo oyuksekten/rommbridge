@@ -45,6 +45,8 @@ std::vector<int> GameList::near() const {
     return parts;
 }
 
+bool GameList::is_near(int first) const { return std::ranges::contains(near(), first); }
+
 std::optional<int> GameList::wanted() const {
     const std::vector<int> parts = near();
     for (const int part : parts)
@@ -54,7 +56,7 @@ std::optional<int> GameList::wanted() const {
 }
 
 void GameList::put(int first, GamePart part) {
-    if (!std::ranges::contains(near(), first)) return;
+    if (!is_near(first)) return;
     const int total = std::clamp(part.total, 0, mostGames);
     if (total_ >= 0 && total != total_) {
         parts_.clear();

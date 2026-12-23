@@ -603,7 +603,7 @@ TEST(a_page_too_large_is_read_in_parts) {
     ps3.site.monster = 103;  // one game can't be shown, and the others stay in their places
     ps3.press(Key::Back).open_platform("Super Nintendo");
     CHECK(ps3.view().total == 30 && ps3.view().message.empty());
-    CHECK(ps3.view().cells.at(3).name == "This game is too large to show" && ps3.view().cells.at(3).loaded);
+    CHECK(ps3.view().cells.at(3).name == "This game can't be shown" && ps3.view().cells.at(3).loaded);
     CHECK(ps3.view().cells.at(4).name == "Game 104" && label(ps3.view(), Key::Ok) == "Open");
     ps3.press({Key::Right, Key::Right, Key::Right});
     CHECK(ps3.view().cursor == 3 && label(ps3.view(), Key::Ok).empty() && label(ps3.view(), Key::Select).empty());
@@ -616,6 +616,127 @@ TEST(a_page_too_large_is_read_in_parts) {
     ps3.open_platform("Super Nintendo");
     CHECK(ps3.view().cells.empty() && has(ps3.view().message, "couldn't be read"));
     CHECK(label(ps3.view(), Key::Ok) == "Try again" && requests(ps3) - asked < 10);
+}
+
+TEST(one_game_too_large_costs_few_requests) {
+    Ps3 ps3;
+    ps3.site.monster = 103;
+    open_games(ps3, many_games(25));
+    CHECK(!at_cursor(ps3.view()).name.empty() && ps3.view().cells.at(4).name == "Game 104" && ps3.view().cells.at(14).name == "Game 114");
+    CHECK(requests(ps3) <= 12);
+}
+
+TEST(a_part_the_player_has_left_is_not_read_to_its_end) {
+    for (const bool sameList : {false, true}) {
+        Ps3 ps3;
+        ps3.site.mostGames = 3;
+        std::vector<Game> games = a_to_z();
+        games.push_back({900, "Pack", "ps3", {{9000, "pack.pkg", 3000}}});
+        ps3.site.games = games;
+        ps3.serve();
+        ps3.start().go_to("Super Nintendo");
+        if (sameList) ps3.press(Key::Ok);
+        const int before = requests(ps3);
+        int left = 0;
+        ps3.site.afterPage = [&] {
+            if (left > 0 || ps3.site.count_now("/api/roms?") < before + 6) return;
+            left = ps3.site.count_now("/api/roms?");
+            if (sameList) return ps3.app->key(Key::PreviousLetter);
+            for (const Key key : {Key::Back, Key::Down, Key::Ok}) ps3.app->key(key);
+        };
+        if (sameList) ps3.app->key(Key::NextLetter);
+        else ps3.app->key(Key::Ok);
+        ps3.app->work(Worker::Jobs);
+        CHECK(left == before + 6 && requests(ps3) == left);
+        ps3.settle();
+        CHECK(at_cursor(ps3.view()).name == (sameList ? "AGame 100" : "Pack"));
+    }
+}
+
+TEST(a_list_without_memory) {
+    const std::string text = "The PS3 ran out of memory. Try again.";
+    Ps3 ps3;
+    ps3.site.noMemoryFor = "/api/platforms";
+    CHECK(ps3.start().view().message == text);
+    ps3.site.noMemoryFor = "/api/roms?";
+    ps3.press(Key::Ok);
+    ps3.site.games = many_games(30);
+    ps3.open_platform("Super Nintendo");
+    CHECK(ps3.view().message == text && ps3.view().cells.empty() && label(ps3.view(), Key::Ok) == "Try again");
+    const int before = requests(ps3);
+    CHECK(before <= 5 && requests(ps3.settle()) == before);
+    ps3.site.noMemoryFor = "limit=25&";  // smaller replies fit
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().message.empty() && ps3.view().cells.at(14).name == "Game 114");
+}
+
+namespace {
+// The part ahead and some covers failed. The game at the cursor is there.
+Ps3& lose_what_is_ahead(Ps3& ps3) {
+    ps3.site.replies["/covers/121.png"] = {404, ""};
+    open_games(ps3, many_games(300));
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    for (int i = 0; i < 5; ++i) ps3.press(Key::Down);
+    ps3.site.nets.clear();
+    ps3.site.nets["https://romm.example.com:443/api/"] = rb::Net::Offline;
+    ps3.settle();
+    CHECK(at_cursor(ps3.view()).loaded && ps3.view().message.empty());
+    CHECK(std::ranges::any_of(ps3.view().cells, [](const Cell& cell) { return !cell.coverReady; }));
+    return ps3;
+}
+int covers_missing(const View& view) {
+    return static_cast<int>(std::ranges::count_if(view.cells, [](const Cell& cell) { return !cell.coverReady; }));
+}
+}  // namespace
+
+TEST(what_failed_is_tried_once_for_each_return_of_the_network) {
+    Ps3 ps3;
+    lose_what_is_ahead(ps3);
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    for (int times = 0; times < 2; ++times) {
+        const int parts = requests(ps3), covers = ps3.site.count("/covers/");
+        ps3.app->network_back();
+        ps3.settle();
+        CHECK(requests(ps3) == parts + 1);
+        const int tried = ps3.site.count("/covers/") - covers;
+        CHECK(tried > 0 && tried <= 24);
+        for (int i = 0; i < 10; ++i) ps3.settle();
+        CHECK(requests(ps3) == parts + 1 && ps3.site.count("/covers/") == covers + tried);
+    }
+    ps3.site.nets.clear();
+    ps3.app->network_back();
+    ps3.settle();
+    const int parts = requests(ps3), missing = ps3.site.count("/covers/121.png");
+    CHECK(covers_missing(ps3.view()) == (missing > 0 ? 1 : 0));
+    ps3.app->network_back();
+    ps3.settle();
+    CHECK(requests(ps3) == parts && ps3.site.count("/covers/121.png") == missing);  // there is none, so it isn't asked for again
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    for (int i = 0; i < 4; ++i) ps3.press(Key::Down);
+    CHECK(at_cursor(ps3.view()).loaded);  // the part ahead had come
+}
+
+TEST(a_return_of_the_network_during_an_attempt_counts) {
+    Ps3 ps3;
+    open_games(ps3, a_to_z());
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    keys_only(ps3, Key::NextLetter);
+    Held held(ps3);
+    ps3.app->network_back();
+    held.release();
+    CHECK(ps3.view().waiting);
+    ps3.site.nets.clear();
+    CHECK(at_cursor(ps3.settle().view()).name == "ZGame 300");
+}
+
+TEST(trying_again_gets_the_covers_too) {
+    Ps3 ps3;
+    lose_what_is_ahead(ps3);
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    while (at_cursor(ps3.view()).loaded) ps3.press(Key::Down);
+    ps3.site.nets.clear();
+    ps3.press(Key::Ok);
+    CHECK(covers_missing(ps3.view()) == 0 && at_cursor(ps3.view()).loaded);
 }
 
 TEST(a_library_that_grows_while_a_part_is_read) {

@@ -11,8 +11,10 @@
 #include <charconv>
 #include <climits>
 #include <memory>
+#include <new>
 #include <optional>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 
 namespace rb {
@@ -34,9 +36,12 @@ using Json = std::unique_ptr<json_object, FreeJson>;
 // Nothing for invalid JSON, and also for a lone null.
 Json parse(const std::string& text) {
     const std::unique_ptr<json_tokener, FreeJson> tokener(json_tokener_new_ex(maxJsonDepth));
-    if (!tokener || text.size() > INT_MAX) return {};
+    if (!tokener) throw std::bad_alloc();
+    if (text.size() > INT_MAX) return {};
     Json value(json_tokener_parse_ex(tokener.get(), text.data(), static_cast<int>(text.size())));
-    if (json_tokener_get_error(tokener.get()) != json_tokener_success) return {};
+    const json_tokener_error error = json_tokener_get_error(tokener.get());
+    if (error == json_tokener_error_memory) throw std::bad_alloc();
+    if (error != json_tokener_success) return {};
     // Not JSON_TOKENER_STRICT, which would check this too: in json-c 0.18 it also refuses all non-ASCII text.
     const size_t end = json_tokener_get_parse_end(tokener.get());
     return text.find_first_not_of(" \t\r\n", end) == text.npos ? std::move(value) : nullptr;
@@ -242,6 +247,9 @@ template <typename Result, typename Function>
 Result guarded(Result ifThrown, Function function) {
     try {
         return function();
+    } catch (const std::bad_alloc&) {
+        if constexpr (std::is_same_v<Result, Api>) return Api::NoMemory;
+        else return ifThrown;
     } catch (...) {
         return ifThrown;
     }
@@ -264,6 +272,7 @@ Api Romm::send(Request request, Reply& reply) {
         case Net::BadCertificate: return Api::BadCertificate;
         case Net::TooLarge:
         case Net::Redirected: return Api::BadReply;
+        case Net::NoMemory: return Api::NoMemory;
     }
     const long status = reply.status;
     if (status == 401 || status == 403) return Api::SignedOut;
@@ -416,7 +425,8 @@ Api Romm::icon(const Platform& platform, std::string& png) {
             Reply reply;
             const std::string url = account_.origin + "/assets/platforms/" + percent_encode(name) + ".ico";
             const Api api = send({"GET", url, "", "", maxPictureBytes}, reply);
-            if (api == Api::Offline || api == Api::BadCertificate || api == Api::Busy) return api;
+            if (api == Api::Offline || api == Api::BadCertificate || api == Api::Busy || api == Api::NoMemory)
+                return api;
             if (api != Api::Ok) continue;  // also SignedOut: without a token that says nothing about the account
             png = png_in_ico(reply.body);
             if (!png.empty()) return Api::Ok;

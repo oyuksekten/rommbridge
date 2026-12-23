@@ -105,6 +105,7 @@ std::string problem_text(Api api, std::string_view origin) {
         case Api::Offline: return "The server can't be reached. Check the network and the server.";
         case Api::BadCertificate: return certificate_text(origin);
         case Api::Busy: return "The server is busy. Try again in a moment.";
+        case Api::NoMemory: return outOfMemory;
         default: return "The server's answer couldn't be read.";
     }
 }

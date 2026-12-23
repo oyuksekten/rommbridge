@@ -233,6 +233,7 @@ const char* name_of(rb::Net end) {
         case rb::Net::Stopped: return "stopped";
         case rb::Net::TooLarge: return "too large";
         case rb::Net::Redirected: return "the server redirected";
+        case rb::Net::NoMemory: return "out of memory";
     }
     return "?";
 }

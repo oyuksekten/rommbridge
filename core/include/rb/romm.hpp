@@ -53,7 +53,8 @@ struct RomPage {
 };
 
 // SignedOut also covers a missing permission: the player can allow fewer than the two that are asked for.
-enum class Api { Ok, Offline, BadCertificate, SignedOut, TooOld, Busy, BadReply };
+// NoMemory: the PS3 ran out of it, which says nothing about the server.
+enum class Api { Ok, Offline, BadCertificate, SignedOut, TooOld, Busy, BadReply, NoMemory };
 
 struct PairCode {
     std::string deviceCode;  // secret: never show or log it
@@ -90,7 +91,7 @@ public:
     // The picture file as it is, at most 1 MB. RomM names it .png, but it can also be a WebP.
     Api cover(const Rom&, std::string& png);
     // The console's picture as a PNG, at most 1 MB. Asked for without the token.
-    // BadReply: there is none, don't ask again. Offline, BadCertificate and Busy: it isn't known yet.
+    // BadReply: there is none, don't ask again. Offline, BadCertificate, Busy and NoMemory: it isn't known yet.
     Api icon(const Platform&, std::string& png);
     // Revokes the token on the server and forgets it here. Ok also when the server had revoked it before.
     // Anything else means the server could not be told. The token is gone after the first call, so a second one doesn't

@@ -167,7 +167,8 @@ public:
         };
         const CURLcode code = run(easy, request.url, transfer);
         if (redirected) return Net::Redirected;
-        if (tooLarge || transfer.threw) return Net::TooLarge;
+        if (tooLarge) return Net::TooLarge;
+        if (transfer.threw) return Net::NoMemory;
         if (transfer.stopped) return Net::Stopped;
         if (certificate_error(code)) return Net::BadCertificate;
         if (code != CURLE_OK) return Net::Offline;

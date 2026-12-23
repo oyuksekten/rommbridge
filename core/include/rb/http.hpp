@@ -21,7 +21,7 @@ struct Reply {
     long status = 0;
     std::string body;
 };
-enum class Net { Ok, Offline, BadCertificate, Stopped, TooLarge, Redirected };
+enum class Net { Ok, Offline, BadCertificate, Stopped, TooLarge, Redirected, NoMemory };
 
 struct Fetch {
     std::string url, bearer;

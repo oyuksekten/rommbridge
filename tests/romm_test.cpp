@@ -593,6 +593,7 @@ TEST(icon_replies) {
     for (const long status : {401, 403}) CHECK(icon(Canned("no", status), 2) == Api::BadReply);
     CHECK(icon(Canned(Net::Offline), 1) == Api::Offline);
     CHECK(icon(Canned(Net::BadCertificate), 1) == Api::BadCertificate);
+    CHECK(icon(Canned(Net::NoMemory), 1) == Api::NoMemory);
     CHECK(icon(Canned("busy", 503), 1) == Api::Busy);
 }
 
@@ -605,6 +606,7 @@ TEST(answers_to_api) {
     CHECK(ask(Canned(Net::Stopped)) == Api::Offline);
     CHECK(ask(Canned(Net::BadCertificate)) == Api::BadCertificate);
     CHECK(ask(Canned(Net::TooLarge)) == Api::BadReply);
+    CHECK(ask(Canned(Net::NoMemory)) == Api::NoMemory);
     CHECK(ask(Canned(Net::Redirected)) == Api::BadReply);
     CHECK(ask(FakeServer("/away")) == Api::BadReply);
     CHECK(ask(FakeServer("/login_page")) == Api::BadReply);
@@ -632,14 +634,14 @@ TEST(nothing_is_thrown) {
     rb::RomPage page{};
     std::vector<rb::Platform> platforms;
     Account account;
-    CHECK(romm.version(text) == Api::BadReply);
-    CHECK(romm.pair_start(code) == Api::BadReply);
+    CHECK(romm.version(text) == Api::NoMemory);
+    CHECK(romm.pair_start(code) == Api::NoMemory);
     CHECK(romm.pair_poll(code, account) == PairState::Offline);
-    CHECK(romm.platforms(platforms) == Api::BadReply);
-    CHECK(romm.roms(1, "", 0, 50, page) == Api::BadReply);
-    CHECK(romm.cover({1, "", "", "/a", {}}, text) == Api::BadReply);
-    CHECK(romm.icon(ps3, text) == Api::BadReply);
-    CHECK(romm.disconnect() == Api::BadReply);
+    CHECK(romm.platforms(platforms) == Api::NoMemory);
+    CHECK(romm.roms(1, "", 0, 50, page) == Api::NoMemory);
+    CHECK(romm.cover({1, "", "", "/a", {}}, text) == Api::NoMemory);
+    CHECK(romm.icon(ps3, text) == Api::NoMemory);
+    CHECK(romm.disconnect() == Api::NoMemory);
 }
 
 TEST(account_without_a_valid_origin) {

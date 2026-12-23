@@ -7,6 +7,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <string>
 #include <vector>
 
 namespace rb {
@@ -16,6 +17,7 @@ struct Game {
     uint64_t bytes = 0;  // of what would be downloaded
     bool downloadable = false;
     bool onThisPs3 = false;
+    std::map<int, std::string> licences = {};  // where its licence files belong, by their id in RomM
     std::set<int> licencesHere = {};  // its licence files that are on this PS3, by their id in RomM
 };
 
@@ -41,6 +43,7 @@ public:
     int first() const { return first_; }
     bool loaded(int place) const;
     const Game* at(int place) const;    // null when it isn't loaded, or can't be shown
+    bool is_near(int first) const;      // whether put would take the part that begins there
     std::optional<int> wanted() const;  // the first place of the part to load next
     bool letters_wanted() const { return lettersWanted_; }  // ask for them with the next part
     // Ignores a part that is no longer near. Another total means that the library changed: only this part stays.

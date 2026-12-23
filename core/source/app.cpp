@@ -121,10 +121,16 @@ void keep_chosen_files(const Item& item, Rom& fresh) {
 
 // A part of a list, for the Jobs thread to load.
 struct WantedPart {
-    int visit = 0, first = 0;  // visit: listVisit_ when it was asked for
+    int visit = 0, networkReturns = 0;  // listVisit_ and networkReturns_ when it was asked for
+    int first = 0;
     bool letters = false;
     int platform = 0;
     std::string search = {};
+};
+
+struct CoverFile {
+    std::string file;     // empty when there is none
+    bool failed = false;  // it can be there after all, when the server is asked again
 };
 
 struct ReadPart {
@@ -132,18 +138,21 @@ struct ReadPart {
     int total = 0;
     std::vector<Letter> letters;
 };
-// When it is too large for one reply it comes in smaller ones, and one game that is too large by itself leaves its place
-// empty.
-Api read_games(Romm& romm, const WantedPart& part, ReadPart& read) {
-    int limit = GameList::perLoad;
+// When it is too large for one reply, or for the memory, it comes in smaller ones. One game that can't be read by itself
+// leaves its place empty. No value when stillWanted, asked before each request but the first, says no.
+std::optional<Api> read_games(Romm& romm, const WantedPart& part, const std::function<bool()>& stillWanted, ReadPart& read) {
+    int limit = GameList::perLoad, failedEnd = 0;  // failedEnd: of the last request that was too large
     bool letters = part.letters, leftOut = false;
     for (int at = part.first, end = part.first + GameList::perLoad; at < end;) {
+        if ((at > part.first || failedEnd > 0) && !stillWanted()) return {};
         RomPage page;
         const Api api = romm.roms(part.platform, part.search, at, limit, page, letters);
-        if (api == Api::BadReply && limit > 1) {
+        if ((api == Api::BadReply || api == Api::NoMemory) && limit > 1) {
+            failedEnd = at + limit;
             limit /= 2;
         } else if (api == Api::BadReply && !leftOut) {
             leftOut = true;
+            failedEnd = at + 1;
             ++at;
         } else if (api != Api::Ok) {
             return api;
@@ -156,6 +165,7 @@ Api read_games(Romm& romm, const WantedPart& part, ReadPart& read) {
             if (page.items.empty()) break;
             for (Rom& rom : page.items)
                 if (at < end) read.roms[static_cast<size_t>(at++ - part.first)] = std::move(rom);
+            if (at >= failedEnd) limit = std::min(limit * 2, GameList::perLoad);
         }
     }
     return Api::Ok;
@@ -302,7 +312,7 @@ public:
         if (!ready()) return {};
         const std::lock_guard<Lock> guard(lock_);
         const auto found = covers_.find(cover);
-        return found == covers_.end() ? "" : found->second;
+        return found == covers_.end() ? "" : found->second.file;
     }
 
     bool work(Worker worker) {
@@ -329,7 +339,13 @@ public:
         return false;
     }
 
-    void network_back() { queue_.network_back(); }
+    void network_back() {
+        queue_.network_back();
+        if (!ready()) return;
+        const std::lock_guard<Lock> guard(lock_);
+        ++networkReturns_;
+        try_failed_again();
+    }
 
     void stop() { stop_ = true; }
 
@@ -407,18 +423,23 @@ private:
 
     bool next_cover() {
         Rom rom;
+        int returns = 0;
         {
             const std::lock_guard<Lock> guard(lock_);
+            returns = networkReturns_;
             const std::vector<std::string> near = covers_near();
             std::erase_if(covers_, [&](const auto& cover) { return !std::ranges::contains(near, cover.first); });
             const auto wanted = std::ranges::find_if(near, [&](const std::string& cover) { return !covers_.contains(cover); });
             if (wanted == near.end()) return false;
             rom.cover = *wanted;
         }
-        // Without an answer the picture stays empty, and isn't asked for again while the cursor is near it.
-        std::string picture;
-        Romm(*coversHttp_, account_now()).cover(rom, picture);
+        // Without an answer the picture stays empty, and isn't asked for again while the cursor is near it, or until
+        // try_failed_again.
+        CoverFile picture;
+        const Api api = Romm(*coversHttp_, account_now()).cover(rom, picture.file);
+        picture.failed = api != Api::Ok && api != Api::BadReply;
         const std::lock_guard<Lock> guard(lock_);
+        if (picture.failed && returns != networkReturns_) return true;
         if (std::ranges::contains(covers_near(), rom.cover)) covers_[rom.cover] = std::move(picture);
         return true;
     }
@@ -446,27 +467,41 @@ private:
         return offer;
     }
 
+    // What the games need that failed, once more: the next part, and the covers that may be there after all.
+    void try_failed_again() {
+        listProblem_.clear();
+        std::erase_if(covers_, [](const auto& cover) { return cover.second.failed; });
+    }
+
+    std::map<int, std::string> licences_of(const Rom& rom) const {
+        std::map<int, std::string> licences;
+        for (const auto& [file, to] : place(rom, folders_).files)
+            if (is_licence(to)) licences[file.id] = to.folder + "/" + to.name;
+        return licences;
+    }
     // Looks at the drive, so only for jobs.
-    std::set<int> licences_here(const Rom& rom) {
+    std::set<int> licences_here(const std::map<int, std::string>& licences) {
         std::set<int> here;
         uint64_t size = 0;
-        for (const auto& [file, to] : place(rom, folders_).files)
-            if (is_licence(to) && files_.size(to.folder + "/" + to.name, size) == FileResult::Ok) here.insert(file.id);
+        for (const auto& [file, path] : licences)
+            if (files_.size(path, size) == FileResult::Ok) here.insert(file);
         return here;
     }
 
     // For jobs. All games that are here, because two can have the same licence. A part that is still on its way when a
     // download finishes is loaded before this, or looks at the drive later.
     void look_for_licences() {
-        std::map<int, Rom> roms;
+        std::map<int, std::map<int, std::string>> games;
         {
             const std::lock_guard<Lock> guard(lock_);
-            const auto add = [&](const Game& game) { roms.emplace(game.rom.id, game.rom); };
+            const auto add = [&](const Game& game) {
+                if (!game.licences.empty()) games.emplace(game.rom.id, game.licences);
+            };
             games_.each(add);
             add(game_);
         }
-        for (const auto& [id, rom] : roms) {
-            const std::set<int> here = licences_here(rom);
+        for (const auto& [id, licences] : games) {
+            const std::set<int> here = licences_here(licences);
             const std::lock_guard<Lock> guard(lock_);
             games_.each([&](Game& game) {
                 if (game.rom.id == id) game.licencesHere = here;
@@ -803,16 +838,25 @@ private:
     std::optional<WantedPart> wanted_part() const {
         const std::optional<int> first = list_open() && listProblem_.empty() ? games_.wanted() : std::nullopt;
         if (!first) return {};
-        return WantedPart{listVisit_, *first, games_.letters_wanted(), platform_.id, search_};
+        return WantedPart{listVisit_, networkReturns_, *first, games_.letters_wanted(), platform_.id, search_};
     }
-    // False when the player has gone elsewhere meanwhile, so that its failure doesn't matter.
-    bool still_wanted(const WantedPart& part) const { return part.visit == listVisit_ && games_.wanted() == part.first; }
+    // Whether its games would still be kept.
+    bool of_use(const WantedPart& part) const {
+        const std::lock_guard<Lock> guard(lock_);
+        return !stop_ && part.visit == listVisit_ && games_.is_near(part.first);
+    }
+    // False when the player or the network has moved on meanwhile, so that its failure doesn't matter.
+    bool still_wanted(const WantedPart& part) const { 
+        return part.visit == listVisit_ && part.networkReturns == networkReturns_ && games_.wanted() == part.first;
+    }
 
     // Asks the server and looks at the drive, so only for the Jobs thread.
     void load(const WantedPart& part) {
         ReadPart read;
         Romm romm(*jobsHttp_, account_now());
-        const Api api = read_games(romm, part, read);
+        const std::optional<Api> answer = read_games(romm, part, [&] { return of_use(part); }, read);
+        if (!answer) return;
+        const Api api = *answer;
         if (api != Api::Ok) {
             const std::lock_guard<Lock> guard(lock_);
             if (!still_wanted(part)) return;
@@ -833,7 +877,8 @@ private:
             if (!rom) continue;
             game = Game{.rom = std::move(*rom)};
             game->onThisPs3 = std::ranges::contains(here.existing, game->rom.id, &Rom::id);
-            game->licencesHere = licences_here(game->rom);
+            game->licences = licences_of(game->rom);
+            game->licencesHere = licences_here(game->licences);
         }
 
         const std::lock_guard<Lock> guard(lock_);
@@ -887,7 +932,7 @@ private:
         if (busy_) return;
         if (key == Key::Downloads) return choose(roms_selected(), From::Selection);
         if (games_.total() == 0 && key == Key::Ok) return show_games();
-        if (games_missing() && key == Key::Ok) listProblem_.clear();  // so that it is asked for again
+        if (games_missing() && key == Key::Ok) try_failed_again();
         const Game* chosen = games_.at(games_.cursor());
         if (!chosen) return;
         const Game& game = *chosen;
@@ -1312,7 +1357,7 @@ private:
     Cell cell_at(int place) const {
         if (!games_.loaded(place)) return {.loaded = false};
         const Game* game = games_.at(place);
-        return game ? cell(*game) : Cell{.name = "This game is too large to show"};
+        return game ? cell(*game) : Cell{.name = "This game can't be shown"};
     }
 
     Cell cell(const Game& game) const {
@@ -1321,7 +1366,7 @@ private:
                 .name = game.rom.name,
                 .size = game.downloadable ? size_text(game.bytes) : "Can't be downloaded",
                 .cover = game.rom.cover,
-                .coverReady = cover != covers_.end() && !cover->second.empty(),
+                .coverReady = cover != covers_.end() && !cover->second.file.empty(),
                 .onThisPs3 = game.onThisPs3,
                 .selected = std::ranges::any_of(selected_, [&](const Game& g) { return g.rom.id == game.rom.id; })};
     }
@@ -1406,7 +1451,6 @@ private:
         return keys;
     }
 
-    static constexpr char outOfMemory[] = "The PS3 ran out of memory. Try again.";
     static constexpr char codeExpired[] = "The code has expired. Get a new code to try again.";
     static constexpr char licenceIsHere[] = "Its licence is already on this PS3.";
     static constexpr char notSupported[] = "Not supported on this PS3 yet";
@@ -1447,7 +1491,8 @@ private:
     GameList games_;
     int listVisit_ = 0;        // another one for each console or search that is opened
     std::string listProblem_;  // why the last part didn't come. Until it is empty again no other one is asked for
-    std::map<std::string, std::string> covers_;  // by Rom::cover, for covers_near only; empty when there is no picture
+    int networkReturns_ = 0;   // how often network_back was called
+    std::map<std::string, CoverFile> covers_;  // by Rom::cover, for covers_near only
     std::vector<Game> selected_;
     std::map<int, std::set<int>> leftOut_;  // game -> its packages and licences that the player doesn't want
     uint64_t freeBytes_ = 0;                // 0 when it isn't known

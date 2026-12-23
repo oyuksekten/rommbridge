@@ -56,6 +56,7 @@ struct Site {
     int monster = 0;          // a game that is too large by itself
     bool charIndex = true;    // false: a RomM that doesn't know with_char_index
     std::function<std::string(const std::string& url)> picture = [](const std::string& url) { return "picture " + url; };
+    std::string noMemoryFor;  // requests with this in their address throw bad_alloc, unless it is empty
     std::function<void()> afterPage;  // after each page of games, for changes in the library
     bool hold = false;        // requests wait until it is false again
     int held = 0;
@@ -67,6 +68,7 @@ struct Site {
         changed.notify_all();
         changed.wait(lock, [&] { return !hold; });
         --held;
+        if (!noMemoryFor.empty() && has(request.url, noMemoryFor)) throw std::bad_alloc();
         for (const auto& [start, net] : nets)
             if (request.url.starts_with(start)) return net;
         for (const auto& [part, other] : replies)
