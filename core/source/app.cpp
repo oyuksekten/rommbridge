@@ -278,13 +278,14 @@ public:
         const std::lock_guard<Lock> guard(lock_);
         const Screen screen = top();
         const Page& page = pages_[static_cast<size_t>(screen)];
+        const std::string origin = account_now().origin;
         view.kind = kind(screen);
         if (has_menu()) {
             for (const auto& [place, text] : menuPlaces)
                 view.menu.push_back({text, place == MenuPlace::Downloads ? static_cast<int>(to_go(items_)) : 0});
             view.place = static_cast<int>(place_);
             view.inMenu = in_menu();
-            view.who = shown_server(account_now().origin);
+            view.who = shown_server(origin);
         }
         view.title = page.title;
         view.message = screen == Screen::Downloads ? downloads_message() : page.message;
@@ -309,7 +310,7 @@ public:
         if (screen == Screen::Downloads) view.detail = queue_text(items_);
         if (screen == Screen::Games) {
             const int first = games_.first(), total = std::max(games_.total(), 0);
-            for (int place = first; place < std::min(first + shape().shown, total); ++place) view.cells.push_back(cell_at(place));
+            for (int place = first; place < std::min(first + shape().shown, total); ++place) view.cells.push_back(cell_at(place, origin));
             view.asList = asList_;
             view.first = first;
             view.total = total;
@@ -1380,12 +1381,10 @@ private:
 
     // ---- One game. First what can be started or is going on, then the facts, then the files.
 
-    // The download of a game while it isn't finished, but not one of only its licence.
-    const Item* download_of(const Game& game) const {
-        if (std::ranges::none_of(items_, [](const Item& item) { return item.state != State::Ready; })) return nullptr;
-        const std::string id = std::to_string(game.rom.id), origin = account_now().origin;
+    // The download of a game from this server while it isn't finished, but not one of only its licence.
+    const Item* download_of(const Game& game, const std::string& origin) const {
         const auto found = std::ranges::find_if(items_, [&](const Item& item) {
-            return item.id == id && item.origin == origin && item.state != State::Ready;
+            return item.rom.id == game.rom.id && item.state != State::Ready && !is_licence_only(item) && item.origin == origin;
         });
         return found == items_.end() ? nullptr : &*found;
     }
@@ -1869,13 +1868,14 @@ private:
 
     // ---- What the View adds
 
-    Cell cell_at(int place) const {
+    // origin: of the server that is paired.
+    Cell cell_at(int place, const std::string& origin) const {
         if (!games_.loaded(place)) return {.loaded = false};
         const Game* game = games_.at(place);
         if (!game) return {.name = "This game can't be shown"};
         Cell result = cell(*game);
         if (!asList_) return result;
-        if (const Item* item = download_of(*game)) {
+        if (const Item* item = download_of(*game, origin)) {
             result.state = item_state(*item);
             result.inDownloads = true;
         } else if (game->onThisPs3) {
@@ -1966,7 +1966,7 @@ private:
                 if (games_.total() > shape().page()) add(Key::Next, "Page");
                 if (!games_.letters().empty()) add(Key::NextLetter, "Letter");
                 // Without a selection Start opens Downloads here too. The bar has no room to say so.
-                if (!selected_.empty()) add(Key::Downloads, "Download selected");
+                if (!selected_.empty()) add(Key::Downloads, "Download");
                 add(Key::Back, search_.empty() || all_consoles() ? "Home" : "End the search");
                 return keys;
             case Screen::Game:

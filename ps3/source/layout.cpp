@@ -156,6 +156,12 @@ int game_name_width(bool withState) {
     return line.stateEnd - line.name - (withState ? widestState + 24 : 0);
 }
 
+Rect notice_box(int x, bool asList) {
+    constexpr int height = 48;
+    const Rect last = tile(rb::tilesShown - 1);
+    return {x, asList ? barY - 4 - height : last.y + last.h - height, asList ? list_row(0).w : right - x, height};
+}
+
 Rect letter_box(int index) { return {1194, contentTop + index * 19, 26, 19}; }
 
 std::vector<int> nearest_cells(int cursor, int count, int columns) {

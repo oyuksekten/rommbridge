@@ -815,7 +815,7 @@ TEST(letters_in_the_library) {
 
     CHECK(label(ps3.view(), Key::Downloads).empty());  // it still opens Downloads
     ps3.press(Key::Select);
-    CHECK(label(ps3.view(), Key::Downloads) == "Download selected");
+    CHECK(label(ps3.view(), Key::Downloads) == "Download");  // how much stands at the left
     ps3.press(Key::PreviousLetter);
     CHECK(ps3.view().letter == '#' && ps3.view().letters == "#DM");
 
@@ -3187,6 +3187,33 @@ TEST(another_view_asks_the_server_for_nothing_again) {
             for (const Cell& cell : ps3.view().cells) CHECK(cell.coverReady && ps3.app->cover(cell.cover) != "");
         }
     }
+}
+
+// The view changes after these of the server's answers, while the part that only the covers need is on its way.
+TEST(another_view_during_a_request) {
+    const auto asked = [](size_t mostGames, std::vector<int> changes) {
+        Ps3 ps3;
+        ps3.site.mostGames = mostGames;
+        open_games(ps3, many_games(300)).press({Key::Down, Key::Down, Key::Down});
+        const int before = requests(ps3);
+        keys_only(ps3, Key::Down);
+        int answers = 0;
+        ps3.site.afterPage = [&] {
+            ++answers;
+            for (const int change : changes)
+                if (change == answers) ps3.app->key(Key::ChangeView);
+        };
+        ps3.settle();
+        CHECK(ps3.view().asList == (changes.size() % 2 == 1));
+        if (ps3.view().asList) ps3.press(Key::ChangeView);
+        CHECK(!ps3.view().asList && at_cursor(ps3.view()).name == "Game 120" && ps3.view().first == 15);
+        return requests(ps3) - before;
+    };
+    CHECK(asked(1000, {}) == 1);
+    for (const auto& changes : {std::vector{1}, {1, 1}}) CHECK(asked(1000, changes) == 1);
+    const int inPieces = asked(7, {});
+    CHECK(inPieces > 3);
+    for (const auto& changes : {std::vector{1}, {1, 2}, {2, 4}, {3}}) CHECK(asked(7, changes) == inPieces);
 }
 
 TEST(never_more_than_24_covers) {

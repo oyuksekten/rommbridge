@@ -228,6 +228,13 @@ TEST(rows_of_games) {
     CHECK(list_row(7).y + list_row(7).h == 582 && nameY < barY);
 }
 
+TEST(notices) {
+    CHECK(same(notice_box(left, false), {60, 580, 1160, 48}) && same(notice_box(mainLeft, true), {304, 588, 842, 48}));
+    const Rect box = notice_box(mainLeft, true), row = list_row(listRows - 1);
+    CHECK(box.y >= row.y + row.h + listFrame && box.y + box.h < barY);
+    for (int letter = 0; letter < 27; ++letter) CHECK(apart(box, letter_box(letter)));
+}
+
 TEST(covers_nearest_to_the_cursor) {
     CHECK((nearest_cells(6, 12) == std::vector{6, 5, 7, 8, 9, 1, 11, 0, 2, 10, 3, 4}));
     CHECK((nearest_cells(0, 3) == std::vector{0, 1, 2}) && nearest_cells(-1, 2).size() == 2 && nearest_cells(-1, 0).empty());

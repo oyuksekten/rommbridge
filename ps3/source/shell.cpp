@@ -155,10 +155,7 @@ void Shell::draw() {
 }
 
 void Shell::draw_notice(int x, const std::string& text) {
-    const Rect last = layout::tile(rb::tilesShown - 1);
-    constexpr int height = 48;
-    const int y = view_.asList ? layout::barY - 4 - height : last.y + last.h - height;  // below the last row's frame
-    const Rect box = {x, y, layout::right - x, height};
+    const Rect box = layout::notice_box(x, view_.asList);
     frame(box, 2, 10, theme::INFO, theme::BANNER_INFO);
     line(box.x + 20, text_y(box.y, box.h, bodySize), bodySize, theme::TEXT, layout::fit(measure, bodySize, box.w - 40, text));
 }

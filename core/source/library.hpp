@@ -71,6 +71,7 @@ public:
 
 private:
     std::vector<int> near() const;
+    std::vector<int> kept(std::optional<int> arriving) const;
     void forget_far_parts();
     int row_of(int place) const { return place - place % shape_.columns; }
     void go_to(int place, bool toTop = false);

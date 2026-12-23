@@ -80,6 +80,9 @@ inline constexpr int widestState = 190;
 // The same beside every state, so that a download's progress doesn't move the end of a long name.
 int game_name_width(bool withState);
 
+// A line over the page that begins at x, above the bottom bar. As a list it leaves the last row and the letters free.
+Rect notice_box(int x, bool asList);
+
 // View::keys without the hints that have no room: first the letters go, then the pages, then the other view. Never another one.
 using Hints = decltype(rb::View::keys);
 Hints hints_that_fit(Hints, const std::function<int(const Hints::value_type&)>& width, int room);

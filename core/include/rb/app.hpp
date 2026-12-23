@@ -55,7 +55,7 @@ struct Cell {
     bool onThisPs3 = false;
     bool selected = false;  // chosen for the next batch
     std::string console = {};  // only in a search over all consoles
-    std::string state = {};    // only in a list: "On this PS3", "Downloading, 45%" or "Can't be downloaded"
+    std::string state = {};    // only in a list: item_state of its download, "On this PS3", or that it can't be downloaded
     bool inDownloads = false;  // state is that of its download
     bool loaded = true;        // false: the game isn't known yet, and all else here is empty
     bool operator==(const Cell&) const = default;

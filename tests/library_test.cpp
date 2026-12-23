@@ -569,6 +569,29 @@ TEST(another_shape_never_loads_again) {
     }
 }
 
+// It was asked for before the shape changed.
+TEST(a_part_next_to_the_near_ones_is_taken_while_there_is_room) {
+    GameList list = list_of(1000);
+    go(list, Move::Down, 4);
+    CHECK(is(list, 20, 15) && list.is_near(50));
+    list.shape(rb::listShape);
+    CHECK(list.is_near(50) && !list.is_near(75));
+    list.put(50, part(50, 1000));
+    CHECK(list.loaded(50) && list.wanted() == 25);
+    list.shape(rb::coverShape);
+    CHECK(list.loaded(50) && serve(list, 1000) == std::vector{25});
+
+    GameList full = list_of(1000);
+    go(full, Move::Down, 100);  // four are near
+    serve(full, 1000);
+    CHECK(!full.is_near(550) && !full.is_near(425) && parts_of(full, 1000).size() == 4);
+    full.put(550, part(550, 1000));
+    CHECK(!full.loaded(550) && parts_of(full, 1000).size() == 4);
+
+    GameList end = list_of(30);
+    CHECK(end.is_near(25) && !end.is_near(50));  // nothing is there
+}
+
 TEST(another_shape_before_the_first_part) {
     GameList list(true);
     list.shape(rb::listShape);

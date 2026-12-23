@@ -52,7 +52,23 @@ std::vector<int> GameList::near() const {
     return parts;
 }
 
-bool GameList::is_near(int first) const { return std::ranges::contains(near(), first); }
+// The near parts, and while there is room those next to them that are here or arriving: they are near again when the shape
+// changes back.
+std::vector<int> GameList::kept(std::optional<int> arriving) const {
+    std::vector<int> parts = near(), others;
+    const auto add = [&](int part) {
+        const auto beside = [&](int other) { return std::abs(other - part) == perLoad; };
+        if (!std::ranges::contains(parts, part) && std::ranges::any_of(parts, beside)) others.push_back(part);
+    };
+    for (const auto& [part, games] : parts_) add(part);
+    if (arriving && *arriving < total_ && !parts_.contains(*arriving)) add(*arriving);
+    std::ranges::stable_sort(others, {}, [&](int part) { return std::abs(part - part_of(cursor_)); });
+    for (const int part : others)
+        if (parts.size() < mostParts) parts.push_back(part);
+    return parts;
+}
+
+bool GameList::is_near(int first) const { return std::ranges::contains(kept(first), first); }
 
 std::optional<int> GameList::wanted() const {
     const std::vector<int> parts = near();
@@ -84,19 +100,9 @@ void GameList::put(int first, GamePart part) {
     go_to(std::clamp(cursor_, 0, std::max(total_ - 1, 0)));
 }
 
-// Those next to the near ones stay while there is room: they are near again when the shape changes back.
 void GameList::forget_far_parts() {
-    const std::vector<int> wanted = near();
-    std::vector<int> others;
-    for (const auto& [part, games] : parts_)
-        if (!std::ranges::contains(wanted, part) &&
-            std::ranges::any_of(wanted, [&](int other) { return std::abs(other - part) == perLoad; }))
-            others.push_back(part);
-    std::ranges::stable_sort(others, {}, [&](int part) { return std::abs(part - part_of(cursor_)); });
-    others.resize(std::min(others.size(), mostParts - std::min(wanted.size(), mostParts)));
-    std::erase_if(parts_, [&](const auto& part) {
-        return !std::ranges::contains(wanted, part.first) && !std::ranges::contains(others, part.first);
-    });
+    const std::vector<int> parts = kept({});
+    std::erase_if(parts_, [&](const auto& part) { return !std::ranges::contains(parts, part.first); });
 }
 
 // Scrolls no more than needed, and forgets the parts that are no longer near.
