@@ -18,12 +18,14 @@ inline constexpr size_t coversKept = 24;
 
 struct Picture {
     int width = 0, height = 0;
-    std::vector<uint32_t> pixels;  // 0xFFRRGGBB, row by row
+    std::vector<uint32_t> pixels;  // 0xAARRGGBB, row by row. AA is FF in covers
     explicit operator bool() const { return !pixels.empty(); }
 };
 
 // Only PNG. The picture fills the box as far as its shape allows. Empty when the file is anything else, damaged or too large.
 Picture decode_cover(std::string_view file, int boxWidth, int boxHeight);
+// Like decode_cover, but keeps transparency.
+Picture decode_icon(std::string_view file, int boxWidth, int boxHeight);
 
 struct Cover {
     std::string name;  // App's Cell::cover

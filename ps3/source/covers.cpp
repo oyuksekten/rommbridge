@@ -39,7 +39,9 @@ bool size_is_fine(std::string_view file) {
     return width >= 1 && width <= coverWidth && height >= 1 && height <= coverHeight;
 }
 
-// Averages the pixels that fall together.
+// Averages the pixels that fall together. With an alpha channel each colour counts by its alpha, so what is clear leaves
+// no edge in its own colour.
+template <int channels>
 Picture scaled(const unsigned char* source, int width, int height, int boxWidth, int boxHeight) {
     const bool tall = width * boxHeight < height * boxWidth;
     Picture result;
@@ -50,33 +52,43 @@ Picture scaled(const unsigned char* source, int width, int height, int boxWidth,
         const int y0 = y * height / result.height, y1 = std::max(y0 + 1, (y + 1) * height / result.height);
         for (int x = 0; x < result.width; ++x) {
             const int x0 = x * width / result.width, x1 = std::max(x0 + 1, (x + 1) * width / result.width);
-            uint32_t red = 0, green = 0, blue = 0;
+            uint64_t red = 0, green = 0, blue = 0, weights = 0;
             for (int sy = y0; sy < y1; ++sy) {
-                const unsigned char* pixel = source + static_cast<ptrdiff_t>(sy * width + x0) * 3;
-                for (int sx = x0; sx < x1; ++sx, pixel += 3) {
-                    red += pixel[0];
-                    green += pixel[1];
-                    blue += pixel[2];
+                const unsigned char* pixel = source + static_cast<ptrdiff_t>(sy * width + x0) * channels;
+                for (int sx = x0; sx < x1; ++sx, pixel += channels) {
+                    uint32_t weight = 1;
+                    if constexpr (channels == 4) weight = pixel[3];
+                    red += pixel[0] * weight;
+                    green += pixel[1] * weight;
+                    blue += pixel[2] * weight;
+                    weights += weight;
                 }
             }
-            const uint32_t count = static_cast<uint32_t>((x1 - x0) * (y1 - y0));
-            result.pixels.push_back(0xff000000u | (red / count) << 16 | (green / count) << 8 | blue / count);
+            const uint64_t count = static_cast<uint64_t>((x1 - x0) * (y1 - y0));
+            const uint64_t alpha = channels == 4 ? weights / count : 255;
+            const uint64_t divisor = std::max<uint64_t>(weights, 1);
+            result.pixels.push_back(
+                static_cast<uint32_t>(alpha << 24 | (red / divisor) << 16 | (green / divisor) << 8 | blue / divisor));
         }
     }
     return result;
 }
 
-}  // namespace
-
-Picture decode_cover(std::string_view file, int boxWidth, int boxHeight) {
+template <int channels>
+Picture decode(std::string_view file, int boxWidth, int boxHeight) {
     if (!size_is_fine(file)) return {};
-    int width = 0, height = 0, channels = 0;
+    int width = 0, height = 0, channelsInFile = 0;
     const std::unique_ptr<unsigned char, void (*)(void*)> pixels(
         stbi_load_from_memory(reinterpret_cast<const unsigned char*>(file.data()), static_cast<int>(file.size()), &width,
-                              &height, &channels, 3),
+                              &height, &channelsInFile, channels),
         std::free);
-    return pixels ? scaled(pixels.get(), width, height, boxWidth, boxHeight) : Picture{};
+    return pixels ? scaled<channels>(pixels.get(), width, height, boxWidth, boxHeight) : Picture{};
 }
+
+}  // namespace
+
+Picture decode_cover(std::string_view file, int boxWidth, int boxHeight) { return decode<3>(file, boxWidth, boxHeight); }
+Picture decode_icon(std::string_view file, int boxWidth, int boxHeight) { return decode<4>(file, boxWidth, boxHeight); }
 
 void CoverDecoder::want(std::vector<Cover> covers) {
     const std::lock_guard<rb::Lock> guard(lock_);

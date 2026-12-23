@@ -35,8 +35,9 @@ std::string rows(uint32_t width, uint32_t height) {
     for (uint32_t y = 0; y < height; ++y) all += row;
     return all;
 }
-std::string png(uint32_t width, uint32_t height, const std::string& data) {
-    return "\x89PNG\r\n\x1a\n" + chunk("IHDR", number(width) + number(height) + std::string("\x08\x02\0\0\0", 5)) +
+constexpr char rgb = 2, rgba = 6;
+std::string png(uint32_t width, uint32_t height, const std::string& data, char colours = rgb) {
+    return "\x89PNG\r\n\x1a\n" + chunk("IHDR", number(width) + number(height) + "\x08" + colours + std::string(3, '\0')) +
            chunk("IDAT", packed(data)) + chunk("IEND", "");
 }
 std::string png(uint32_t width, uint32_t height) { return png(width, height, rows(width, height)); }
@@ -58,6 +59,29 @@ TEST(shrinks_into_its_box) {
     CHECK(decode_cover(png(1000, 1), 134, 150).height == 1);
 }
 
+TEST(icons_keep_transparency) {
+    const std::string clearGreen("\0\xff\0\0", 4), solidRed("\xff\0\0\xff", 4), clearRow = '\0' + clearGreen + clearGreen;
+    std::string halves;
+    for (int y = 0; y < 4; ++y) halves += clearRow + solidRed + solidRed;
+    const std::string file = png(4, 4, halves, rgba);
+    // Colours count by their alpha, so nothing of the clear green shows at the edge.
+    CHECK(decode_icon(file, 1, 1).pixels == std::vector<uint32_t>{0x7fff0000});
+    const Picture whole = decode_icon(file, 4, 4);
+    CHECK(whole.width == 4 && whole.height == 4 && whole.pixels.size() == 16);
+    CHECK(whole.pixels.front() >> 24 == 0 && whole.pixels.back() == 0xffff0000);
+
+    const Picture clear = decode_icon(png(2, 2, clearRow + clearRow, rgba), 2, 2);
+    CHECK(clear.pixels.size() == 4 && std::ranges::all_of(clear.pixels, [](uint32_t pixel) { return pixel >> 24 == 0; }));
+}
+
+TEST(icons_without_transparency_are_like_covers) {
+    CHECK(decode_icon(png(266, 399), 134, 150).pixels == decode_cover(png(266, 399), 134, 150).pixels);
+    // All of the largest picture into one pixel: the sums have to be large enough.
+    std::string white;
+    for (int y = 0; y < coverHeight; ++y) white += '\0' + std::string(coverWidth * 4, '\xff');
+    CHECK(decode_icon(png(coverWidth, coverHeight, white, rgba), 1, 1).pixels == std::vector<uint32_t>{0xffffffff});
+}
+
 TEST(cut_off_or_changed_files_are_harmless) {
     const std::string whole = png(60, 90);
     for (size_t size = 0; size < whole.size(); ++size) decode_cover(whole.substr(0, size), 134, 150);
@@ -77,6 +101,7 @@ TEST(claimed_sizes_are_checked_before_any_memory_is_taken) {
     for (const std::string& claim : claims) {
         largest = 0;
         CHECK(!decode_cover(claim, 134, 150));
+        CHECK(!decode_icon(claim, 48, 48));
         CHECK(largest < 100'000);
     }
 }
@@ -86,11 +111,14 @@ TEST(a_small_file_that_unpacks_to_a_huge_one) {
     CHECK(bomb.size() < coverBytes);
     largest = 0;
     decode_cover(bomb, 134, 150);
+    decode_icon(bomb, 48, 48);
     CHECK(largest <= 16u << 20);
 }
 
 TEST(only_png) {
     CHECK(!decode_cover("", 134, 150));
+    CHECK(!decode_icon("", 48, 48));
+    CHECK(!decode_icon(png(10, 10) + std::string(coverBytes, 'x'), 48, 48));
     CHECK(!decode_cover(std::string("RIFF\x10\0\0\0WEBPVP8 ", 16) + std::string(100, 'x'), 134, 150));
     CHECK(!decode_cover("\xff\xd8\xff\xe0" + std::string(100, 'x'), 134, 150));
     CHECK(!decode_cover(png(10, 10) + std::string(coverBytes, 'x'), 134, 150));

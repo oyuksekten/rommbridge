@@ -95,6 +95,18 @@ bool bad_page(const std::string& from, const std::string& to) {
     return ok;
 }
 
+// The letters for this part of a reply, for a list of 20 games.
+std::vector<rb::Letter> letters_for(const std::string& charIndex) {
+    rb::RomPage page{{}, 0, {{'X', 1}}};
+    Canned http(with(pageReply, "\"total\":1", "\"total\":20" + charIndex));
+    CHECK(rb::Romm(http, paired(publicOrigin)).roms(1, "", 0, 50, page, true) == Api::Ok);
+    CHECK(page.total == 20 && page.items.size() == 1);
+    return page.letters;
+}
+
+const rb::Platform ps3{1, "ps3", "PlayStation 3", 3, "ps3"};
+const std::string pngMark = "\x89PNG\r\n\x1a\n";
+
 PairState poll(rb::Http& http, Account& account) {
     return rb::Romm(http, unpaired(publicOrigin)).pair_poll({"secret-code", "ABCD2345", "", "", 5, 600}, account);
 }
@@ -256,7 +268,8 @@ TEST(platforms) {
     CHECK(platforms.size() == 2);
     CHECK(platforms.at(0).id == 1 && platforms[0].slug == "ps3");
     CHECK(platforms.at(0).name == "PlayStation 3" && platforms[0].romCount == 3);
-    CHECK(platforms.at(1).name == "Süper");
+    CHECK(platforms.at(0).folder == "ps3");
+    CHECK(platforms.at(1).name == "Süper" && platforms[1].slug == "snes" && platforms[1].folder == "super nes");
     CHECK(http.asked.at(0).url == main_origin() + "/api/platforms" && http.asked[0].bearer == "rmm_made-up");
 }
 
@@ -306,6 +319,44 @@ TEST(rom_page) {
     CHECK(files.at(0).md5 == "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd");
     CHECK(files.at(1).name == "extra.pkg" && files[1].sha1.empty() && files[1].md5.empty() && !files[1].missing);
     CHECK(files.at(2).missing);
+}
+
+TEST(letters) {
+    using Letters = std::vector<rb::Letter>;
+    FakeServer http;
+    rb::Romm romm(http, paired());
+    rb::RomPage page{};
+    CHECK(romm.roms(1, "", 0, 1, page, true) == Api::Ok);
+    CHECK(has(http.last().url, "&with_char_index=true&") && !has(http.last().url, "with_char_index=false"));
+    CHECK(page.items.size() == 1 && page.letters == Letters{{'E', 1}, {'F', 2}});
+    CHECK(romm.roms(1, "", 0, 1, page) == Api::Ok);
+    CHECK(has(http.last().url, "&with_char_index=false&") && page.letters.empty());
+
+    CHECK(letters_for(R"(,"char_index":{"0":0,"a":2,"b":9})") == Letters{{'#', 0}, {'A', 2}, {'B', 9}});
+    CHECK(letters_for(R"(,"char_index":{"a":0,"é":5,"z":9,"日":12})") == Letters{{'A', 0}, {'Z', 9}});
+    CHECK(letters_for(R"(,"char_index":{"日":0})") == Letters{{'#', 0}});
+    CHECK(letters_for(R"(,"char_index":{"!":0,"0":3,"b":7})") == Letters{{'#', 0}, {'B', 7}});
+    CHECK(letters_for(R"(,"char_index":{"b":7,"0":3,"!":0})") == Letters{{'#', 0}, {'B', 7}});
+    CHECK(letters_for(R"(,"char_index":{"a":19})") == Letters{{'A', 19}});
+    for (const char* none : {"", R"(,"char_index":null)", R"(,"char_index":[])", R"(,"char_index":{})", R"(,"char_index":{"a":-1})",
+                             R"(,"char_index":{"a":20})", R"(,"char_index":{"a":"x"})", R"(,"char_index":{"a":0,"b":20})"})
+        CHECK(letters_for(none).empty());
+}
+
+TEST(letters_that_nobody_asked_for) {
+    rb::RomPage page{};
+    CHECK(read_page(with(pageReply, "\"total\":1", R"("total":1,"char_index":{"a":0})"), page) == Api::Ok);
+    CHECK(page.letters.empty());
+}
+
+TEST(all_consoles) {
+    FakeServer http;
+    rb::RomPage page{};
+    CHECK(rb::Romm(http, paired()).roms(0, "game", 0, 50, page) == Api::Ok);
+    CHECK(http.last().url.starts_with(main_origin() + "/api/roms?with_files=true&") && !has(http.last().url, "platform_ids"));
+    CHECK(page.total == 2 && page.items.size() == 2);
+    CHECK(page.items.at(0).console == "PlayStation 3" && page.items.at(1).console == "Süper");
+    CHECK(read_page(pageReply, page) == Api::Ok && page.items.at(0).console.empty());
 }
 
 TEST(folder_and_category_of_each_file) {
@@ -504,6 +555,47 @@ TEST(cover_replies) {
     CHECK(cover(over) == Api::BadReply);
 }
 
+TEST(icons) {
+    const auto asks = [](const rb::Platform& platform, Api expected, const std::vector<std::string>& names) {
+        FakeServer http;
+        std::string png = "old";
+        CHECK(rb::Romm(http, paired()).icon(platform, png) == expected);
+        CHECK(expected == Api::Ok ? png == pngMark + std::string("\0made-up picture", 16) : png.empty());
+        CHECK(http.asked.size() == names.size());
+        for (size_t i = 0; i < std::min(http.asked.size(), names.size()); ++i) {
+            const rb::Request& request = http.asked[i];
+            CHECK(request.method == "GET" && request.url == main_origin() + "/assets/platforms/" + names[i]);
+            CHECK(request.bearer.empty() && request.maxBytes == 1u << 20);
+        }
+    };
+    asks(ps3, Api::Ok, {"ps3.ico"});
+    asks({2, "snes", "", 1, "super nes"}, Api::Ok, {"snes.ico", "super%20nes.ico"});
+    asks({3, "other", "", 1, "other"}, Api::BadReply, {"other.ico"});
+    asks({3, "other", "", 1, ""}, Api::BadReply, {"other.ico"});
+    asks({3, "../x", "", 1, "../x"}, Api::BadReply, {"..%2Fx.ico"});
+    asks({3, "..", "", 1, "ps3"}, Api::Ok, {"ps3.ico"});
+    for (const char* name : {"", ".", ".."}) asks({3, name, "", 1, name}, Api::BadReply, {});
+}
+
+TEST(icon_replies) {
+    const auto icon = [](Canned&& http, size_t requests) {
+        std::string png = "old";
+        const Api api = rb::Romm(http, paired(publicOrigin)).icon({2, "snes", "", 1, "super nes"}, png);
+        CHECK(png.empty() && http.asked.size() == requests);
+        return api;
+    };
+    const std::string onlyBitmap =
+        std::string("\0\0\1\0\1\0\x10\x10\0\0\1\0\x20\0\x28\0\0\0\x16\0\0\0", 22) + "\x28" + std::string(39, '\0');
+    CHECK(icon(Canned("<!DOCTYPE html><html></html>"), 2) == Api::BadReply);
+    CHECK(icon(Canned("gone", 404), 2) == Api::BadReply);
+    CHECK(icon(Canned(onlyBitmap), 2) == Api::BadReply);
+    CHECK(icon(Canned(""), 2) == Api::BadReply);
+    for (const long status : {401, 403}) CHECK(icon(Canned("no", status), 2) == Api::BadReply);
+    CHECK(icon(Canned(Net::Offline), 1) == Api::Offline);
+    CHECK(icon(Canned(Net::BadCertificate), 1) == Api::BadCertificate);
+    CHECK(icon(Canned("busy", 503), 1) == Api::Busy);
+}
+
 TEST(answers_to_api) {
     const auto ask = [](rb::Http&& http) {
         std::vector<rb::Platform> platforms;
@@ -546,6 +638,7 @@ TEST(nothing_is_thrown) {
     CHECK(romm.platforms(platforms) == Api::BadReply);
     CHECK(romm.roms(1, "", 0, 50, page) == Api::BadReply);
     CHECK(romm.cover({1, "", "", "/a", {}}, text) == Api::BadReply);
+    CHECK(romm.icon(ps3, text) == Api::BadReply);
     CHECK(romm.disconnect() == Api::BadReply);
 }
 
@@ -554,6 +647,8 @@ TEST(account_without_a_valid_origin) {
     std::vector<rb::Platform> platforms;
     CHECK(rb::Romm(http, paired("romm.example.com")).platforms(platforms) == Api::BadReply);
     CHECK(rb::Romm(http, paired("")).file_url({}, {}).empty());
+    std::string png;
+    CHECK(rb::Romm(http, paired("")).icon(ps3, png) == Api::BadReply);
     CHECK(http.asked.empty());
 }
 

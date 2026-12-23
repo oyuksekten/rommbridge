@@ -1,6 +1,9 @@
 #include "rb/romm.hpp"
 
+#include "ico.hpp"
+#include "rb/name.hpp"
 #include "rb/url.hpp"
+#include "text.hpp"
 
 #include <json-c/json.h>
 
@@ -17,7 +20,7 @@ namespace {
 
 // RomM's own replies nest about 8 levels.
 constexpr int maxJsonDepth = 32;
-constexpr size_t maxCoverBytes = 1 << 20;
+constexpr size_t maxPictureBytes = 1 << 20;
 // A game without its files is a few KB, but each file adds about 1 KB and a PS3 game folder can hold thousands.
 // More would not fit in the PS3's memory together with the parsed copy.
 constexpr size_t maxRomsBytes = 16 << 20;
@@ -138,6 +141,7 @@ bool items(json_object* array, std::vector<Item>& result, Read read) {
 
 bool read_platform(json_object* from, Platform& platform) {
     platform.name = optional_text(from, "display_name");  // the player's own name for it, if there is one
+    platform.folder = optional_text(from, "fs_slug");
     return number(from, "id", 1, platform.id) && text(from, "slug", platform.slug) &&
            (!platform.name.empty() || text(from, "name", platform.name)) &&
            number(from, "rom_count", 0, platform.romCount);
@@ -178,7 +182,34 @@ bool read_rom(json_object* from, Rom& rom) {
         if (rom.name.empty()) rom.name = optional_text(from, name);
     if (rom.name.empty()) rom.name = fileName;
     rom.cover = optional_text(from, "path_cover_small");
+    rom.console = optional_text(from, "platform_display_name");
     return true;
+}
+
+// RomM gives the place of the first game for each first character of the names, in lower case and in no certain order.
+// Nothing when one of the places can't be right.
+std::vector<Letter> read_letters(json_object* index, int total) {
+    std::vector<std::pair<int, std::string>> starts;
+    if (!index) return {};
+    const json_object_iterator end = json_object_iter_end(index);
+    for (auto at = json_object_iter_begin(index); !json_object_iter_equal(&at, &end); json_object_iter_next(&at)) {
+        const std::string character = json_object_iter_peek_name(&at);
+        int first = 0;
+        if (!number(index, character.c_str(), 0, first) || first >= total) return {};
+        starts.emplace_back(first, character);
+    }
+    std::ranges::sort(starts);
+
+    std::vector<Letter> letters;
+    for (const auto& [first, character] : starts) {
+        const char c = character.size() == 1 ? lower(character[0]) : '\0';
+        const bool latin = c >= 'a' && c <= 'z';
+        const char name = latin ? static_cast<char>(c - 'a' + 'A') : '#';
+        // Another sign after a letter, such as "é", belongs to that letter.
+        const bool known = latin ? std::ranges::contains(letters, name, &Letter::name) : !letters.empty();
+        if (!known) letters.push_back({name, first});
+    }
+    return letters;
 }
 
 // "5.5.2", with an optional "v" in front, last part left out, "-beta.1" or "+build" behind.
@@ -262,7 +293,7 @@ Api Romm::pair_start(PairCode& code) {
             json_object_object_add(body.get(), name, json_object_new_string_len(value.data(), static_cast<int>(value.size())));
         };
         add("client_device_identifier", account_.installId);
-        add("name", "RomMBridge on PS3");
+        add("name", std::string(appName) + " on PS3");
         add("client", "rommbridge");
         add("platform", "ps3");
         add("client_version", appVersion);
@@ -327,12 +358,13 @@ Api Romm::platforms(std::vector<Platform>& result) {
     });
 }
 
-Api Romm::roms(int platformId, std::string_view search, int offset, int limit, RomPage& page) {
+Api Romm::roms(int platformId, std::string_view search, int offset, int limit, RomPage& page, bool letters) {
     page = {};
     return guarded(Api::BadReply, [&] {
-        std::string url = account_.origin + "/api/roms?platform_ids=" + std::to_string(platformId) +
-                          "&with_files=true&with_char_index=false&with_rom_id_index=false&with_provider_metadata=false" +
-                          "&order_by=name&offset=" + std::to_string(offset) + "&limit=" + std::to_string(limit);
+        std::string url = account_.origin + "/api/roms?with_files=true&with_char_index=" + (letters ? "true" : "false") +
+                          "&with_rom_id_index=false&with_provider_metadata=false&order_by=name&offset=" +
+                          std::to_string(offset) + "&limit=" + std::to_string(limit);
+        if (platformId != 0) url += "&platform_ids=" + std::to_string(platformId);
         if (!search.empty()) url += "&search_term=" + percent_encode(search);
         Reply reply;
         const Api api = send({"GET", url, "", account_.token, maxRomsBytes}, reply);
@@ -342,6 +374,7 @@ Api Romm::roms(int platformId, std::string_view search, int offset, int limit, R
         if (!number(root.get(), "total", 0, read.total) ||
             !items(member(root.get(), "items", json_type_array), read.items, read_rom))
             return Api::BadReply;
+        if (letters) read.letters = read_letters(member(root.get(), "char_index", json_type_object), read.total);
         page = std::move(read);
         return Api::Ok;
     });
@@ -365,10 +398,30 @@ Api Romm::cover(const Rom& rom, std::string& png) {
     png.clear();
     return guarded(Api::BadReply, [&] {
         Reply reply;
-        const Api api = send({"GET", address_on(account_.origin, rom.cover), "", account_.token, maxCoverBytes}, reply);
+        const Api api = send({"GET", address_on(account_.origin, rom.cover), "", account_.token, maxPictureBytes}, reply);
         if (api != Api::Ok) return api;
         png = std::move(reply.body);
         return png.empty() ? Api::BadReply : Api::Ok;
+    });
+}
+
+Api Romm::icon(const Platform& platform, std::string& png) {
+    png.clear();
+    return guarded(Api::BadReply, [&] {
+        // RomM's pictures are named by slug. When there is none, the folder's name can be another word for the console.
+        std::vector<std::string> names{platform.slug};
+        if (platform.folder != platform.slug) names.push_back(platform.folder);
+        for (const std::string& name : names) {
+            if (name.empty() || name == "." || name == "..") continue;
+            Reply reply;
+            const std::string url = account_.origin + "/assets/platforms/" + percent_encode(name) + ".ico";
+            const Api api = send({"GET", url, "", "", maxPictureBytes}, reply);
+            if (api == Api::Offline || api == Api::BadCertificate || api == Api::Busy) return api;
+            if (api != Api::Ok) continue;  // also SignedOut: without a token that says nothing about the account
+            png = png_in_ico(reply.body);
+            if (!png.empty()) return Api::Ok;
+        }
+        return Api::BadReply;
     });
 }
 

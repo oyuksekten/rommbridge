@@ -18,6 +18,7 @@ struct Platform {
     int id;
     std::string slug, name;
     int romCount;
+    std::string folder = {};  // its name in the library, which can differ from slug. Can be empty
 };
 // Never use name or folder as a path on the disk before cleaning them: both can hold "/" and "..".
 struct RomFile {
@@ -37,10 +38,18 @@ struct Rom {
     int id;
     std::string name, platformSlug, cover;  // cover: as RomM sends it, for Romm::cover; empty without one
     std::vector<RomFile> files;
+    std::string console = {};  // the name of its platform, as in Platform::name. Can be empty
+};
+// Where the games with this first letter begin.
+struct Letter {
+    char name;  // 'A' to 'Z', or '#' for everything before them
+    int first;  // a place in the whole list, from 0
+    bool operator==(const Letter&) const = default;
 };
 struct RomPage {
     std::vector<Rom> items;
     int total;
+    std::vector<Letter> letters = {};  // in the order of the list
 };
 
 // SignedOut also covers a missing permission: the player can allow fewer than the two that are asked for.
@@ -59,7 +68,7 @@ enum class PairState { Waiting, SlowDown, Approved, Denied, Expired, Offline };
 
 // Talks only to the account's origin. Results are empty unless the answer is Ok. Use one per thread, like Http.
 // In the whole app, only one thread at a time may call a method that handles JSON: on PS3 json-c changes the process's
-// number format (LC_NUMERIC) while it reads. Only cover, disconnect and file_url don't handle JSON.
+// number format (LC_NUMERIC) while it reads. Only cover, icon, disconnect and file_url don't handle JSON.
 class Romm {
 public:
     // To pair, the account needs only its origin and installId (see install_id).
@@ -73,12 +82,16 @@ public:
 
     Api platforms(std::vector<Platform>&);
     // Up to 1000 at a time. BadReply can also mean the page is over 16 MB, which takes many thousands of files:
-    // ask for fewer games.
-    Api roms(int platformId, std::string_view search, int offset, int limit, RomPage&);
+    // ask for fewer games. platformId 0: all consoles.
+    // letters: ask for them too. They stay empty when RomM gives none, or none that make sense: that is still Ok.
+    Api roms(int platformId, std::string_view search, int offset, int limit, RomPage&, bool letters = false);
     // One game with fresh details. BadReply also when it is no longer on the server.
     Api rom(int id, Rom&);
     // The picture file as it is, at most 1 MB. RomM names it .png, but it can also be a WebP.
     Api cover(const Rom&, std::string& png);
+    // The console's picture as a PNG, at most 1 MB. Asked for without the token.
+    // BadReply: there is none, don't ask again. Offline, BadCertificate and Busy: it isn't known yet.
+    Api icon(const Platform&, std::string& png);
     // Revokes the token on the server and forgets it here. Ok also when the server had revoked it before.
     // Anything else means the server could not be told. The token is gone after the first call, so a second one doesn't
     // ask again and returns the same. Call delete_account next, in every case.

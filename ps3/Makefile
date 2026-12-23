@@ -6,11 +6,16 @@ endif
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 REPO := $(abspath $(ROOT)/..)
 APP  ?= app
+# The name that players see has one place, also for the package.
+NAME := $(shell sed -n 's/^inline constexpr char appName\[\] = "\(.*\)";$$/\1/p' $(REPO)/core/include/rb/name.hpp)
+ifeq ($(strip $(NAME)),)
+$(error "no appName in core/include/rb/name.hpp")
+endif
 
 ifeq ($(APP),probe)
 SRCS := $(REPO)/core/source/http.cpp $(REPO)/core/source/url.cpp $(ROOT)/source/probe.cpp $(REPO)/shared/ps3/rsxutil.cpp
 TARGET := RomMBridgeProbe
-TITLE  := RomMBridge Probe
+TITLE  := $(NAME) Probe
 else ifeq ($(APP),app)
 SRCS := $(wildcard $(REPO)/core/source/*.cpp) \
         $(addprefix $(ROOT)/source/,covers.cpp disk_ps3.cpp files_ps3.cpp input.cpp layout.cpp main.cpp shell.cpp) \
@@ -18,7 +23,7 @@ SRCS := $(wildcard $(REPO)/core/source/*.cpp) \
             ui/ps/keyboard_text.cpp ui/ps/texture_pixels.cpp ui/sbui/nav.cpp ui/sbui/qr.cpp ui/sbui/widgets.cpp \
             qrcodegen/qrcodegen.c)
 TARGET := RomMBridge
-TITLE  := RomMBridge
+TITLE  := $(NAME)
 UILIBS := -lSDL2 -laudio
 else
 $(error "APP must be app or probe")

@@ -15,6 +15,7 @@ import json
 import os
 import re
 import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -260,12 +261,26 @@ PNG = b"\x89PNG\r\n\x1a\n\0made-up picture"
 pairings = {}
 
 
-def a_platform(id, slug, name, custom_name, rom_count):
+def an_ico(*images):
+    """An icon file with these (width, bytes)."""
+    offset = 6 + 16 * len(images)
+    entries = b""
+    for width, data in images:
+        entries += struct.pack("<BBBBHHII", width, width, 0, 0, 1, 32, len(data), offset)
+        offset += len(data)
+    return struct.pack("<HHH", 0, 1, len(images)) + entries + b"".join(data for _, data in images)
+
+
+BITMAP = struct.pack("<IiiHHIIiiII", 40, 16, 32, 1, 32, 0, 0, 0, 0, 0, 0) + bytes(16 * 16 * 4 + 16 * 4)
+ICONS = {"platforms/ps3.ico": an_ico((16, BITMAP), (0, PNG)), "platforms/super%20nes.ico": an_ico((0, PNG))}
+
+
+def a_platform(id, slug, name, custom_name, rom_count, fs_slug=None):
     empty = ("igdb_slug", "moby_slug", "hltb_slug", "libretro_slug", "description", "igdb_id", "sgdb_id", "moby_id",
              "launchbox_id", "ss_id", "ra_id", "hasheous_id", "tgdb_id", "flashpoint_id", "category", "generation",
              "first_release_year", "family_name", "family_slug", "url", "url_logo")
     return dict.fromkeys(empty) | {
-        "id": id, "slug": slug, "fs_slug": slug, "rom_count": rom_count, "name": name, "custom_name": custom_name,
+        "id": id, "slug": slug, "fs_slug": fs_slug or slug, "rom_count": rom_count, "name": name, "custom_name": custom_name,
         "firmware": [], "created_at": WHEN, "updated_at": WHEN, "fs_size_bytes": 1, "is_unidentified": False,
         "is_identified": True, "missing_from_fs": False, "display_name": custom_name or name, "abbreviation": slug,
         "alternative_names": [], "firmware_count": 0}
@@ -291,12 +306,14 @@ def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False):
     lists = ("alternative_names", "regions", "languages", "tags", "merged_screenshots", "sibling_roms")
     no = ("has_manual", "has_soundtrack", "is_identifying", "is_unidentified", "has_nested_single_file",
           "is_easyrpg_game", "has_jsdos_bundle", "is_physical", "has_notes")
+    console = next(p for p in PLATFORMS if p["id"] == platform[0])
+    folder = f"roms/{console['fs_slug']}"
     # RomM puts a plain date after ?ts=, with its space.
     cover = f"/assets/romm/resources/roms/{platform[0]}/{id}/cover/%s.png?ts=2026-01-02 03:04:05+00:00" if name else ""
     return dict.fromkeys(empty) | {key: [] for key in lists} | dict.fromkeys(no, False) | {
-        "id": id, "platform_id": platform[0], "platform_slug": platform[1], "platform_fs_slug": platform[1],
-        "platform_display_name": platform[1], "fs_name": fs_name, "fs_name_no_tags": fs_name,
-        "fs_name_no_ext": fs_name.rsplit(".", 1)[0], "fs_extension": "", "fs_path": f"roms/{platform[1]}",
+        "id": id, "platform_id": platform[0], "platform_slug": platform[1], "platform_fs_slug": console["fs_slug"],
+        "platform_display_name": console["display_name"], "fs_name": fs_name, "fs_name_no_tags": fs_name,
+        "fs_name_no_ext": fs_name.rsplit(".", 1)[0], "fs_extension": "", "fs_path": folder,
         "fs_size_bytes": sum(f["file_size_bytes"] for f in files), "name": name, "name_sort_key": name and name.lower(),
         "metadatum": {"rom_id": id, "genres": [], "franchises": [], "collections": [], "companies": [], "publishers": [],
                       "developers": [], "game_modes": [], "age_ratings": [], "player_count": None,
@@ -304,12 +321,13 @@ def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False):
         "path_cover_small": cover and cover % "small", "path_cover_large": cover and cover % "big",
         "url_cover": "https://covers.example.com/1.jpg", "is_identified": True,
         "has_simple_single_file": len(files) == 1, "has_multiple_files": len(files) > 1,
-        "full_path": f"roms/{platform[1]}/{fs_name}", "created_at": WHEN, "updated_at": WHEN, "missing_from_fs": missing,
+        "full_path": f"{folder}/{fs_name}", "created_at": WHEN, "updated_at": WHEN, "missing_from_fs": missing,
         "has_file_on_disk": not missing, "rom_user": {"id": -1, "user_id": -1, "rom_id": -1, "status": None},
         "files": [f | {"rom_id": id} for f in files]}
 
 
-PLATFORMS = [a_platform(1, "ps3", "PlayStation 3", None, 3), a_platform(2, "snes", "Super Nintendo", "Süper", 1)]
+PLATFORMS = [a_platform(1, "ps3", "PlayStation 3", None, 3),
+             a_platform(2, "snes", "Super Nintendo", "Süper", 1, "super nes")]
 ROMS = [
     a_rom(11, "Example Quest", "Örnek oyun #1 ş.pkg", [a_file(101, "Örnek oyun #1 ş.pkg", 5_000_000_000)]),
     a_rom(12, "Folder Game", "Folder Game", [
@@ -320,7 +338,7 @@ ROMS = [
         a_file(107, "track.bin", 60, "roms/ps3/Folder Game/discs/1", False),
         a_file(108, "track.bin", 70, "roms/ps3/Folder Game/discs/2", False)]),
     a_rom(13, None, "unmatched.iso", [a_file(105, "unmatched.iso", 10)], missing=True),
-    a_rom(21, "Small Game", "small.sfc", [a_file(201, "small.sfc", 512, "roms/snes")], platform=(2, "snes")),
+    a_rom(21, "Small Game", "small.sfc", [a_file(201, "small.sfc", 512, "roms/super nes")], platform=(2, "snes")),
 ]
 
 
@@ -354,11 +372,15 @@ def rom_list(answer, query):
     found = [rom for rom in ROMS if str(rom["platform_id"]) == query.get("platform_ids", str(rom["platform_id"]))
              and query.get("search_term", "").lower() in (rom["name"] or rom["fs_name"]).lower()]
     found.sort(key=lambda rom: rom["name_sort_key"] or "")
+    letters = {}
+    for place, rom in enumerate(found):
+        if rom["name_sort_key"]:
+            letters.setdefault(rom["name_sort_key"][0], place)
     offset, limit = int(query.get("offset", 0)), int(query.get("limit", 50))
     files = query.get("with_files") == "true"
     send_json(answer, {
         "items": [rom if files else rom | {"files": []} for rom in found[offset:offset + limit]],
-        "total": len(found), "limit": limit, "offset": offset, "char_index": {"E": 0} if on("with_char_index") else {},
+        "total": len(found), "limit": limit, "offset": offset, "char_index": letters if on("with_char_index") else {},
         "rom_id_index": [rom["id"] for rom in found] if on("with_rom_id_index") else []})
 
 
@@ -412,6 +434,8 @@ def assets(answer, *parts):
     path = urlsplit("/".join(parts)).path
     if any(rom["path_cover_small"].startswith(f"/assets/{path}?") for rom in ROMS):
         answer.page(200, PNG, "image/png")
+    elif path in ICONS:
+        answer.page(200, ICONS[path], "image/x-icon")
     else:
         answer.page(404, b"<html>404 Not Found</html>", "text/html")
 

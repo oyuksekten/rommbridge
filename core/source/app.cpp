@@ -4,6 +4,7 @@
 #include "lock.hpp"
 #include "rb/account.hpp"
 #include "rb/batch.hpp"
+#include "rb/name.hpp"
 #include "rb/places.hpp"
 #include "rb/queue.hpp"
 #include "rb/romm.hpp"
@@ -239,8 +240,8 @@ public:
     View view() const {
         View view;
         if (!ready()) {
-            view.title = "RomMBridge";
-            view.message = "The PS3 has no room left to run RomMBridge. Close RomMBridge and start it again.";
+            view.title = appName;
+            view.message = std::string("The PS3 has no room left to run ") + appName + ". Close " + appName + " and start it again.";
             return view;
         }
         const std::lock_guard<Lock> guard(lock_);
@@ -559,7 +560,7 @@ private:
             else if (api == Api::Offline && !httpOrigin.empty())
                 after_question([this, origin, httpOrigin] { ask_for_http(origin, httpOrigin); });
             else if (api == Api::TooOld)
-                message = "This server has RomM " + version + ". RomMBridge needs RomM 5.5.2 or newer.";
+                message = "This server has RomM " + version + ". " + appName + " needs RomM 5.5.2 or newer.";
             else if (api == Api::BadReply || api == Api::SignedOut)
                 message = found ? "The server didn't give a code for pairing." : "There is no RomM server at this address.";
             else

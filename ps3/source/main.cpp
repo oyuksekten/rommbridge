@@ -6,6 +6,7 @@
 #include "keyboard.hpp"
 #include "ps/gfx.hpp"
 #include "rb/app.hpp"
+#include "rb/name.hpp"
 #include "rsxutil.h"
 #include "shell.hpp"
 
@@ -32,6 +33,7 @@ SYS_PROCESS_PARAM(1001, 0x100000);
 
 namespace {
 
+using rb::appName;
 const std::string appFolder = "/dev_hdd0/game/" RB_APP_ID "/USRDIR";
 const std::string rootsPath = appFolder + "/assets/roots.pem";
 const std::string logPath = std::string(rb::dataFolder) + "/app.log";
@@ -243,8 +245,9 @@ std::string certificates_problem() {
     const bool read = mbedtls_x509_crt_parse_file(&roots, rootsPath.c_str()) >= 0;
     mbedtls_x509_crt_free(&roots);
     return read ? ""
-                : "RomMBridge can't read its file assets/roots.pem. It needs that file to check that it is talking to your "
-                  "server. Install RomMBridge again.";
+                : std::string(appName) +
+                      " can't read its file assets/roots.pem. It needs that file to check that it is talking to your server. "
+                      "Install " + appName + " again.";
 }
 
 class Program {
@@ -290,7 +293,7 @@ private:
             .wait = [](int seconds) { sleep(static_cast<unsigned>(seconds)); },
             .random = random});
         if (!decoder_.ready() || !start_threads())
-            problem_ = "The PS3 has no room left to run RomMBridge. Close RomMBridge and start it again.";
+            problem_ = std::string("The PS3 has no room left to run ") + appName + ". Close " + appName + " and start it again.";
     }
 
     // The main thread has priority 1001, and a higher number comes later: the screen goes first.
@@ -331,7 +334,7 @@ private:
             view = app_->view();
             if (use_keyboard(view, time)) view = app_->view();
         } else {
-            view.title = "RomMBridge";
+            view.title = appName;
             view.message = problem_;
         }
         if (time >= noticeUntil_) notice_.clear();
@@ -373,7 +376,7 @@ private:
     }
     bool keyboard_failed(int64_t time) {
         app_->cancel_text();
-        notice_ = "The PS3's keyboard didn't open. Close RomMBridge and start it again.";
+        notice_ = std::string("The PS3's keyboard didn't open. Close ") + appName + " and start it again.";
         noticeUntil_ = time + noticeMilliseconds;
         return true;
     }
