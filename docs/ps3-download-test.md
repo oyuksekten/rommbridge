@@ -150,16 +150,17 @@ Date: 2026-12-23. Firmware: 4.91 with HEN. Network: cable.
 | Name lookup with the cable in | 7 to 16 ms, once 1013 ms |
 | Name lookup with the cable out | 0 ms |
 | `stopping took`, cable out | 80 ms |
-| Auto-off setting used | |
-| Minutes until the PS3 turned off, or still on after 90 | |
+| Auto-off setting used | 1 hour, for both kinds of use |
+| Minutes until the PS3 turned off, or still on after 90 | still on and downloading after 93 |
 
 What the runs showed:
 
 - HTTPS first ran at 1.48 MB/s, because the build image's mbedTLS was compiled without optimization. With `-O2` (`ps3/build.sh`) it
   runs at 7 to 7.8 MB/s, about as fast as HTTP. In memory the console then does ChaCha20-Poly1305 at 32.6 MB/s, AES-256-GCM at 15.6 MB/s
   and SHA-1 at 127.8 MB/s. Reading a file back went from 12.2 to 37.5 MB/s. A, B, D, D2 and the name lookup ran with the slow build.
+- The idle test downloaded the 5.5 GB file 11 times in 93 minutes, each with the right SHA-1, at 10.3 to 10.9 MB/s in the later rounds.
 - During C the server sent almost nothing for about 80 s, twice. A PC saw gaps of 4 to 7 s at the first of these. The cause is unknown.
 - A download that starts just after a 5.5 GB file was deleted runs at about 1 MB/s for the first 80 s. Seen twice.
 - After the cable was back, the app waited out its full 60 s pause. It should try again as soon as the network is ready.
 
-Decision: pass. D2 decides for the covers. The idle test only records.
+Decision: pass. D2 decides for the covers. The idle test only records: a download kept the console on past its automatic power-off time.
