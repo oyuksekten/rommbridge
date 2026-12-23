@@ -1,4 +1,5 @@
 #include "app_tools.hpp"
+#include "short_memory.hpp"
 
 #include <numeric>
 
@@ -3309,6 +3310,160 @@ TEST(a_list_that_is_loading_or_failed) {
     CHECK(has(ps3.view().message, "can't be reached") && label(ps3.view(), Key::Ok) == "Try again");
     ps3.site.nets.clear();
     CHECK(at_cursor(ps3.press(Key::Ok).view()).name == "ZGame 300");
+}
+
+// ---- Short memory
+
+namespace {
+
+std::string whole_text(const View& view) {
+    std::string text = all_text(view) + std::to_string(view.first + view.cursor) + (view.waiting ? " waiting" : "") +
+                       (view.inMenu ? " in the menu" : "") + (view.asList ? " as a list" : "") + "\n";
+    for (const Row& row : view.rows) text += std::to_string(static_cast<int>(row.tick));
+    for (const Cell& cell : view.cells) text += cell.selected ? "+" : "-";
+    return text;
+}
+
+struct Scene {
+    const char* name;
+    std::function<void(Ps3&)> prepare;
+    std::function<void(Ps3&)> act;  // only one call to App
+    std::string between = {};  // part of a page that may be left when it is neither the one before nor the one after
+};
+
+// The main thread's calls: they may throw, but then all is as before, or done, and the same key works again.
+void without_memory(const Scene& scene) {
+    const auto ready = [&](Ps3& ps3) {
+        ps3.site.games.push_back({13, "Gamma", "ps3", {{131, "Main.pkg", 5000}, {132, "Extra.pkg", 700}}});
+        ps3.serve();
+        ps3.files.write_atomic(data + "/reminded.txt", "1\n");
+        ps3.start();
+        scene.prepare(ps3);
+    };
+    Ps3 fine;
+    ready(fine);
+    const std::string before = whole_text(fine.view());
+    scene.act(fine);
+    fine.pass(2);
+    const std::string after = whole_text(fine.view());
+    CHECK(before != after);
+    bool done = false;
+    for (int good = 0; good < 3000 && !done; ++good) {
+        Ps3 ps3;
+        ready(ps3);
+        bool threw = false;
+        try {
+            const ShortMemory memory(good);
+            scene.act(ps3);
+        } catch (const std::bad_alloc&) {
+            threw = true;
+        }
+        done = !ShortMemory::failed();
+        // Also right after it, and while the memory is still short.
+        (void)ps3.view();
+        try {
+            const ShortMemory memory(good % 50);
+            ps3.app->tick();
+            (void)ps3.view();
+        } catch (const std::bad_alloc&) {
+        }
+        ps3.pass(2);
+        const std::string now = whole_text(ps3.view());
+        const bool between = !scene.between.empty() && has(now, scene.between);
+        if (now != after && !(threw && (now == before || between))) {
+            std::printf("  %s, allocation %d%s:\n%s\n", scene.name, good, threw ? "" : ", which didn't throw", now.c_str());
+            CHECK(false);
+            return;
+        }
+        if (now != before) continue;
+        scene.act(ps3);
+        ps3.pass(2);
+        if (whole_text(ps3.view()) != after) {
+            std::printf("  %s, allocation %d, again:\n%s\n", scene.name, good, whole_text(ps3.view()).c_str());
+            CHECK(false);
+            return;
+        }
+    }
+    if (!done) std::printf("  %s has no end\n", scene.name);
+    CHECK(done);
+}
+
+const auto press_only = [](Key key) { return [key](Ps3& ps3) { ps3.app->key(key); }; };
+
+}  // namespace
+
+TEST(keys_without_memory_leave_nothing_half_done) {
+    const auto snes = [](Ps3& ps3) { ps3.open_platform("Super Nintendo"); };
+    const auto package = [](Ps3& ps3) { ps3.open_platform("PlayStation 3").press(Key::Ok); };
+    const auto downloads = [](Ps3& ps3) {
+        ps3.open_platform("Super Nintendo").press(Key::Ok).press(Key::Downloads);
+    };
+    const Scene scenes[] = {
+        {"open a console", [](Ps3& ps3) { ps3.go_to_tile("Super Nintendo"); }, press_only(Key::Ok)},
+        {"open a game", snes, press_only(Key::Ok)},
+        {"select", snes, press_only(Key::Select)},
+        {"as a list", snes, press_only(Key::ChangeView)},
+        {"to Downloads", snes, press_only(Key::Downloads)},
+        {"summary", [=](Ps3& ps3) { snes(ps3); ps3.press(Key::Select); }, press_only(Key::Downloads)},
+        {"start two", [=](Ps3& ps3) { snes(ps3); ps3.select_games(2).press(Key::Downloads); }, press_only(Key::Ok)},
+        {"search", [=](Ps3& ps3) { snes(ps3); ps3.press(Key::Search); }, [](Ps3& ps3) { ps3.app->text("Alpha"); }, "SNES"},
+        {"end a search", [=](Ps3& ps3) { snes(ps3); ps3.press(Key::Search).type("Alpha"); }, press_only(Key::Back)},
+        {"leave out", [=](Ps3& ps3) { package(ps3); ps3.go_to("Extra.pkg"); }, press_only(Key::Select)},
+        {"download a game", package, press_only(Key::Ok)},
+        {"pause", downloads, press_only(Key::Ok)},
+        {"pause all", downloads, press_only(Key::Select)},
+        {"ask to remove", downloads, press_only(Key::Search)},
+        {"remove", [=](Ps3& ps3) { downloads(ps3); ps3.press({Key::Search, Key::Down}); }, press_only(Key::Ok), "Downloads"},
+        {"settings", [](Ps3& ps3) { ps3.press({Key::Left, Key::Down}); }, press_only(Key::Down)},
+        {"disconnect", [](Ps3& ps3) { ps3.ask_to_disconnect().press(Key::Down); }, press_only(Key::Ok), "Settings"},
+        {"another address", [](Ps3& ps3) { ps3.ask_to_disconnect().press({Key::Down, Key::Ok, Key::Ok}); },
+         [](Ps3& ps3) { ps3.app->text("romm.example.com"); }, "Server address"},
+    };
+    for (const Scene& scene : scenes) without_memory(scene);
+}
+
+TEST(seconds_without_memory_are_only_late) {
+    const auto start = [](Ps3& ps3) {
+        ps3.open_platform("Super Nintendo").press(Key::Ok).press(Key::Downloads);
+        ps3.app->work(Worker::Downloads);  // finished, and the page doesn't know it yet
+        ++ps3.clock;
+    };
+    const auto refused = [](Ps3& ps3) {
+        ps3.open_platform("Super Nintendo").press(Key::Ok).press(Key::Downloads);
+        ps3.downloads.next = {FetchEnd::Unauthorized};
+        ps3.app->work(Worker::Downloads);
+        ++ps3.clock;
+    };
+    const auto pairing = [](Ps3& ps3) {
+        ps3.ask_to_disconnect().press({Key::Down, Key::Ok}).pair_with("romm.example.com");
+        ps3.site.polls = {"access_denied"};
+        ps3.clock += 5;
+    };
+    const auto tick = [](Ps3& ps3) { ps3.app->tick(); };
+    without_memory({"a finished download", start, tick});
+    without_memory({"a refused sign-in", refused, tick, "New code"});
+    without_memory({"a poll", pairing, tick});
+}
+
+TEST(jobs_without_memory_never_throw) {
+    for (int good = 0; good < 400; ++good) {
+        Ps3 ps3;
+        ps3.start().go_to_tile("Super Nintendo").app->key(Key::Ok);
+        try {
+            const ShortMemory memory(good);
+            for (int i = 0; i < 5; ++i) {
+                ps3.app->work(Worker::Jobs);
+                ps3.app->work(Worker::Covers);
+            }
+        } catch (const std::bad_alloc&) {
+            std::printf("  allocation %d\n", good);
+            CHECK(false);
+            return;
+        }
+        ps3.settle();
+        if (has(ps3.view().message, "out of memory")) ps3.press(Key::Ok);
+        CHECK(ps3.view().cells.size() == 2 && ps3.view().cursor == 0);
+    }
 }
 
 TEST_MAIN

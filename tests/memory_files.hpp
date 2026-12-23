@@ -90,6 +90,8 @@ public:
         });
     }
 
+    void drop() override { note("drop", ""); }
+
     bool truncate(const std::string& path, uint64_t bytes) override {
         note("truncate", path);
         return change([&] {

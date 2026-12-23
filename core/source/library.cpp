@@ -64,6 +64,10 @@ std::optional<int> GameList::wanted() const {
 
 void GameList::put(int first, GamePart part) {
     if (!is_near(first)) return;
+    // Always a full part: places that the answer left out can't be shown, and aren't asked for again.
+    part.games.resize(perLoad);
+    std::map<int, std::vector<std::optional<Game>>> added;  // what needs memory comes first
+    added.emplace(first, std::move(part.games));
     const int total = std::clamp(part.total, 0, mostGames);
     if (total_ >= 0 && total != total_) {
         parts_.clear();
@@ -75,9 +79,8 @@ void GameList::put(int first, GamePart part) {
         letters_ = std::move(*part.letters);
         lettersWanted_ = false;
     }
-    // Always a full part: places that the answer left out can't be shown, and aren't asked for again.
-    part.games.resize(perLoad);
-    parts_[first] = std::move(part.games);
+    parts_.erase(first);
+    parts_.merge(added);
     go_to(std::clamp(cursor_, 0, std::max(total_ - 1, 0)));
 }
 

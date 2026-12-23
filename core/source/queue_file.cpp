@@ -131,12 +131,14 @@ void write_entry(std::string& text, const Entry& entry) {
     std::string line, files;
     Writer out(line), rows(files);
     const Item& item = entry.item;
+    const bool placed = entry.stage == Stage::Placed;  // then it is ready, although the player may not see that yet
     out.add("item");
     for (const std::string* field : {&item.id, &item.rom.name, &item.rom.platformSlug, &item.rom.cover,
-                                     &item.place.whenReady, &item.origin, &item.reason})
+                                     &item.place.whenReady, &item.origin})
         out.add(*field);
+    out.add(placed ? std::string_view() : item.reason);
     out.add(static_cast<uint64_t>(item.rom.id));
-    out.add(states[state_index(item.state)]);
+    out.add(states[state_index(placed ? State::Ready : item.state)]);
     out.add(stages[static_cast<size_t>(entry.stage)]);
     for (const bool flag : {item.replace, item.sizeOnly, entry.removed, entry.clash}) out.add(flag ? "1" : "0");
     out.add(entry.parts.size());

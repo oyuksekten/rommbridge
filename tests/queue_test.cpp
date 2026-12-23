@@ -1,5 +1,6 @@
 #include "../core/source/lock.hpp"
 #include "queue_tools.hpp"
+#include "short_memory.hpp"
 
 #include <condition_variable>
 #include <mutex>
@@ -253,14 +254,19 @@ TEST(short_memory_anywhere_ends_only_the_run) {
         world.put(final, "old");
         world->queue.add({one});
         int calls = 0;
-        bool thrown = false;
-        world.files.before = [&](std::string_view, const std::string&) {
-            if (calls++ != at) return;
+        bool thrown = false, open = false, openAtLease = false;
+        world.files.before = [&](std::string_view call, const std::string& path) {
+            if (call == "append") open = true;
+            if (call == "drop") open = false;
+            if (path == leaseFile) openAtLease = open;
+            if (calls++ != at || call == "drop") return;
             thrown = true;
             throw std::bad_alloc();
         };
         world->run();
-        if (!thrown) break;
+        CHECK(!open && !openAtLease);  // no bytes can come after the lease is given back
+        if (!thrown && calls <= at) break;
+        if (!thrown) continue;
         ++places;
         const Item now = world->item("1");
         CHECK(now.state == State::Ready || (now.state == State::Waiting && now.reason.empty() && now.file == -1));
@@ -275,6 +281,80 @@ TEST(short_memory_anywhere_ends_only_the_run) {
         }
     }
     CHECK(places > 40 && places < 500);
+}
+
+TEST(ready_only_once_it_is_saved) {
+    // The record of the finished game can't be saved, for want of memory or because of the drive.
+    for (const bool memory : {true, false}) {
+        World world;
+        const Item one = game(world.http, 1);
+        world->queue.add({one});
+        bool placed = false, failed = false;
+        world.files.before = [&](std::string_view call, const std::string& path) {
+            placed = placed || (call == "rename" && path == partOf1);
+            if (placed && !failed) CHECK(world->state("1") != State::Ready);
+            if (!placed || failed || call != "write_atomic" || path != queueFile) return;
+            failed = true;
+            if (memory) throw std::bad_alloc();
+            world.files.failAt = world.files.calls + 1;
+        };
+        world->onWait = [&] { CHECK(world->state("1") == State::Waiting && world->reason("1").empty()); };
+        world->run();
+        CHECK(failed && world->state("1") == State::Waiting);
+        world->run();
+        CHECK(world.complete(one) && world->all_ready());
+        world->queue.remove("1");
+        world->run();
+        CHECK(world.content(roms + "game1.sfc") == bytes(1000, 1));
+    }
+}
+
+TEST(a_change_without_memory_changes_nothing) {
+    // Each allocation of a change in turn. What the player sees and what the next run reads always agree.
+    using Act = void (*)(World&, const Item&);
+    const Act acts[] = {[](World& world, const Item& added) { world->queue.add({added}); },
+                        [](World& world, const Item&) { world->queue.add({world->item("a longer id than fits")}); },
+                        [](World& world, const Item&) { world->queue.pause("1"); },
+                        [](World& world, const Item&) { world->queue.resume("2"); },
+                        [](World& world, const Item&) { world->queue.remove("a longer id than fits"); },
+                        [](World& world, const Item&) { world->queue.pause_all(); }};
+    const auto seen = [](World& world) {
+        std::string text;
+        for (const Item& item : world->queue.items())
+            text += item.id + " " + std::to_string(static_cast<int>(item.state)) + " " + item.reason + "\n";
+        return text;
+    };
+    for (const Act act : acts) {
+        bool done = false;
+        for (int good = 0; good < 200 && !done; ++good) {
+            World world;
+            Item first = game(world.http, 1), second = game(world.http, 2), clash = game(world.http, 3);
+            clash.id = "a longer id than fits";
+            clash.place = first.place;
+            Item licence = only_licence(store_game(world.http, 4)), whole = store_game(world.http, 4);
+            world->queue.add({first, second, clash, licence});
+            // With these there are 8 changes, so that one more needs memory.
+            for (int i = 0; i < 4; ++i) world->queue.pause("2");
+            const std::string before = seen(world);
+            bool threw = false;
+            try {
+                const ShortMemory memory(good);
+                act(world, whole);
+            } catch (const std::bad_alloc&) {
+                threw = true;
+            }
+            done = !ShortMemory::failed();
+            CHECK(threw != done);
+            const std::string after = seen(world);
+            CHECK(threw == (after == before));
+            world->account.token.clear();  // so that a run only reads and saves
+            world->run();
+            CHECK(seen(world) == after);
+            world.start();
+            CHECK(seen(world) == after);
+        }
+        CHECK(done);
+    }
 }
 
 TEST(stops_while_it_waits_for_memory) {
@@ -1027,6 +1107,7 @@ TEST(default_save_interval) {
         }
         bool append(const std::string&, std::string_view text) override { return (part += text.size()) > 0; }
         bool flush(const std::string&) override { return (flushed = part) > 0; }
+        void drop() override {}
         bool truncate(const std::string&, uint64_t bytes) override { return (part = bytes) > 0; }
         bool rename(const std::string& from, const std::string& to) override { return small.rename(from, to); }
         bool remove(const std::string& path) override { return small.remove(path); }

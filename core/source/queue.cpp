@@ -83,10 +83,16 @@ public:
     // Without it, none of the methods below may be called.
     bool ready() const { return lock_.ready(); }
 
+    // All or nothing, also when it throws.
     void change(Change change) {
         const std::lock_guard<Lock> guard(lock_);
-        apply(change);
         changes_.push_back(std::move(change));
+        try {
+            apply(changes_.back());
+        } catch (...) {
+            changes_.pop_back();
+            throw;
+        }
     }
 
     void add(std::vector<Item> items) {
@@ -141,7 +147,7 @@ public:
             failures_ = 0;
             const bool signedOut = load() && work();
             set_line(signedOut ? Line::SignedOut : Line::Idle);
-            lease_.give();  // does nothing when it was lost
+            give_back();
         } catch (const std::exception&) {
             leave_for_now();
             for (int i = 0; i < memorySeconds && !stop; ++i) wait_(1);
@@ -149,6 +155,12 @@ public:
     }
 
 private:
+    // What isn't in the record by now may not reach the drive after another program has the lease.
+    void give_back() {
+        files_.drop();
+        lease_.give();  // does nothing when it was lost
+    }
+
     // The memory is short. The items here may be ahead of the record, so the next run reads that again and goes on from it.
     void leave_for_now() {
         current_ = nullptr;
@@ -162,12 +174,12 @@ private:
                 if (state == State::Downloading || state == State::Checking) state = State::Waiting;
             }
         }
-        lease_.give();
+        give_back();
     }
 
     // ---- Changes by the player
 
-    // Called with lock_ held.
+    // Called with lock_ held. When it throws, nothing has changed.
     void apply(const Change& change) {
         if (change.kind == Change::PauseAll || change.kind == Change::ResumeAll) {
             allPaused_ = change.kind == Change::PauseAll;
@@ -176,22 +188,25 @@ private:
         const auto found = std::ranges::find_if(
             entries_, [&](const auto& entry) { return !entry->removed && entry->item.id == change.id; });
         Entry* entry = found == entries_.end() ? nullptr : found->get();
+        std::string clashReason = sameFile;
         if (change.kind == Change::Add) {
             if (entry && entry->item.state != State::Ready && entry->item.state != State::NeedsAttention) return;
-            if (entry) entry->removed = true;
             auto added = std::make_unique<Entry>();
             added->item = change.item;
+            added->parts.resize(change.item.place.files.size());
+            count(*added);
+            std::vector<Entry*> replaced;
+            if (entry) replaced.push_back(entry);
             for (const auto& other : entries_) {
                 if (is_licence_only(added->item) || !is_licence_only(other->item) ||
                     other->item.state != State::NeedsAttention)
                     continue;
                 const bool own = game_id(other->item) == change.id && other->item.origin == change.item.origin;
-                if (own || share_a_file(*other, *added)) other->removed = true;
+                if (own || share_a_file(*other, *added)) replaced.push_back(other.get());
             }
-            added->parts.resize(change.item.place.files.size());
-            count(*added);
-            check_clash(*added);
             entries_.push_back(std::move(added));
+            for (Entry* other : replaced) other->removed = true;
+            check_clash(*entries_.back(), clashReason);
             return;
         }
         if (!entry) return;
@@ -203,19 +218,19 @@ private:
         } else if (state == State::Paused || (state == State::NeedsAttention && !entry->item.place.files.empty())) {
             state = State::Waiting;
             entry->item.reason.clear();
-            check_clash(*entry);
+            check_clash(*entry, clashReason);
         }
     }
 
-    // Two items with the same file would write to the same .part file.
-    void check_clash(Entry& entry) {
+    // Two items with the same file would write to the same .part file. reason: sameFile, made before so that this can't throw.
+    void check_clash(Entry& entry, std::string& reason) {
         entry.clash = std::ranges::any_of(entries_, [&](const auto& other) {
             return other.get() != &entry && !other->removed && !other->clash && other->item.state != State::Ready &&
                    share_a_file(*other, entry);
         });
         if (!entry.clash) return;
         entry.item.state = State::NeedsAttention;
-        entry.item.reason = sameFile;
+        entry.item.reason.swap(reason);
     }
 
     // Bytes that are certainly on the disk, or all when the item is ready.
@@ -264,8 +279,15 @@ private:
         {
             const std::lock_guard<Lock> guard(lock_);
             entries_.swap(entries);
-            allPaused_ = allPaused;
-            for (const Change& change : changes_) apply(change);
+            std::swap(allPaused_, allPaused);
+            try {
+                for (const Change& change : changes_) apply(change);
+            } catch (...) {
+                // Without the player's changes the items would look as they were before those.
+                entries_.swap(entries);
+                std::swap(allPaused_, allPaused);
+                throw;
+            }
             unsaved = unsaved || !changes_.empty();
         }
         return !unsaved || save();
@@ -912,15 +934,17 @@ private:
             if (!broken_) needs_attention(entry, problem);
             return;
         }
+        // The record says Ready with it. The player sees that only once it is saved: until then the record says Placing, and
+        // removing the item would delete the new files. When this fails, the next run tries again.
         entry.stage = Stage::Placed;
+        if (!save()) return;
         {
             const std::lock_guard<Lock> guard(lock_);
             entry.item.state = State::Ready;
             entry.item.reason.clear();
             entry.item.done = entry.item.total;
         }
-        // When this fails, the next run tries again.
-        if (save()) (void)delete_old(entry);
+        (void)delete_old(entry);
     }
 
     // Returns the problem, or an empty text. The old files go first and the .cue leaves first and comes last, so a .cue

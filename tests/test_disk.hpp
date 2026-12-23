@@ -2,6 +2,7 @@
 // file by renaming. Include it in one file of a test program.
 #pragma once
 #include "disk.hpp"
+#include "short_memory.hpp"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -111,6 +112,7 @@ inline Error error() {
 }
 template <typename Act>
 Error change(Act act) {
+    const ShortMemory::Enough enough;
     TestDisk& disk = *TestDisk::now();
     const std::lock_guard lock(disk.mutex);
     const auto fate = disk.next(true);
@@ -122,6 +124,7 @@ Error change(Act act) {
 }  // namespace test
 
 Error info(const std::string& path, Info& info) {
+    const ShortMemory::Enough enough;
     TestDisk& disk = *TestDisk::now();
     const std::lock_guard lock(disk.mutex);
     if (!disk.next(false).act) return Error::Other;
@@ -144,6 +147,7 @@ Error open(const std::string& path, Mode mode, int& handle) {
     });
 }
 void close(int handle) {
+    const ShortMemory::Enough enough;
     TestDisk& disk = *TestDisk::now();
     const std::lock_guard lock(disk.mutex);
     disk.handles.erase(handle);

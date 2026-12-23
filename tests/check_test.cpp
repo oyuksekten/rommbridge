@@ -3,6 +3,7 @@
 #include "memory_files.hpp"
 #include "rb/check.hpp"
 #include "rb/sha1.hpp"
+#include "short_memory.hpp"
 
 #include <string>
 #include <vector>
@@ -379,6 +380,18 @@ TEST(a_file_cut_or_taken_away_while_it_is_read) {
     CHECK(rb::check_file(gone.files, path, gone.file, Check::SizeOnly, gone.received, nullptr, [&](uint64_t) {
               gone.files.files.clear();
           }) == Verdict::Unreadable);
+}
+
+TEST(short_memory_says_nothing_about_the_file) {
+    Download one(pattern(300000));
+    bool threw = false;
+    try {
+        const ShortMemory memory(0, 60'000);
+        one.check(Check::SizeOnly);
+    } catch (const std::bad_alloc&) {
+        threw = true;
+    }
+    CHECK(threw && one.check(Check::SizeOnly) == Verdict::SizeOnly);
 }
 
 TEST(stops_between_reads) {

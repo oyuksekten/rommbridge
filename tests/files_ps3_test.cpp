@@ -1,6 +1,7 @@
 // The PS3's Files on a real folder, alone and under the queue, with a power loss at every single call to the drive.
 #include "files_ps3.hpp"
 #include "queue_tools.hpp"
+#include "short_memory.hpp"
 #include "test_disk.hpp"
 
 #include <thread>
@@ -173,6 +174,43 @@ TEST(lost_data_of_two_files) {
     CHECK(ps3.files->truncate(a, 0) && ps3.files->append(a, "12345") && ps3.files->flush(a) && ps3.files->rename(a, a + "2"));
     CHECK(ps3.content(a + "2") == "12345");
     CHECK(!ps3.files->rename(b, b + "2") && ps3.files->remove(b) && ps3.files->append(b, "x") && ps3.files->flush(b));
+}
+
+TEST(short_memory_is_no_failure_of_the_drive) {
+    // Each allocation of the first append in turn, among them the buffer.
+    const std::string path = "/dev_hdd0/ROMS/snes/a_name_that_needs_memory.part";
+    bool worked = false;
+    for (int good = 0; good < 100 && !worked; ++good) {
+        Ps3 ps3;
+        bool threw = false;
+        try {
+            const ShortMemory memory(good);
+            worked = ps3.files->append(path, "abc");
+        } catch (const std::bad_alloc&) {
+            threw = true;
+        }
+        CHECK(threw != worked);
+        if (threw) CHECK(ps3.disk.handles.empty() && ps3.files->append(path, "abc"));
+        CHECK(ps3.files->flush(path) && ps3.disk.content(path) == "abc");
+    }
+    CHECK(worked);
+}
+
+TEST(lost_data_is_known_without_memory) {
+    Ps3 ps3;
+    const std::string path = "/dev_hdd0/ROMS/snes/a_name_that_needs_memory.part";
+    CHECK(ps3.files->append(path, "abc"));
+    ps3.disk.space = 0;
+    {
+        const ShortMemory memory(0);
+        try {
+            CHECK(!ps3.files->flush(path));
+        } catch (const std::bad_alloc&) {
+        }
+    }
+    ps3.disk.space = 1 << 20;
+    CHECK(!ps3.files->flush(path));
+    CHECK(ps3.files->truncate(path, 0) && ps3.files->append(path, "abc") && ps3.files->flush(path));
 }
 
 TEST(rename_and_remove) {
@@ -407,6 +445,23 @@ void download_with_a_power_loss_at_each_call(bool replace) {
 }
 
 }  // namespace
+
+TEST(no_late_bytes_after_a_lost_lease) {
+    Download one(false);
+    one.console->queue.add({one.item});
+    const std::string part = roms + "a.bin.part";
+    one.http.onChunk = [&](size_t sent) {
+        if (sent == 80) one.ps3.disk.put(leaseFile, "helper\t" + std::to_string(++one.clock) + "\t99\theld\n");
+    };
+    one.console->run();
+    CHECK(one.console->state("1") == State::Waiting && one.ps3.disk.handles.empty());
+    // The other program goes on with the file.
+    one.ps3.disk.put(part, "of the helper");
+    uint64_t size = 0;
+    CHECK(one.ps3.files->append("/dev_hdd0/other", "x") && one.ps3.files->flush("/dev_hdd0/other"));
+    CHECK(one.ps3.files->size(part, size) == FileResult::Ok);
+    CHECK(one.ps3.disk.content(part) == "of the helper");
+}
 
 TEST(download_and_a_power_loss_at_each_call) { download_with_a_power_loss_at_each_call(false); }
 TEST(replacement_and_a_power_loss_at_each_call) { download_with_a_power_loss_at_each_call(true); }

@@ -20,6 +20,7 @@ public:
     bool write_atomic(const std::string& path, std::string_view content) override;
     bool append(const std::string& path, std::string_view data) override;
     bool flush(const std::string& path) override;
+    void drop() override;
     bool truncate(const std::string& path, uint64_t bytes) override;
     bool rename(const std::string& from, const std::string& to) override;
     bool remove(const std::string& path) override;
@@ -55,5 +56,6 @@ private:
     std::unique_ptr<char[]> buffer_;  // appended, but not written yet
     size_t used_ = 0;
     std::set<std::string> lost_;  // files whose appended data couldn't be written. flush and rename fail until they are cut
+    std::set<std::string>::node_type writers_;  // for lost_, made while there is memory: noting it must not fail
     std::atomic<uint64_t> slowestAtomic_ = 0, slowestFlush_ = 0;
 };

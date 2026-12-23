@@ -127,6 +127,7 @@ bool Shell::update(rb::View view, const std::string& notice, int64_t millisecond
 int Shell::page_left() const { return view_.menu.empty() ? layout::left : layout::mainLeft; }
 
 void Shell::draw() {
+    SDL_RenderSetClipRect(ps::gfx::renderer(), nullptr);  // the last one may have ended halfway, for want of memory
     gfx::fill(0, 0, gfx::SCREEN_W, gfx::SCREEN_H, theme::GROUND);
     if (!view_.menu.empty()) draw_menu();
     const int left = page_left(), width = layout::right - left, detail = measure(layout::smallSize, view_.detail);

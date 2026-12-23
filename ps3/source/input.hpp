@@ -73,6 +73,24 @@ private:
     bool ready_ = true;
 };
 
+// Counts the frames that were skipped because the memory was short, for the log.
+class SkippedFrames {
+public:
+    void add() { ++count_; }
+    // Calls tell(count) at most once a minute, when there is something to tell. When it returns false, the next call tries
+    // again.
+    template <typename Tell>
+    void tell(int64_t milliseconds, Tell tell) {
+        if (count_ == 0 || milliseconds < next_ || !tell(count_)) return;
+        count_ = 0;
+        next_ = milliseconds + 60000;
+    }
+
+private:
+    int count_ = 0;
+    int64_t next_ = 0;
+};
+
 // What each thread does: work() until there is nothing left, then wait(). After stopping() it goes on until work() has
 // nothing left, because App finishes something then.
 template <typename Work, typename Stopping, typename Wait>
