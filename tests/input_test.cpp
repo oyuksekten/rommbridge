@@ -26,6 +26,13 @@ TEST(pages_repeat_and_letters_do_not) {
     CHECK(pages == 1 + 7);
 }
 
+TEST(the_select_button_changes_the_view_once) {
+    Buttons buttons(false);
+    CHECK(buttons.press(PadSelect, 0, true) == Keys{Key::ChangeView});
+    for (int ms = 10; ms <= 1500; ms += 10) CHECK(buttons.press(PadSelect, ms, true).empty());
+    CHECK(PadSelect > PadR2 && (PadSelect & (PadR2 | PadL2 | PadStart | PadSquare)) == 0);
+}
+
 TEST(circle_can_mean_ok) {
     Buttons buttons(true);
     CHECK(buttons.press(PadCircle, 0, true) == Keys{Key::Ok});

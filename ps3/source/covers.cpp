@@ -90,6 +90,19 @@ Picture decode(std::string_view file, int boxWidth, int boxHeight) {
 Picture decode_cover(std::string_view file, int boxWidth, int boxHeight) { return decode<3>(file, boxWidth, boxHeight); }
 Picture decode_icon(std::string_view file, int boxWidth, int boxHeight) { return decode<4>(file, boxWidth, boxHeight); }
 
+Picture smaller(const Picture& picture, int boxWidth, int boxHeight) {
+    if (!picture) return {};
+    try {
+        std::vector<unsigned char> colours;
+        colours.reserve(picture.pixels.size() * 3);
+        for (const uint32_t pixel : picture.pixels)
+            for (const int shift : {16, 8, 0}) colours.push_back(static_cast<unsigned char>(pixel >> shift & 255));
+        return scaled<3>(colours.data(), picture.width, picture.height, boxWidth, boxHeight);
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
 void CoverDecoder::want(std::vector<Cover> covers) {
     const std::lock_guard<rb::Lock> guard(lock_);
     std::erase_if(covers, [&](const Cover& cover) {

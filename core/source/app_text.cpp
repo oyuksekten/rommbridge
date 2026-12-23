@@ -204,6 +204,21 @@ Row item_row(const Item& item, uint64_t bytesPerSecond, bool stalled) {
     return row;
 }
 
+std::string item_state(const Item& item) {
+    switch (item.state) {
+        case State::Waiting: return "Waiting";
+        case State::Downloading: return "Downloading, " + percent_text(item.done, item.total);
+        case State::Checking: {
+            const RomFile* file = checked_file(item);
+            return file ? "Checking, " + percent_text(item.checked, file->size) : "Checking";
+        }
+        case State::Paused: return item.done > 0 ? "Paused, " + percent_text(item.done, item.total) : "Paused";
+        case State::NeedsAttention: return "Needs attention";
+        case State::Ready: break;
+    }
+    return "";
+}
+
 std::vector<FileLine> file_lines(const Item& item) {
     constexpr int most = 4;
     const auto& files = item.place.files;

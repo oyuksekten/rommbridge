@@ -26,6 +26,8 @@ struct Picture {
 Picture decode_cover(std::string_view file, int boxWidth, int boxHeight);
 // Like decode_cover, but keeps transparency.
 Picture decode_icon(std::string_view file, int boxWidth, int boxHeight);
+// A cover once more, for a smaller box. Empty when there is no memory for it.
+Picture smaller(const Picture&, int boxWidth, int boxHeight);
 
 struct Cover {
     std::string name;  // App's Cell::cover, or Tile::icon

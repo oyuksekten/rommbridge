@@ -214,6 +214,11 @@ void go_to_game(Ps3& ps3, const std::string& name) {
     CHECK(view.cells.at(static_cast<size_t>(view.cursor)).name == name);
 }
 
+void go_to_row(Ps3& ps3, const std::string& name) {
+    times(ps3, Key::Down, static_cast<int>(std::ranges::find(ps3.site.games, name, &Game::name) - ps3.site.games.begin()));
+    CHECK(ps3.view().cells.at(static_cast<size_t>(ps3.view().cursor)).name == name);
+}
+
 void library(Preview& preview) {
     Ps3 ps3;
     set_up(ps3);
@@ -236,6 +241,73 @@ void library(Preview& preview) {
     preview.draw("library-searching", ps3.press(Key::Down));
     ps3.press(Key::Search).type("nothing like it");
     preview.draw("library-nothing-found", ps3);
+}
+
+void library_as_a_list(Preview& preview) {
+    {
+        Ps3 ps3;
+        set_up(ps3);
+        ps3.files.files[data + "/reminded.txt"] = {"1", 1, true};
+        // The names, sizes and states of the picture that this view was made after.
+        ps3.site.games = {{1, "3 Lanterns", "snes", {{11, "a.sfc", 200 << 20}}},
+                          {2, "Copper Bakery", "snes", {{21, "Copper Bakery.sfc", 12 * GB / 10}}},
+                          {3, "Copper Detective", "snes", {{31, "c.sfc", 831 << 20}}},
+                          {4, "Crystal Harbour", "snes", {{41, "d.sfc", 46 * GB / 10}}},
+                          {5, "Dawn Riders", "snes", {{51, "e.sfc", 60000}}},
+                          {6, "Deep Signal", "snes", {{61, "f.sfc", 21 * GB / 10}}},
+                          {7, "Desert Post: The Very Long Road Home to the Coast", "snes", {{71, "g.sfc", 78 * GB / 10}}},
+                          {8, "Drift Garden", "snes", {{81, "Drift Garden.sfc", 380 << 20}}},
+                          {9, "Echo Tower", "snes", {{91, "i.txt", 19 * GB / 10}}},
+                          {10, "Echo Valley", "snes", {{101, "j.sfc", 900 << 20}}},
+                          {11, longName, "snes", {{111, "k.sfc", 1023 << 20}}}};
+        ps3.files.files["/dev_hdd0/ROMS/snes/Drift Garden.sfc"] = {"game", 4, true};
+        ps3.serve();
+        ps3.start().open_platform("Super Nintendo").press(Key::ChangeView);
+        times(ps3, Key::Down, 4);
+        ps3.press({Key::Select, Key::Downloads});
+        ps3.go_to("Download").press({Key::Ok, Key::Downloads});
+        times(ps3, Key::Down, 4);
+        times(ps3, Key::Up, 3);
+        ps3.press({Key::Select, Key::Up, Key::Up, Key::Up, Key::Select});
+        preview.draw("list-waiting", ps3);
+        ps3.downloads.chunk = 600;
+        ps3.downloads.beforeSink = [&](size_t sent) {
+            if (sent != 27000) return;
+            ++ps3.clock;
+            ps3.app->tick();
+            preview.draw("list-downloading", ps3);
+        };
+        ps3.download();
+        preview.draw("list-menu", ps3.press(Key::Left));
+    }
+    Ps3 ps3;
+    set_up(ps3);
+    ps3.open_platform("Super Nintendo").press(Key::ChangeView);
+    preview.draw("list-start", ps3);
+    for (int i = 0; i < 3; ++i) ps3.press({Key::Select, Key::Down});
+    preview.draw("list-selected", ps3);
+    preview.draw("list-notice", ps3, "The PS3's keyboard didn't open. Close RomMBridge and start it again.");
+    for (int i = 0; i < 3; ++i) ps3.press({Key::Up, Key::Select});
+    go_to_row(ps3, longName);
+    preview.draw("list-long-name", ps3);
+    times(ps3, Key::Next, 20);
+    preview.draw("list-last-row", ps3);
+
+    ps3.press(Key::Search).type("nothing like it");
+    preview.draw("list-nothing-found", ps3);
+    ps3.press(Key::Search).type("o");
+    preview.draw("list-searching", ps3.press(Key::Down));
+    ps3.press({Key::Back, Key::Back, Key::Search}).type("a");
+    ps3.press({Key::Down, Key::Select, Key::Down, Key::Down});
+    preview.draw("list-search-all", ps3);
+
+    ps3.press(Key::Back).open_platform("Super Nintendo");
+    for (int i = 0; i < 9; ++i) ps3.app->key(Key::Next);
+    preview.draw("list-loading", ps3);
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    preview.draw("list-failed", ps3.settle());
+    ps3.site.nets["https://"] = rb::Net::BadCertificate;
+    preview.draw("list-certificate", ps3.press(Key::Ok));
 }
 
 void home(Preview& preview) {
@@ -473,6 +545,7 @@ int main(int count, char** arguments) {
         home(preview);
         pairing(preview);
         library(preview);
+        library_as_a_list(preview);
         on_this_ps3(preview);
         long_name(preview);
         waiting_and_failing(preview);

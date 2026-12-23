@@ -214,4 +214,15 @@ TEST(the_24_last_used_stay) {
     CHECK(kept.size() == 24 && *kept.find({"new", 1, 1}) == 7);
 }
 
+TEST(a_small_cover_from_the_large_one) {
+    const Picture large = decode_cover(png(200, 270), 154, 208);
+    const Picture small = smaller(large, 36, 48);
+    CHECK(small.width == 35 && small.height == 48 && small.pixels.size() == 35 * 48);
+    CHECK(small.pixels.at(0) == large.pixels.at(0));
+    CHECK(!smaller(Picture{}, 36, 48));
+    // The colours are averaged, and stay in their places.
+    const Picture two = {4, 2, {0xFF000000, 0xFF0000FE, 0xFF100000, 0xFF100000, 0xFF000000, 0xFF0000FE, 0xFF100000, 0xFF100000}};
+    CHECK((smaller(two, 2, 1).pixels == std::vector<uint32_t>{0xFF00007F, 0xFF100000}));
+}
+
 TEST_MAIN

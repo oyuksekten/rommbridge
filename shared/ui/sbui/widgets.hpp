@@ -15,7 +15,7 @@ namespace sbui
     /// @brief A filled rectangle with rounded corners. `radius` is limited to half the shorter side.
     void fill_round(const Rect &r, int radius, sb::gfx::Color c);
 
-    /// @brief One glyph ("cross", "circle", "square", "triangle", or "menu", "L1 R1" or "L2 R2" for a labelled box) drawn in `r` at `size`; glyph_size is
+    /// @brief One glyph ("cross", "circle", "square", "triangle", or "menu", "SELECT", "L1 R1" or "L2 R2" for a labelled box) drawn in `r` at `size`; glyph_size is
     /// the width it needs (its height is ps::grown(24, size)).
     void draw_glyph(const Rect &r, std::string_view glyph, ps::Size size);
     int glyph_size(std::string_view glyph, ps::Size size);

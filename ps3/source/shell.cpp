@@ -94,11 +94,20 @@ bool Shell::update(rb::View view, const std::string& notice, int64_t millisecond
     dotCount_ = count;
 
     for (auto& [cover, picture] : decoder_.take()) {
-        (cover.icon ? icons_ : covers_).put(cover, {image_of(picture, cover.icon), picture.width, picture.height});
+        Shown shown{image_of(picture, cover.icon), picture.width, picture.height, nullptr};
+        // Once here, because drawing the large one smaller in every frame takes long. Before the list is opened, too.
+        if (!cover.icon && cover.width == layout::coverBoxWidth) {
+            const Rect box = layout::game_line({}).cover;
+            const Picture small = smaller(picture, box.w, box.h);
+            shown.small = image_of(small, false);
+            shown.smallWidth = small.width;
+            shown.smallHeight = small.height;
+        }
+        (cover.icon ? icons_ : covers_).put(cover, std::move(shown));
         changed = true;
     }
     std::vector<Cover> wanted;
-    for (const int i : layout::nearest_cells(view_.cursor, static_cast<int>(view_.cells.size()))) {
+    for (const int i : layout::nearest_cells(view_.cursor, static_cast<int>(view_.cells.size()), view_.asList ? 1 : layout::coverColumns)) {
         const rb::Cell& cell = view_.cells[static_cast<size_t>(i)];
         if (cell.coverReady && !covers_.find(wanted_cover(view_, cell.cover))) wanted.push_back(wanted_cover(view_, cell.cover));
     }
@@ -146,7 +155,9 @@ void Shell::draw() {
 
 void Shell::draw_notice(int x, const std::string& text) {
     const Rect last = layout::tile(rb::tilesShown - 1);
-    const Rect box = {x, last.y + last.h - 48, layout::right - x, 48};
+    constexpr int height = 48;
+    const int y = view_.asList ? layout::barY - 4 - height : last.y + last.h - height;  // below the last row's frame
+    const Rect box = {x, y, layout::right - x, height};
     frame(box, 2, 10, theme::INFO, theme::BANNER_INFO);
     line(box.x + 20, text_y(box.y, box.h, bodySize), bodySize, theme::TEXT, layout::fit(measure, bodySize, box.w - 40, text));
 }
@@ -254,17 +265,20 @@ void Shell::draw_pairing() {
     draw_message(x, y, width, bodySize, bodyLine, 5);
 }
 
-void Shell::draw_cover(const std::string& cover, const std::string& name, const Rect& box, int nameSize) {
+void Shell::draw_cover(const std::string& cover, const std::string& name, const Rect& box, int nameSize, bool small) {
     // Also when App has dropped the file since.
     const Shown* shown = cover.empty() ? nullptr : covers_.find(wanted_cover(view_, cover));
-    if (shown && shown->image) {
+    if (const gfx::Image image = !shown ? nullptr : small ? shown->small : shown->image) {
         gfx::fill(box.x, box.y, box.w, box.h, theme::PANEL);
-        const Rect at = layout::centred(box, shown->width, shown->height);
-        shown->image->draw(at.x, at.y, at.w, at.h);
+        const Rect at = layout::centred(box, small ? shown->smallWidth : shown->width, small ? shown->smallHeight : shown->height);
+        image->draw(at.x, at.y, at.w, at.h);
         return;
     }
     gfx::fill(box.x, box.y, box.w, box.h, sbui::cover_color(name));
-    if (nameSize == 0) return centred_line(box, text_y(box.y, box.h, 28), 28, theme::TEXT, first_character(name));
+    if (nameSize == 0) {
+        const int size = small ? 22 : 28;
+        return centred_line(box, text_y(box.y, box.h, size), size, theme::TEXT, first_character(name));
+    }
     const int step = nameSize * 5 / 4, edge = nameSize / 2;
     int at = box.y + edge;
     for (const std::string& text : layout::wrap(measure, nameSize, box.w - 2 * edge, 5, name)) {
@@ -274,6 +288,45 @@ void Shell::draw_cover(const std::string& cover, const std::string& name, const 
 }
 
 void Shell::draw_library() {
+    if (view_.asList) draw_game_list();
+    else draw_covers();
+    draw_name();
+    if (!view_.letters.empty()) return draw_letters();
+    const int columns = view_.asList ? 1 : layout::coverColumns, fullRows = view_.asList ? layout::listRows : 2;
+    if (view_.total > (view_.asList ? layout::listRows : rb::gamesShown))
+        draw_scroll_bar(layout::right - 16, layout::contentTop, layout::gridArea.y + layout::gridArea.h - layout::contentTop,
+                        view_.first / columns, fullRows, (view_.total + columns - 1) / columns);
+}
+
+void Shell::draw_game_list() {
+    const int count = std::min(static_cast<int>(view_.cells.size()), layout::listRows);
+    for (int i = 0; i < count; ++i) draw_game_row(view_.cells[static_cast<size_t>(i)], layout::list_row(i), i == page_cursor());
+}
+
+void Shell::draw_game_row(const rb::Cell& cell, const Rect& row, bool chosen) {
+    constexpr int radius = 6, border = layout::listFrame, nameSize = 22, consoleSize = 18;
+    if (chosen) sbui::fill_round({row.x - border, row.y - border, row.w + 2 * border, row.h + 2 * border}, radius + border, look::accent);
+    sbui::fill_round(row, radius, chosen ? look::raised : theme::PANEL);
+    const layout::GameLine at = layout::game_line(row);
+    if (!cell.loaded) return gfx::fill(at.cover.x, at.cover.y, at.cover.w, at.cover.h, chosen ? theme::PANEL : look::raised);
+    draw_cover(cell.cover, cell.name, at.cover, 0, true);
+
+    const int width = layout::game_name_width(!cell.state.empty());
+    const std::string name = layout::fit(measure, nameSize, width, cell.name);
+    if (cell.console.empty()) {
+        line(at.name, text_y(row.y, row.h, nameSize), nameSize, theme::TEXT, name);
+    } else {
+        line(at.name, row.y + 4, nameSize, theme::TEXT, name);
+        line(at.name, row.y + 31, consoleSize, theme::QUIET, layout::fit(measure, consoleSize, width, cell.console));
+    }
+    const int y = text_y(row.y, row.h, layout::smallSize);
+    const gfx::Color color = cell.inDownloads ? theme::INFO : cell.onThisPs3 ? look::accent : theme::QUIET;
+    line(at.stateEnd - measure(layout::smallSize, cell.state), y, layout::smallSize, color, cell.state);
+    line(at.sizeEnd - measure(layout::smallSize, cell.size), y, layout::smallSize, theme::QUIET, cell.size);
+    if (cell.selected) tick(at.tick, true);
+}
+
+void Shell::draw_covers() {
     const Rect& area = layout::gridArea;
     const SDL_Rect clip = {area.x, area.y, area.w, area.h};
     SDL_RenderSetClipRect(ps::gfx::renderer(), &clip);
@@ -304,15 +357,9 @@ void Shell::draw_library() {
         }
     }
     SDL_RenderSetClipRect(ps::gfx::renderer(), nullptr);
-
-    draw_name();
-    if (!view_.letters.empty()) return draw_letters();
-    const int rows = (view_.total + layout::coverColumns - 1) / layout::coverColumns;
-    if (view_.total > rb::gamesShown) draw_scroll_bar(layout::right - 16, layout::contentTop, area.y + area.h - layout::contentTop,
-                                                      view_.first / layout::coverColumns, 2, rows);
 }
 
-// The chosen game, or what there is to say in its place.
+// The line below the games: the chosen one, which a list doesn't need, or what there is to say in its place.
 void Shell::draw_name() {
     constexpr int width = 842, nameSize = 24;
     if (!view_.message.empty()) {
@@ -323,7 +370,7 @@ void Shell::draw_name() {
         }
         return;
     }
-    if (view_.cursor < 0 || view_.cursor >= static_cast<int>(view_.cells.size())) return;
+    if (view_.asList || view_.cursor < 0 || view_.cursor >= static_cast<int>(view_.cells.size())) return;
     const rb::Cell& cell = view_.cells[static_cast<size_t>(view_.cursor)];
     const int size = measure(bodySize, cell.size);
     line(layout::mainLeft, layout::nameY, nameSize, theme::TEXT, layout::fit(measure, nameSize, width - size - 30, cell.name));
@@ -507,6 +554,7 @@ void Shell::draw_bar() {
             case rb::Key::Search: return "triangle";
             case rb::Key::Next: return "L1 R1";
             case rb::Key::NextLetter: return "L2 R2";
+            case rb::Key::ChangeView: return "SELECT";
             default: return "menu";
         }
     };

@@ -67,7 +67,20 @@ Rect letter_box(int index);                            // 0 is '#', 26 is 'Z'
 // The places of `count` cells or tiles, the nearest to the cursor first.
 std::vector<int> nearest_cells(int cursor, int count, int columns = coverColumns);
 
-// View::keys without the hints that have no room: first the letters go, then the pages. Never another one.
+// The library as a list. The frame of the chosen row is 4 pixels wide, around the row.
+inline constexpr int listRows = 8, listFrame = 4;
+Rect list_row(int index);
+// What a row holds. The name begins at name, and the state and the size end at stateEnd and sizeEnd.
+struct GameLine {
+    Rect cover, tick;
+    int name, stateEnd, sizeEnd;
+};
+GameLine game_line(const Rect& row);
+inline constexpr int widestState = 190;
+// The same beside every state, so that a download's progress doesn't move the end of a long name.
+int game_name_width(bool withState);
+
+// View::keys without the hints that have no room: first the letters go, then the pages, then the other view. Never another one.
 using Hints = decltype(rb::View::keys);
 Hints hints_that_fit(Hints, const std::function<int(const Hints::value_type&)>& width, int room);
 

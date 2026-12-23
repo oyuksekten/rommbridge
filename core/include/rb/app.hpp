@@ -22,8 +22,9 @@ inline constexpr int rowsShown = 12;
 inline constexpr int tileColumns = 4, tilesShown = 12;
 
 // Select is Square, Search is Triangle, Downloads is Start, Previous and Next (a page, or 5 rows of a list) are L1 and R1,
-// PreviousLetter and NextLetter are L2 and R2. View::keys says what each one does now.
-enum class Key { Up, Down, Left, Right, Ok, Back, Select, Search, Downloads, Previous, Next, PreviousLetter, NextLetter };
+// PreviousLetter and NextLetter are L2 and R2, ChangeView is the Select button. View::keys says what each one does now.
+enum class Key { Up, Down, Left, Right, Ok, Back, Select, Search, Downloads, Previous, Next, PreviousLetter, NextLetter,
+                 ChangeView };
 
 enum class Tick { None, Off, On };
 enum class RowKind { Plain, Heading, Fact, Button };  // the cursor is never on a Heading or Fact
@@ -54,6 +55,8 @@ struct Cell {
     bool onThisPs3 = false;
     bool selected = false;  // chosen for the next batch
     std::string console = {};  // only in a search over all consoles
+    std::string state = {};    // only in a list: "On this PS3", "Downloading, 45%" or "Can't be downloaded"
+    bool inDownloads = false;  // state is that of its download
     bool loaded = true;        // false: the game isn't known yet, and all else here is empty
     bool operator==(const Cell&) const = default;
 };
@@ -88,6 +91,7 @@ struct View {
     std::vector<Row> rows;
     std::vector<Cell> cells;
     std::vector<Tile> tiles;
+    bool asList = false;       // the games are to be drawn as a list
     int cursor = -1;           // index in rows, or without rows in cells or tiles; -1 without any
     int first = 0, total = 0;  // the place of rows[0], cells[0] or tiles[0] in the whole list, and the length of that
     std::string letters;       // those that have games, such as "#ABDZ"; empty: draw none
@@ -147,7 +151,8 @@ public:
     bool work(Worker);
     // Ends the download in progress within 0.1 seconds, keeping what has arrived. A request to the server that Jobs or
     // Covers is waiting for ends by itself, at the latest after Http's own time limit.
-    // The next work(Worker::Jobs) finishes a disconnect on this PS3, without telling the server, so it must still be called.
+    // The next work(Worker::Jobs) finishes a disconnect on this PS3, without telling the server, and writes a changed view
+    // (Key::ChangeView), so it must still be called.
     void stop();
 
 private:

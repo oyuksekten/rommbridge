@@ -23,6 +23,9 @@ namespace {
 
 // Written when the player has seen the reminder about the automatic power-off.
 const std::string remindedPath = std::string(dataFolder) + "/reminded.txt";
+// Whether the player wants the games as a list: one line, for all consoles.
+const std::string viewPath = std::string(dataFolder) + "/view.txt";
+constexpr std::string_view listLine = "list\n", coversLine = "covers\n";
 constexpr int listStep = 5;            // rows, for L1 and R1
 constexpr size_t iconsKept = 16;
 constexpr size_t coversKept = 24;
@@ -30,7 +33,7 @@ constexpr uint64_t speedSeconds = 10;   // the speed shown is the average of thi
 constexpr uint64_t checkSeconds = 3;    // so long the speed of a check says too little
 constexpr int stallSeconds = 10;        // without a byte
 
-static_assert(gamesShown == GameList::shown);
+static_assert(gamesShown == coverShape.shown && listShape.shown < gamesShown);
 
 // The first five are what the menu's Home shows. Downloads and Settings take their place, and Summary and Question open
 // on top of all, in this order.
@@ -215,6 +218,7 @@ public:
         if (!ready()) return;
         const auto stored = load_account(files_);
         const std::lock_guard<Lock> guard(lock_);
+        later([this] { read_view(); });  // first, so before any library is open
         if (stored) {
             set_account(*stored);
             show_home("");
@@ -313,7 +317,8 @@ public:
         if (screen == Screen::Downloads) view.detail = queue_text(items_);
         if (screen == Screen::Games) {
             const int first = games_.first(), total = std::max(games_.total(), 0);
-            for (int place = first; place < std::min(first + gamesShown, total); ++place) view.cells.push_back(cell_at(place));
+            for (int place = first; place < std::min(first + shape().shown, total); ++place) view.cells.push_back(cell_at(place));
+            view.asList = asList_;
             view.first = first;
             view.total = total;
             if (total > 0) {
@@ -351,7 +356,10 @@ public:
     bool work(Worker worker) {
         if (!ready()) return false;
         if (stop_) {
-            if (worker == Worker::Jobs) finish_disconnect();
+            if (worker == Worker::Jobs) {
+                finish_disconnect();
+                write_view();
+            }
             return false;
         }
         switch (worker) {
@@ -457,6 +465,32 @@ private:
         delete_account(files_);
     }
 
+    // The view of the libraries. A problem with its file only means that the choice is forgotten.
+    void read_view() {
+        char text[8] = {};
+        size_t got = 0;
+        try {
+            if (files_.read(viewPath, 0, text, sizeof text, got) != FileResult::Ok) return;
+        } catch (const std::exception&) {
+            return;
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        asList_ = std::string_view(text, got) == listLine;
+        games_.shape(shape());
+    }
+    void write_view() {
+        bool list = false;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!std::exchange(viewToWrite_, false)) return;
+            list = asList_;
+        }
+        try {
+            files_.write_atomic(viewPath, list ? listLine : coversLine);
+        } catch (const std::exception&) {
+        }
+    }
+
     bool is_current(int visit) const {
         const std::lock_guard<Lock> guard(lock_);
         return visit == visit_;
@@ -470,8 +504,8 @@ private:
             const std::lock_guard<Lock> guard(lock_);
             returns = networkReturns_;
             account = account_now();  // with the path: another server can have the same one
-            const std::vector<std::string> near = covers_near();
-            std::erase_if(covers_, [&](const auto& cover) { return !std::ranges::contains(near, cover.first); });
+            const std::vector<std::string> near = covers_near(), kept = covers_kept(near);
+            std::erase_if(covers_, [&](const auto& cover) { return !std::ranges::contains(kept, cover.first); });
             const auto wanted = std::ranges::find_if(near, [&](const std::string& cover) { return !covers_.contains(cover); });
             if (wanted == near.end()) return false;
             rom.cover = *wanted;
@@ -580,6 +614,18 @@ private:
         if (screen_ == Screen::Game) add(game_.rom.cover);
         if (list_open())
             for (const int place : games_.pictures()) add(games_.at(place)->rom.cover);
+        return covers;
+    }
+    // These, and as long as there is room those that are here of the games around the cursor: the other view needs them.
+    std::vector<std::string> covers_kept(std::vector<std::string> covers) const {
+        if (!list_open()) return covers;
+        const int most = static_cast<int>(coversKept);
+        for (int away = 1; away <= most; ++away)
+            for (const int place : {games_.cursor() - away, games_.cursor() + away}) {
+                const Game* game = covers.size() < coversKept ? games_.at(place) : nullptr;
+                if (game && covers_.contains(game->rom.cover) && !std::ranges::contains(covers, game->rom.cover))
+                    covers.push_back(game->rom.cover);
+            }
         return covers;
     }
     bool cover_ready(const std::string& cover) const {
@@ -1133,6 +1179,7 @@ private:
     void show_games() {
         close_list();
         games_ = GameList(search_.empty());
+        games_.shape(shape());
         page(Screen::Games).title = platform_.name + (search_.empty() ? "" : ", search: " + search_);
         go_to(Screen::Games);
     }
@@ -1201,6 +1248,14 @@ private:
         return listProblem_.empty() ? "Loading the games" : listProblem_;
     }
 
+    const GameShape& shape() const { return asList_ ? listShape : coverShape; }
+    void change_view() {
+        asList_ = !asList_;
+        games_.shape(shape());
+        viewToWrite_ = true;
+        later([this] { write_view(); });
+    }
+
     void move_in_games(Key key) {
         const int before = games_.cursor() / GameList::perLoad;
         switch (key) {
@@ -1230,6 +1285,7 @@ private:
             keyboard_ = Keyboard{all_consoles() ? searchAll : "Search " + platform_.name, search_};
             return;
         }
+        if (key == Key::ChangeView) return change_view();
         if (key == Key::Downloads && selected_.empty()) return open_downloads();
         if (key == Key::Next || key == Key::Previous || key == Key::NextLetter || key == Key::PreviousLetter)
             return move_in_games(key);
@@ -1281,6 +1337,16 @@ private:
     }
 
     // ---- One game. First what can be started or is going on, then the facts, then the files.
+
+    // The download of a game while it isn't finished, but not one of only its licence.
+    const Item* download_of(const Game& game) const {
+        if (std::ranges::none_of(items_, [](const Item& item) { return item.state != State::Ready; })) return nullptr;
+        const std::string id = std::to_string(game.rom.id), origin = account_now().origin;
+        const auto found = std::ranges::find_if(items_, [&](const Item& item) {
+            return item.id == id && item.origin == origin && item.state != State::Ready;
+        });
+        return found == items_.end() ? nullptr : &*found;
+    }
 
     // The download of the game whose page it is, or of its licence, while it isn't finished.
     const Item* queued_game() const {
@@ -1732,7 +1798,23 @@ private:
     Cell cell_at(int place) const {
         if (!games_.loaded(place)) return {.loaded = false};
         const Game* game = games_.at(place);
-        return game ? cell(*game) : Cell{.name = "This game can't be shown"};
+        if (!game) return {.name = "This game can't be shown"};
+        Cell result = cell(*game);
+        if (!asList_) return result;
+        if (const Item* item = download_of(*game)) {
+            result.state = item_state(*item);
+            result.inDownloads = true;
+        } else if (game->onThisPs3) {
+            result.state = "On this PS3";
+        } else if (!game->downloadable) {
+            result.state = "Can't be downloaded";
+        }
+        if (!game->downloadable) {
+            uint64_t bytes = 0;  // of all that RomM has
+            for (const RomFile& file : game->rom.files) bytes += file.size;
+            result.size = bytes > 0 ? size_text(bytes) : "";
+        }
+        return result;
     }
 
     Cell cell(const Game& game) const {
@@ -1806,7 +1888,8 @@ private:
                     add(Key::Ok, "Try again");
                 }
                 add(Key::Search, "Search");
-                if (games_.total() > GameList::onePage) add(Key::Next, "Page");
+                add(Key::ChangeView, asList_ ? "Covers" : "List");
+                if (games_.total() > shape().page()) add(Key::Next, "Page");
                 if (!games_.letters().empty()) add(Key::NextLetter, "Letter");
                 // Without a selection Start opens Downloads here too. The bar has no room to say so.
                 if (!selected_.empty()) add(Key::Downloads, "Download selected");
@@ -1891,6 +1974,7 @@ private:
     Platform platform_{};  // whose games are listed. Its id is 0 in a search over all consoles
     std::string search_;
     GameList games_;
+    bool asList_ = false, viewToWrite_ = false;  // viewToWrite_: asList_ isn't on the drive yet
     int listVisit_ = 0;        // another one for each console or search that is opened
     std::string listProblem_;  // why the last part didn't come. Until it is empty again no other one is asked for
     int networkReturns_ = 0;   // how often network_back was called

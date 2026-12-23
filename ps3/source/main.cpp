@@ -195,7 +195,7 @@ PadState read_pads() {
                          (data.BTN_CIRCLE ? PadCircle : 0u) | (data.BTN_SQUARE ? PadSquare : 0u) |
                          (data.BTN_TRIANGLE ? PadTriangle : 0u) | (data.BTN_START ? PadStart : 0u) |
                          (data.BTN_L1 ? PadL1 : 0u) | (data.BTN_R1 ? PadR1 : 0u) | (data.BTN_L2 ? PadL2 : 0u) |
-                         (data.BTN_R2 ? PadR2 : 0u);
+                         (data.BTN_R2 ? PadR2 : 0u) | (data.BTN_SELECT ? PadSelect : 0u);
             if (data.len >= 8) held[port] |= stick_arrow(static_cast<int>(data.ANA_L_H), static_cast<int>(data.ANA_L_V));
         }
         all.held |= held[port];

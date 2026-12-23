@@ -20,7 +20,8 @@ enum Button : uint32_t {
     PadL1 = 512,
     PadR1 = 1024,
     PadL2 = 2048,
-    PadR2 = 4096
+    PadR2 = 4096,
+    PadSelect = 8192
 };
 
 // The arrow that an analog stick stands for, or 0. x and y go from 0 to 255 with 128 in the middle.

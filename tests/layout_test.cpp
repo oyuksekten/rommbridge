@@ -73,7 +73,7 @@ bool same(const Rect& a, const Rect& b) { return a.x == b.x && a.y == b.y && a.w
 }  // namespace
 
 TEST(covers_in_the_library) {
-    CHECK(coverColumns == rb::GameList::columns);
+    CHECK(coverColumns == rb::coverShape.columns);
     CHECK(same(cover_cell(0), {304, 92, 154, 208}) && same(cover_cell(6), {476, 318, 154, 208}) && cover_cell(10).y == 544);
     for (int i = 0; i < rb::gamesShown; ++i) {
         const Rect cell = cover_cell(i);
@@ -211,6 +211,23 @@ TEST(letters_beside_the_covers) {
     for (int i = 0; i < 27; ++i) CHECK(apart(letter_box(i), gridArea) && letter_box(i).x + letter_box(i).w <= right);
 }
 
+TEST(rows_of_games) {
+    CHECK(listRows == rb::listShape.shown && listRows == rb::listShape.page());
+    for (int i = 0; i < listRows; ++i) {
+        const Rect row = list_row(i), framed = {row.x - listFrame, row.y - listFrame, row.w + 2 * listFrame, row.h + 2 * listFrame};
+        CHECK(same(row, {304, 92 + 62 * i, 842, 56}));
+        CHECK(framed.x >= sideWidth && framed.y + framed.h <= nameY);
+        for (int letter = 0; letter < 27; ++letter) CHECK(apart(framed, letter_box(letter)));
+        for (int j = 0; j < i; ++j) CHECK(apart(framed, list_row(j)));
+        const GameLine line = game_line(row);
+        CHECK(same(line.cover, {311, row.y + 4, 36, 48}) && same(line.tick, {1104, row.y + 14, 28, 28}));
+        CHECK(line.name == 362 && line.stateEnd == 976 && line.sizeEnd == 1086);
+        CHECK(line.sizeEnd - half(smallSize, "1023.9 MB") > line.stateEnd && line.sizeEnd < line.tick.x);
+        CHECK(line.name + game_name_width(false) <= line.stateEnd && line.name + game_name_width(true) < line.stateEnd - widestState);
+    }
+    CHECK(list_row(7).y + list_row(7).h == 582 && nameY < barY);
+}
+
 TEST(covers_nearest_to_the_cursor) {
     CHECK((nearest_cells(6, 12) == std::vector{6, 5, 7, 8, 9, 1, 11, 0, 2, 10, 3, 4}));
     CHECK((nearest_cells(0, 3) == std::vector{0, 1, 2}) && nearest_cells(-1, 2).size() == 2 && nearest_cells(-1, 0).empty());
@@ -219,14 +236,15 @@ TEST(covers_nearest_to_the_cursor) {
 
 TEST(bar_leaves_out_hints) {
     using rb::Key;
-    const Hints all = {{Key::Ok, ""}, {Key::Next, ""}, {Key::NextLetter, ""}, {Key::Downloads, ""}, {Key::Back, ""}};
+    const Hints all = {{Key::Ok, ""}, {Key::ChangeView, ""}, {Key::Next, ""}, {Key::NextLetter, ""}, {Key::Downloads, ""}, {Key::Back, ""}};
     const auto hints = [&](int room) {
         std::vector<Key> keys;
         for (const auto& [key, text] : hints_that_fit(all, [](const auto&) { return 100; }, room)) keys.push_back(key);
         return keys;
     };
-    CHECK(hints(500).size() == 5);
-    CHECK((hints(499) == std::vector{Key::Ok, Key::Next, Key::Downloads, Key::Back}));
+    CHECK(hints(600).size() == 6);
+    CHECK((hints(599) == std::vector{Key::Ok, Key::ChangeView, Key::Next, Key::Downloads, Key::Back}));
+    CHECK((hints(499) == std::vector{Key::Ok, Key::ChangeView, Key::Downloads, Key::Back}));
     CHECK((hints(399) == std::vector{Key::Ok, Key::Downloads, Key::Back}));
     CHECK(hints(100).size() == 3);  // the others always stay
 }

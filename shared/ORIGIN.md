@@ -23,7 +23,7 @@ Repository `savebridge-ps`, branch `open-source`, commit `e35c47ab2eb7870cb53f98
 | `shared/logo.svg`, `ps3/pkgfiles/ICON0.PNG`, `ps3/assets/logo.png` | `ps3/pkgfiles/ICON0.PNG` | redrawn: only the frame and the bridge are SaveBridge's, the arrow and the tray are new. Both pictures are made from the SVG |
 | `shared/ui/ps/gfx.hpp`, `gfx_sdl.cpp` | `common/sdl/include/ps/gfx.hpp`, `common/sdl/gfx_sdl.cpp` | shorter: no logos, no pictures from files |
 | `shared/ui/ps/bar_glyph.hpp`, `bar_glyph.cpp`, `texture_pixels.hpp`, `texture_pixels.cpp`, `ui_size.hpp`, `keyboard_text.hpp`, `keyboard_text.cpp` | `common/include/ps/`, `common/source/` | no |
-| `shared/ui/sbui/widgets.hpp`, `widgets.cpp` | `common/sdl/sbui/` | only rounded boxes, button glyphs and the colour of a missing cover; the boxes `L1 R1` and `L2 R2` follow its `R3` |
+| `shared/ui/sbui/widgets.hpp`, `widgets.cpp` | `common/sdl/sbui/` | only rounded boxes, button glyphs and the colour of a missing cover; the boxes `L1 R1`, `L2 R2` and `SELECT` follow its `R3` |
 | `shared/qrcodegen/`, `licenses/qrcodegen.txt` | `common/vendor/qrcodegen/` | no; Project Nayuki's QR Code generator |
 | `shared/stb/stb_truetype.h` (1.26) | `common/vendor/stb/stb_truetype.h` | no |
 | `shared/fonts/`, `licenses/OFL.txt` | `common/assets/fonts/` | no; IBM Plex Sans |

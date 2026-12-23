@@ -143,6 +143,19 @@ Rect cover_cell(int index) {
             coverBoxWidth, coverBoxHeight};
 }
 
+Rect list_row(int index) { return {mainLeft, contentTop + index * 62, 842, 56}; }
+GameLine game_line(const Rect& row) {
+    return {.cover = {row.x + 7, row.y + 4, 36, 48},
+            .tick = {row.x + 800, row.y + 14, 28, 28},
+            .name = row.x + 58,
+            .stateEnd = row.x + 672,
+            .sizeEnd = row.x + 782};
+}
+int game_name_width(bool withState) {
+    const GameLine line = game_line(list_row(0));
+    return line.stateEnd - line.name - (withState ? widestState + 24 : 0);
+}
+
 Rect letter_box(int index) { return {1194, contentTop + index * 19, 26, 19}; }
 
 std::vector<int> nearest_cells(int cursor, int count, int columns) {
@@ -156,7 +169,7 @@ std::vector<int> nearest_cells(int cursor, int count, int columns) {
 }
 
 Hints hints_that_fit(Hints hints, const std::function<int(const Hints::value_type&)>& width, int room) {
-    for (const rb::Key least : {rb::Key::NextLetter, rb::Key::Next}) {
+    for (const rb::Key least : {rb::Key::NextLetter, rb::Key::Next, rb::Key::ChangeView}) {
         int used = 0;
         for (const auto& hint : hints) used += width(hint);
         if (used <= room) break;

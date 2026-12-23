@@ -38,6 +38,8 @@ std::string item_name(const Item&);
 std::string queue_text(const std::vector<Item>&);
 // bytesPerSecond: of the download or the check, 0 when it isn't known. stalled: no byte has come for a while.
 Row item_row(const Item&, uint64_t bytesPerSecond, bool stalled = false);
+// The same in two or three words, such as "Downloading, 45%". For an item that isn't finished.
+std::string item_state(const Item&);
 // The files of an unfinished item that has several: at most 4 lines, around the file that is on its way.
 std::vector<FileLine> file_lines(const Item&);
 
