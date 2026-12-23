@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace probe {
@@ -28,11 +29,15 @@ struct Run {
 struct Plan {
     std::vector<Run> runs;
     bool automatic = false;
+    // Only for the PSP. The PS3 test leaves them alone.
+    int screenMinutes = 0;  // 0: not asked for
+    bool cover = false, announce = false;
 };
 
 constexpr size_t maxPlanBytes = 64 * 1024;
 constexpr size_t maxRuns = 12;
 constexpr size_t maxCovers = 12;
+constexpr int maxScreenMinutes = 600;
 
 // Without the query and any login, which may hold secrets.
 inline std::string shown_url(std::string_view url) {
@@ -76,6 +81,17 @@ inline std::expected<Plan, std::string> parse_plan(const std::string& text) {
 
     Plan plan;
     plan.automatic = json_object_object_get_ex(root.get(), "auto", &automatic) && json_object_get_boolean(automatic);
+    if (json_object* screen = nullptr; json_object_object_get_ex(root.get(), "screen", &screen)) {
+        const int64_t minutes = json_object_is_type(screen, json_type_int) ? json_object_get_int64(screen) : 0;
+        if (minutes < 1 || minutes > maxScreenMinutes) return wrong("\"screen\" needs 1 to 600 minutes");
+        plan.screenMinutes = static_cast<int>(minutes);
+    }
+    for (const auto& [key, value] : {std::pair("cover", &plan.cover), std::pair("announce", &plan.announce)}) {
+        json_object* given = nullptr;
+        if (!json_object_object_get_ex(root.get(), key, &given)) continue;
+        if (!json_object_is_type(given, json_type_boolean)) return wrong("\"" + std::string(key) + "\" needs true or false");
+        *value = json_object_get_boolean(given);
+    }
     for (size_t i = 0; i < count; ++i) {
         json_object* entry = json_object_array_get_idx(runs, i);
         const std::string number = "run " + std::to_string(i + 1);

@@ -1,8 +1,10 @@
 // The PSP download test (docs/psp-download-test.md). It runs what data/probe.json lists and writes data/probe.log.
 // It never shows or logs the token, or an address's query.
+#include "probe_cover.hpp"
 #include "probe_steps.hpp"
 
 #include <psp/dns.hpp>
+#include <psp/dns_message.hpp>
 #include <psp/net.hpp>
 
 #include <kubridge.h>
@@ -11,6 +13,8 @@
 #include <mbedtls/gcm.h>
 #include <mbedtls/sha1.h>
 #include <mbedtls/x509_crt.h>
+#include <netdb.h>
+#include <netinet/in.h>
 #include <pspctrl.h>
 #include <pspdebug.h>
 #include <pspdisplay.h>
@@ -21,8 +25,10 @@
 #include <psputility.h>
 #include <pspwlan.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <cstring>
 #include <ctime>
 #include <deque>
@@ -42,7 +48,7 @@ std::atomic<int> wantedReceiveBuffer{0}, seenReceiveBuffer{0};
 extern "C" int __real_socket(int domain, int type, int protocol);
 extern "C" int __wrap_socket(int domain, int type, int protocol) {
     const int s = __real_socket(domain, type, protocol);
-    if (s < 0) return s;
+    if (s < 0 || type != SOCK_STREAM) return s;
     int size = wantedReceiveBuffer;
     if (size > 0) setsockopt(s, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
     socklen_t length = sizeof size;
@@ -200,6 +206,15 @@ private:
 Log logFile;
 void note(const std::string& text) { logFile.add(text); }
 
+// How many more lines about the network the current step may write. Below 0: any number.
+std::atomic<int> detailsLeft{-1};
+void note_detail(const std::string& text) {
+    const int left = detailsLeft;
+    if (left == 0) return;
+    if (left > 0) detailsLeft = left - 1;
+    note(left == 1 ? text + " (no more lines like this for this test)" : text);
+}
+
 std::string memory() {
     const struct mallinfo heap = mallinfo();
     return format("heap: %d KB used, %d KB at most; outside: %u KB free, largest %u KB", static_cast<int>(heap.uordblks) / 1024,
@@ -212,13 +227,14 @@ std::string battery() {
     return format("battery %d%%, %d mV%s", scePowerGetBatteryLifePercent(), scePowerGetBatteryVolt(),
                   plugged ? ", charger in" : "");
 }
+bool netUp = false;  // only for the worker, and for main once it ended
 bool has_address() {
     int state = 0;
     return sceNetApctlGetState(&state) >= 0 && state == PSP_NET_APCTL_STATE_GOT_IP;
 }
 std::string signal() {
     union SceNetApctlInfo info = {};
-    if (!has_address()) return "no Wi-Fi";
+    if (!netUp || !has_address()) return "no Wi-Fi";
     if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_STRENGTH, &info) != 0) return "Wi-Fi up";
     return format("Wi-Fi %d%%", static_cast<int>(info.strength));
 }
@@ -260,6 +276,87 @@ private:
     mbedtls_sha1_context state_;
 };
 
+// Turns the screen off and on. Only for the main thread.
+// Both calls are kernel functions, so their addresses come from the list of exports of the display driver.
+class Screen {
+public:
+    bool is_off() const { return off_; }
+
+    // False when it can't be done. The screen is on then.
+    bool turn_off() {
+        if (off_) return true;
+        if (!enable_ && !find()) return false;
+        // The buttons are read with each picture on the screen, and there may be none while it is off. This takes a timer instead.
+        if (const int code = sceCtrlSetSamplingCycle(10000); code < 0) {
+            note(format("screen: the buttons can't be read without it (0x%08x)", static_cast<unsigned>(code)));
+            return false;
+        }
+        off_ = true;
+        KernelCallArg values = {};
+        const int code = kuKernelCall(disable_, &values);
+        if (code != 0) turn_on();
+        note(format("screen off: call %d, answer 0x%08x", code, static_cast<unsigned>(values.ret1)));
+        return code == 0;
+    }
+    void turn_on() {
+        if (!off_) return;
+        KernelCallArg values = {};
+        int code = -1;
+        for (int tries = 0; tries < 3 && code != 0; ++tries) {
+            values = {};
+            code = kuKernelCall(enable_, &values);
+        }
+        sceCtrlSetSamplingCycle(0);
+        off_ = false;
+        // The PSP's own timer may have turned the light off meanwhile. This turns it on.
+        scePowerTick(PSP_POWER_TICK_ALL);
+        note(format("%sscreen on: call %d, answer 0x%08x", code == 0 ? "" : "FAIL ", code, static_cast<unsigned>(values.ret1)));
+    }
+
+private:
+    bool find() {
+        // Room for a longer record than the SDK knows.
+        union {
+            SceModule module;
+            char room[1024];
+        } found;
+        memset(&found, 0, sizeof found);
+        char name[] = "sceDisplay_Service";
+        const int code = kuKernelFindModuleByName(name, &found.module);
+        if (code != 0 || strncmp(found.module.modname, name, sizeof name) != 0) {
+            note(format("screen: the display driver was not found (0x%08x)", static_cast<unsigned>(code)));
+            return false;
+        }
+        const auto read = [](uint32_t from, void* into, size_t size) {
+            return kuKernelMemcpy(into, reinterpret_cast<const void*>(from), size) == into;
+        };
+        // The SDK's number of each function, then the one that firmware 6.60 and 6.61 have (ARK-4's nid_660_data.c).
+        constexpr uint32_t enableNumbers[] = {0x432D133F, 0x117C3E2C}, disableNumbers[] = {0x681EE6A7, 0x33B620AF};
+        const auto address_of = [&](std::span<const uint32_t> numbers) {
+            return probe::find_export(read, reinterpret_cast<uint32_t>(found.module.ent_top), found.module.ent_size,
+                                      "sceDisplay_driver", numbers, found.module.text_addr, found.module.text_size);
+        };
+        const auto enable = address_of(enableNumbers), disable = address_of(disableNumbers);
+        if (!enable || !disable || *enable == *disable) {
+            note("screen: " + (!enable ? enable.error() : !disable ? disable.error() : std::string("both functions are the same")) +
+                 format(" (exports 0x%08x, %u bytes, code 0x%08x, %u bytes)", reinterpret_cast<unsigned>(found.module.ent_top),
+                        static_cast<unsigned>(found.module.ent_size), static_cast<unsigned>(found.module.text_addr),
+                        static_cast<unsigned>(found.module.text_size)));
+            return false;
+        }
+        enable_ = reinterpret_cast<void*>(*enable);
+        disable_ = reinterpret_cast<void*>(*disable);
+        note(format("screen: on is at 0x%08x, off at 0x%08x", static_cast<unsigned>(*enable), static_cast<unsigned>(*disable)));
+        return true;
+    }
+
+    void *enable_ = nullptr, *disable_ = nullptr;
+    bool off_ = false;
+};
+Screen screen;
+
+enum class Dark { Waiting, Off, Unavailable };
+
 // What the worker does now. The main thread reads the atomics.
 struct Job {
     probe::Plan plan;
@@ -273,8 +370,12 @@ struct Job {
     std::atomic<uint32_t> received{0}, position{0}, size{0};
     std::atomic<const char*> phase{"starting"};
     std::atomic<int> step{0};
+    // The worker asks for a dark screen, the main thread answers in screen. Any button takes the request back.
+    std::atomic<bool> dark{false};
+    std::atomic<Dark> screen{Dark::Waiting};
 
     void note(const std::string& text) const { ::note(prefix + text); }
+    void note_detail(const std::string& text) const { ::note_detail(prefix + text); }
     // False when stopped.
     bool wait(int seconds) const {
         for (int i = 0; i < seconds * 10 && !stop; ++i) sceKernelDelayThread(100000);
@@ -282,18 +383,17 @@ struct Job {
     }
 };
 
-bool netUp = false;  // only for the worker, and for main once it ended
 bool join(Job& job) {
     if (netUp && has_address()) return true;
     job.phase = "joining Wi-Fi";
     if (netUp) {
-        job.note("the Wi-Fi connection is gone: joining again");
+        job.note_detail("the Wi-Fi connection is gone: joining again");
         psp::net_down();
         netUp = false;
     }
     const int code = psp::net_up(job.profile, 30000, &job.stop);
     netUp = code == 0;
-    if (!netUp) job.note(psp::net_text(code, job.profile));
+    if (!netUp) job.note_detail(psp::net_text(code, job.profile));
     return netUp;
 }
 void leave() {
@@ -692,6 +792,305 @@ void run_full(Job& job, const Run& run, const Step& step) {
     job.note(battery() + ", " + memory());
 }
 
+void run_cover(Job& job) {
+    job.phase = "decoding covers";
+    constexpr int width = 126, height = 190;
+    constexpr size_t largest = 8 * MiB;
+    for (const char* name : {"cover-600x900.png", "cover-1000x1500.png"}) {
+        if (job.stop) return;
+        const std::string path = dataFolder + "/" + name;
+        const auto size = size_of(path);
+        if (!size) {
+            job.note(std::string("FAIL data/") + name + " is missing: psp_probe_files.py makes it with --cover");
+            continue;
+        }
+        if (*size == 0 || *size > largest) {
+            job.note(std::string("FAIL data/") + name + " is empty or larger than 8 MB");
+            continue;
+        }
+        const int64_t start = now();
+        const auto file = read_small(path, static_cast<size_t>(*size));
+        const int64_t reading = now() - start;
+        if (!file || file->size() != *size) {
+            job.note(std::string("FAIL could not read data/") + name);
+            continue;
+        }
+        const CoverCost cost = measure_cover(*file, width, height);
+        if (!cost.error.empty()) {
+            job.note(std::string("FAIL ") + name + ": " + cost.error + ", " + memory());
+            continue;
+        }
+        job.note(format("RESULT %d x %d, %u KB: read %lld ms, decoded %lld ms, scaled to %d x %d %lld ms; most memory %u KB, and %u KB "
+                        "for the file", cost.width, cost.height, static_cast<unsigned>(*size / KiB), ms(reading), ms(cost.decoding),
+                        width, height, ms(cost.scaling), static_cast<unsigned>(cost.most / KiB), static_cast<unsigned>(*size / KiB)));
+    }
+    job.note(memory());
+}
+
+// Downloads one file over and over without keeping it.
+class Endless {
+public:
+    static constexpr int64_t second = 1000000;
+
+    Endless(Job& job, const Run& run, bool announce, int details, int silenceLines)
+        : job_(job), run_(run), announce_(announce), silenceLines_(silenceLines) {
+        detailsLeft = details;
+    }
+    ~Endless() { detailsLeft = -1; }
+    Endless(const Endless&) = delete;
+    Endless& operator=(const Endless&) = delete;
+
+    // Goes on until `going(now)` is false. It is asked several times a second from the first byte on, except while Wi-Fi is joined.
+    void run(const std::function<bool(int64_t)>& going) {
+        constexpr int retrySeconds = 5;
+        const int64_t begun = now();
+        bool over = false;
+        const auto poll = [&] {
+            const int64_t time = now();
+            if (over || job_.stop) return false;
+            if (announce_ && time >= nextAnnounce_ && netUp && has_address()) {
+                nextAnnounce_ = time + 60 * second;
+                announce();
+            }
+            if (first_ != 0) return !(over = !going(time));
+            if (time - begun < 300 * second) return true;
+            job_.note("FAIL nothing came in the first 5 minutes");
+            return !(over = true);
+        };
+        const auto http = rb::curl_http(rootsPath, &job_.stop);
+        for (int failures = 0; poll();) {
+            const uint64_t before = bytes_;
+            rb::FetchEnd end = rb::FetchEnd::Offline;
+            const bool joining = !(netUp && has_address());
+            if (joining && joined_) silences_.joining();
+            if (join(job_)) {
+                if (joining) ++joins_;
+                // Wi-Fi can still be up from the step before.
+                if (!joined_) silences_.begin(start_ = now());
+                joined_ = true;
+                if (!server_ || !router_) find_addresses();
+                job_.phase = "downloading";
+                uint64_t position = 0;
+                end = http->fetch({.url = run_.url,
+                                   .bearer = run_.bearer,
+                                   .expectedSize = run_.size,
+                                   .stop = &job_.stop,
+                                   .keepGoing = poll},
+                                  [&](const char*, size_t size) {
+                                      last_ = now();
+                                      if (first_ == 0) first_ = last_;
+                                      report(silences_.data(last_));
+                                      bytes_ += size;
+                                      position += size;
+                                      job_.received += static_cast<uint32_t>(size);
+                                      job_.position = static_cast<uint32_t>(position);
+                                      return true;
+                                  });
+            }
+            if (over || job_.stop) break;
+            if (end == rb::FetchEnd::Complete) {
+                ++files_;
+                failures = 0;
+                continue;
+            }
+            if (end != rb::FetchEnd::Offline && end != rb::FetchEnd::ServerBusy) {
+                job_.note(std::string("FAIL ") + name_of(end));
+                break;
+            }
+            ++breaks_;
+            if (bytes_ > before) failures = 0;
+            job_.note_detail(format("%s (%s): trying again in %d s", name_of(end), signal().c_str(), retrySeconds));
+            if (++failures % 3 == 0) {
+                job_.note_detail("joining Wi-Fi again");
+                leave();
+            }
+            job_.phase = "waiting to try again";
+            for (const int64_t until = now() + retrySeconds * second; now() < until && poll();) sceKernelDelayThread(100000);
+        }
+        if (joined_) report(silences_.data(now()), true);
+    }
+
+    void note_summary() {
+        const std::string sent =
+            announce_ ? format(", %d datagrams sent, %d not (last error %d)", sent_, unsent_, lastError_) : std::string(", nothing sent");
+        job_.note(format("%d silences of 20 s or more, %lld s together, the longest %lld s; %d of them with joining Wi-Fi again",
+                         silences_.count(), ms(silences_.total()) / 1000, ms(silences_.longest()) / 1000, silences_.joined_count()));
+        job_.note(format("%d whole downloads, %d broken off, Wi-Fi joined %d times", files_, breaks_, joins_) + sent);
+    }
+    uint64_t bytes() const { return bytes_; }
+    int64_t first() const { return first_; }  // 0 until something came
+    int64_t last() const { return last_; }
+
+private:
+    void report(const std::optional<probe::Silences::Silence>& silence, bool atEnd = false) {
+        if (!silence || silenceLines_ == 0) return;
+        --silenceLines_;
+        const auto seconds = [&](int64_t time) { return ms(time - start_) / 1000; };
+        job_.note(format("silence of %lld s, from %lld to %lld s after the start, ", ms(silence->length) / 1000, seconds(silence->from),
+                         seconds(silence->from + silence->length)) +
+                  (silence->joined ? "Wi-Fi was joined again" : "without joining Wi-Fi again") +
+                  (atEnd ? ", still silent at the end" : "") + (silenceLines_ == 0 ? " (later ones are only counted)" : ""));
+    }
+    // Also when nothing will be sent, so that both halves of the test do the same.
+    void find_addresses() {
+        job_.phase = "looking up the server";
+        if (!server_) {
+            const struct hostent* host = gethostbyname(probe::host_of(run_.url).c_str());
+            if (host && host->h_addr_list && host->h_addr_list[0] && host->h_length == 4)
+                memcpy(server_.emplace().data(), host->h_addr_list[0], 4);
+        }
+        if (!router_) {
+            union SceNetApctlInfo info = {};
+            if (sceNetApctlGetInfo(PSP_NET_APCTL_INFO_GATEWAY, &info) == 0) {
+                info.gateway[sizeof info.gateway - 1] = '\0';
+                router_ = psp::parse_ipv4(info.gateway);
+            }
+        }
+        if (announce_ && (!server_ || !router_))
+            job_.note_detail(std::string("no address to announce to: ") + (server_ ? "" : "server ") + (router_ ? "" : "router"));
+    }
+    void announce() {
+        for (const auto& address : {server_, router_}) {
+            if (!address) continue;
+            int error = 0;
+            const int s = socket(AF_INET, SOCK_DGRAM, 0);
+            if (s < 0) {
+                error = errno;
+            } else {
+                const int one = 1;
+                setsockopt(s, SOL_SOCKET, SO_NONBLOCK, &one, sizeof one);
+                struct sockaddr_in to = {};
+                to.sin_len = sizeof to;
+                to.sin_family = AF_INET;
+                to.sin_port = htons(9);  // "discard"
+                memcpy(&to.sin_addr, address->data(), 4);
+                if (sendto(s, "hello", 5, 0, reinterpret_cast<struct sockaddr*>(&to), sizeof to) != 5) error = errno ? errno : -1;
+                close(s);
+            }
+            ++(error ? unsent_ : sent_);
+            if (error) lastError_ = error;
+        }
+    }
+
+    Job& job_;
+    const Run& run_;
+    const bool announce_;
+    int silenceLines_;
+    probe::Silences silences_;
+    std::optional<psp::Ipv4> server_, router_;
+    bool joined_ = false;
+    int64_t start_ = 0, first_ = 0, last_ = 0, nextAnnounce_ = 0;
+    uint64_t bytes_ = 0;
+    int files_ = 0, breaks_ = 0, joins_ = 0, sent_ = 0, unsent_ = 0, lastError_ = 0;
+};
+
+void run_announce(Job& job, const Run& run, const Step& step) {
+    wantedReceiveBuffer = step.receiveBuffer;
+    job.size = run.size;
+    const int64_t length = step.minutes * 60 * Endless::second;
+    // With a line a minute from the main thread this stays below 100 lines.
+    Endless download(job, run, step.announce, 25, 30);
+    int64_t end = 0;
+    download.run([&](int64_t time) { return (end = time) - download.first() < length; });
+    if (download.first() != 0) {
+        const int64_t time = std::max(end, download.last()) - download.first();
+        job.note("RESULT " + speed(download.bytes(), time) + format(" on average in %lld of %d minutes", ms(time) / 60000, step.minutes));
+    }
+    download.note_summary();
+    job.note(signal() + ", " + memory());
+}
+
+// A minute with the screen on, the time asked for with it off, and half a minute with it on again.
+void run_screen(Job& job, const Run& run, const Step& step) {
+    wantedReceiveBuffer = step.receiveBuffer;
+    job.size = run.size;
+    enum class Part { Before, Asking, Dark, After } part = Part::Before;
+    struct {
+        int64_t time = 0;
+        uint64_t bytes = 0;
+        std::string text() const { return speed(bytes, time); }
+    } before, dark, after;
+    const int64_t length = step.minutes * 60 * Endless::second;
+    int64_t from = 0, silent = 0;
+    uint64_t bytesFrom = 0;
+    bool button = false;
+    // With a line a minute from the main thread an hour gives about 100 lines.
+    Endless download(job, run, false, 15, 15);
+    const auto finish = [&](auto& result, int64_t time) {
+        result.time = time - from;
+        result.bytes = download.bytes() - bytesFrom;
+        from = time;
+        bytesFrom = download.bytes();
+    };
+    const auto finish_dark = [&](int64_t time) {
+        button = !job.dark;
+        silent = time - std::max(download.last(), from);
+        finish(dark, time);
+        job.dark = false;
+        part = Part::After;
+    };
+    download.run([&](int64_t time) {
+        switch (part) {
+            case Part::Before:
+                if (from == 0) from = download.first();
+                if (time - from < 60 * Endless::second) return true;
+                finish(before, time);
+                job.screen = Dark::Waiting;
+                job.dark = true;
+                part = Part::Asking;
+                return true;
+            case Part::Asking:
+                if (job.screen == Dark::Waiting) return true;
+                from = time;
+                bytesFrom = download.bytes();
+                part = Part::Dark;
+                return true;
+            case Part::Dark:
+                if (job.dark && time - from < length) return true;
+                finish_dark(time);
+                return true;
+            case Part::After:
+                if (time - from < 30 * Endless::second) return true;
+                finish(after, time);
+                return false;
+        }
+        return false;
+    });
+    if (part == Part::Dark) finish_dark(now());
+    job.dark = false;
+    if (dark.time == 0) {
+        job.note("ended before the screen was turned off");
+    } else {
+        const bool own = job.screen == Dark::Unavailable;
+        job.note("RESULT " + before.text() + " before, " + dark.text() +
+                 (own ? " with the screen left to the PSP's own timer" : " with the screen off") +
+                 format(" for %lld of %d minutes%s, ", ms(dark.time) / 60000, step.minutes, button ? " until a button" : "") +
+                 (after.time ? after.text() + " after" : std::string("not measured after")));
+        if (own)
+            job.note("the screen could not be turned off by the program: see the lines above");
+        else if (dark.bytes > 0 && silent < probe::Silences::least)
+            job.note("PASS the download went on with the screen off");
+        else
+            job.note(format("FAIL nothing had come for %lld s when the screen came on", ms(silent) / 1000));
+    }
+    download.note_summary();
+    job.note(battery() + ", " + signal() + ", " + memory());
+}
+
+std::string prefix_of(const Step& step, const std::string& run) {
+    switch (step.work) {
+        case Work::Memory: return format("memory %d MHz: ", step.clock);
+        case Work::Stick: return format("stick %d MHz: ", step.clock);
+        case Work::Cover: return format("cover %d MHz: ", step.clock);
+        case Work::Screen: return "screen off " + run + ": ";
+        case Work::Announce: return (step.announce ? "announce " : "no announce ") + run + ": ";
+        case Work::Speed:
+        case Work::Full: break;
+    }
+    return (step.work == Work::Full ? "whole " : "speed ") + run + format(" %d MHz", step.clock) +
+           (step.write ? " to stick" : " receive only") + (step.receiveBuffer ? ", 64K: " : ", own: ");
+}
+
 int worker(SceSize, void* argument) {
     Job& job = **static_cast<Job**>(argument);
     try {
@@ -699,11 +1098,10 @@ int worker(SceSize, void* argument) {
             if (job.stop) break;
             ++job.step;
             job.position = job.size = 0;
-            const bool network = step.work == Work::Speed || step.work == Work::Full;
+            const bool network = probe::uses_network(step.work);
             Run run = network ? job.plan.runs[step.run] : Run();
+            job.prefix = prefix_of(step, run.name);
             if (network) {
-                job.prefix = (step.work == Work::Full ? "whole " : "speed ") + run.name + format(" %d MHz", step.clock) +
-                             (step.write ? " to stick" : " receive only") + (step.receiveBuffer ? ", 64K: " : ", own: ");
                 if (run.bearer == probe::tokenFile) {
                     if (job.token.empty()) {
                         job.note("FAIL data/token.txt is missing, empty or not a token");
@@ -712,8 +1110,6 @@ int worker(SceSize, void* argument) {
                     run.bearer = job.token;
                 }
                 job.note("start " + probe::shown_url(run.url));
-            } else {
-                job.prefix = (step.work == Work::Memory ? "memory" : "stick") + format(" %d MHz: ", step.clock);
             }
             set_clock(job, step.clock);
             switch (step.work) {
@@ -721,6 +1117,9 @@ int worker(SceSize, void* argument) {
                 case Work::Stick: run_stick(job); break;
                 case Work::Speed: run_speed(job, run, step); break;
                 case Work::Full: run_full(job, run, step); break;
+                case Work::Cover: run_cover(job); break;
+                case Work::Screen: run_screen(job, run, step); break;
+                case Work::Announce: run_announce(job, run, step); break;
             }
         }
     } catch (const std::exception& error) {
@@ -754,6 +1153,7 @@ public:
         int64_t lastTick = 0, lastDraw = 0;
         for (;;) {
             finish_job();
+            update_screen();
             if (automatic && !job_) break;
             if (exitAsked) {
                 if (!job_) break;
@@ -769,9 +1169,9 @@ public:
             log_progress();
             if (now() - lastTick > 1000000) {
                 lastTick = now();
-                if (job_) scePowerTick(PSP_POWER_TICK_ALL);
+                if (job_) scePowerTick(job_->dark ? PSP_POWER_TICK_SUSPEND : PSP_POWER_TICK_ALL);
             }
-            if (now() - lastDraw > 200000) {
+            if (!screen.is_off() && now() - lastDraw > 200000) {
                 lastDraw = now();
                 draw();
             }
@@ -810,11 +1210,34 @@ private:
         changed_ = true;
     }
 
+    // Off only while the worker asks for it and nothing ends.
+    void update_screen() {
+        const bool dark = job_ && job_->dark && !job_->done && !stopAsked_ && !exitAsked;
+        if (!dark) {
+            screen.turn_on();
+        } else if (job_->screen == Dark::Waiting) {
+            const bool off = screen.turn_off();
+            job_->screen = off ? Dark::Off : Dark::Unavailable;
+        }
+    }
+
     void press() {
         SceCtrlData pad = {};
         sceCtrlPeekBufferPositive(&pad, 1);
         const unsigned fresh = pad.Buttons & ~held_;
         held_ = pad.Buttons;
+        // While the screen is dark a button only turns it on. HOME is seen when the PSP asks whether to quit.
+        if (screen.is_off() || (job_ && job_->dark && job_->screen != Dark::Waiting)) {
+            constexpr unsigned any = PSP_CTRL_SELECT | PSP_CTRL_START | PSP_CTRL_UP | PSP_CTRL_RIGHT | PSP_CTRL_DOWN | PSP_CTRL_LEFT |
+                                     PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER | PSP_CTRL_TRIANGLE | PSP_CTRL_CIRCLE | PSP_CTRL_CROSS |
+                                     PSP_CTRL_SQUARE | PSP_CTRL_HOME;
+            if (!(fresh & any)) return;
+            if (job_) job_->dark = false;
+            screen.turn_on();
+            scePowerTick(PSP_POWER_TICK_ALL);
+            note("a button turned the screen on");
+            return;
+        }
         constexpr unsigned known = PSP_CTRL_UP | PSP_CTRL_DOWN | PSP_CTRL_CROSS | PSP_CTRL_CIRCLE | PSP_CTRL_SQUARE |
                                    PSP_CTRL_TRIANGLE | PSP_CTRL_LTRIGGER | PSP_CTRL_RTRIGGER;
         if (!(fresh & known)) return;
@@ -840,8 +1263,7 @@ private:
     }
 
     void start(const probe::Item& item) {
-        const bool network = std::ranges::any_of(
-            item.steps, [](const Step& step) { return step.work == Work::Speed || step.work == Work::Full; });
+        const bool network = std::ranges::any_of(item.steps, [](const Step& step) { return probe::uses_network(step.work); });
         if (network && profiles_.empty()) return note("FAIL no Wi-Fi connection is saved in Network Settings");
         job_ = std::make_unique<Job>();
         job_->plan = plan_;
@@ -999,10 +1421,16 @@ int main(int argc, char* argv[]) {
     note(format("PSP model %d (0 = 1000, 1 = 2000, 2 = 3000, 4 = Go), firmware %08x, folder %s", kuKernelGetModel(),
                 static_cast<unsigned>(sceKernelDevkitVersion()), appFolder.c_str()));
     note(battery() + ", " + memory());
-    psp::net_set_log([](const char* line) { note(std::string("net: ") + line); });
-    psp::dns_set_log([](const char* line) { note(std::string("dns: ") + line); });
+    psp::net_set_log([](const char* line) { note_detail(std::string("net: ") + line); });
+    psp::dns_set_log([](const char* line) { note_detail(std::string("dns: ") + line); });
 
-    App().run();
+    try {
+        App().run();
+    } catch (const std::exception& error) {
+        screen.turn_on();
+        note(std::string("FAIL ") + error.what());
+    }
+    screen.turn_on();
 
     // The largest block says how much memory an app like this one would have.
     size_t low = 0, high = 64 * MiB;

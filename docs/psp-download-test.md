@@ -16,8 +16,10 @@ It needs custom firmware (ARK-4). The program writes only in its own folder, `PS
    python tools/psp_probe_files.py <test-folder> "<game-file>" --address <pc-address>:8000 --romm-url "<file-address>"
    ```
 
+   Three more tests are optional: `--cover`, `--screen 60` (minutes) and `--announce`. See "The three later tests".
 4. Start the server and leave it running: `python tools/range_server.py serve <test-folder>`.
 5. Copy `out/ROMMBRIDGEPROBE` to `PSP/GAME` on the memory stick, and `<test-folder>/probe.json` into its `data` folder.
+   With `--cover`, copy the two `cover-*.png` files from `<test-folder>` into `data` as well.
 6. Make a RomM token that can read games. Put only the token in `data/token.txt` on the memory stick.
 
 The Http run gets the game from the PC, so the token never crosses the network unencrypted. The Https run gets it from RomM.
@@ -33,6 +35,21 @@ The Http run gets the game from the PC, so the token never crosses the network u
 
 Circle stops. Square, pressed twice, deletes the test files.
 
+### The three later tests
+
+They are in the menu only when `probe.json` asks for them. "Everything" has "Cover", but not the other two.
+
+- **Cover** decodes two PNG files with stb_image and scales them to 126 x 190. The PC makes them: a gradient with blocks and noise,
+  compressed, about 1 MB for 600 x 900 and 2.7 MB for 1000 x 1500. The noise makes them as slow to decode as large real covers.
+- **Screen off** downloads the first file of `probe.json` over and over and keeps nothing. After a minute it turns the screen off for the
+  time asked for, then it turns it on and goes on for half a minute. Any button turns the screen on and does nothing else, and the
+  test ends half a minute later. The volume, screen and note buttons don't count: a program can't see them. Before pressing HOME,
+  turn the screen on with another button. If the program can't turn the screen off, the log says why and the PSP's own timer does it, so
+  set one in Power Save Settings. On the charger that timer may not run.
+- **No announce** and **Announce** download the same file in the same way for 20 minutes each. "Announce" also sends one small datagram to
+  the server and one to the router every 60 seconds (UDP, port 9). Compare the silences of the two: only those that ended without
+  joining Wi-Fi again can show that announcing helps, because joining makes the PSP known again by itself.
+
 ## Reading the log
 
 `data/probe.log` holds everything, with times in UTC. It has the server's name in it, so don't commit it.
@@ -41,6 +58,11 @@ Circle stops. Square, pressed twice, deletes the test files.
 - `stick`: writing and reading 8 MB in blocks of four sizes.
 - `speed ... RESULT`: 30 seconds each. "own" is the PSP's own receive buffer, "64K" a larger one. "receive only" throws the bytes away.
 - `whole ... PASS`: the file on the stick is right. The program cuts the download at half and goes on from what the stick holds.
+- `cover ... RESULT`: "most memory" is what decoding held at once; the file itself comes on top of it.
+- `screen off ... RESULT`: the speed before, during and after. `PASS` means that data still came when the screen came on again.
+- `silence of`: nothing came for 20 seconds or more, with the times, and whether Wi-Fi was joined again meanwhile. The last lines of the
+  test count them all. After a break the program tries again every 5 seconds, and joins Wi-Fi again after every third failure in a row.
+  These tests leave out some lines about the network, to stay near 100 lines.
 - `back after`: how long nothing answered, although Wi-Fi was up or while it joined again.
 
 1 MB is 1,000,000 bytes.
