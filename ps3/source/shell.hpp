@@ -1,5 +1,6 @@
 #pragma once
 #include "covers.hpp"
+#include "layout.hpp"
 #include "rb/app.hpp"
 #include "sb/image.hpp"
 #include "sbui/nav.hpp"
@@ -35,11 +36,11 @@ private:
     void draw_list(int x, int y, int width);
     void draw_message_in_the_middle(int x, int width);
     void draw_notice(int x, const std::string& text);
-    void draw_download(const rb::Row& row, const sbui::Rect& box, const sbui::Rect& area, bool focused);
+    void draw_download(const rb::Row& row, const layout::DownloadText& text, const sbui::Rect& box, const sbui::Rect& area, bool focused);
     void draw_progress(const sbui::Rect& track, int percent);
     void draw_button(const rb::Row& row, int x, int y, bool focused);
-    void draw_fact(const rb::Row& row, int x, int y, int width);
-    void draw_row(const rb::Row& row, int x, int y, int width, int height, bool focused);
+    void draw_fact(const rb::Row& row, const layout::FactText& text, int x, int y);
+    void draw_row(const rb::Row& row, const layout::RowText& text, int x, int y, int width, bool focused);
     void draw_bar();
     // nameSize: of the name that stands in for the picture; 0 for only its first character.
     void draw_cover(const std::string& cover, const std::string& name, const sbui::Rect& box, int nameSize);

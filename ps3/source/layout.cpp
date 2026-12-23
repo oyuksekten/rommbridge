@@ -88,7 +88,7 @@ RowText lay_out(const Measure& measure, const rb::Row& row, int width) {
     result.note = wrap(measure, smallSize, width, 3, row.note);
     const size_t small = (result.beside ? 0 : result.detail.size()) + result.note.size();
     result.height = 2 * rowPadding + static_cast<int>(std::max<size_t>(result.text.size(), 1)) * textLine +
-                    static_cast<int>(small) * smallLine + (row.percent >= 0 ? progressHeight : 0);
+                    static_cast<int>(small) * smallLine;
     return result;
 }
 
@@ -184,13 +184,15 @@ DownloadText lay_out_download(const Measure& measure, const rb::Row& row, int wi
     constexpr int padding = 10, bar = 15;
     DownloadText text;
     text.name = fit(measure, downloadNameSize, width, row.text);
-    const std::string together = row.detail + (row.detail.ends_with('.') ? " " : ". ") + row.note;
-    if (!row.note.empty() && measure(smallSize, together) <= width) {
-        text.status = {together};
+    if (!row.before.empty()) {
+        const std::string end = ": " + row.detail, name = fit(measure, smallSize, width - measure(smallSize, end), row.before);
+        text.status = {name.empty() ? fit(measure, smallSize, width, row.detail) : name + end};
+    } else if (row.steady) {
+        text.status = {fit(measure, smallSize, width, row.detail)};
     } else {
         text.status = wrap(measure, smallSize, width, 3, row.detail);
-        text.note = wrap(measure, smallSize, width, 2, row.note);
     }
+    text.note = wrap(measure, smallSize, width, 2, row.note);
     text.height = std::max(92, 2 * padding + textLine + static_cast<int>(text.status.size() + text.note.size()) * smallLine +
                                    (row.percent >= 0 ? bar : 0) +
                                    (row.files.empty() ? 0 : filesGap + static_cast<int>(row.files.size()) * fileLine));

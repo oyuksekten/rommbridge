@@ -28,7 +28,7 @@ constexpr size_t iconsKept = 16;
 constexpr size_t coversKept = 24;
 constexpr uint64_t speedSeconds = 10;   // the speed shown is the average of this time
 constexpr uint64_t checkSeconds = 3;    // so long the speed of a check says too little
-constexpr uint64_t stallSeconds = 10;   // without a byte
+constexpr int stallSeconds = 10;        // without a byte
 
 static_assert(gamesShown == GameList::shown);
 
@@ -366,8 +366,12 @@ public:
         }
         queue_.run(stop_);
         if (queue_.line() == Line::SignedOut) {
-            const std::lock_guard<Lock> guard(accountLock_);
-            refusedToken_ = queueToken_;
+            try {
+                const std::lock_guard<Lock> guard(accountLock_);
+                refusedToken_ = queueToken_;
+            } catch (const std::exception&) {
+                // Out of memory: the next run is signed out too.
+            }
         }
         return false;
     }
@@ -1308,7 +1312,12 @@ private:
         bool howIsSaid = false;
         if (queued) {
             const Row state = item_row(*queued, speed_, stalled_);
-            rows.push_back({.text = "In your downloads", .detail = state.detail, .note = state.note, .percent = state.percent});
+            rows.push_back({.text = "In your downloads",
+                            .detail = state.detail,
+                            .before = state.before,
+                            .steady = state.steady,
+                            .note = state.note,
+                            .percent = state.percent});
             gameRows_.push_back({GameRow::Queued});
         } else if (game_.downloadable) {
             const bool onlyLicence = only_licences(wanted);
@@ -1349,7 +1358,9 @@ private:
             gameRows_.push_back({mayLeave ? GameRow::Choice : GameRow::File, file.id});
         }
         for (const auto& [file, why] : placed.refused) {
-            rows.push_back({file.name, why});
+            // The message says it already when this is the only file.
+            const bool said = placed.files.empty() && placed.refused.size() == 1 && gameNote_ == why;
+            rows.push_back({file.name, said ? size_text(file.size) : why});
             gameRows_.push_back({GameRow::File, file.id});
         }
         // The cursor stays on its row, although others can have come or gone above it. From a button that is gone it goes to
@@ -1586,13 +1597,11 @@ private:
         if (of != speedOf_ || samples_.empty() || bytes < samples_.back().second || lastSecond_ < samples_.back().first) {
             samples_.clear();
             speedOf_ = of;
-            speedSince_ = movedAt_ = lastSecond_;
-        } else if (bytes != samples_.back().second) {
-            movedAt_ = lastSecond_;
+            speedSince_ = lastSecond_;
         }
         if (samples_.empty() || samples_.back().first != lastSecond_) samples_.emplace_back(lastSecond_, bytes);
         while (samples_.size() > 2 && lastSecond_ - samples_.front().first > speedSeconds) samples_.pop_front();
-        stalled_ = !checking && lastSecond_ - movedAt_ >= stallSeconds;
+        stalled_ = !checking && item->silent >= stallSeconds;
         const auto [time, before] = samples_.front();
         if (lastSecond_ > time && (!checking || lastSecond_ - speedSince_ >= checkSeconds))
             speed_ = (samples_.back().second - before) / (lastSecond_ - time);
@@ -1905,7 +1914,7 @@ private:
     uint64_t speed_ = 0;                          // of the item that is downloaded or checked, 0 when it isn't known
     bool stalled_ = false;                        // no byte has come for stallSeconds
     std::string speedOf_;                         // what samples_ belong to
-    uint64_t speedSince_ = 0, movedAt_ = 0;       // seconds: when they began, and when the last byte came
+    uint64_t speedSince_ = 0;                     // the second when they began
     std::deque<std::pair<uint64_t, uint64_t>> samples_;  // second, bytes
 };
 

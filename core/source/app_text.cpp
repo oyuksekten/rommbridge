@@ -164,6 +164,7 @@ Row item_row(const Item& item, uint64_t bytesPerSecond, bool stalled) {
             break;
         case State::Downloading:
             row.percent = percent(item.done, item.total);
+            row.steady = true;
             row.detail = size.empty() ? done : size + ", " + done;
             if (stalled) {
                 row.detail += ", Waiting for the server";
@@ -174,14 +175,15 @@ Row item_row(const Item& item, uint64_t bytesPerSecond, bool stalled) {
             break;
         case State::Checking: {
             const RomFile* file = checked_file(item);
+            row.steady = true;
             if (!file) {
                 row.detail = with_size("Checking");
                 break;
             }
             row.percent = percent(item.checked, file->size);
             const bool last = static_cast<size_t>(item.file) + 1 == item.place.files.size();
-            row.detail = (last ? "" : item.place.files[static_cast<size_t>(item.file)].second.name + ": ") + "Checking, " +
-                         percent_text(item.checked, file->size);
+            if (!last) row.before = item.place.files[static_cast<size_t>(item.file)].second.name;
+            row.detail = "Checking, " + percent_text(item.checked, file->size);
             if (bytesPerSecond > 0) row.detail += ", " + time_left((file->size - std::min(item.checked, file->size)) / bytesPerSecond);
             break;
         }
@@ -190,9 +192,8 @@ Row item_row(const Item& item, uint64_t bytesPerSecond, bool stalled) {
             if (item.done > 0) row.detail += ", " + done;
             break;
         case State::Ready:
-            row.detail = with_size(is_licence_only(item) ? "Licence ready"
-                                   : item.sizeOnly       ? "Size checked; RomM has no checksum for this game"
-                                                         : "Ready");
+            row.detail = with_size(is_licence_only(item) ? "Licence ready" : "Ready");
+            if (item.sizeOnly) row.detail += ". RomM has no checksum, so only the size was checked.";
             row.note = item.place.whenReady;
             break;
         case State::NeedsAttention:
@@ -208,22 +209,26 @@ std::vector<FileLine> file_lines(const Item& item) {
     const auto& files = item.place.files;
     const int count = static_cast<int>(files.size());
     if (!unfinished(item) || count < 2) return {};
-    // They come one after another. Without the queue's word, the bytes tell how far it is.
     const auto size = [&](int file) { return files[static_cast<size_t>(file)].first.size; };
-    int current = 0;
-    uint64_t before = 0;
-    while (current < count && (item.file >= 0 ? current < item.file : before + size(current) <= item.done)) before += size(current++);
-    const uint64_t part = item.done > before ? item.done - before : 0;
-    const bool working = item.state == State::Downloading || item.state == State::Checking;
-    const int next = working || part > 0 ? current + 1 : current;
+    const auto have = [&](int file) {
+        return static_cast<size_t>(file) < item.fileDone.size() ? item.fileDone[static_cast<size_t>(file)] : 0;
+    };
+    // They come one after another, but one whose bytes were lost starts again before the others.
+    const auto unfinished_from = [&](int file) {
+        while (file < count && have(file) >= size(file)) ++file;
+        return file;
+    };
+    const int current = item.file >= 0 ? item.file : unfinished_from(0);
+    const bool started = item.file >= 0 || (current < count && have(current) > 0);
+    const int next = unfinished_from(started ? current + 1 : current);
 
     const auto state = [&](int file) -> std::string {
         const std::string all = size_text(size(file));
-        if (file < current) return all + ", downloaded";
-        if (file == next) return all + ", next";
-        if (file > next) return all + ", waiting";
-        if (item.state == State::Checking) return all + ", checking, " + percent_text(item.checked, size(file));
-        return part >= size(file) ? all + ", downloaded" : part_text(part, size(file));
+        if (file == item.file && item.state == State::Checking)
+            return all + ", checking, " + percent_text(item.checked, size(file));
+        if (file < current || (have(file) > 0 && have(file) >= size(file))) return all + ", downloaded";
+        if (file == item.file || have(file) > 0) return part_text(have(file), size(file));
+        return all + (file == next ? ", next" : ", waiting");
     };
     const int shown = count > most ? most - 1 : count, first = std::clamp(current - 1, 0, count - shown);
     std::vector<FileLine> lines;

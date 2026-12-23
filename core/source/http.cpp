@@ -74,7 +74,13 @@ struct Transfer {
     bool stopped = false;
     bool threw = false;
 
-    bool stop_now() { return stopped = stopped || (stop && *stop) || (keepGoing && !keepGoing()); }
+    bool stop_now() {
+        try {
+            return stopped = stopped || (stop && *stop) || (keepGoing && !keepGoing());
+        } catch (...) {
+            return stopped = threw = true;
+        }
+    }
 };
 
 // Nothing may throw through curl, which is C. Returning less than `size` makes curl end the transfer.

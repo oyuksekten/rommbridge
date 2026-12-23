@@ -365,7 +365,7 @@ private:
 inline std::string all_text(const View& view) {
     std::string text = view.title + "\n" + view.detail + "\n" + view.message + "\n" + view.bar + "\n" + view.qr + "\n";
     for (const Row& row : view.rows) {
-        text += row.text + "|" + row.detail + "|" + row.note + "|" + row.cover + "\n";
+        text += row.text + "|" + (row.before.empty() ? "" : row.before + ": ") + row.detail + "|" + row.note + "|" + row.cover + "\n";
         for (const rb::FileLine& file : row.files) text += file.name + "|" + file.detail + "\n";
     }
     for (const Cell& cell : view.cells) text += cell.name + "|" + cell.size + "|" + cell.cover + "|" + cell.console + "\n";

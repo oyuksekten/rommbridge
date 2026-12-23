@@ -1,6 +1,5 @@
 #include "shell.hpp"
 
-#include "layout.hpp"
 #include "look.hpp"
 #include "ps/gfx.hpp"
 #include "rb/name.hpp"
@@ -9,6 +8,8 @@
 #include "sbui/widgets.hpp"
 
 #include <algorithm>
+#include <utility>
+#include <variant>
 
 namespace gfx = sb::gfx;
 namespace theme = sbui::theme;
@@ -349,10 +350,8 @@ void Shell::draw_scroll_bar(int x, int y, int height, int first, int shown, int 
     sbui::fill_round({x, y + thumb.y, 6, thumb.height}, 3, theme::QUIET);
 }
 
-void Shell::draw_row(const rb::Row& row, int x, int y, int width, int height, bool focused) {
-    const layout::RowText text = layout::lay_out(measure, row, width);
-    const int below = y + height;
-    if (focused) frame({x - 16, y, width + 32, height}, 3, 10, look::accent, look::raised);
+void Shell::draw_row(const rb::Row& row, const layout::RowText& text, int x, int y, int width, bool focused) {
+    if (focused) frame({x - 16, y, width + 32, text.height}, 3, 10, look::accent, look::raised);
     y += layout::rowPadding;
     if (row.tick != rb::Tick::None) {
         tick({x, y, 28, 28}, row.tick == rb::Tick::On);
@@ -374,7 +373,6 @@ void Shell::draw_row(const rb::Row& row, int x, int y, int width, int height, bo
     };
     if (!text.beside) small(text.detail);
     small(text.note);
-    if (row.percent >= 0) draw_progress({x, below - layout::rowPadding - 9, width, 8}, row.percent);
 }
 
 void Shell::draw_progress(const Rect& track, int percent) {
@@ -383,9 +381,8 @@ void Shell::draw_progress(const Rect& track, int percent) {
         sbui::fill_round({track.x, track.y, std::max(track.h, track.w * std::min(percent, 100) / 100), track.h}, track.h / 2, look::accent);
 }
 
-void Shell::draw_download(const rb::Row& row, const Rect& box, const Rect& area, bool focused) {
+void Shell::draw_download(const rb::Row& row, const layout::DownloadText& text, const Rect& box, const Rect& area, bool focused) {
     if (focused) frame({box.x - 3, box.y - 3, box.w + 6, box.h + 6}, 3, 11, look::accent, look::raised);
-    const layout::DownloadText text = layout::lay_out_download(measure, row, area.w);
     const gfx::Color quiet = focused ? theme::DETAIL : theme::QUIET;
     int y = area.y;
     line(area.x, text_y(y, layout::textLine, layout::downloadNameSize), layout::downloadNameSize, theme::TEXT, text.name);
@@ -417,8 +414,7 @@ void Shell::draw_button(const rb::Row& row, int x, int y, bool focused) {
     centred_line(box, text_y(box.y, box.h, layout::buttonSize), layout::buttonSize, look::onAccent, text);
 }
 
-void Shell::draw_fact(const rb::Row& row, int x, int y, int width) {
-    const layout::FactText text = layout::lay_out_fact(measure, row, width);
+void Shell::draw_fact(const rb::Row& row, const layout::FactText& text, int x, int y) {
     y += 4;
     line(x, text_y(y, layout::textLine, layout::factSize), layout::factSize, theme::QUIET, row.text);
     x += layout::factName;
@@ -449,16 +445,26 @@ void Shell::draw_list(int x, int y, int width) {
     if (!view_.message.empty()) y = draw_message(x, y, width, bodySize, bodyLine, 6) + 14;
     const int area = layout::contentBottom - y;
     const bool downloads = view_.kind == rb::Kind::Downloads;
+    // Nothing for a button.
+    std::vector<std::variant<std::monostate, layout::RowText, layout::FactText, layout::DownloadText>> texts;
     std::vector<int> heights;
     for (size_t i = 0; i < view_.rows.size(); ++i) {
         const rb::Row& row = view_.rows[i];
-        heights.push_back(is_download(view_, i) ? layout::lay_out_download(measure, row, downloads ? layout::downloadWidth : width).height +
-                                                      layout::downloadGap
-                          : row.kind == rb::RowKind::Button ? layout::buttonRow
-                          : row.kind == rb::RowKind::Fact   ? layout::lay_out_fact(measure, row, width).height
-                                                            : layout::lay_out(measure, row, width).height);
-        const bool lastFact = row.kind == rb::RowKind::Fact && i + 1 < view_.rows.size() && view_.rows[i + 1].kind != rb::RowKind::Fact;
-        if (lastFact) heights.back() += 10;  // so that the frame of the row below stays off the text
+        const auto keep = [&](auto text, int below = 0) {
+            heights.push_back(text.height + below);
+            texts.emplace_back(std::move(text));
+        };
+        if (is_download(view_, i)) {
+            keep(layout::lay_out_download(measure, row, downloads ? layout::downloadWidth : width), layout::downloadGap);
+        } else if (row.kind == rb::RowKind::Button) {
+            heights.push_back(layout::buttonRow);
+            texts.emplace_back();
+        } else if (row.kind == rb::RowKind::Fact) {
+            const bool last = i + 1 < view_.rows.size() && view_.rows[i + 1].kind != rb::RowKind::Fact;
+            keep(layout::lay_out_fact(measure, row, width), last ? 10 : 0);  // the frame of the row below stays off the text
+        } else {
+            keep(layout::lay_out(measure, row, width));
+        }
     }
     firstRow_ = layout::first_row(view_.rows, heights, view_.cursor, firstRow_, area);
     const int shown = layout::rows_that_fit(heights, firstRow_, area);
@@ -468,19 +474,21 @@ void Shell::draw_list(int x, int y, int width) {
         const rb::Row& row = view_.rows[at];
         const int height = heights[at];
         const bool focused = i == page_cursor();
-        if (downloads) {
-            const layout::DownloadRow place = layout::download_row(y, height - layout::downloadGap);
-            draw_download(row, place.box, place.text, focused);
-            draw_cover(row.cover, row.text, place.cover, 0);
-        } else if (is_download(view_, at)) {
-            const Rect box = {x - 13, y + 3, width + 26, height - layout::downloadGap};
-            draw_download(row, box, {x, box.y + 10, width, box.h - 20}, focused);
-        } else if (row.kind == rb::RowKind::Button) {
-            draw_button(row, x, y, focused);
-        } else if (row.kind == rb::RowKind::Fact) {
-            draw_fact(row, x, y, width);
+        if (const auto* download = std::get_if<layout::DownloadText>(&texts[at])) {
+            if (downloads) {
+                const layout::DownloadRow place = layout::download_row(y, download->height);
+                draw_download(row, *download, place.box, place.text, focused);
+                draw_cover(row.cover, row.text, place.cover, 0);
+            } else {
+                const Rect box = {x - 13, y + 3, width + 26, download->height};
+                draw_download(row, *download, box, {x, box.y + 10, width, box.h - 20}, focused);
+            }
+        } else if (const auto* fact = std::get_if<layout::FactText>(&texts[at])) {
+            draw_fact(row, *fact, x, y);
+        } else if (const auto* text = std::get_if<layout::RowText>(&texts[at])) {
+            draw_row(row, *text, x, y, width, focused);
         } else {
-            draw_row(row, x, y, width, height, focused);
+            draw_button(row, x, y, focused);
         }
         y += height;
     }

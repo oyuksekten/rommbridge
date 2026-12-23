@@ -476,6 +476,21 @@ TEST(sink_throws) {
     CHECK(end == FetchEnd::SinkFailed);
 }
 
+TEST(keep_going_throws) {
+    const auto http = rb::curl_http("");
+    Fetch request = file(at("/file/300000/full"), 300000);
+    for (const int good : {0, 1, 3}) {
+        int asked = 0;
+        request.keepGoing = [&]() -> bool {
+            if (asked++ >= good) throw std::bad_alloc();
+            return true;
+        };
+        CHECK(http->fetch(request, [](const char*, size_t) { return true; }) == FetchEnd::SinkFailed);
+    }
+    request.keepGoing = {};
+    CHECK(http->fetch(request, [](const char*, size_t) { return true; }) == FetchEnd::Complete);
+}
+
 TEST(server_not_running) {
     std::string url;
     {

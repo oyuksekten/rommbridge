@@ -181,6 +181,185 @@ TEST(short_memory_while_saving_waits) {
     CHECK(thrown && world.complete(one) && world->waits.size() == world.http.fetches.size() - 1);
 }
 
+namespace {
+bool of_the_queue(const std::string& path) { return path == queueFile || path == leaseFile || path == data + "/queue.ask"; }
+}  // namespace
+
+TEST(short_memory_while_asked_to_go_on_changes_nothing) {
+    // The lease is renewed and the player's changes are saved while bytes arrive, and while they are checked.
+    for (const std::string call : {"write_atomic", "read"}) {
+        for (const bool checking : {false, true}) {
+            World world(1 << 20);
+            const Item one = game(world.http, 1, 200'000), two = game(world.http, 2);
+            world.http.chunk = 20'000;
+            world->queue.add({one});
+            int thrown = 0;
+            world.http.onChunk = [&](size_t sent) {
+                if (sent == 100'000) world->queue.add({two});
+                ++world.clock;
+            };
+            world.files.before = [&](std::string_view now, const std::string& path) {
+                if (now == "read" && path == partOf1) ++world.clock;
+                const bool here = world->state("1") == (checking ? State::Checking : State::Downloading);
+                if (!here || now != call || !of_the_queue(path) || world.http.fetches.empty() || thrown == 3) return;
+                ++thrown;
+                throw std::bad_alloc();
+            };
+            world->run();
+            CHECK(thrown == 3 && world.complete(one) && world.complete(two) && world->all_ready());
+            CHECK(world.http.fetches.size() == 2 && world->waited == 0);  // nothing was interrupted
+        }
+    }
+}
+
+TEST(short_memory_for_long_gives_the_lease_up) {
+    // Another program may have the lease after 10 seconds without a sign.
+    World world(1 << 20);
+    const Item one = game(world.http, 1);
+    world->queue.add({one});
+    bool shortOfMemory = true;
+    world.http.onChunk = [&](size_t) { ++world.clock; };
+    world.files.before = [&](std::string_view call, const std::string& path) {
+        if (shortOfMemory && call == "write_atomic" && path == leaseFile && !world.http.fetches.empty()) throw std::bad_alloc();
+    };
+    const uint64_t begin = world.clock;
+    world->run();
+    CHECK(world.clock - begin <= 10 && world->state("1") == State::Waiting && world->reason("1").empty());
+    shortOfMemory = false;
+    world->run();
+    CHECK(world.complete(one) && world->all_ready());
+}
+
+TEST(short_memory_in_the_fetch_itself_waits) {
+    World world;
+    const Item one = game(world.http, 1);
+    world->queue.add({one});
+    int thrown = 0;
+    world.http.onFetch = [&] {
+        if (thrown++ < 2) throw std::bad_alloc();
+    };
+    world->run();
+    CHECK((world->waits == std::vector{5, 10}) && world.http.fetches.size() == 3 && world.complete(one));
+}
+
+TEST(short_memory_anywhere_ends_only_the_run) {
+    // Each call to the drive in turn, whatever it is for.
+    const std::string final = roms + "game1.sfc";
+    int places = 0;
+    for (int at = 0; at < 500; ++at) {
+        World world;
+        Item one = game(world.http, 1, {{"game1.sfc", bytes(300, 1)}, {"game1.srm", bytes(120, 2)}});
+        one.replace = true;
+        world.put(final, "old");
+        world->queue.add({one});
+        int calls = 0;
+        bool thrown = false;
+        world.files.before = [&](std::string_view, const std::string&) {
+            if (calls++ != at) return;
+            thrown = true;
+            throw std::bad_alloc();
+        };
+        world->run();
+        if (!thrown) break;
+        ++places;
+        const Item now = world->item("1");
+        CHECK(now.state == State::Ready || (now.state == State::Waiting && now.reason.empty() && now.file == -1));
+        // It has waited, and another program could have the lease meanwhile.
+        if (now.state != State::Ready) CHECK(world->waited >= 5);
+        for (int run = 0; run < 2; ++run) world->run();
+        CHECK(world.complete(one) && world->all_ready());
+        CHECK(world.content(leaseFile).ends_with("free\n"));
+        if (check::failed) {
+            std::printf("  call %d\n", at);
+            break;
+        }
+    }
+    CHECK(places > 40 && places < 500);
+}
+
+TEST(stops_while_it_waits_for_memory) {
+    World world;
+    world->queue.add({game(world.http, 1)});
+    world.files.before = [&](std::string_view call, const std::string&) {
+        if (call == "rename") throw std::bad_alloc();
+    };
+    world->onWait = [&] { world->stop = true; };
+    world->run();
+    CHECK(world->waited == 1);
+}
+
+TEST(knows_the_bytes_of_each_file) {
+    World world;
+    const Item one = game(world.http, 1, {{"a.sfc", bytes(400, 1)}, {"b.sfc", bytes(400, 2)}});
+    world->queue.add({one});
+    CHECK((world->item("1").fileDone == std::vector<uint64_t>{0, 0}));
+    const auto pause_at = [&](const char* name, size_t at) {
+        world.http.beforeSink = [&world, name, at](size_t sent) {
+            if (world.http.fetches.back().url.find(name) != std::string::npos && sent == at) world->queue.pause("1");
+        };
+        world->run();
+        world.http.beforeSink = {};
+    };
+    pause_at("b.sfc", 200);
+    CHECK((world->item("1").fileDone == std::vector<uint64_t>{400, 200}));
+    // The first one is lost, and starts again.
+    world.files.files.erase(roms + "a.sfc.part");
+    world->queue.resume("1");
+    pause_at("a.sfc", 80);
+    CHECK((world->item("1").fileDone == std::vector<uint64_t>{80, 200}) && world->item("1").done == 280);
+    world->queue.resume("1");
+    world->run();
+    CHECK(world.complete(one) && (world->item("1").fileDone == std::vector<uint64_t>{400, 400}));
+}
+
+TEST(time_at_the_drive_is_not_the_servers) {
+    World world(1 << 20);
+    const Item one = game(world.http, 1);
+    world->queue.add({one});
+    const auto silent = [&] { return world->item("1").silent; };
+    const auto quiet = [&](int seconds) {
+        for (int i = 0; i < seconds; ++i) {
+            ++world.clock;
+            world.http.idle();
+        }
+    };
+    bool slow = false;
+    int slowCalls = 0;
+    world.files.before = [&](std::string_view call, const std::string& path) {
+        if (!slow || (call != "append" && call != "flush" && call != "write_atomic")) return;
+        if (path != partOf1 && path != leaseFile && path != queueFile) return;
+        const int before = silent();
+        world.clock += 5;
+        CHECK(silent() == before);  // also while it lasts
+        ++slowCalls;
+    };
+    world.http.onChunk = [&](size_t sent) {
+        if (sent == 0) {
+            quiet(3);
+            CHECK(silent() == 3);  // since the request
+        } else if (sent == 400) {
+            CHECK(silent() == 0);
+            quiet(4);
+            CHECK(silent() == 4);
+            slow = true;
+            quiet(1);  // the lease takes 5 seconds
+            slow = false;
+            world.http.idle();
+            CHECK(silent() == 5 && slowCalls == 1);
+        } else if (sent == 440) {
+            CHECK(silent() == 0);
+            slow = true;  // this chunk takes long to write
+        } else if (sent == 480) {
+            slow = false;
+            CHECK(slowCalls >= 2 && silent() == 0);
+            quiet(2);
+            CHECK(silent() == 2);
+        }
+    };
+    world->run();
+    CHECK(world.complete(one) && silent() == 0);
+}
+
 TEST(always_refused_file_does_not_block_the_night) {
     for (const FetchEnd end : {FetchEnd::ServerBusy, FetchEnd::Redirected}) {
         World world;

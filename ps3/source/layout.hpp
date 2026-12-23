@@ -31,7 +31,7 @@ struct RowText {
     bool beside = true;  // detail is at the right end of the first line, not below it
     int height = 0;
 };
-inline constexpr int rowPadding = 8, tickWidth = 40, progressHeight = 16;
+inline constexpr int rowPadding = 8, tickWidth = 40;
 RowText lay_out(const Measure&, const rb::Row&, int width);
 
 // The first row to draw, so that the cursor's row can be seen and the list moves as little as possible. `before`: the last result.
@@ -91,8 +91,7 @@ inline constexpr int downloadGap = 8, downloadWidth = 812;  // the width of its 
 inline constexpr int downloadNameSize = 23, fileLine = 26, filesGap = 6;
 struct DownloadText {
     std::string name;
-    std::vector<std::string> status;  // with the note after it when there is room for both on one line
-    std::vector<std::string> note;
+    std::vector<std::string> status, note;
     int height = 0;  // with the bar and the files
 };
 DownloadText lay_out_download(const Measure&, const rb::Row&, int width);

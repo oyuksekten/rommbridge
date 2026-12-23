@@ -31,9 +31,11 @@ struct Item {
     uint64_t done = 0, total = 0;  // bytes, of all files together
     bool sizeOnly = false;  // no checksum was available for at least one file, licences not counted
     std::string origin;  // the server it came from
-    // Not saved. Of the file in place.files that is downloaded or checked now; -1 when none is.
-    int file = -1;
+    // The rest is not saved. fileDone: of `done`, the bytes of each file in place.files.
+    std::vector<uint64_t> fileDone = {};
+    int file = -1;         // the one in place.files that is downloaded or checked now; -1 when none is
     uint64_t checked = 0;  // bytes of it that were read back
+    int silent = 0;        // seconds that the server has sent nothing, without the time that the PS3's drive took
 };
 // The game's id in RomM as text. A download of only a game's licence has "-licence" after it, so it stands in the queue
 // beside the finished download of the packages instead of taking its place.
@@ -51,7 +53,7 @@ enum class Line { Running, WaitingForNetwork, SignedOut, Idle };
 
 // Says which of two programs, the app and the menu helper, may change the queue and its files. The file queue.lease holds
 // the owner's name and a time. `seconds` is a clock both read, such as the system time; it may be set back or forward.
-// Use a Lease only on the thread that calls Queue::run.
+// Use a Lease only on the thread that calls Queue::run. When the memory is short, renew, asked and give don't throw.
 class Lease {
 public:
     // The owner's name is fixed for each program and has no tabs or line breaks.
@@ -134,7 +136,8 @@ public:
     //   - nothing is left that it can do,
     //   - stop is set or the other owner asked for the lease,
     //   - the player has to sign in again: line() is SignedOut until account returns another token,
-    //   - the lease or queue.tsv can't be had or was lost.
+    //   - the lease or queue.tsv can't be had or was lost,
+    //   - the memory is short: the lease is given back and 5 seconds have passed.
     // In every case call it again later, about once a second while something is unfinished.
     void run(const std::atomic<bool>& stop);
 

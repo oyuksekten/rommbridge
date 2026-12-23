@@ -306,6 +306,8 @@ void pairing(Preview& preview) {
 // PS3 games. Those of 100 MB or less can really be downloaded.
 constexpr uint64_t MB = 1 << 20;
 const std::string licence = "UP0001-ABCD12345_00-ABCDEFGHIJKLMNOP.rap";
+// As long as the names of real packages.
+const std::string mainPackage = "UP0001-ABCD12345_00-MAINPACKAGEMNOPQ.pkg", extraPackage = "UP0001-ABCD12345_00-NEXTPACKAGEMNOPQ.pkg";
 void set_up_ps3(Ps3& ps3) {
     set_up(ps3);
     ps3.files.files[data + "/reminded.txt"] = {"1", 1, true};
@@ -313,7 +315,7 @@ void set_up_ps3(Ps3& ps3) {
     ps3.site.games = {{1, "Amber Road", "ps3", {{11, "Amber Road.iso", 18 * MB}}},
                       {2, "Brick Harbor", "ps3", {{21, "Brick Harbor.pkg", 640 * MB}}},
                       {3, "Cloud Courier", "ps3", {{31, "Cloud Courier.iso", 41 * MB}}},
-                      {4, "Garden Heist", "ps3", {{41, "Main.pkg", 78 * MB}, {42, "Extra.pkg", 26 * MB, "2026", "dlc"}}},
+                      {4, "Garden Heist", "ps3", {{41, mainPackage, 78 * MB}, {42, extraPackage, 26 * MB, "2026", "dlc"}}},
                       {5, "Iron Tide", "ps3", {{51, "Iron Tide.iso", 74 * GB / 10}}},
                       {6, "Lantern Bay", "ps3", {{61, "Lantern Bay.pkg", 29 * GB / 10}, {62, licence, 16}}},
                       {7, "Velvet Kart", "ps3", {{71, "Velvet Kart.pkg", 41 * GB / 10}, {72, "Winter Cup.pkg", 12 * GB / 10, "2026", "dlc"},
@@ -354,6 +356,7 @@ void downloads(Preview& preview) {
     const auto running = [&](const std::string& name) { return has(ps3.downloads.fetches.back().url, name); };
     const auto second = [&] {
         ++ps3.clock;
+        ps3.downloads.idle();
         ps3.app->tick();
     };
     std::set<std::string> drawn;
@@ -367,7 +370,7 @@ void downloads(Preview& preview) {
             ps3.app->key(Key::Ok);
             ps3.app->key(Key::Down);
         }
-        if (running("Main") && sent == 32 * MB) {
+        if (running(mainPackage) && sent == 32 * MB) {
             once("downloads-all-states");
             ps3.app->key(Key::Downloads);
             ps3.app->key(Key::Left);  // from the fifth game to the fourth
@@ -377,7 +380,7 @@ void downloads(Preview& preview) {
             once("game-downloading");
             ps3.app->key(Key::Downloads);
         }
-        if (running("Extra") && sent == 8 * MB) {
+        if (running(extraPackage) && sent == 8 * MB) {
             once("downloads-second-file");
             for (int i = 0; i < 11; ++i) second();
             once("downloads-waiting-for-the-server");
@@ -385,10 +388,15 @@ void downloads(Preview& preview) {
     };
     int reads = 0;
     ps3.files.before = [&](std::string_view call, const std::string& path) {
-        if (call != "read" || !has(path, "Main.pkg")) return;
+        if (call != "read" || !has(path, mainPackage)) return;
         ++reads;
         if (reads % 100 == 0) second();
-        if (reads == 560) once("downloads-checking");
+        if (reads != 560) return;
+        once("downloads-checking");
+        ps3.app->key(Key::Downloads);  // back to the game's page, where it was opened
+        CHECK(ps3.view().title == "Garden Heist");
+        once("game-checking");
+        ps3.app->key(Key::Downloads);
     };
     ps3.downloads.onFetch = [&] {
         if (running("Iron")) ps3.downloads.next = {FetchEnd::Offline};
@@ -398,7 +406,7 @@ void downloads(Preview& preview) {
         ps3.app->stop();
     };
     ps3.app->work(Worker::Downloads);
-    CHECK(drawn.size() == 6);
+    CHECK(drawn.size() == 7);
 }
 
 void many_downloads(Preview& preview) {

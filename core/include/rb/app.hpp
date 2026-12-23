@@ -34,6 +34,8 @@ struct FileLine {
 };
 struct Row {
     std::string text, detail = {};  // detail: such as a size, or "43%, 7.5 MB/s, 12 min left"
+    std::string before = {};        // goes in front of the detail; only this is shortened when they don't fit on one line
+    bool steady = false;            // the detail changes all the time, so it always has one line
     std::string note = {};          // a second line, such as how to start a finished game
     RowKind kind = RowKind::Plain;
     Tick tick = Tick::None;  // a box in front of it

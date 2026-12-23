@@ -1,5 +1,7 @@
 #include "app_tools.hpp"
 
+#include <numeric>
+
 #include "../core/source/app_text.hpp"
 
 #include <set>
@@ -2026,7 +2028,7 @@ TEST(the_queue_never_waits_for_a_key) {
     CHECK(row(ps3.view(), "Game 100").detail == "No longer on the server, 1000 B");
     CHECK(!row(ps3.view(), "Game 100").note.empty());
     CHECK(row(ps3.view(), "Game 101").detail ==
-          "Size checked; RomM has no checksum for this game, 1000 B");
+          "Ready, 1000 B. RomM has no checksum, so only the size was checked.");
     CHECK(has(row(ps3.view(), "Game 101").note, "Open it from your emulator"));
     CHECK(ps3.view().message.empty());
 }
@@ -2069,23 +2071,38 @@ TEST(files_of_the_chosen_download) {
     const uint64_t main = 78 * GB / 10, extra = 26 * GB / 10;
     rb::Item item = pack({{"Main.pkg", main}, {"Extra.pkg", extra}});
     CHECK((rb::file_lines(item) == Lines{{"Main.pkg", "7.8 GB, next"}, {"Extra.pkg", "2.6 GB, waiting"}}));
+    // As the queue counts them.
+    const auto have = [&](std::vector<uint64_t> bytes) {
+        item.fileDone = std::move(bytes);
+        item.done = std::accumulate(item.fileDone.begin(), item.fileDone.end(), uint64_t{0});
+    };
     item.state = State::Downloading;
     item.file = 0;
-    item.done = 2 * GB;
+    have({2 * GB, 0});
     CHECK((rb::file_lines(item) == Lines{{"Main.pkg", "2 of 7.8 GB"}, {"Extra.pkg", "2.6 GB, next"}}));
     item.state = State::Checking;
-    item.done = main;
+    have({main, 0});
     item.checked = main * 455 / 1000;
     CHECK((rb::file_lines(item) == Lines{{"Main.pkg", "7.8 GB, checking, 45%"}, {"Extra.pkg", "2.6 GB, next"}}));
     item.state = State::Downloading;
     item.file = 1;
     item.checked = 0;
-    item.done = main + 11 * GB / 10;
+    have({main, 11 * GB / 10});
     CHECK((rb::file_lines(item) == Lines{{"Main.pkg", "7.8 GB, downloaded"}, {"Extra.pkg", "1.1 of 2.6 GB"}}));
     item.file = -1;  // after a restart the sizes tell
     item.state = State::Paused;
     CHECK((rb::file_lines(item) == Lines{{"Main.pkg", "7.8 GB, downloaded"}, {"Extra.pkg", "1.1 of 2.6 GB"}}));
-    item.done = item.total;
+    // The first one was lost and starts again, with what there is of the second.
+    have({0, 11 * GB / 10});
+    CHECK((rb::file_lines(item) == Lines{{"Main.pkg", "7.8 GB, next"}, {"Extra.pkg", "1.1 of 2.6 GB"}}));
+    item.state = State::Downloading;
+    item.file = 0;
+    have({GB, 11 * GB / 10});
+    CHECK((rb::file_lines(item) == Lines{{"Main.pkg", "1 of 7.8 GB"}, {"Extra.pkg", "1.1 of 2.6 GB"}}));
+    have({GB, extra});
+    CHECK((rb::file_lines(item) == Lines{{"Main.pkg", "1 of 7.8 GB"}, {"Extra.pkg", "2.6 GB, downloaded"}}));
+    item.file = -1;
+    have({main, extra});
     CHECK(rb::file_lines(item).at(1).detail == "2.6 GB, downloaded");
     for (const State state : {State::Ready, State::NeedsAttention}) {
         item.state = state;
@@ -2099,9 +2116,11 @@ TEST(files_of_the_chosen_download) {
     item = pack(tracks);
     item.state = State::Downloading;
     item.file = 9;
-    item.done = 9 * GB;
+    item.fileDone.assign(20, 0);
+    std::fill_n(item.fileDone.begin(), 9, GB);
     CHECK((rb::file_lines(item) == Lines{{"Track 9", "1 GB, downloaded"}, {"Track 10", "0 of 1 GB"}, {"Track 11", "1 GB, next"}, {"and 17 more", ""}}));
     item.file = 0;
+    item.fileDone.assign(20, 0);
     CHECK(rb::file_lines(item).at(0).name == "Track 1" && rb::file_lines(item).at(2).detail == "1 GB, waiting");
     item.file = 19;
     CHECK(rb::file_lines(item).at(2).name == "Track 20" && rb::file_lines(item).at(3).name == "and 17 more");
@@ -2139,7 +2158,14 @@ TEST(checking_shows_progress) {
     item.checked = GB * 91 / 100;
     CHECK(rb::item_row(item, 8 << 20).detail == "Checking, 45%, 2 min left" && rb::item_row(item, 0).percent == 45);
     item.file = 0;
-    CHECK(rb::item_row(item, 0).detail == "Main.pkg: Checking, 11%");
+    CHECK(rb::item_row(item, 0).before == "Main.pkg");
+    CHECK(rb::item_row(item, 0).detail == "Checking, 11%");
+    item.file = 1;
+    CHECK(rb::item_row(item, 0).before.empty());  // the last one
+    for (const State state : {State::Waiting, State::Downloading, State::Checking, State::Paused, State::Ready, State::NeedsAttention}) {
+        item.state = state;
+        CHECK(rb::item_row(item, 0).steady == (state == State::Downloading || state == State::Checking));
+    }
 
     Ps3 ps3;
     ps3.site.games = {{11, "Alpha", "snes", {{111, "alpha.sfc", 1000000}}}};
@@ -2167,6 +2193,7 @@ TEST(waiting_for_the_server) {
     const auto later = [&](int seconds) {
         for (int i = 0; i < seconds; ++i) {
             ++ps3.clock;
+            ps3.downloads.idle();
             ps3.app->tick();
         }
         return ps3.view().rows.at(0).detail;
@@ -2174,13 +2201,13 @@ TEST(waiting_for_the_server) {
     int stage = 0;
     ps3.downloads.onChunk = [&](size_t sent) {
         if (sent == 0) {
-            CHECK(!has(later(10), "Waiting"));  // of which the first shows that it has begun
+            CHECK(!has(later(9), "Waiting"));
             CHECK(later(1) == "0 of 1000 B, 0%, Waiting for the server");
             ++stage;
         } else if (sent == 400) {
             CHECK(has(later(1), "/s"));
             CHECK(has(later(8), "/s"));
-            CHECK(later(2) == "400 of 1000 B, 40%, Waiting for the server");
+            CHECK(later(1) == "400 of 1000 B, 40%, Waiting for the server");
             CHECK(ps3.view().message.empty());
             ++stage;
         } else if (sent == 440) {
@@ -2194,6 +2221,27 @@ TEST(waiting_for_the_server) {
     ps3.download();
     CHECK(stage == 3);
 
+    // The drive is slow, not the server.
+    bool slow = true;
+    ps3.files.before = [&](std::string_view call, const std::string& path) {
+        if (!slow || (call != "append" && call != "flush") || !path.ends_with(".part")) return;
+        for (int i = 0; i < 30; ++i) {
+            ++ps3.clock;
+            ps3.app->tick();
+            CHECK(!has(ps3.view().rows.at(0).detail, "Waiting"));
+        }
+        slow = false;
+    };
+    ps3.press(Key::Ok);
+    ps3.downloads.onChunk = nullptr;
+    ps3.downloads.beforeSink = [&](size_t sent) {
+        if (sent == 80) ps3.app->key(Key::Ok);
+    };
+    ps3.download();
+    CHECK(!slow && has(ps3.view().rows.at(0).detail, "Paused"));
+    ps3.files.before = nullptr;
+    ps3.downloads.beforeSink = nullptr;
+
     // A lost network has its own text, also after a long time.
     ps3.downloads.onChunk = nullptr;
     ps3.downloads.next = {4, FetchEnd::Offline};
@@ -2203,7 +2251,7 @@ TEST(waiting_for_the_server) {
         CHECK(ps3.view().message == "Waiting for the network");
     };
     ps3.press(Key::Ok).download();
-    CHECK(seen == std::set<std::string>{"Waiting, 440 of 1000 B"} && ps3.view().detail == "1 ready");
+    CHECK(seen == std::set<std::string>{"Waiting, 520 of 1000 B"} && ps3.view().detail == "1 ready");
 }
 
 TEST(downloads_show_their_covers) {
@@ -2309,7 +2357,8 @@ TEST(every_download_shows_its_size) {
     CHECK(text(State::Checking, item.total) == "Checking, 2.9 GB");
     CHECK(text(State::Ready, item.total) == "Ready, 2.9 GB");
     item.sizeOnly = true;
-    CHECK(text(State::Ready, item.total) == "Size checked; RomM has no checksum for this game, 2.9 GB");
+    CHECK(text(State::Ready, item.total) == "Ready, 2.9 GB. RomM has no checksum, so only the size was checked.");
+    CHECK(rb::queue_text({item}) == "1 ready");
     CHECK(text(State::NeedsAttention, 0, "Not enough space") == "Not enough space, 2.9 GB");
     CHECK(text(State::NeedsAttention, part, "Not enough space") == "Not enough space, 1.1 of 2.9 GB");
 
@@ -2319,6 +2368,8 @@ TEST(every_download_shows_its_size) {
     CHECK(text(State::Paused, 0) == "Paused");
     CHECK(text(State::Checking, 0) == "Checking");
     CHECK(text(State::Ready, 0) == "Ready");
+    item.sizeOnly = true;
+    CHECK(text(State::Ready, 0) == "Ready. RomM has no checksum, so only the size was checked.");
     CHECK(text(State::Downloading, 0) == "0%");
     CHECK(text(State::NeedsAttention, 0, "Not enough space") == "Not enough space");
 }
@@ -2340,7 +2391,7 @@ TEST(a_ps1_chd_game_says_why_it_cannot_be_downloaded) {
     ps3.start().open_platform("PlayStation");
     CHECK(ps3.view().cells.at(0).size == "Can't be downloaded");
     ps3.press(Key::Ok);
-    CHECK(row(ps3.view(), "disc.chd").detail == why);
+    CHECK(ps3.view().message == why && row(ps3.view(), "disc.chd").detail == "1000 B");  // once is enough
     ps3.press({Key::Back, Key::Select, Key::Downloads});
     CHECK(row(ps3.view(), "Disc").detail == why);
 }

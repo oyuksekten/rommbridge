@@ -9,6 +9,7 @@
 #include "text.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <utility>
 
 namespace rb {
@@ -18,6 +19,7 @@ const std::string queuePath = std::string(dataFolder) + "/queue.tsv";
 constexpr uint64_t maxQueueBytes = 16 << 20;
 constexpr size_t maxCueBytes = 64 << 10;
 constexpr int busyTries = 5;
+constexpr int memorySeconds = 5;  // before the next run, when the memory was short
 
 constexpr char gone[] = "No longer on the server";
 constexpr char changed[] = "It changed on the server";
@@ -115,6 +117,7 @@ public:
         for (const auto& entry : entries_) {
             if (entry->removed) continue;
             result.push_back(entry->item);
+            if (entry->item.file >= 0) result.back().silent = silent_;
             State& state = result.back().state;
             if (allPaused_ && state != State::Ready && state != State::NeedsAttention) state = State::Paused;
         }
@@ -129,17 +132,39 @@ public:
     void network_back() { networkBack_ = true; }
 
     void run(const std::atomic<bool>& stop) {
-        if (stop || !lease_.take()) return;
-        stop_ = &stop;
-        leaving_ = broken_ = false;
-        renewedAt_ = lastSecond_ = lease_.now();
-        failures_ = 0;
-        const bool signedOut = load() && work();
-        set_line(signedOut ? Line::SignedOut : Line::Idle);
-        lease_.give();  // does nothing when it was lost
+        if (stop) return;
+        try {
+            if (!lease_.take()) return;
+            stop_ = &stop;
+            leaving_ = broken_ = false;
+            renewedAt_ = lastSecond_ = lease_.now();
+            failures_ = 0;
+            const bool signedOut = load() && work();
+            set_line(signedOut ? Line::SignedOut : Line::Idle);
+            lease_.give();  // does nothing when it was lost
+        } catch (const std::exception&) {
+            leave_for_now();
+            for (int i = 0; i < memorySeconds && !stop; ++i) wait_(1);
+        }
     }
 
 private:
+    // The memory is short. The items here may be ahead of the record, so the next run reads that again and goes on from it.
+    void leave_for_now() {
+        current_ = nullptr;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            line_ = Line::Idle;
+            for (const auto& entry : entries_) {
+                entry->item.file = -1;
+                entry->item.checked = 0;
+                State& state = entry->item.state;
+                if (state == State::Downloading || state == State::Checking) state = State::Waiting;
+            }
+        }
+        lease_.give();
+    }
+
     // ---- Changes by the player
 
     // Called with lock_ held.
@@ -196,8 +221,9 @@ private:
     // Bytes that are certainly on the disk, or all when the item is ready.
     static void count(Entry& entry) {
         entry.item.done = entry.item.total = 0;
+        entry.item.fileDone.resize(entry.parts.size());
         for (size_t i = 0; i < entry.parts.size(); ++i) {
-            entry.item.done += entry.parts[i].position;
+            entry.item.done += entry.item.fileDone[i] = entry.parts[i].position;
             entry.item.total += entry.item.place.files[i].first.size;
         }
     }
@@ -310,16 +336,35 @@ private:
         return !broken_;
     }
 
-    // Called at least every 100 ms, whatever run is doing. False when it has to leave what it is doing.
+    // Called at least every 100 ms, whatever run is doing. False when it has to leave what it is doing. It doesn't throw:
+    // what fails because the memory is short is tried again a second later.
     bool going() {
         if (!still_ours()) return false;
         leaving_ = leaving_ || *stop_;
         if (!leaving_ && lastSecond_ != renewedAt_) {
             lastSecond_ = renewedAt_;
             leaving_ = lease_.asked();
-            if (!save_changes()) return false;
+            try {
+                if (!save_changes()) return false;
+            } catch (const std::exception&) {
+                // They are still in changes_.
+            }
         }
         return !leaving_ && !dropped();
+    }
+
+    uint64_t seconds_since(uint64_t time) const {
+        const uint64_t now = lease_.now();
+        return now > time ? now - time : 0;
+    }
+    // The same during a fetch, while nothing arrives. The time that going needs is not the server's.
+    bool going_in_silence() {
+        const uint64_t begin = lease_.now();
+        heardAt_ = std::min(heardAt_, begin);  // the clock can be set back
+        silent_ = static_cast<int>(std::min<uint64_t>(begin - heardAt_, 3600));
+        const bool goes = going();
+        heardAt_ += seconds_since(begin);
+        return goes;
     }
 
     // Whether the player paused or removed the current item.
@@ -626,7 +671,7 @@ private:
         if (file.size == 0 && !(still_ours() && files_.append(path, "") && files_.flush(path)))
             return needs_attention(entry, cannotWrite);
 
-        const auto sink = [&](const char* data, size_t size) {
+        const auto write = [&](const char* data, size_t size) {
             // Asked again because saving a change can block.
             left = !going() || !still_ours();
             if (left) return false;
@@ -644,10 +689,17 @@ private:
             {
                 const std::lock_guard<Lock> guard(lock_);
                 entry.item.done = others + received.length();
+                entry.item.fileDone[i] = received.length();
                 line_ = Line::Running;
             }
             if (received.length() - part.position < saveEvery_) return true;
             return record(entry, i, received, diskFailed);
+        };
+        const auto sink = [&](const char* data, size_t size) {
+            silent_ = 0;
+            const bool more = write(data, size);
+            heardAt_ = lease_.now();
+            return more;
         };
 
         for (;;) {
@@ -659,19 +711,28 @@ private:
                 show(entry, State::Downloading);
                 set_line(Line::Running);
             }
-            Fetch request;
-            request.url = file_address(entry.item.origin, entry.item.rom.id, file.id, file.name);
-            request.bearer = account.token;
-            request.offset = received.length();
-            request.expectedSize = file.size;
-            request.validator = &part.validator;
-            request.keepGoing = [this] { return going(); };
             networkBack_ = false;
             left = false;
-            const FetchEnd end = http_.fetch(request, sink);
+            FetchEnd end = FetchEnd::SinkFailed;
+            // An exception, which means that the memory is short.
+            bool threw = false;
+            try {
+                Fetch request;
+                request.url = file_address(entry.item.origin, entry.item.rom.id, file.id, file.name);
+                request.bearer = account.token;
+                request.offset = received.length();
+                request.expectedSize = file.size;
+                request.validator = &part.validator;
+                request.keepGoing = [this] { return going_in_silence(); };
+                heardAt_ = lease_.now();
+                silent_ = 0;
+                end = http_.fetch(request, sink);
+                threw = end == FetchEnd::SinkFailed && !left;  // the sink's own
+            } catch (const std::exception&) {
+                threw = true;
+            }
+            silent_ = 0;
             if (broken_) return false;
-            // An exception, which means that the memory is short. It ended the fetch, or comes now.
-            bool threw = end == FetchEnd::SinkFailed && !left;
             try {
                 if (!diskFailed && !removed(entry)) record(entry, i, received, diskFailed);
             } catch (const std::exception&) {
@@ -952,6 +1013,7 @@ private:
     const std::function<void(int)> wait_;
     const uint64_t saveEvery_;
     std::atomic<bool> networkBack_ = false;  // since the last attempt began
+    std::atomic<int> silent_ = 0;            // as Item::silent
 
     mutable Lock lock_;
     Entries entries_;
@@ -964,6 +1026,7 @@ private:
     bool leaving_ = false;  // stop, or the other owner asked
     bool broken_ = false;   // the lease is lost or queue.tsv can't be written: change nothing more
     uint64_t renewedAt_ = 0, lastSecond_ = 0;
+    uint64_t heardAt_ = 0;  // when the server sent the last bytes, later by the time spent at the drive since
     Entry* current_ = nullptr;
     State shown_ = State::Waiting;  // the last state given to show
     bool early_ = false;  // the last wait ended because the network was back

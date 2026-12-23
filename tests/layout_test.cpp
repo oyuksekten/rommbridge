@@ -38,8 +38,8 @@ TEST(wraps_between_words) {
 TEST(rows) {
     const RowText plain = lay_out(half, {"Text", "1 GB"}, 600);
     CHECK(plain.beside && plain.height == 44 && 12 * plain.height <= contentBottom - contentTop);
-    const RowText notes = lay_out(half, {.text = "Text", .detail = "43%", .note = "Start it from the menu", .percent = 43}, 600);
-    CHECK(notes.height == 44 + smallLine + progressHeight);
+    const RowText notes = lay_out(half, {.text = "Text", .detail = "43%", .note = "Start it from the menu"}, 600);
+    CHECK(notes.height == 44 + smallLine);
     // A long reason goes below the name, and all of it can be read.
     const RowText reason = lay_out(half, {"file.rar", std::string(100, 'x')}, 600);
     CHECK(!reason.beside && reason.detail.size() == 2 && reason.height == 44 + 2 * smallLine);
@@ -162,14 +162,41 @@ TEST(texts_of_downloads) {
     CHECK(waiting.name == "Garden Heist" && waiting.status == Lines{"Waiting, 7.4 GB"} && waiting.height == 92);
     CHECK(lay_out_download(half, {.text = "A", .detail = "1.1 of 2.9 GB, 38%", .percent = 38}, downloadWidth).height == 92);
     const DownloadText ready = lay_out_download(half, {.text = "A", .detail = "Ready, 2.1 MB", .note = "Open it."}, downloadWidth);
-    CHECK(ready.status == Lines{"Ready, 2.1 MB. Open it."} && ready.note.empty() && ready.height == 92);
-    // Not enough room on one line: the note has its own.
+    CHECK(ready.status == Lines{"Ready, 2.1 MB"} && ready.note == Lines{"Open it."} && ready.height > 92);  // below it
     const DownloadText longer = lay_out_download(half, {.text = "A", .detail = std::string(70, 'd'), .note = std::string(70, 'n')}, downloadWidth);
     CHECK(longer.status.size() == 1 && longer.note.size() == 1 && longer.height > 92);
     CHECK(lay_out_download(half, {std::string(200, 'n'), "1 GB"}, downloadWidth).name.ends_with("\u2026"));
     const DownloadText files = lay_out_download(half, {.text = "A", .detail = "1 of 3 GB", .percent = 33, .files = {{"a", "1 GB"}, {"b", "2 GB"}}}, downloadWidth);
     const DownloadText more = lay_out_download(half, {.text = "A", .detail = "1 of 3 GB", .percent = 33, .files = {{"a", ""}, {"b", ""}, {"c", ""}}}, downloadWidth);
     CHECK(files.height >= 90 + 2 * fileLine && more.height == files.height + fileLine);
+}
+
+TEST(a_changing_number_never_changes_a_row) {
+    const std::string package = "UP0001-ABCD12345_00-ABCDEFGHIJKLMNOP.pkg";
+    for (const int width : {downloadWidth, gameTextWidth}) {
+        for (const std::string& name : {package, std::string("a.pkg"), std::string(300, 'n')}) {
+            Row checking{.text = "A", .before = name, .steady = true, .percent = 9};
+            const auto laid = [&](const std::string& detail) {
+                checking.detail = detail;
+                return lay_out_download(half, checking, width);
+            };
+            for (const std::string detail : {"Checking, 9%", "Checking, 100%", "Checking, 45%, less than a minute left"}) {
+                const DownloadText text = laid(detail);
+                CHECK(text.status.size() == 1 && text.height == 92);
+                CHECK(text.status.at(0).ends_with(": " + detail) && half(smallSize, text.status.at(0)) <= width);
+                CHECK(text.status.at(0).starts_with(name.substr(0, 4)));
+            }
+        }
+        CHECK(lay_out_download(half, {.text = "A", .detail = "Checking, 9%", .before = "a.pkg", .steady = true}, width).status ==
+              Lines{"a.pkg: Checking, 9%"});
+        // The longest that a download can say.
+        const Row row{.text = "A", .detail = "1023.9 of 1023.9 GB, 100%, 1023.9 KB/s, less than a minute left", .steady = true, .percent = 99};
+        const DownloadText text = lay_out_download(half, row, width);
+        CHECK(text.status.size() == 1 && text.height == 92 && half(smallSize, text.status.at(0)) <= width);
+    }
+    // No room at all for the name.
+    const Row row{.text = "A", .detail = std::string(54, 'd'), .before = package, .steady = true};
+    CHECK(lay_out_download(half, row, gameTextWidth).status == Lines{std::string(54, 'd')});
 }
 
 TEST(a_list_that_slides_keeps_its_place) {
