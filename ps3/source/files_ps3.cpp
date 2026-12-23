@@ -57,9 +57,10 @@ private:
 //   3. path is deleted, and path.new gets its name.
 // So a missing path with a .new beside it is a write that only has to be finished. A .new beside an existing path was
 // cut off before step 3, and must go before the next change: otherwise it could come back later.
-// False when that can't be done now.
+// False when that can't be done now. A leftover path.tmp is of no use, and can hold the token.
 bool Ps3Files::settle(const std::string& path) {
     if (!own(path)) return true;
+    gone(path + ".tmp");
     const std::string next = path + ".new";
     disk::Info info;
     const Error there = disk::info(path, info);
@@ -83,9 +84,12 @@ bool Ps3Files::replace(const std::string& path, std::string_view content) {
         gone(tmp);
         return false;
     }
-    if (there == Error::Missing) return disk::rename(tmp, path) == Error::None && sync_file(path);
-    return disk::rename(tmp, next) == Error::None && disk::remove_file(path) == Error::None &&
-           disk::rename(next, path) == Error::None && sync_file(path);
+    if (disk::rename(tmp, there == Error::Missing ? path : next) != Error::None) {
+        gone(tmp);
+        return false;
+    }
+    if (there == Error::None && (disk::remove_file(path) != Error::None || disk::rename(next, path) != Error::None)) return false;
+    return sync_file(path);
 }
 
 FileResult Ps3Files::nothing_at(const std::string& path) {
@@ -112,7 +116,7 @@ bool Ps3Files::write_out() {
     if (used_ == 0) return true;
     const bool written = disk::write(writer_.handle, buffer_.get(), used_);
     used_ = 0;
-    if (!written) lost_ = writer_.path;
+    if (!written) lost_.insert(writer_.path);
     return written;
 }
 bool Ps3Files::close_writer() {
@@ -188,7 +192,9 @@ bool Ps3Files::write_atomic(const std::string& path, std::string_view content) {
     if (!lock_.ready()) return false;
     const Timer timer(slowestAtomic_);
     const std::lock_guard<rb::Lock> guard(lock_);
-    return own(path) && let_go(path) && settle(path) && replace(path, content);
+    let_go(path);  // all of it is replaced
+    lost_.erase(path);
+    return own(path) && settle(path) && replace(path, content);
 }
 
 bool Ps3Files::append(const std::string& path, std::string_view data) {
@@ -218,10 +224,7 @@ bool Ps3Files::flush(const std::string& path) {
     const Timer timer(slowestFlush_);
     const std::lock_guard<rb::Lock> guard(lock_);
     const bool written = !writer_.is(path) || write_out();
-    if (!written || lost_ == path) {
-        lost_.clear();
-        return false;
-    }
+    if (!written || lost_.contains(path)) return false;
     return writer_.is(path) ? disk::sync(writer_.handle) : settle(path) && sync_file(path);
 }
 
@@ -229,20 +232,20 @@ bool Ps3Files::truncate(const std::string& path, uint64_t bytes) {
     if (!lock_.ready()) return false;
     const std::lock_guard<rb::Lock> guard(lock_);
     let_go(path);  // data that was lost is most likely what has to go
-    if (lost_ == path) lost_.clear();
     disk::Info info;
     if (!settle(path) || disk::info(path, info) != Error::None || info.folder || bytes > info.bytes) return false;
     int handle = -1;
     if (disk::open(path, Mode::Change, handle) != Error::None) return false;
     const bool done = disk::cut(handle, bytes) && disk::sync(handle);
     disk::close(handle);
+    if (done) lost_.erase(path);
     return done;
 }
 
 bool Ps3Files::rename(const std::string& from, const std::string& to) {
     if (!lock_.ready()) return false;
     const std::lock_guard<rb::Lock> guard(lock_);
-    if (!let_go(from) || !settle(from) || !settle(to)) return false;
+    if (!let_go(from) || lost_.contains(from) || !settle(from) || !settle(to)) return false;
     if (disk::rename(from, to) != Error::None) return false;
     sync_file(to);  // so that the new name survives a power loss
     return true;
@@ -252,10 +255,11 @@ bool Ps3Files::remove(const std::string& path) {
     if (!lock_.ready()) return false;
     const std::lock_guard<rb::Lock> guard(lock_);
     let_go(path);
-    if (lost_ == path) lost_.clear();
-    if (!settle(path)) return false;
+    if (!settle(path) || (own(path) && !gone(path + ".tmp"))) return false;
     const Error error = disk::remove_file(path);
-    return error == Error::None || (error == Error::Missing && disk_there(path));
+    if (error != Error::None && (error != Error::Missing || !disk_there(path))) return false;
+    lost_.erase(path);
+    return true;
 }
 
 FileResult Ps3Files::free_bytes(const std::string& path, uint64_t& bytes) {

@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <memory>
+#include <set>
 
 // The Files of the PS3, for any number of threads. lv2 can't replace a file by renaming another one to its name, so
 // write_atomic takes several steps, and the next call for that file finishes or undoes what a power loss left of them.
@@ -53,6 +54,6 @@ private:
     Open reader_, writer_;
     std::unique_ptr<char[]> buffer_;  // appended, but not written yet
     size_t used_ = 0;
-    std::string lost_;  // a file whose appended data couldn't be written: its next flush fails
+    std::set<std::string> lost_;  // files whose appended data couldn't be written. flush and rename fail until they are cut
     std::atomic<uint64_t> slowestAtomic_ = 0, slowestFlush_ = 0;
 };

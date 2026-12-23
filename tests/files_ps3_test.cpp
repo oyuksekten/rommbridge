@@ -160,6 +160,21 @@ TEST(flush_tells_when_appended_data_was_lost) {
     CHECK(!ps3.files->flush("/dev_hdd0/d/none"));
 }
 
+TEST(lost_data_of_two_files) {
+    Ps3 ps3;
+    ps3.disk.space = 4;
+    const std::string a = "/dev_hdd0/d/a", b = "/dev_hdd0/d/b";
+    ps3.files->append(a, "12345");
+    ps3.files->append(b, "12345");
+    CHECK(!ps3.files->flush(b) && !ps3.files->flush(a));
+    CHECK(!ps3.files->rename(a, a + "2") && !ps3.files->rename(b, b + "2"));
+    ps3.disk.space = 100;
+    CHECK(!ps3.files->flush(a));  // more space doesn't bring it back
+    CHECK(ps3.files->truncate(a, 0) && ps3.files->append(a, "12345") && ps3.files->flush(a) && ps3.files->rename(a, a + "2"));
+    CHECK(ps3.content(a + "2") == "12345");
+    CHECK(!ps3.files->rename(b, b + "2") && ps3.files->remove(b) && ps3.files->append(b, "x") && ps3.files->flush(b));
+}
+
 TEST(rename_and_remove) {
     Ps3 ps3;
     ps3.disk.put("/dev_hdd0/d/a", "a");
@@ -231,6 +246,56 @@ TEST(changes_right_after_a_power_loss) {
             }
             if (!lost) break;
         }
+}
+
+namespace {
+
+// Looks at the folder itself, not through Ps3Files.
+bool token_left(const TestDisk& disk) {
+    for (const auto& entry : std::filesystem::directory_iterator(disk.root + data))
+        if (disk.content(data + "/" + entry.path().filename().string()).find("rmm_new") != std::string::npos) return true;
+    return false;
+}
+
+}  // namespace
+
+TEST(no_token_is_left_after_a_remove) {
+    const std::string account = data + "/account.txt";
+    for (const bool hadOne : {false, true})
+        for (const bool powerLoss : {false, true})
+            for (int variant = 0; variant < (powerLoss ? 8 : 1); ++variant)
+                for (int at = 1;; ++at) {
+                    Ps3 ps3;
+                    if (hadOne) CHECK(ps3.files->write_atomic(account, "old"));
+                    std::filesystem::create_directories(ps3.disk.root + data);
+                    ps3.disk.calls = 0;
+                    if (powerLoss) lose_power(ps3.disk, at, variant);
+                    else ps3.disk.failAt = at;
+                    ps3.files->write_atomic(account, "rmm_new");
+                    const bool reached = ps3.disk.calls >= at;
+                    ps3.disk.failAt = 0;
+                    if (powerLoss) ps3.restart();
+                    CHECK(ps3.files->remove(account));
+                    CHECK(!token_left(ps3.disk));
+                    if (!reached) break;
+                }
+}
+
+TEST(next_use_clears_what_a_power_loss_left) {
+    Ps3 ps3;
+    ps3.disk.put(data + "/account.txt.tmp", "rmm_new");
+    CHECK(ps3.content(data + "/account.txt") == "missing" && !token_left(ps3.disk));
+}
+
+TEST(a_failed_rename_leaves_no_copy) {
+    Ps3 ps3;
+    ps3.files->write_atomic(queuePath, "old");
+    for (int at = 1; at < 12; ++at) {
+        ps3.disk.failAt = ps3.disk.calls + at;
+        if (ps3.files->write_atomic(queuePath, "new")) ps3.files->write_atomic(queuePath, "old");
+        ps3.disk.failAt = 0;
+        CHECK(!ps3.disk.has(queuePath + ".tmp"));
+    }
 }
 
 TEST(one_failed_call_never_looks_like_a_missing_file) {
