@@ -330,14 +330,14 @@ private:
         ++failures_;
         show(entry, State::Waiting, reason);
         set_line(Line::WaitingForNetwork);
-        networkBack_ = false;
+        // The network can have come back since the attempt began. When it comes and goes, each attempt still waits 5 seconds.
+        const int soonest = early_ ? 5 : 1;
         for (int i = 0; i < seconds && going(); ++i) {
-            if (offline && networkBack_) {
-                failures_ = 0;
-                return;
-            }
+            if (offline && i >= soonest && networkBack_) break;
             wait_(1);
         }
+        early_ = offline && networkBack_.exchange(false);
+        if (early_) failures_ = 0;
     }
 
     // ---- What the player sees
@@ -590,6 +590,7 @@ private:
             entry.movedAt.reset();
             if (failures_ > 0) show(entry, State::Downloading);
             failures_ = 0;
+            early_ = false;
             {
                 const std::lock_guard<Lock> guard(lock_);
                 entry.item.done = others + received.length();
@@ -615,6 +616,7 @@ private:
             request.expectedSize = file.size;
             request.validator = &part.validator;
             request.keepGoing = [this] { return going(); };
+            networkBack_ = false;
             const FetchEnd end = http_.fetch(request, sink);
             if (broken_) return false;
             if (!diskFailed && !removed(entry)) record(entry, i, received, diskFailed);
@@ -859,7 +861,7 @@ private:
     const std::function<Account()> account_;
     const std::function<void(int)> wait_;
     const uint64_t saveEvery_;
-    std::atomic<bool> networkBack_ = false;  // for the wait in progress
+    std::atomic<bool> networkBack_ = false;  // since the last attempt began
 
     mutable Lock lock_;
     Entries entries_;
@@ -874,6 +876,7 @@ private:
     uint64_t renewedAt_ = 0, lastSecond_ = 0;
     Entry* current_ = nullptr;
     State shown_ = State::Waiting;  // the last state given to show
+    bool early_ = false;  // the last wait ended because the network was back
     int failures_ = 0;  // in a row, without a byte in between
     uint64_t downloads_ = 0;  // files completed with bytes from the server, not from the disk
     std::string refusedToken_;

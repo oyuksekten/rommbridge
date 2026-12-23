@@ -1160,14 +1160,36 @@ TEST(network_back_is_no_fast_retry_while_the_server_is_down) {
     CHECK(world->waits == (std::vector<int>{5, 10, 20, 40, 5, 5, 10, 20, 40, 60, 60, 60}));
 }
 
-TEST(network_back_counts_only_during_a_wait) {
+// The attempt had started without the network, so the long wait after it would be for nothing.
+TEST(network_back_during_an_attempt_shortens_the_next_wait) {
+    World world;
+    world.http.next = {6, FetchEnd::Offline};
+    int attempts = 0;
+    world.http.onFetch = [&] {
+        if (++attempts == 5) world->queue.network_back();
+    };
+    world->queue.add({game(world.http, 1)});
+    world->run();
+    CHECK(world->waits == (std::vector<int>{5, 10, 20, 40, 1, 5}));
+}
+
+TEST(network_back_before_an_attempt_is_over) {
     World world;
     world.http.next = {2, FetchEnd::Offline};
-    world.http.onFetch = [&] { world->queue.network_back(); };
     world->queue.network_back();
     world->queue.add({game(world.http, 1)});
     world->run();
     CHECK(world->waits == (std::vector<int>{5, 10}));
+}
+
+TEST(a_network_that_comes_and_goes_is_no_fast_loop) {
+    World world;
+    world.http.next = {6, FetchEnd::Offline};
+    world.http.onFetch = [&] { world->queue.network_back(); };
+    world->onWait = [&] { world->queue.network_back(); };
+    world->queue.add({game(world.http, 1)});
+    world->run();
+    CHECK(world->waits == (std::vector<int>{1, 5, 5, 5, 5, 5}));
 }
 
 // The server answers, so its pause has nothing to do with the PS3's network.
