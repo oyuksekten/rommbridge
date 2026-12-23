@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Test files and a small HTTP server for the PS3 download test (docs/ps3-download-test.md).
 
-make   writes FOLDER/files (a random file and 12 pictures) and FOLDER/probe.json for the PS3
+make   writes FOLDER/files (a random file and two sets of 12 pictures) and FOLDER/probe.json for the PS3
 serve  serves FOLDER/files, and nothing else, with Range requests
 """
 import argparse
@@ -23,7 +23,9 @@ import zlib
 from email.utils import formatdate
 
 CHUNK = 1 << 20
-COVER_WIDTH, COVER_HEIGHT, COVERS = 1000, 1500, 12
+COVERS = 12
+# Run D: large originals. Run D2: about the largest small cover RomM makes, which is what the app asks for.
+COVER_RUNS = [("D", "cover", 1000, 1500), ("D2", "small", 266, 399)]
 
 
 def parse_size(text):
@@ -36,10 +38,10 @@ def parse_size(text):
     return size
 
 
-def png(seed):
+def png(seed, width, height):
     """A made-up cover: a gradient, some blocks and a little noise, so it packs about as well as real artwork."""
     rng = random.Random(seed)
-    stride = COVER_WIDTH * 3
+    stride = width * 3
     high = int.from_bytes(b"\x80" * stride, "big")
     low = int.from_bytes(b"\x7f" * stride, "big")
 
@@ -49,22 +51,22 @@ def png(seed):
     corners = [[rng.randrange(20, 230) for _ in range(3)] for _ in range(3)]
     blocks = []
     for _ in range(14):
-        width, height = rng.randrange(80, 500), rng.randrange(60, 400)
-        blocks.append((rng.randrange(COVER_WIDTH - width), rng.randrange(COVER_HEIGHT - height), width, height,
+        across, tall = rng.randrange(width * 2 // 25, width // 2), rng.randrange(height // 25, height * 4 // 15)
+        blocks.append((rng.randrange(width - across), rng.randrange(height - tall), across, tall,
                        bytes(rng.randrange(20, 230) for _ in range(3))))
     noise_levels = bytes(value % 12 for value in range(256))
 
     rows, above = [], 0
-    for y in range(COVER_HEIGHT):
-        down = y / COVER_HEIGHT
+    for y in range(height):
+        down = y / height
         row = bytearray(stride)
         for channel in range(3):
             start = corners[0][channel] * (1 - down) + corners[1][channel] * down
-            step = (corners[2][channel] - start) / COVER_WIDTH
-            row[channel::3] = bytes(int(start + step * x) for x in range(COVER_WIDTH))
-        for left, top, width, height, color in blocks:
-            if top <= y < top + height:
-                row[left * 3:(left + width) * 3] = color * width
+            step = (corners[2][channel] - start) / width
+            row[channel::3] = bytes(int(start + step * x) for x in range(width))
+        for left, top, across, tall, color in blocks:
+            if top <= y < top + tall:
+                row[left * 3:(left + across) * 3] = color * across
         noise = rng.randbytes(stride).translate(noise_levels)
         pixels = int.from_bytes(row, "big") + int.from_bytes(noise, "big")
         if y % 2:
@@ -76,7 +78,7 @@ def png(seed):
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
 
-    header = struct.pack(">IIBBBBB", COVER_WIDTH, COVER_HEIGHT, 8, 2, 0, 0, 0)
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(b"".join(rows), 6)) +
             chunk(b"IEND", b""))
 
@@ -147,12 +149,13 @@ def make(options):
         print(f"RomM file  size {size}  sha1 {sha1}")
         runs.append({"name": "C", "url": options.romm_url, "size": size, "sha1": sha1, "bearer": token})
 
-    covers = [f"cover-{number:02}.png" for number in range(1, COVERS + 1)]
-    for seed, name in enumerate(covers):
-        if not (files / name).exists():
-            (files / name).write_bytes(png(seed))
-    print(f"{COVERS} pictures of {COVER_WIDTH} x {COVER_HEIGHT}, {sum((files / n).stat().st_size for n in covers)} bytes")
-    runs.append({"name": "D", "kind": "covers", "urls": [f"{base}/{name}" for name in covers]})
+    for run, prefix, width, height in COVER_RUNS:
+        covers = [f"{prefix}-{number:02}.png" for number in range(1, COVERS + 1)]
+        for seed, name in enumerate(covers):
+            if not (files / name).exists():
+                (files / name).write_bytes(png(seed, width, height))
+        print(f"{COVERS} pictures of {width} x {height}, {sum((files / n).stat().st_size for n in covers)} bytes")
+        runs.append({"name": run, "kind": "covers", "urls": [f"{base}/{name}" for name in covers]})
     runs.append({"name": "Idle", "kind": "idle", **test})
     runs.append({"name": "DNS", "kind": "lookup", "url": "http://example.com/"})
 

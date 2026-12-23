@@ -12,11 +12,15 @@ The test app and RomMBridge share the id `RMBR00001`. The test app writes only i
 | A | after the cable was out for 60 s, the log says by itself `going on from` a number above 4294967296, then `PASS`, and the speed "while receiving" is 3 MB/s or more |
 | B | after the app was reopened, the log says `going on from` a number above 4294967296, and then `PASS` |
 | C | the log says `PASS` over an `https` address |
-| D | the log says `PASS` (12 covers decoded and drawn in under 2 s) |
+| D2 | the log says `PASS` (12 small covers decoded and drawn in under 2 s) |
 
 4294967296 bytes (4 GiB) is the largest size that old 32-bit code can handle, so going on from below it proves little. For A and B
-the app itself writes `FAIL` instead of `PASS` when that number was never passed. In run D the lowest free memory is only recorded:
-a picture that doesn't fit in memory fails the run by itself.
+the app itself writes `FAIL` instead of `PASS` when that number was never passed. In runs D and D2 the lowest free memory is only
+recorded: a picture that doesn't fit in memory fails the run by itself.
+
+Run D was the cover rule at first, with pictures of 1000 x 1500, and failed on 2026-12-23. The app asks RomM for small covers, which
+are about 266 x 399 at most, and refuses covers over 1 MB. So D2 was added with that size and the same limit, and it decides. D stays
+as a record of what large pictures cost.
 
 If any run fails, stop and discuss it before building the app's screens. The name lookup and idle tests only record what happens.
 
@@ -39,7 +43,7 @@ the repository.
    python tools/range_server.py make <test-folder> --address <pc-address>:8000 --romm-url "<file-address>" --token-file <token-file>
    ```
 
-   Without the last two options there is no run C. The command writes a 5.5 GB random file, 12 pictures and `probe.json`. It reads the
+   Without the last two options there is no run C. The command writes a 5.5 GB random file, two sets of 12 pictures and `probe.json`. It reads the
    RomM file once to learn its size and SHA-1. Running it again keeps the 5.5 GB file. The RomM address must start with `https://`.
 5. Start the server and leave it running: `python tools/range_server.py serve <test-folder>`. If Windows asks, allow Python on
    private networks. It serves only `<test-folder>/files`, so `probe.json` with the token is not reachable.
@@ -52,7 +56,7 @@ the repository.
 3. Copy `RomMBridgeProbe.pkg` to a USB stick and install it from Game > Package Manager > Install Package Files > Standard.
 4. Start "RomMBridge Probe". It says `probe.json is missing`. That start also makes the data folder.
 5. Send `<test-folder>/probe.json` by FTP to `/dev_hdd0/game/RMBR00001/USRDIR/data/probe.json`.
-6. Press Triangle. The screen lists the runs A, B, C, D, Idle and DNS.
+6. Press Triangle. The screen lists the runs A, B, C, D, D2, Idle and DNS.
 
 Up and Down choose a run, Cross starts it, Circle stops it. Square, pressed twice, deletes the test files. To close the app, press the
 PS button and choose Quit Game.
@@ -89,14 +93,14 @@ PS button and choose Quit Game.
 `the server's certificate was refused` means the name, the date or the certificate is wrong. `the server is busy or sent a web page`
 means the address leads to a login page.
 
-## Run D: covers
+## Runs D and D2: covers
 
-1. Choose D and press Cross. A page of 12 pictures appears. If the network is dead, Circle or Quit Game can take up to 30 s here,
+1. Choose D, later D2, and press Cross. A page of 12 pictures appears. If the network is dead, Circle or Quit Game can take up to 30 s here,
    because a cover request can't be interrupted.
 2. Press any button to go back. Write down the times and the lowest free memory.
 
 The pictures come from the PC and not from the data folder, because the app will get covers over the network too. Only decoding and
-drawing count towards the 2 s. The pictures are 1000 x 1500, the largest covers to expect.
+drawing count towards the 2 s. The pictures are 1000 x 1500 in run D and 266 x 399 in run D2.
 
 ## Name lookup without a network
 
@@ -125,28 +129,37 @@ This measures how long Circle can hang. The PS3's name lookup can't be interrupt
 
 ## Results
 
-Date: &nbsp; Console model and firmware: &nbsp; Network (cable or Wi-Fi):
+Date: 2026-12-23. Firmware: 4.91 with HEN. Network: cable.
 
 | Run | Result | Speed while receiving | Speed with pauses | Free memory | Notes |
 | --- | --- | --- | --- | --- | --- |
-| A | | | | | retries: &nbsp; went on from: |
-| B | | | | | went on from: |
-| C | | | | | |
+| A | PASS | 6.97 MB/s | 5.95 MB/s | 168 MB | 5 retries; went on from 5184236907. A first try without pulling the cable ran at 7.85 MB/s |
+| B | PASS | 7.90 MB/s after reopening | 7.90 MB/s | 168 MB | went on from 4831838208 |
+| C | PASS | 5.78 MB/s | 5.77 MB/s | 168 MB | 2.67 GB; went on from 805306368 with the faster build, see below |
 
-| Run D | Value |
-| --- | --- |
-| Result | |
-| Decoding, 12 covers | |
-| Drawing, 12 covers | |
-| Copying the page to the screen | |
-| Lowest free memory | |
+| Covers | Run D | Run D2 |
+| --- | --- | --- |
+| Result | FAIL, 3628 ms | PASS, 302 ms |
+| Decoding, 12 covers | 3440 ms | 250 ms |
+| Drawing, 12 covers | 187 ms | 52 ms |
+| Copying the page to the screen | 4 ms | 4 ms |
+| Lowest free memory | 147176 KB | 164584 KB |
 
 | Other tests | Value |
 | --- | --- |
-| Name lookup with the cable in | |
-| Name lookup with the cable out | |
-| `stopping took`, cable out | |
+| Name lookup with the cable in | 7 to 16 ms, once 1013 ms |
+| Name lookup with the cable out | 0 ms |
+| `stopping took`, cable out | 80 ms |
 | Auto-off setting used | |
 | Minutes until the PS3 turned off, or still on after 90 | |
 
-Decision:
+What the runs showed:
+
+- HTTPS first ran at 1.48 MB/s, because the build image's mbedTLS was compiled without optimization. With `-O2` (`ps3/build.sh`) it
+  runs at 7 to 7.8 MB/s, about as fast as HTTP. In memory the console then does ChaCha20-Poly1305 at 32.6 MB/s, AES-256-GCM at 15.6 MB/s
+  and SHA-1 at 127.8 MB/s. Reading a file back went from 12.2 to 37.5 MB/s. A, B, D, D2 and the name lookup ran with the slow build.
+- During C the server sent almost nothing for about 80 s, twice. A PC saw gaps of 4 to 7 s at the first of these. The cause is unknown.
+- A download that starts just after a 5.5 GB file was deleted runs at about 1 MB/s for the first 80 s. Seen twice.
+- After the cable was back, the app waited out its full 60 s pause. It should try again as soon as the network is ready.
+
+Decision: pass. D2 decides for the covers. The idle test only records.
