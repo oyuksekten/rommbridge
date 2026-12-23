@@ -102,7 +102,11 @@ public:
             if (stopped(request)) return FetchEnd::Stopped;
             const std::string_view part = std::string_view(file.content).substr(at, chunk);
             if (beforeSink) beforeSink(sent);
-            if (!sink(part.data(), part.size())) return FetchEnd::SinkFailed;
+            try {
+                if (!sink(part.data(), part.size())) return FetchEnd::SinkFailed;
+            } catch (const std::exception&) {
+                return FetchEnd::SinkFailed;  // as the real one: nothing may throw through curl
+            }
         }
         return FetchEnd::Complete;
     }

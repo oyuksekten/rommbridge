@@ -75,6 +75,7 @@ struct Offer {
     std::string origin = {};
     BatchPlan keep = {}, replace = {};  // replace is empty when no game is there already
     std::vector<std::string> queued = {};
+    std::string retried = {};  // the id of the item it is for, with From::Retry
     bool remind = false, replacing = false;
 
     BatchPlan& plan() { return replacing ? replace : keep; }
@@ -652,7 +653,6 @@ private:
         screen_ = screen;
         busy_ = false;
         offerThere_.reset();
-        offerInDownloads_.reset();
         page(screen).message.clear();
         return ++visit_;
     }
@@ -895,6 +895,7 @@ private:
         place_ = MenuPlace::Home;
         inMenu_ = false;
         offer_.reset();
+        offerInDownloads_.reset();
         keyboard_.reset();
         typed_ = shown_address(account.origin);
         page(Screen::Pairing) = {"Sign in to RomM again", "", {}, 0};
@@ -954,6 +955,7 @@ private:
         place_ = MenuPlace::Home;
         inMenu_ = false;
         offer_.reset();
+        offerInDownloads_.reset();
         typed_ = shown_address(old.origin);
         show_address("Disconnecting");
         later([this, visit = visit_, old] {
@@ -1409,6 +1411,7 @@ private:
     void show_waiting_offer() {
         if (offer_ || keyboard_ || in_menu() || place_ == MenuPlace::Settings || !answers_.empty()) return;
         std::optional<Offer>& waiting = place_ == MenuPlace::Downloads ? offerInDownloads_ : offerThere_;
+        if (waiting && waiting->from == From::Retry && !needs_attention(waiting->retried)) waiting.reset();
         if (waiting) show_summary(*std::exchange(waiting, std::nullopt));
     }
 
@@ -1597,16 +1600,24 @@ private:
             {{"Keep it", nullptr}, {"Remove it", now}});
     }
 
+    // False when the player has removed it, or started it again.
+    bool needs_attention(const std::string& id) const {
+        return std::ranges::any_of(queue_.items(), [&](const Item& item) {
+            return item.id == id && item.state == State::NeedsAttention;
+        });
+    }
+
     // The game may have changed on the server, so it is looked up again. When it is still the same, the queue goes on with
     // what it has.
     void retry(const Item& item) {
         page(Screen::Downloads).message = "Asking the server about " + item_name(item);
         later([this, item] {
             // Another press can have started it again already.
-            if (std::ranges::none_of(queue_.items(), [&](const Item& now) {
-                    return now.id == item.id && now.state == State::NeedsAttention;
-                }))
+            if (!needs_attention(item.id)) {
+                const std::lock_guard<Lock> guard(lock_);
+                page(Screen::Downloads).message.clear();
                 return;
+            }
             const Account account = account_now();
             Rom fresh;
             const bool known = !account.token.empty() && account.origin == item.origin &&
@@ -1615,6 +1626,7 @@ private:
             if (known) {
                 keep_chosen_files(item, fresh);
                 offer = look({fresh}, From::Retry, item.origin);
+                offer->retried = item.id;
                 const Placement now = place(fresh, folders_);
                 if (same_files(now, item.place) && (item.replace || offer->keep.existing.empty())) offer.reset();
                 // Its licence is gone or no longer good. Trying again says so.
@@ -1622,7 +1634,8 @@ private:
             }
             const std::lock_guard<Lock> guard(lock_);
             page(Screen::Downloads).message.clear();
-            if (account_now().token != account.token) return;  // signed out meanwhile
+            // Signed out or removed meanwhile.
+            if (account_now().token != account.token || !needs_attention(item.id)) return;
             if (!offer) {
                 resume_if_nothing_waits();
                 queue_.resume(item.id);
@@ -1809,7 +1822,7 @@ private:
     std::set<std::string> arrived_;  // ids of the items that finished since this list was opened
 
     std::optional<Offer> offer_;  // while the summary is open
-    // Those that came while their page wasn't on top: that of screen_, and Downloads. go_to drops them.
+    // Those that came while their page wasn't on top: that of screen_, which go_to drops, and Downloads.
     std::optional<Offer> offerThere_, offerInDownloads_;
     std::vector<Choice> choices_;
 

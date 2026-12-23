@@ -2222,6 +2222,63 @@ TEST(what_a_retry_asks_waits_for_its_page) {
     }
 }
 
+TEST(a_removed_download_is_not_offered_again) {
+    const auto fail = [](Ps3& ps3, bool replace) {
+        ps3.site.games.resize(1);
+        start_all(ps3);
+        if (replace) ps3.files.files["/dev_hdd0/ROMS/snes/alpha.sfc"] = {"old", 3, true};
+        else ps3.site.games.at(0).files.at(0) = {111, "alpha.sfc", 1500, "2026-02-02"};
+        ps3.serve();
+        ps3.download();
+        CHECK(ps3.view().detail == "1 needs attention");
+        keys_only(ps3, Key::Ok);
+    };
+    for (const bool replace : {true, false}) {
+        Ps3 ps3;  // removed before the server has answered
+        fail(ps3, replace);
+        Held held(ps3);
+        keys_only(ps3, {Key::Search, Key::Down, Key::Ok});
+        held.release();
+        CHECK(ps3.settle().view().title == "Downloads" && ps3.view().rows.empty());
+        CHECK(ps3.press({Key::Downloads, Key::Downloads}).view().rows.empty());
+    }
+    {
+        Ps3 ps3;  // removed while the answer waits under the question
+        fail(ps3, true);
+        keys_only(ps3, {Key::Search, Key::Down});
+        CHECK(ps3.settle().view().title == "Remove Alpha?");
+        CHECK(ps3.press(Key::Ok).view().title == "Downloads" && ps3.view().rows.empty());
+    }
+    {
+        Ps3 ps3;  // removed before the server was asked
+        fail(ps3, true);
+        keys_only(ps3, {Key::Search, Key::Down, Key::Ok});
+        CHECK(has(ps3.view().message, "Asking the server"));
+        CHECK(ps3.settle().view().rows.empty() && ps3.view().message == "No downloads yet.");
+    }
+    {
+        Ps3 ps3;  // kept: the question comes
+        fail(ps3, true);
+        keys_only(ps3, Key::Search);
+        CHECK(has(all_text(ps3.settle().press(Key::Ok).view()), "Replace the games"));
+    }
+}
+
+TEST(another_download_keeps_what_a_retry_asks) {
+    Ps3 ps3;
+    ps3.files.files[data + "/reminded.txt"] = {"1", 1, true};
+    ps3.start().open_platform("Super Nintendo").press({Key::Ok, Key::Ok});
+    ps3.files.files["/dev_hdd0/ROMS/snes/alpha.sfc"] = {"old", 3, true};
+    ps3.download();
+    CHECK(ps3.view().detail == "1 needs attention");
+    keys_only(ps3, {Key::Ok, Key::Downloads});
+    ps3.settle().press({Key::Back, Key::Right, Key::Ok});
+    CHECK(ps3.view().title == "Beta");
+    keys_only(ps3, {Key::Ok, Key::Left});  // its download begins while the menu is open
+    CHECK(ps3.settle().view().menu.at(1).badge == 1);
+    CHECK(has(all_text(ps3.press({Key::Down, Key::Right}).view()), "Replace the games"));
+}
+
 TEST(signed_out_while_in_the_menu) {
     Ps3 ps3;
     ps3.start().site.replies["/api/roms?"] = {401, ""};

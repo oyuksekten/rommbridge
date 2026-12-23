@@ -95,6 +95,41 @@ TEST(received_bytes_start_the_waits_again) {
     CHECK(world.complete(one));
 }
 
+TEST(short_memory_in_a_callback_waits) {
+    // Before the first byte, and later on, where the waits begin again.
+    for (const int good : {0, 5}) {
+        World world(1 << 20);
+        const Item one = game(world.http, 1);
+        world->queue.add({one});
+        int left = good, thrown = 0;
+        world.files.before = [&](std::string_view call, const std::string& path) {
+            if (call != "append" || path != partOf1 || thrown == 4 || left-- > 0) return;
+            ++thrown;
+            throw std::bad_alloc();
+        };
+        world->onWait = [&] { CHECK(world->state("1") == State::Waiting && world->reason("1").empty()); };
+        world->run();
+        CHECK(thrown == 4 && (world->waits == std::vector{5, 10, 20, 40}));
+        CHECK(world.http.fetches.size() == 5 && world.complete(one));
+        CHECK(world.http.fetches[1].offset == static_cast<uint64_t>(good) * 40);
+    }
+}
+
+TEST(short_memory_while_saving_waits) {
+    World world(1 << 20);
+    const Item one = game(world.http, 1);
+    world->queue.add({one});
+    world.http.dropAfter = 400;
+    bool thrown = false;
+    world.files.before = [&](std::string_view call, const std::string& path) {
+        if (thrown || call != "write_atomic" || path != queueFile || world.http.fetches.empty()) return;
+        thrown = true;
+        throw std::bad_alloc();
+    };
+    world->run();
+    CHECK(thrown && world.complete(one) && world->waits.size() == world.http.fetches.size() - 1);
+}
+
 TEST(always_refused_file_does_not_block_the_night) {
     for (const FetchEnd end : {FetchEnd::ServerBusy, FetchEnd::Redirected}) {
         World world;

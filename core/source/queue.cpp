@@ -612,14 +612,15 @@ private:
         Part& part = entry.parts[i];
         recount(entry);
         const uint64_t others = entry.item.done - part.position;
-        bool diskFailed = false, arrived = false;
+        bool diskFailed = false, arrived = false, left = false;
         // An empty file is never given to the sink.
         if (file.size == 0 && !(still_ours() && files_.append(path, "") && files_.flush(path)))
             return needs_attention(entry, cannotWrite);
 
         const auto sink = [&](const char* data, size_t size) {
             // Asked again because saving a change can block.
-            if (!going() || !still_ours()) return false;
+            left = !going() || !still_ours();
+            if (left) return false;
             if (!files_.append(path, {data, size})) {
                 diskFailed = true;
                 return false;
@@ -657,14 +658,27 @@ private:
             request.validator = &part.validator;
             request.keepGoing = [this] { return going(); };
             networkBack_ = false;
+            left = false;
             const FetchEnd end = http_.fetch(request, sink);
             if (broken_) return false;
-            if (!diskFailed && !removed(entry)) record(entry, i, received, diskFailed);
+            // An exception, which means that the memory is short. It ended the fetch, or comes now.
+            bool threw = end == FetchEnd::SinkFailed && !left;
+            try {
+                if (!diskFailed && !removed(entry)) record(entry, i, received, diskFailed);
+            } catch (const std::exception&) {
+                threw = true;
+            }
             if (diskFailed) {
                 cut(path, part.position);
                 return needs_attention(entry, about(place, cannotWrite));
             }
             if (broken_) return false;
+            if (threw) {
+                if (!going()) return false;
+                wait_to_retry(entry, "", true);
+                if (!going()) return false;
+                continue;
+            }
             if (end == FetchEnd::Complete) {
                 downloads_ += arrived;
                 return true;
@@ -707,9 +721,10 @@ private:
             diskFailed = true;
             return false;
         }
-        part.position = received.length();
         // It holds the last bytes themselves, and a licence is a key. Without it, a licence starts again after a stop.
-        part.hash = is_licence(place) ? "" : received.save();
+        std::string hash = is_licence(place) ? "" : received.save();
+        part.position = received.length();
+        part.hash = std::move(hash);
         return save();
     }
 
