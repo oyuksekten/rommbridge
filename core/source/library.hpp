@@ -22,13 +22,16 @@ struct Game {
 struct GamePart {
     std::vector<std::optional<Game>> games;  // one for each place; nothing where RomM's answer had no usable game
     int total = 0;
-    std::optional<std::vector<Letter>> letters;  // no value when they weren't asked for
+    // No value only when they weren't asked for. When they were and RomM gave none it is an empty vector: otherwise
+    // GameList would ask for them again and again.
+    std::optional<std::vector<Letter>> letters;
 };
 
 // A long list of which only some parts are here. Without lock, network or drive.
 class GameList {
 public:
     static constexpr int columns = 5, shown = 15, perLoad = 25;  // shown: two full rows and the top of the third
+    static constexpr int mostGames = 1000000;  // a larger total counts as this
 
     explicit GameList(bool withLetters = false);
 
@@ -41,13 +44,14 @@ public:
     std::optional<int> wanted() const;  // the first place of the part to load next
     bool letters_wanted() const { return lettersWanted_; }  // ask for them with the next part
     // Ignores a part that is no longer near. Another total means that the library changed: only this part stays.
+    // An empty list stays empty: to look again, make a new one.
     void put(int first, GamePart);
 
     bool move(sbui::Move);    // false: Left from the first column or in an empty list, so go to the menu
     void jump(bool forward);  // to the next or previous letter
     const std::vector<Letter>& letters() const { return letters_; }
     char letter() const;                // the cursor's, 0 without letters
-    std::vector<int> pictures() const;  // up to 24 places with a game, the most urgent first
+    std::vector<int> pictures() const;  // up to 24 places with a game, the most urgent first; some may have no cover
     void each(const std::function<void(Game&)>&);
 
 private:

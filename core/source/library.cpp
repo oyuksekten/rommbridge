@@ -55,7 +55,7 @@ std::optional<int> GameList::wanted() const {
 
 void GameList::put(int first, GamePart part) {
     if (!std::ranges::contains(near(), first)) return;
-    const int total = std::max(part.total, 0);
+    const int total = std::clamp(part.total, 0, mostGames);
     if (total_ >= 0 && total != total_) {
         parts_.clear();
         letters_.clear();
@@ -96,8 +96,11 @@ void GameList::jump(bool forward) {
     if (forward) {
         to = std::ranges::upper_bound(letters_, cursor_, {}, &Letter::first);
     } else {
-        to = letter_at(letters_, cursor_);
-        if (to != letters_.cend() && to != letters_.cbegin()) --to;
+        // From inside a letter to the one before it. Two letters can begin at the same place.
+        const auto here = letter_at(letters_, cursor_);
+        if (here == letters_.cend()) return;
+        to = std::ranges::lower_bound(letters_, here->first, {}, &Letter::first);
+        if (to != letters_.cbegin()) --to;
     }
     if (to == letters_.cend() || to->first == cursor_ || to->first >= total_) return;
     forward_ = forward;

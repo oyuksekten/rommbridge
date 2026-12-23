@@ -166,6 +166,44 @@ TEST(no_letters) {
     CHECK(is(list, 5, 0) && list.letter() == 0);
 }
 
+// Without this the same part would be asked for again and again.
+TEST(letters_that_never_come) {
+    GameList list(true);
+    list.put(0, part(0, 10));  // no answer about letters
+    CHECK(list.letters_wanted() && list.wanted() == 0);
+    list.put(0, with_letters(0, 10, {}));  // an answer: there are none
+    CHECK(!list.letters_wanted() && !list.wanted() && list.letters().empty());
+}
+
+TEST(letters_with_the_same_place) {
+    GameList list(true);
+    list.put(0, with_letters(0, 100, {{'A', 0}, {'B', 40}, {'C', 40}, {'D', 80}}));
+    for (const int place : {40, 80}) {
+        list.jump(true);
+        CHECK(list.cursor() == place);
+    }
+    list.jump(false);
+    CHECK(list.cursor() == 40);
+    list.jump(false);
+    CHECK(list.cursor() == 0);
+}
+
+TEST(a_total_that_cannot_be_right) {
+    constexpr int most = 2147483647;
+    GameList list;
+    list.put(0, part(0, 60));
+    GamePart answer = part(0, 60);
+    answer.total = most;
+    list.put(0, std::move(answer));
+    CHECK(list.total() == GameList::mostGames);
+    go(list, Move::Down, GameList::mostGames / GameList::columns + 5);
+    CHECK(list.cursor() == GameList::mostGames - GameList::columns);
+    CHECK(list.wanted() == GameList::mostGames - GameList::perLoad);
+    CHECK(list.pictures().empty());
+    list.put(GameList::mostGames - GameList::perLoad, with_letters(0, most));  // the same total again
+    CHECK(list.loaded(list.cursor()) && list.total() == GameList::mostGames);
+}
+
 TEST(library_changed) {
     GameList list(true);
     list.put(0, with_letters(0, 1000));
