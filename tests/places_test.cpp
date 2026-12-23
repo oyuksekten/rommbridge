@@ -165,8 +165,21 @@ TEST(retro_slugs_and_endings) {
     CHECK(refusal("genesis", file("a.smd bin")) == badType);
 }
 
+TEST(nds_goes_to_salsads) {
+    std::string why = "old";
+    CHECK(rb::supported("nds", why) && why.empty());
+    const Placement result = placed("nds", {file("Game.nds")});
+    CHECK(result.files.size() == 1 && result.whenReady == "Open it from your emulator.");
+    const rb::Place to = only("nds", file("Game.NDS"));
+    CHECK(to.folder == "/dev_hdd0/salsads" && to.name == "Game.NDS" && to.check == Check::RomHash);
+    RomFile unhashed = file("Game.nds");
+    unhashed.sha1 = unhashed.md5 = "";
+    CHECK(only("nds", unhashed).check == Check::SizeOnly);
+    for (const char* other : {"Game.zip", "Game.7z", "Game.bin", "Game.gba"}) CHECK(refusal("nds", file(other)) == badType);
+}
+
 TEST(unsupported_platforms) {
-    for (const char* slug : {"n64", "nds", "c64", "colecovision", "sega32", "switch", "", "NES", "ne", "nes fds"}) {
+    for (const char* slug : {"n64", "3ds", "c64", "colecovision", "sega32", "switch", "", "NES", "ne", "nes fds"}) {
         std::string why;
         CHECK(!rb::supported(slug, why) && why == unsupported);
         CHECK(all_refused(placed(slug, {file("a.zip")}), 1, unsupported));

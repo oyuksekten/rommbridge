@@ -152,7 +152,7 @@ public:
     // Ends the download in progress within 0.1 seconds, keeping what has arrived. A request to the server that Jobs or
     // Covers is waiting for ends by itself, at the latest after Http's own time limit.
     // The next work(Worker::Jobs) finishes a disconnect on this PS3, without telling the server, and writes a changed view
-    // (Key::ChangeView), so it must still be called.
+    // (Key::ChangeView) or setting, so it must still be called.
     void stop();
 
 private:

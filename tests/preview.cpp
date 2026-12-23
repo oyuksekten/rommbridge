@@ -421,7 +421,9 @@ void home(Preview& preview) {
         preview.draw("home-menu", ps3.press(Key::Back));
         ps3.press({Key::Down, Key::Down});
         preview.draw("settings-menu", ps3);
-        ps3.press({Key::Right, Key::Next});
+        ps3.press(Key::Right).go_to("Show all consoles");
+        preview.draw("settings-show-all", ps3);
+        ps3.press({Key::Ok, Key::Next});
         preview.draw("settings", ps3);
         preview.draw("question", ps3.press(Key::Ok));
         ps3.press({Key::Back, Key::Left, Key::Up});
@@ -440,6 +442,9 @@ void home(Preview& preview) {
             more.push_back(machine);
         ps3.site.platforms = platforms(more);
         ps3.start();
+        preview.draw("home-hidden", ps3);
+        ps3.show_all_consoles();
+        preview.draw("home-all", ps3);
         ps3.press({Key::Down, Key::Down, Key::Down, Key::Right});
         preview.draw("home-scrolled-unsupported", ps3);
         times(ps3, Key::Down, 2);
@@ -451,6 +456,9 @@ void home(Preview& preview) {
         ps3.site.icon = [](const std::string&) { return rb::Reply{404, ""}; };
         ps3.start();
         preview.draw("home-without-icons", ps3);
+        ps3.site.platforms = platforms({{"vsmile", "V.Smile", 7}, {"ps2", "PlayStation 2", 61}});
+        ps3.start();
+        preview.draw("home-none-playable", ps3);
         ps3.site.platforms = "[]";
         ps3.start();
         preview.draw("home-no-consoles", ps3);

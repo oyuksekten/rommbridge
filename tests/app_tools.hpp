@@ -156,12 +156,16 @@ private:
                (game.cover ? "\"/covers/" + id + ".png\"" : "null") + R"(,"missing_from_fs":false,"files":[)" + files + "]}";
     }
     rb::Reply page(const std::string& url) const {
-        const std::string platform = query(url, "platform_ids"), search = query(url, "search_term");
-        const std::string slug = platform == "1" ? "ps3" : platform == "5" ? "psx" : "snes";
+        const std::string search = query(url, "search_term"), name = "&platform_ids=";
+        std::set<std::string> slugs;
+        for (size_t at = url.find(name); at != url.npos; at = url.find(name, at + 1)) {
+            const int id = std::atoi(url.c_str() + at + name.size());
+            slugs.insert(id == 1 ? "ps3" : id == 5 ? "psx" : id == 8 ? "n64" : id == 9 ? "ps2" : "snes");
+        }
         const size_t offset = std::stoul(query(url, "offset")), limit = std::stoul(query(url, "limit"));
         std::vector<const Game*> found;
         for (const Game& game : games)
-            if ((platform.empty() || game.slug == slug) && has(game.name, search)) found.push_back(&game);
+            if ((slugs.empty() || slugs.contains(game.slug)) && has(game.name, search)) found.push_back(&game);
         std::string items;
         for (size_t i = offset; i < std::min(found.size(), offset + limit); ++i) {
             if (limit > mostGames || found[i]->id == monster) return {200, "[]"};
@@ -327,6 +331,12 @@ struct Ps3 {
         return press(Key::Right);
     }
     Ps3& ask_to_disconnect() { return open_settings().go_to("Disconnect").press(Key::Ok); }
+    // The setting, from the first column of Home and back to the same tile.
+    Ps3& show_all_consoles() {
+        open_settings().go_to("Show all consoles").press({Key::Ok, Key::Left, Key::Up, Key::Up, Key::Right});
+        CHECK(view().kind == Kind::Home && !view().inMenu);
+        return *this;
+    }
     // Square on the first games, row by row. The cursor starts on the first one and ends on the last.
     Ps3& select_games(int count) {
         for (int i = 0; i < count; ++i) {

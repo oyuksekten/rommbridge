@@ -83,9 +83,9 @@ public:
 
     Api platforms(std::vector<Platform>&);
     // Up to 1000 at a time. BadReply can also mean the page is over 16 MB, which takes many thousands of files:
-    // ask for fewer games. platformId 0: all consoles.
+    // ask for fewer games. No platformIds: all consoles.
     // letters: ask for them too. They stay empty when RomM gives none, or none that make sense: that is still Ok.
-    Api roms(int platformId, std::string_view search, int offset, int limit, RomPage&, bool letters = false);
+    Api roms(const std::vector<int>& platformIds, std::string_view search, int offset, int limit, RomPage&, bool letters = false);
     // One game with fresh details. BadReply also when it is no longer on the server.
     Api rom(int id, Rom&);
     // The picture file as it is, at most 1 MB. RomM names it .png, but it can also be a WebP.

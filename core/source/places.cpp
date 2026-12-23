@@ -44,6 +44,7 @@ constexpr Row rows[] = {
     retro("gb", "gb"),
     retro("gbc", "gbc gb"),
     retro("gba", "gba"),
+    {"nds", "nds", "/dev_hdd0/salsads", open, Check::RomHash},  // SalsaDS reads no archives
     retro("virtualboy", "vb"),
     retro("pokemon-mini", "min"),
     retro("genesis", "md gen smd bin"),

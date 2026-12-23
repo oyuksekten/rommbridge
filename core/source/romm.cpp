@@ -367,13 +367,13 @@ Api Romm::platforms(std::vector<Platform>& result) {
     });
 }
 
-Api Romm::roms(int platformId, std::string_view search, int offset, int limit, RomPage& page, bool letters) {
+Api Romm::roms(const std::vector<int>& platformIds, std::string_view search, int offset, int limit, RomPage& page, bool letters) {
     page = {};
     return guarded(Api::BadReply, [&] {
         std::string url = account_.origin + "/api/roms?with_files=true&with_char_index=" + (letters ? "true" : "false") +
                           "&with_rom_id_index=false&with_provider_metadata=false&order_by=name&offset=" +
                           std::to_string(offset) + "&limit=" + std::to_string(limit);
-        if (platformId != 0) url += "&platform_ids=" + std::to_string(platformId);
+        for (const int id : platformIds) url += "&platform_ids=" + std::to_string(id);
         if (!search.empty()) url += "&search_term=" + percent_encode(search);
         Reply reply;
         const Api api = send({"GET", url, "", account_.token, maxRomsBytes}, reply);

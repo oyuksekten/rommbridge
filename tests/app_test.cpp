@@ -293,7 +293,7 @@ TEST(disconnect_just_before_the_app_closes) {
     ps3.site.nets.clear();
     ps3.app->key(Key::Ok);  // asks for the consoles again
     Held held(ps3);
-    for (const Key key : {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok}) ps3.app->key(key);
+    for (const Key key : {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok}) ps3.app->key(key);
     CHECK(has(ps3.view().message, "Disconnecting"));
     ps3.app->stop();
     held.release();
@@ -342,7 +342,7 @@ TEST(home_page) {
     Ps3 ps3;
     ps3.files.space = 120 * GB;
     ps3.site.platforms.insert(1, R"({"id":7,"slug":"snes","name":"Empty","rom_count":0},)");
-    const View view = ps3.start().view();
+    const View view = ps3.start().show_all_consoles().view();
     CHECK(view.kind == Kind::Home && view.title == "Your consoles" && view.detail == "4 consoles, 10 games");
     CHECK(view.tiles.size() == 4 && view.total == 4 && view.cursor == 0 && view.rows.empty() && view.cells.empty());
     CHECK(view.tiles.at(0).name == "Super Nintendo" && view.tiles.at(0).detail == "2 games" && view.tiles.at(0).usable);
@@ -500,10 +500,11 @@ TEST(settings_page) {
     ps3.files.space = 120 * GB;
     ps3.start().open_settings();
     const View view = ps3.view();
-    CHECK(view.title == "Settings" && view.rows.size() == 3 && view.bar == "120 GB free");
+    CHECK(view.title == "Settings" && view.rows.size() == 4 && view.bar == "120 GB free");
     CHECK(view.rows.at(0).text == "RomM server" && view.rows.at(0).detail == "romm.example.com");
     CHECK(view.rows.at(1).text == "Version" && view.rows.at(1).detail == "0.1");
-    CHECK(view.rows.at(2).text == "Disconnect from RomM");
+    CHECK(view.rows.at(2).text == "Show all consoles" && view.rows.at(2).detail == "Off");
+    CHECK(view.rows.at(3).text == "Disconnect from RomM");
     for (const char* text : {"RomM server", "Version"}) {
         ps3.go_to(text);
         const View before = ps3.view();
@@ -522,7 +523,7 @@ TEST(search_all) {
                       {12, "Alpha Two", "ps3", {{121, "alpha.pkg", 1000}}},
                       {13, "Alpha Three", "ps2", {{131, "alpha.iso", 1000}}},
                       {14, "Beta", "snes", {{141, "beta.sfc", 1000}}}};
-    ps3.start().press({Key::Right, Key::Search});
+    ps3.start().show_all_consoles().press({Key::Right, Key::Search});
     CHECK(ps3.view().keyboard && ps3.view().keyboard->title == "Search all consoles" && ps3.view().keyboard->text.empty());
     ps3.type("  ");
     CHECK(ps3.view().kind == Kind::Home && ps3.site.count("/api/roms?") == 0);
@@ -615,6 +616,7 @@ TEST(icons_that_failed_are_asked_for_when_home_opens) {
             ps3.site.noMemoryFor = on && memory ? "/assets/" : "";
             if (on && !memory) ps3.site.nets[origin + "/assets/"] = rb::Net::Offline;
         };
+        ps3.files.files[data + "/consoles.txt"] = {"all\n", 4, true};
         ps3.site.icon = [](const std::string&) { return rb::Reply{200, an_ico(smallPng)}; };
         fail(true);
         ps3.start();
@@ -653,7 +655,7 @@ TEST(no_consoles) {
     ps3.site.platforms = some;
     keys_only(ps3, Key::Ok);
     CHECK(ps3.view().message == "Loading the consoles" && ps3.view().waiting && ps3.view().kind == Kind::Home);
-    CHECK(ps3.settle().view().tiles.size() == 4 && ps3.view().message.empty());
+    CHECK(ps3.settle().view().tiles.size() == 2 && ps3.view().message.empty());
 }
 
 TEST(a_notice_on_home) {
@@ -664,7 +666,7 @@ TEST(a_notice_on_home) {
         if (name == "write_atomic" && path == accountFile) ps3.files.failAt = ps3.files.calls + 1;
     };
     ps3.pass(8);
-    CHECK(ps3.view().tiles.size() == 4 && ps3.view().cursor == 0 && has(ps3.view().message, "couldn't save the sign-in"));
+    CHECK(ps3.view().tiles.size() == 2 && ps3.view().cursor == 0 && has(ps3.view().message, "couldn't save the sign-in"));
     ps3.press(Key::Right);
     CHECK(ps3.view().message.empty() && ps3.view().cursor == 1);
 }
@@ -723,7 +725,7 @@ TEST(a_failed_page_can_be_tried_again) {
     CHECK(has(ps3.start().view().message, "can't be reached"));
     CHECK(label(ps3.view(), Key::Ok) == "Try again");
     ps3.site.nets.clear();
-    CHECK(ps3.press(Key::Ok).view().tiles.size() == 4);
+    CHECK(ps3.press(Key::Ok).view().tiles.size() == 2);
     ps3.site.replies["/api/roms?"] = {503, ""};
     ps3.open_platform("Super Nintendo");
     CHECK(has(ps3.view().message, "busy"));
@@ -1895,13 +1897,13 @@ int badge(const View& view) { return view.menu.at(1).badge; }
 TEST(a_summary_never_comes_under_a_question) {
     Ps3 ps3;
     ask_for_a_summary(ps3);
-    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Ok});
+    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Ok});
     CHECK(ps3.settle().view().title == "Disconnect from RomM?");
     CHECK(ps3.press(Key::Ok).view().title == "Settings");  // stay connected
     CHECK(is_summary(ps3.press({Key::Left, Key::Up, Key::Up, Key::Right}).view()));
 
     ask_for_a_summary(ps3);
-    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Ok});
+    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Ok});
     ps3.settle().press({Key::Down, Key::Ok});
     CHECK(ps3.view().title == "Your RomM server" && ps3.view().message == "Disconnected");
     CHECK(ps3.press(Key::Ok).view().keyboard.has_value());
@@ -2605,7 +2607,7 @@ TEST(what_a_retry_asks_waits_for_its_page) {
         Ps3 ps3;  // disconnected before the server has answered
         retry(ps3);
         Held held(ps3);
-        keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
+        keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
         held.release();
         CHECK(ps3.settle().view().title == "Your RomM server");
         CHECK(ps3.press(Key::Downloads).view().title == "Downloads");
@@ -2836,7 +2838,7 @@ TEST(keys_and_views_never_wait_for_the_server) {
     }
     jobs.join();
     ps3.settle();
-    CHECK(ps3.view().title == "Your consoles" && ps3.view().tiles.size() == 4);  // the late answer changed nothing
+    CHECK(ps3.view().title == "Your consoles" && ps3.view().tiles.size() == 2);  // the late answer changed nothing
 }
 
 TEST(all_threads_together) {
@@ -3125,7 +3127,7 @@ TEST(a_view_that_cannot_be_read_or_written) {
         CHECK(ps3.files.files.at(viewFile).data == "list\n");
         fails("read", throws);
         ps3.start();
-        CHECK(ps3.view().kind == Kind::Home && ps3.view().tiles.size() == 4 && ps3.view().message.empty());
+        CHECK(ps3.view().kind == Kind::Home && ps3.view().tiles.size() == 2 && ps3.view().message.empty());
         ps3.files.before = nullptr;
         CHECK(!ps3.open_platform("Super Nintendo").view().asList);
     }
@@ -3314,7 +3316,7 @@ TEST(a_search_over_all_consoles_as_a_list) {
     Ps3 ps3;
     ps3.site.games = {{11, "Alpha", "snes", {{111, "alpha.sfc", 1000}}}, {12, "Alpha Two", "ps3", {{121, "alpha.pkg", 1000}}},
                       {13, "Alpha Three", "ps2", {{131, "alpha.iso", 1000}}}};
-    ps3.start().press(Key::Search).type("Alpha").press(Key::ChangeView);
+    ps3.start().show_all_consoles().press(Key::Search).type("Alpha").press(Key::ChangeView);
     const View view = ps3.view();
     CHECK(view.asList && view.title == "All consoles, search: Alpha" && names(view).size() == 3);
     CHECK(view.cells.at(0).console == "Super Nintendo" && view.cells.at(1).console == "PlayStation 3");
@@ -3337,6 +3339,218 @@ TEST(a_list_that_is_loading_or_failed) {
     CHECK(has(ps3.view().message, "can't be reached") && label(ps3.view(), Key::Ok) == "Try again");
     ps3.site.nets.clear();
     CHECK(at_cursor(ps3.press(Key::Ok).view()).name == "ZGame 300");
+}
+
+// ---- Only consoles that the PS3 can play
+
+namespace {
+const std::string consolesFile = data + "/consoles.txt";
+std::vector<std::string> tile_names(const View& view) {
+    std::vector<std::string> all;
+    for (const Tile& tile : view.tiles) all.push_back(tile.name);
+    return all;
+}
+std::string setting(const Ps3& ps3) { return row(ps3.view(), "Show all consoles").detail; }
+const std::vector<std::string> playable = {"Super Nintendo", "PlayStation 3"},
+                               all = {"Super Nintendo", "PlayStation 3", "PlayStation 2", "Nintendo 64"};
+// Without its first jobs, unlike start.
+void open_without_jobs(Ps3& ps3) {
+    ps3.app.reset();
+    ps3.app = std::make_unique<App>(rb::Outside{ps3.shared, [&] { return std::make_unique<SiteHttp>(ps3.site, ps3.downloads); },
+                                                [&] { return ps3.clock.load(); }, [](int) {}, {1, 2, 3}});
+}
+}  // namespace
+
+TEST(only_playable_consoles) {
+    Ps3 ps3;
+    const View view = ps3.start().view();
+    CHECK(tile_names(view) == playable && view.total == 2 && std::ranges::all_of(view.tiles, &Tile::usable));
+    CHECK(view.detail == "2 consoles, 2 hidden" && view.message.empty());
+    CHECK(tile_at_cursor(ps3.press({Key::Right, Key::Right}).view()).name == "PlayStation 3");
+    for (const std::string& name : icons_asked(ps3)) CHECK(name == "snes.ico" || name == "ps3.ico");
+    ps3.site.platforms = R"([{"id":3,"slug":"nds","name":"Nintendo DS","rom_count":1},{"id":9,"slug":"ps2","name":"PlayStation 2","rom_count":0}])";
+    CHECK(ps3.start().view().detail == "1 console, 1 game");  // the empty one isn't hidden by this
+
+    ps3.site.platforms = R"([{"id":9,"slug":"ps2","name":"PlayStation 2","rom_count":4}])";
+    const View none = ps3.start().view();
+    CHECK(none.kind == Kind::Home && none.tiles.empty() && none.cursor == -1 && none.total == 0 && !none.waiting);
+    CHECK(none.message == "Your RomM server has no games for this PS3.\nSettings can show all consoles." && none.detail.empty());
+    CHECK(label(none, Key::Ok) == "Try again" && label(none, Key::Search).empty());
+    CHECK(ps3.press({Key::Search, Key::Down, Key::Right}).view() == none);
+    CHECK(ps3.press(Key::Ok).view() == none && ps3.site.count("/api/platforms") == 4);
+    ps3.show_all_consoles();
+    CHECK(tile_names(ps3.view()) == std::vector<std::string>{"PlayStation 2"} && ps3.view().message.empty());
+    CHECK(ps3.view().detail == "PS2 discs don't start on PS3s with HEN" && label(ps3.view(), Key::Ok).empty());
+}
+
+TEST(a_notice_without_playable_consoles) {
+    Ps3 ps3(false);
+    ps3.site.platforms = R"([{"id":9,"slug":"ps2","name":"PlayStation 2","rom_count":4}])";
+    ps3.site.polls = {"approved"};
+    ps3.start().pair_with("romm.example.com");
+    ps3.files.before = [&](std::string_view name, const std::string& path) {
+        if (name == "write_atomic" && path == accountFile) ps3.files.failAt = ps3.files.calls + 1;
+    };
+    CHECK(has(ps3.pass(8).view().message, "couldn't save the sign-in"));
+    CHECK(ps3.press(Key::Right).view().message.starts_with("Your RomM server has no games for this PS3."));
+}
+
+TEST(show_all_consoles) {
+    Ps3 ps3;
+    ps3.start().press(Key::Right).press(Key::Left).open_settings().go_to("Show all");
+    const int asked = ps3.site.count("/api/");
+    CHECK(setting(ps3) == "Off" && label(ps3.view(), Key::Ok) == "Change" && !ps3.files.files.contains(consolesFile));
+    CHECK(ps3.press(Key::Ok).view().title == "Settings" && setting(ps3) == "On" && ps3.view().cursor == 2);
+    CHECK(ps3.files.files.at(consolesFile).data == "all\n");
+    ps3.press({Key::Left, Key::Up, Key::Up, Key::Right});
+    CHECK(tile_names(ps3.view()) == all && ps3.view().detail == "4 consoles, 10 games" && ps3.site.count("/api/") == asked);
+
+    CHECK(tile_names(ps3.start().view()) == all);
+    CHECK(setting(ps3.open_settings().go_to("Show all")) == "On");
+    CHECK(setting(ps3.press(Key::Ok)) == "Off" && ps3.files.files.at(consolesFile).data == "playable\n");
+    CHECK(tile_names(ps3.start().view()) == playable);
+    for (const char* damaged : {"", "all", "al", "all\nx", "ALL\n", "On\n", "all\nall\nall\nall\nall\n"}) {
+        ps3.files.files[consolesFile] = {damaged, 0, true};
+        CHECK(tile_names(ps3.start().view()) == playable && ps3.view().message.empty());
+    }
+}
+
+TEST(show_all_consoles_keeps_the_tile) {
+    Ps3 ps3;
+    ps3.start().go_to_tile("PlayStation 3");
+    const auto change = [&](std::initializer_list<Key> back = {Key::Left, Key::Up, Key::Up, Key::Right}) {
+        ps3.press(Key::Back).press({Key::Down, Key::Down, Key::Right}).go_to("Show all").press(Key::Ok).press(back);
+    };
+    change();
+    CHECK(tile_at_cursor(ps3.view()).name == "PlayStation 3" && ps3.view().total == 4);
+    change();
+    CHECK(tile_at_cursor(ps3.view()).name == "PlayStation 3" && ps3.view().total == 2);
+    change();
+    ps3.go_to_tile("Nintendo 64");
+    change();
+    CHECK(tile_at_cursor(ps3.view()).name == "Super Nintendo" && ps3.view().total == 2);
+
+    // Two rows of the last screen are gone, and the rows above move into their place.
+    std::string many = many_consoles(18);
+    many.pop_back();
+    for (int id = 200; id < 208; ++id)
+        many += R"(,{"id":)" + std::to_string(id) + R"(,"slug":"n64","name":"Other )" + std::to_string(id) + R"(","rom_count":1})";
+    ps3.site.platforms = many + "]";
+    ps3.start();
+    change();
+    ps3.go_to_tile("Other 207").go_to_tile("Console 117");
+    for (int i = 0; i < 6; ++i) ps3.press(Key::Down);
+    ps3.press({Key::Up, Key::Up});
+    CHECK(ps3.view().first == 16 && tile_at_cursor(ps3.view()).name == "Console 117");
+    change();
+    CHECK(ps3.view().first == 8 && ps3.view().tiles.size() == 10 && tile_at_cursor(ps3.view()).name == "Console 117");
+}
+
+TEST(show_all_consoles_that_cannot_be_read_or_written) {
+    Ps3 ps3;
+    const auto fails = [&](std::string_view call, bool throws) {
+        ps3.files.before = [&ps3, call, throws](std::string_view name, const std::string& path) {
+            if (name != call || path != consolesFile) return;
+            if (throws) throw std::bad_alloc();
+            ps3.files.failAt = ps3.files.calls + 1;
+        };
+    };
+    for (const bool throws : {false, true}) {
+        ps3.files.files.erase(consolesFile);
+        fails("write_atomic", throws);
+        ps3.start().open_settings().go_to("Show all").press(Key::Ok);
+        CHECK(setting(ps3) == "On" && ps3.view().message.empty() && !ps3.files.files.contains(consolesFile));
+        ps3.files.before = nullptr;
+        ps3.press({Key::Ok, Key::Ok});  // the next change is written again
+        CHECK(ps3.files.files.at(consolesFile).data == "all\n");
+        fails("read", throws);
+        CHECK(tile_names(ps3.start().view()) == playable && ps3.view().message.empty());
+        ps3.files.before = nullptr;
+    }
+}
+
+TEST(show_all_consoles_never_waits_for_the_drive) {
+    Ps3 ps3;
+    ps3.start().open_settings().go_to("Show all");
+    const int calls = ps3.files.calls;
+    ps3.app->key(Key::Ok);
+    ps3.app->tick();
+    CHECK(setting(ps3) == "On" && ps3.files.calls == calls);
+    int used = 0;
+    ps3.files.before = [&](std::string_view, const std::string& path) {
+        if (path == consolesFile) used += setting(ps3) == "On";  // would never end with the lock held
+    };
+    ps3.settle();
+    CHECK(used == 1);
+    ps3.files.before = nullptr;
+
+    // Changed just before the app closes.
+    ps3.app->key(Key::Ok);
+    ps3.app->stop();
+    ps3.app->work(Worker::Jobs);
+    CHECK(ps3.files.files.at(consolesFile).data == "playable\n");
+
+    // Closed, or changed by the player, before the file was read.
+    ps3.files.files[consolesFile] = {"all\n", 4, true};
+    open_without_jobs(ps3);
+    ps3.app->stop();
+    ps3.app->work(Worker::Jobs);
+    CHECK(ps3.files.files.at(consolesFile).data == "all\n");
+    open_without_jobs(ps3);
+    keys_only(ps3, Key::Left);
+    keys_only(ps3, Key::Down, 2);
+    CHECK(setting(ps3) == "Off");
+    CHECK(setting(ps3.settle()) == "On");  // an open page follows the file
+    ps3.files.files.erase(consolesFile);
+    open_without_jobs(ps3);
+    keys_only(ps3, Key::Left);
+    keys_only(ps3, Key::Down, 2);
+    keys_only(ps3, Key::Right);
+    keys_only(ps3, Key::Down, 2);
+    keys_only(ps3, Key::Ok);
+    CHECK(setting(ps3) == "On" && setting(ps3.settle()) == "On" && ps3.files.files.at(consolesFile).data == "all\n");
+}
+
+TEST(search_only_playable_consoles) {
+    Ps3 ps3;
+    ps3.site.games = {{11, "Alpha", "snes", {{111, "alpha.sfc", 1000}}}, {12, "Alpha Two", "ps3", {{121, "alpha.pkg", 1000}}},
+                      {13, "Alpha Three", "ps2", {{131, "alpha.iso", 1000}}}};
+    ps3.start().press(Key::Search).type("Alpha");
+    CHECK(ps3.view().title == "All consoles, search: Alpha" && ps3.view().total == 2 && ps3.view().detail == "2 games");
+    CHECK(ps3.site.count("&platform_ids=2&platform_ids=1&search_term=Alpha") == 1 && ps3.site.count("platform_ids") == 1);
+    // The setting is for the next search: an open one keeps its games and its numbers.
+    const View before = ps3.view();
+    ps3.press(Key::Left).press({Key::Down, Key::Down, Key::Right}).go_to("Show all").press({Key::Ok, Key::Left, Key::Up, Key::Up, Key::Right});
+    CHECK(ps3.view() == before && ps3.site.count("/api/roms?") == 1);
+    ps3.press(Key::Search);
+    CHECK(ps3.view().keyboard && ps3.view().keyboard->title == "Search all consoles");
+    ps3.type("Alpha");
+    CHECK(ps3.view().total == 3 && ps3.site.count("/api/roms?") == 2 && ps3.site.count("platform_ids") == 1);
+
+    // No console is left to ask for. That must not become a search over all.
+    ps3.site.platforms = R"([{"id":9,"slug":"ps2","name":"PlayStation 2","rom_count":4}])";
+    ps3.start().press(Key::Search).type("Alpha");
+    CHECK(ps3.view().total == 3);
+    ps3.press(Key::Left).press({Key::Down, Key::Down, Key::Right}).go_to("Show all").press({Key::Ok, Key::Left, Key::Up, Key::Up, Key::Right});
+    const int asked = ps3.site.count("/api/roms?");
+    ps3.press(Key::Search).type("Alpha");
+    CHECK(ps3.view().cells.empty() && ps3.view().message == "No games found." && ps3.site.count("/api/roms?") == asked);
+
+    // All that have games are playable, so a search needs no numbers.
+    Ps3 other;
+    other.site.platforms = R"([{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":2},{"id":9,"slug":"ps2","name":"PlayStation 2","rom_count":0}])";
+    other.start().press(Key::Search).type("Alpha");
+    CHECK(other.view().total == 1 && other.site.count("platform_ids") == 0);
+}
+
+TEST(parts_of_a_search_have_the_same_consoles) {
+    Ps3 ps3;
+    ps3.site.games = many_games(80);
+    ps3.start().press(Key::Search).type("Game");
+    ps3.press(Key::Left).press({Key::Down, Key::Down, Key::Right}).go_to("Show all").press({Key::Ok, Key::Left, Key::Up, Key::Up, Key::Right});
+    for (int i = 0; i < 12; ++i) ps3.press(Key::Down);
+    const int asked = ps3.site.count("/api/roms?");
+    CHECK(asked == 4 && ps3.site.count("&platform_ids=2&platform_ids=1&") == asked);
 }
 
 // ---- Short memory
@@ -3442,6 +3656,7 @@ TEST(keys_without_memory_leave_nothing_half_done) {
         {"ask to remove", downloads, press_only(Key::Search)},
         {"remove", [=](Ps3& ps3) { downloads(ps3); ps3.press({Key::Search, Key::Down}); }, press_only(Key::Ok), "Downloads"},
         {"settings", [](Ps3& ps3) { ps3.press({Key::Left, Key::Down}); }, press_only(Key::Down)},
+        {"show all consoles", [](Ps3& ps3) { ps3.open_settings().go_to("Show all consoles"); }, press_only(Key::Ok)},
         {"disconnect", [](Ps3& ps3) { ps3.ask_to_disconnect().press(Key::Down); }, press_only(Key::Ok), "Settings"},
         {"another address", [](Ps3& ps3) { ps3.ask_to_disconnect().press({Key::Down, Key::Ok, Key::Ok}); },
          [](Ps3& ps3) { ps3.app->text("romm.example.com"); }, "Server address"},
