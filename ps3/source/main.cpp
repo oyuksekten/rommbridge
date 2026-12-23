@@ -359,7 +359,10 @@ private:
         if (changed_ && !covered) {
             shell_.draw();
             changed_ = false;
-            slowestFrame_ = std::max(slowestFrame_, now() - time);
+            const int64_t took = now() - time;
+            slowestFrame_ = std::max(slowestFrame_, took);
+            allFrames_ += took;
+            ++drawn_;
             screen_.show();
         } else {
             screen_.show_again();
@@ -410,8 +413,9 @@ private:
         log_.add("slowest small write in ms:", static_cast<long long>(atomic));
         log_.add("slowest flush in ms:", static_cast<long long>(flush));
         log_.add("slowest frame in ms:", slowestFrame_);
+        if (drawn_ > 0) log_.add("average frame in ms:", allFrames_ / drawn_);  // of those that were drawn
         log_.add("free memory in KB:", free_kilobytes());
-        slowestFrame_ = 0;
+        slowestFrame_ = allFrames_ = drawn_ = 0;
     }
 
     // The console waits for this after Quit Game, so it ends in quitMilliseconds whatever the threads are doing.
@@ -455,6 +459,7 @@ private:
     std::array<Thread, 4> threads_;
     std::string notice_;
     int64_t noticeUntil_ = 0, nextNetworkLook_ = 0, nextReport_ = now() + 60000, slowestFrame_ = 0;
+    int64_t allFrames_ = 0, drawn_ = 0;  // milliseconds, and how many
     bool changed_ = true;
 };
 

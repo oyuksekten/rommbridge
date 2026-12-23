@@ -303,10 +303,110 @@ void pairing(Preview& preview) {
     preview.draw("home-notice", ps3.pass(8));
 }
 
+// PS3 games. Those of 100 MB or less can really be downloaded.
+constexpr uint64_t MB = 1 << 20;
+const std::string licence = "UP0001-ABCD12345_00-ABCDEFGHIJKLMNOP.rap";
+void set_up_ps3(Ps3& ps3) {
+    set_up(ps3);
+    ps3.files.files[data + "/reminded.txt"] = {"1", 1, true};
+    ps3.files.files["/dev_hdd0/packages/Lantern Bay.pkg"] = {"old", 3, true};
+    ps3.site.games = {{1, "Amber Road", "ps3", {{11, "Amber Road.iso", 18 * MB}}},
+                      {2, "Brick Harbor", "ps3", {{21, "Brick Harbor.pkg", 640 * MB}}},
+                      {3, "Cloud Courier", "ps3", {{31, "Cloud Courier.iso", 41 * MB}}},
+                      {4, "Garden Heist", "ps3", {{41, "Main.pkg", 78 * MB}, {42, "Extra.pkg", 26 * MB, "2026", "dlc"}}},
+                      {5, "Iron Tide", "ps3", {{51, "Iron Tide.iso", 74 * GB / 10}}},
+                      {6, "Lantern Bay", "ps3", {{61, "Lantern Bay.pkg", 29 * GB / 10}, {62, licence, 16}}},
+                      {7, "Velvet Kart", "ps3", {{71, "Velvet Kart.pkg", 41 * GB / 10}, {72, "Winter Cup.pkg", 12 * GB / 10, "2026", "dlc"},
+                                                 {73, licence, 16}, {74, "Manual.pdf", 5 * MB, "2026", "manual"}}}};
+    ps3.downloads.chunk = MB;
+    for (const Game& game : ps3.site.games)
+        for (const GameFile& file : game.files)
+            if (file.size < 100 * MB && game.id != 2)
+                ps3.downloads.served[rb::file_address(origin, game.id, file.id, file.name)] = {std::string(file.size, 'x')};
+    ps3.start().open_platform("PlayStation 3");
+}
+
+void game_pages(Preview& preview) {
+    Ps3 ps3;
+    set_up_ps3(ps3);
+    go_to_game(ps3, "Iron Tide");
+    preview.draw("game-to-download", ps3.press(Key::Ok));
+    ps3.press({Key::Back, Key::Down, Key::Left, Key::Left, Key::Left});
+    if (ps3.view().inMenu) ps3.press(Key::Right);
+    preview.draw("game-without-its-licence", ps3.press(Key::Ok));
+    CHECK(ps3.view().title == "Lantern Bay");
+    preview.draw("game-download-again", ps3.press(Key::Down));
+    ps3.press({Key::Back, Key::Right, Key::Ok});
+    CHECK(ps3.view().title == "Velvet Kart");
+    preview.draw("game-packages", ps3.go_to("Winter Cup.pkg").press(Key::Select));
+
+    ps3.site.platforms = R"([{"id":5,"slug":"psx","name":"PlayStation","rom_count":1}])";
+    ps3.site.games = {{1, "Quiet Engine", "psx", {{10, "Quiet Engine.chd", 480 * MB}}}};
+    ps3.start().open_platform("PlayStation").press(Key::Ok);
+    preview.draw("game-chd", ps3);
+}
+
+void downloads(Preview& preview) {
+    Ps3 ps3;
+    set_up_ps3(ps3);
+    ps3.select_games(5).press(Key::Downloads).go_to("Download").press(Key::Ok);
+    CHECK(ps3.view().rows.size() == 5);
+    const auto running = [&](const std::string& name) { return has(ps3.downloads.fetches.back().url, name); };
+    const auto second = [&] {
+        ++ps3.clock;
+        ps3.app->tick();
+    };
+    std::set<std::string> drawn;
+    const auto once = [&](const std::string& name) {
+        if (drawn.insert(name).second) preview.draw(name, ps3);
+    };
+    ps3.go_to("Cloud Courier");
+    ps3.downloads.beforeSink = [&](size_t sent) {
+        if (sent / MB % 8 == 0) second();
+        if (running("Cloud") && sent == 16 * MB) {
+            ps3.app->key(Key::Ok);
+            ps3.app->key(Key::Down);
+        }
+        if (running("Main") && sent == 32 * MB) {
+            once("downloads-all-states");
+            ps3.app->key(Key::Downloads);
+            ps3.app->key(Key::Left);  // from the fifth game to the fourth
+            ps3.app->key(Key::Ok);
+            CHECK(ps3.view().title == "Garden Heist");
+            while (ps3.app->work(Worker::Covers)) {}
+            once("game-downloading");
+            ps3.app->key(Key::Downloads);
+        }
+        if (running("Extra") && sent == 8 * MB) {
+            once("downloads-second-file");
+            for (int i = 0; i < 11; ++i) second();
+            once("downloads-waiting-for-the-server");
+        }
+    };
+    int reads = 0;
+    ps3.files.before = [&](std::string_view call, const std::string& path) {
+        if (call != "read" || !has(path, "Main.pkg")) return;
+        ++reads;
+        if (reads % 100 == 0) second();
+        if (reads == 560) once("downloads-checking");
+    };
+    ps3.downloads.onFetch = [&] {
+        if (running("Iron")) ps3.downloads.next = {FetchEnd::Offline};
+    };
+    ps3.onWait = [&] {
+        once("downloads-waiting-for-the-network");
+        ps3.app->stop();
+    };
+    ps3.app->work(Worker::Downloads);
+    CHECK(drawn.size() == 6);
+}
+
 void many_downloads(Preview& preview) {
     Ps3 ps3;
     set_up(ps3);
-    ps3.open_platform("Super Nintendo").select_games(20).press({Key::Downloads, Key::Ok});
+    const auto uncovered = std::ranges::find(ps3.site.games, "Copper Jungle", &Game::name);
+    ps3.site.replies["/covers/" + std::to_string(uncovered->id) + ".png"] = {404, ""};
+    ps3.open_platform("Super Nintendo").select_games(22).press({Key::Downloads, Key::Ok});
     CHECK(ps3.view().kind == Kind::Downloads);
     times(ps3, Key::Down, 13);
     preview.draw("downloads-scrolled", ps3);
@@ -331,6 +431,9 @@ void long_name(Preview& preview) {
     set_up(ps3);
     go_to_game(ps3.open_platform("Super Nintendo"), longName);
     preview.draw("library-long-name", ps3);
+    preview.draw("game-long-name", ps3.press(Key::Ok));
+    ps3.press({Key::Ok, Key::Ok});
+    preview.draw("downloads-long-name", ps3);
 }
 
 void waiting_and_failing(Preview& preview) {
@@ -366,6 +469,8 @@ int main(int count, char** arguments) {
         long_name(preview);
         waiting_and_failing(preview);
         many_downloads(preview);
+        game_pages(preview);
+        downloads(preview);
     } catch (const std::exception& error) {
         std::printf("threw: %s\n", error.what());
         return 1;

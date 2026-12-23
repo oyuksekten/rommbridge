@@ -31,6 +31,9 @@ struct Item {
     uint64_t done = 0, total = 0;  // bytes, of all files together
     bool sizeOnly = false;  // no checksum was available for at least one file, licences not counted
     std::string origin;  // the server it came from
+    // Not saved. Of the file in place.files that is downloaded or checked now; -1 when none is.
+    int file = -1;
+    uint64_t checked = 0;  // bytes of it that were read back
 };
 // The game's id in RomM as text. A download of only a game's licence has "-licence" after it, so it stands in the queue
 // beside the finished download of the packages instead of taking its place.

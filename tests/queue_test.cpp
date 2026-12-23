@@ -26,6 +26,57 @@ struct Both {
 };
 }  // namespace
 
+// ---- What the player can see of the file that is on its way
+
+TEST(says_which_file_is_on_its_way) {
+    World world;
+    const Item one = game(world.http, 1, {{"a.sfc", bytes(300'000, 1)}, {"b.sfc", bytes(200'000, 2)}});
+    world.http.chunk = 100'000;
+    CHECK(one.file == -1);
+    world->queue.add({one});
+    std::vector<int> fetched;
+    world.http.onFetch = [&] {
+        fetched.push_back(world->item("1").file);
+        CHECK(world->item("1").checked == 0);
+    };
+    struct Seen {
+        int file;
+        uint64_t checked;
+        bool operator==(const Seen&) const = default;
+    };
+    std::vector<Seen> seen;
+    int saves = 0, savesBefore = 0;
+    world.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "write_atomic" && path == queueFile) ++saves;
+        if (call != "read" || !path.ends_with(".part")) return;
+        const Item now = world->item("1");
+        CHECK(now.state == State::Checking && now.done >= 300'000);
+        if (!seen.empty() && seen.back().file == now.file) CHECK(saves == savesBefore);  // not for progress alone
+        savesBefore = saves;
+        seen.push_back({now.file, now.checked});
+        if (seen.size() % 2 == 0) ++world.clock;
+    };
+    world->run();
+    CHECK((fetched == std::vector{0, 1}));
+    // At most once a second.
+    constexpr uint64_t piece = 64 * 1024;
+    CHECK((seen == std::vector<Seen>{{0, 0}, {0, 0}, {0, 2 * piece}, {0, 2 * piece}, {0, 4 * piece}, {1, 0}, {1, piece}, {1, piece}, {1, 3 * piece}}));
+    CHECK(world->all_ready() && world->item("1").file == -1 && world->item("1").checked == 0);
+}
+
+TEST(no_file_is_on_its_way_after_a_pause) {
+    World world;
+    world.http.chunk = 100'000;
+    world->queue.add({game(world.http, 1, {{"a.sfc", bytes(300'000, 1)}, {"b.sfc", bytes(300, 2)}})});
+    world.files.before = [&](std::string_view call, const std::string& path) {
+        if (call != "read" || !path.ends_with(".part")) return;
+        ++world.clock;
+        if (world->item("1").checked > 0) world->queue.pause("1");
+    };
+    world->run();
+    CHECK(world->state("1") == State::Paused && world->item("1").file == -1 && world->item("1").checked == 0);
+}
+
 // ---- Order and server answers
 
 TEST(runs_all_in_order) {

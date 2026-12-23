@@ -25,7 +25,10 @@ namespace {
 const std::string remindedPath = std::string(dataFolder) + "/reminded.txt";
 constexpr int listStep = 5;            // rows, for L1 and R1
 constexpr size_t iconsKept = 16;
-constexpr uint64_t speedSeconds = 10;  // the speed shown is the average of this time
+constexpr size_t coversKept = 24;
+constexpr uint64_t speedSeconds = 10;   // the speed shown is the average of this time
+constexpr uint64_t checkSeconds = 3;    // so long the speed of a check says too little
+constexpr uint64_t stallSeconds = 10;   // without a byte
 
 static_assert(gamesShown == GameList::shown);
 
@@ -64,7 +67,7 @@ struct Pairing {
 
 // A row of a game's own page. file: its id, for the rows of files.
 struct GameRow {
-    enum Kind { Queued, Licence, Download, File, Choice } kind;  // Choice: a file that can be left out
+    enum Kind { Queued, Licence, Download, Fact, File, Choice } kind;  // Choice: a file that can be left out
     int file = 0;
 };
 
@@ -300,7 +303,11 @@ public:
             view.rows.assign(page.rows.begin() + static_cast<std::ptrdiff_t>(page.first),
                              page.rows.begin() + static_cast<std::ptrdiff_t>(end));
             view.first = static_cast<int>(page.first);
-            view.cursor = static_cast<int>(page.cursor - page.first);
+            if (takes_cursor(page.rows[page.cursor])) view.cursor = static_cast<int>(page.cursor - page.first);
+        }
+        if (screen == Screen::Downloads && !page.rows.empty()) {
+            for (Row& row : view.rows) row.coverReady = cover_ready(row.cover);
+            view.rows[page.cursor - page.first].files = file_lines(items_[page.cursor]);
         }
         if (screen == Screen::Home) add_tiles(view);
         if (screen == Screen::Downloads) view.detail = queue_text(items_);
@@ -453,10 +460,12 @@ private:
 
     bool next_cover() {
         Rom rom;
+        Account account;
         int returns = 0;
         {
             const std::lock_guard<Lock> guard(lock_);
             returns = networkReturns_;
+            account = account_now();  // with the path: another server can have the same one
             const std::vector<std::string> near = covers_near();
             std::erase_if(covers_, [&](const auto& cover) { return !std::ranges::contains(near, cover.first); });
             const auto wanted = std::ranges::find_if(near, [&](const std::string& cover) { return !covers_.contains(cover); });
@@ -466,10 +475,10 @@ private:
         // Without an answer the picture stays empty, and isn't asked for again while the cursor is near it, or until
         // try_failed_again.
         PictureFile picture;
-        const Api api = Romm(*coversHttp_, account_now()).cover(rom, picture.file);
+        const Api api = Romm(*coversHttp_, account).cover(rom, picture.file);
         picture.failed = api != Api::Ok && api != Api::BadReply;
         const std::lock_guard<Lock> guard(lock_);
-        if (picture.failed && returns != networkReturns_) return true;
+        if ((picture.failed && returns != networkReturns_) || account.token != account_now().token) return true;
         if (std::ranges::contains(covers_near(), rom.cover)) covers_[rom.cover] = std::move(picture);
         return true;
     }
@@ -550,16 +559,28 @@ private:
         freeBytes_ = bytes;
     }
 
-    // The covers to have here, the most urgent first: at most 24, and that of the open game.
+    // The covers to have here, the most urgent first: of the page on top, then of the library.
     std::vector<std::string> covers_near() const {
         std::vector<std::string> covers;
-        const auto add = [&](const Game& game) {
-            if (!game.rom.cover.empty() && !std::ranges::contains(covers, game.rom.cover)) covers.push_back(game.rom.cover);
+        const auto add = [&](const std::string& cover) {
+            if (!cover.empty() && covers.size() < coversKept && !std::ranges::contains(covers, cover)) covers.push_back(cover);
         };
-        if (screen_ == Screen::Game) add(game_);
+        if (open_screen() == Screen::Downloads) {
+            const Page& page = pages_[static_cast<size_t>(Screen::Downloads)];
+            const size_t end = std::min(page.first + rowsShown, page.rows.size());
+            for (size_t away = 0; away < rowsShown; ++away) {
+                if (page.cursor + away < end) add(page.rows[page.cursor + away].cover);
+                if (away > 0 && page.cursor >= page.first + away) add(page.rows[page.cursor - away].cover);
+            }
+        }
+        if (screen_ == Screen::Game) add(game_.rom.cover);
         if (list_open())
-            for (const int place : games_.pictures()) add(*games_.at(place));
+            for (const int place : games_.pictures()) add(games_.at(place)->rom.cover);
         return covers;
+    }
+    bool cover_ready(const std::string& cover) const {
+        const auto found = covers_.find(cover);
+        return found != covers_.end() && !found->second.file.empty();
     }
 
     // Looks at the drive, so only for jobs.
@@ -666,13 +687,18 @@ private:
     static void set_rows(Page& page, std::vector<Row> rows) {
         page.rows = std::move(rows);
         page.cursor = page.rows.empty() ? 0 : std::min(page.cursor, page.rows.size() - 1);
-        if (page.cursor + 1 < page.rows.size() && page.rows[page.cursor].heading) ++page.cursor;
+        // Off a row that can't have the cursor: to the next one that can, or else back. When there is none it stays.
+        const auto from = page.rows.begin() + static_cast<std::ptrdiff_t>(page.cursor);
+        const auto next = std::find_if(from, page.rows.end(), takes_cursor);
+        const auto before = next == page.rows.end() ? std::ranges::find_if(page.rows, takes_cursor) : next;
+        if (before != page.rows.end()) page.cursor = static_cast<size_t>(before - page.rows.begin());
         scroll(page);
     }
 
-    // Moves the part of the list that the View has, no further than needed. A heading comes along with the row below it.
+    // Moves the part of the list that the View has, no further than needed. Headings and facts come along with the row below them.
     static void scroll(Page& page) {
-        const size_t top = page.cursor > 0 && page.rows[page.cursor - 1].heading ? page.cursor - 1 : page.cursor;
+        size_t top = page.cursor;
+        while (top > 0 && !takes_cursor(page.rows[top - 1])) --top;
         page.first = std::min(page.first, top);
         if (page.cursor >= page.first + rowsShown) page.first = page.cursor + 1 - rowsShown;
         page.first = std::min(page.first, page.rows.size() - std::min<size_t>(page.rows.size(), rowsShown));
@@ -682,7 +708,7 @@ private:
         const int size = static_cast<int>(page.rows.size()), step = by < 0 ? -1 : 1;
         for (int left = by * step; left > 0; --left) {
             int next = static_cast<int>(page.cursor) + step;
-            while (next >= 0 && next < size && page.rows[static_cast<size_t>(next)].heading) next += step;
+            while (next >= 0 && next < size && !takes_cursor(page.rows[static_cast<size_t>(next)])) next += step;
             if (next < 0 || next >= size) break;
             page.cursor = static_cast<size_t>(next);
         }
@@ -734,7 +760,10 @@ private:
         }
         page(open_screen()).message.clear();
         spaceWanted_ = true;
-        if (place == MenuPlace::Downloads) refresh();
+        if (place == MenuPlace::Downloads) {
+            std::erase_if(covers_, [](const auto& cover) { return cover.second.failed; });
+            refresh();
+        }
         if (place == MenuPlace::Settings) list_settings();
     }
     void open_downloads() {
@@ -1247,7 +1276,7 @@ private:
         return roms;
     }
 
-    // ---- One game. First what can be started or is going on, then the files.
+    // ---- One game. First what can be started or is going on, then the facts, then the files.
 
     // The download of the game whose page it is, or of its licence, while it isn't finished.
     const Item* queued_game() const {
@@ -1276,30 +1305,41 @@ private:
         std::vector<Row> rows;
         gameRows_.clear();
         gameNote_.clear();
+        bool howIsSaid = false;
         if (queued) {
-            const Row state = item_row(*queued, speed_);
+            const Row state = item_row(*queued, speed_, stalled_);
             rows.push_back({.text = "In your downloads", .detail = state.detail, .note = state.note, .percent = state.percent});
             gameRows_.push_back({GameRow::Queued});
         } else if (game_.downloadable) {
             const bool onlyLicence = only_licences(wanted);
             const uint64_t licences = size_of(missing_licences(wanted));
             if (licences > 0 && (game_.onThisPs3 || onlyLicence)) {
-                rows.push_back({"Download the licence", size_text(licences)});
+                rows.push_back({.text = licenceButton, .detail = size_text(licences), .kind = RowKind::Button});
                 gameRows_.push_back({GameRow::Licence});
             }
             if (!onlyLicence) {
-                rows.push_back({game_.onThisPs3 ? "Download again" : "Download", size_text(game_.bytes)});
+                rows.push_back({.text = game_.onThisPs3 ? "Download again" : "Download",
+                                .detail = size_text(game_.bytes),
+                                .kind = RowKind::Button});
                 gameRows_.push_back({GameRow::Download});
             }
             if (game_.onThisPs3) {
                 const std::string& how = (onlyLicence ? placed : wanted).whenReady;
                 gameNote_ = "This game is on this PS3." + (how.empty() ? "" : " " + how);
+                howIsSaid = true;
             }
             if (onlyLicence && licences == 0)
                 gameNote_ += std::string(gameNote_.empty() ? "" : " ") + licenceIsHere;
         } else {
-            gameNote_ = "This game can't be downloaded.";
+            gameNote_ = why_not(game_.rom, wanted);
         }
+        const auto add_fact = [&](const char* name, const std::string& value, const std::string& note) {
+            rows.push_back({.text = name, .detail = value, .note = note, .kind = RowKind::Fact});
+            gameRows_.push_back({GameRow::Fact});
+        };
+        add_fact("Console", game_.rom.console.empty() ? platform_.name : game_.rom.console, "");
+        const auto main = std::ranges::find_if(placed.files, [](const auto& file) { return !is_licence(file.second); });
+        if (main != placed.files.end()) add_fact("Goes to", main->second.folder, howIsSaid ? "" : wanted.whenReady);
         for (const auto& [file, to] : placed.files) {
             const bool taken = out == leftOut_.end() || !out->second.contains(file.id);
             const bool mayLeave = choice && can_leave_out(to);
@@ -1312,12 +1352,14 @@ private:
             rows.push_back({file.name, why});
             gameRows_.push_back({GameRow::File, file.id});
         }
-        // The cursor stays on its row, although others can have come or gone above it.
+        // The cursor stays on its row, although others can have come or gone above it. From a button that is gone it goes to
+        // what is in its place.
         if (before) {
             const auto same = std::ranges::find_if(gameRows_, [&](const GameRow& row) {
                 return before->file != 0 ? row.file == before->file : row.kind == before->kind;
             });
             if (same != gameRows_.end()) page(Screen::Game).cursor = static_cast<size_t>(same - gameRows_.begin());
+            else if (before->file == 0) page(Screen::Game).cursor = 0;
         }
         set_rows(page(Screen::Game), std::move(rows));
     }
@@ -1361,18 +1403,26 @@ private:
         list_files();
     }
 
+    // Whether the page begins with a button. Start does the same as that one.
+    bool has_button() const { return !gameRows_.empty() && (gameRows_[0].kind == GameRow::Licence || gameRows_[0].kind == GameRow::Download); }
+    void press_button(GameRow::Kind kind) {
+        if (kind == GameRow::Licence) download_licence();
+        if (kind == GameRow::Download) choose({chosen(game_.rom)}, From::GamePage);
+    }
+
     void key_on_game(Key key) {
-        if (key == Key::Downloads) return open_downloads();
+        if (key == Key::Downloads && !has_button()) return open_downloads();
         if (key == Key::Back) {
             go_to(Screen::Games);
             return;
         }
-        if (busy_ || !at_row() || (key != Key::Ok && key != Key::Select)) return;
+        if (busy_) return;
+        if (key == Key::Downloads) return press_button(gameRows_[0].kind);
+        if (!at_row() || (key != Key::Ok && key != Key::Select)) return;
         const GameRow row = gameRows_[page(Screen::Game).cursor];
         if (row.kind == GameRow::Choice) return toggle_file(row.file);
         if (key != Key::Ok) return;
-        if (row.kind == GameRow::Licence) return download_licence();
-        if (row.kind == GameRow::Download) return choose({chosen(game_.rom)}, From::GamePage);
+        press_button(row.kind);
         const Item* queued = queued_game();
         if (row.kind == GameRow::Queued && queued) show_download(queued->id);
     }
@@ -1486,9 +1536,12 @@ private:
         const auto same = std::ranges::find(items_, current, &Item::id);
         if (same != items_.end()) shown.cursor = static_cast<size_t>(same - items_.begin());
 
-        speed_ = measure_speed();
+        measure_speed();
         std::vector<Row> rows;
-        for (const Item& item : items_) rows.push_back(item_row(item, speed_));
+        for (const Item& item : items_) {
+            rows.push_back(item_row(item, speed_, stalled_));
+            rows.back().cover = cover_of(item);
+        }
         set_rows(shown, std::move(rows));
 
         // Only what finished since the last time: a finished item stays in the list after its files were deleted.
@@ -1513,17 +1566,36 @@ private:
         if (screen_ == Screen::Game) list_files();
     }
 
-    // Of the item that is downloading, in bytes per second. 0 when it isn't known yet.
-    uint64_t measure_speed() {
-        const auto item = std::ranges::find(items_, State::Downloading, &Item::state);
-        if (item == items_.end() || item->id != speedOf_ || (!samples_.empty() && item->done < samples_.back().second))
+    // Only from the server that is paired: the path means nothing to another one.
+    std::string cover_of(const Item& item) const {
+        const Account account = account_now();
+        return has_menu() && !account.token.empty() && item.origin == account.origin ? item.rom.cover : "";
+    }
+
+    // Sets speed_ and stalled_, for the item that is downloaded or checked.
+    void measure_speed() {
+        const auto item = std::ranges::find_if(items_, [](const Item& one) {
+            return one.state == State::Downloading || one.state == State::Checking;
+        });
+        speed_ = 0;
+        stalled_ = false;
+        if (item == items_.end()) return samples_.clear();
+        const bool checking = item->state == State::Checking;
+        const uint64_t bytes = checking ? item->checked : item->done;
+        const std::string of = item->id + (checking ? " " + std::to_string(item->file) : "");
+        if (of != speedOf_ || samples_.empty() || bytes < samples_.back().second || lastSecond_ < samples_.back().first) {
             samples_.clear();
-        if (item == items_.end()) return 0;
-        speedOf_ = item->id;
-        if (samples_.empty() || samples_.back().first != lastSecond_) samples_.emplace_back(lastSecond_, item->done);
+            speedOf_ = of;
+            speedSince_ = movedAt_ = lastSecond_;
+        } else if (bytes != samples_.back().second) {
+            movedAt_ = lastSecond_;
+        }
+        if (samples_.empty() || samples_.back().first != lastSecond_) samples_.emplace_back(lastSecond_, bytes);
         while (samples_.size() > 2 && lastSecond_ - samples_.front().first > speedSeconds) samples_.pop_front();
-        const auto [time, done] = samples_.front();
-        return lastSecond_ > time ? (samples_.back().second - done) / (lastSecond_ - time) : 0;
+        stalled_ = !checking && lastSecond_ - movedAt_ >= stallSeconds;
+        const auto [time, before] = samples_.front();
+        if (lastSecond_ > time && (!checking || lastSecond_ - speedSince_ >= checkSeconds))
+            speed_ = (samples_.back().second - before) / (lastSecond_ - time);
     }
 
     std::string downloads_message() const {
@@ -1655,12 +1727,11 @@ private:
     }
 
     Cell cell(const Game& game) const {
-        const auto cover = covers_.find(game.rom.cover);
         return {.id = game.rom.id,
                 .name = game.rom.name,
                 .size = game.downloadable ? size_text(game.bytes) : "Can't be downloaded",
                 .cover = game.rom.cover,
-                .coverReady = cover != covers_.end() && !cover->second.file.empty(),
+                .coverReady = cover_ready(game.rom.cover),
                 .onThisPs3 = game.onThisPs3,
                 .selected = std::ranges::any_of(selected_, [&](const Game& g) { return g.rom.id == game.rom.id; }),
                 .console = all_consoles() ? game.rom.console : ""};
@@ -1741,7 +1812,9 @@ private:
                 }
                 add_pages();
                 add(Key::Back, "Back");
-                break;
+                if (!has_button()) break;
+                add(Key::Downloads, gameRows_[0].kind == GameRow::Licence ? licenceButton : "Download");
+                return keys;
             case Screen::Downloads:
                 if (at < items_.size()) {
                     const State state = items_[at].state;
@@ -1765,6 +1838,7 @@ private:
     }
 
     static constexpr char codeExpired[] = "The code has expired. Get a new code to try again.";
+    static constexpr char licenceButton[] = "Download the licence";
     static constexpr char licenceIsHere[] = "Its licence is already on this PS3.";
     static constexpr char disconnectText[] = "Disconnect from RomM";
     static inline const std::string searchAll = "Search all consoles";
@@ -1828,8 +1902,10 @@ private:
 
     std::vector<Item> items_;  // one for each row of Downloads
     bool newOnesPaused_ = false;  // games were added while all was paused
-    std::string speedOf_;
-    uint64_t speed_ = 0;
+    uint64_t speed_ = 0;                          // of the item that is downloaded or checked, 0 when it isn't known
+    bool stalled_ = false;                        // no byte has come for stallSeconds
+    std::string speedOf_;                         // what samples_ belong to
+    uint64_t speedSince_ = 0, movedAt_ = 0;       // seconds: when they began, and when the last byte came
     std::deque<std::pair<uint64_t, uint64_t>> samples_;  // second, bytes
 };
 

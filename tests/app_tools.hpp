@@ -17,6 +17,7 @@ using rb::Cell;
 using rb::Key;
 using rb::Kind;
 using rb::Row;
+using rb::RowKind;
 using rb::Tile;
 using rb::View;
 using rb::Worker;
@@ -33,6 +34,7 @@ struct GameFile {
     std::string name;
     uint64_t size;
     std::string updated = "2026-01-02", category = "game", folder = "roms/x";
+    bool missing = false;
 };
 struct Game {
     int id;
@@ -142,7 +144,7 @@ private:
         for (const GameFile& f : game.files)
             files += std::string(files.empty() ? "" : ",") + R"({"id":)" + std::to_string(f.id) + R"(,"file_name":")" + f.name +
                      R"(","file_path":")" + f.folder + R"(","category":")" + f.category + R"(","file_size_bytes":)" +
-                     std::to_string(f.size) + R"(,"updated_at":")" + f.updated + R"(","missing_from_fs":false})";
+                     std::to_string(f.size) + R"(,"updated_at":")" + f.updated + R"(","missing_from_fs":)" + (f.missing ? "true}" : "false}");
         const std::string id = std::to_string(game.id);
         const std::string console = game.slug == "ps3"   ? "PlayStation 3"
                                     : game.slug == "ps2" ? "PlayStation 2"
@@ -310,6 +312,12 @@ struct Ps3 {
         return *this;
     }
     Ps3& open_platform(const std::string& name) { return go_to_tile(name).press(Key::Ok); }
+    // From a page with a menu, also where Start does something else.
+    Ps3& open_downloads() {
+        press({Key::Left, Key::Downloads});
+        CHECK(view().title == "Downloads" && !view().inMenu);
+        return *this;
+    }
     // From the first column of a page with a menu.
     Ps3& open_settings() {
         press(Key::Left);
@@ -356,7 +364,10 @@ private:
 
 inline std::string all_text(const View& view) {
     std::string text = view.title + "\n" + view.detail + "\n" + view.message + "\n" + view.bar + "\n" + view.qr + "\n";
-    for (const Row& row : view.rows) text += row.text + "|" + row.detail + "|" + row.note + "\n";
+    for (const Row& row : view.rows) {
+        text += row.text + "|" + row.detail + "|" + row.note + "|" + row.cover + "\n";
+        for (const rb::FileLine& file : row.files) text += file.name + "|" + file.detail + "\n";
+    }
     for (const Cell& cell : view.cells) text += cell.name + "|" + cell.size + "|" + cell.cover + "|" + cell.console + "\n";
     for (const Tile& tile : view.tiles) text += tile.name + "|" + tile.detail + "|" + tile.icon + "\n";
     for (const rb::MenuItem& item : view.menu) text += item.text + "\n";

@@ -74,6 +74,29 @@ Hints hints_that_fit(Hints, const std::function<int(const Hints::value_type&)>& 
 // The game's own page: its cover, and the list beside it.
 inline constexpr Rect bigCover = {mainLeft, contentTop, 330, 446};
 inline constexpr int gameTextLeft = 670, gameTextWidth = right - gameTextLeft;
+// What the page says besides: a button, and a fact with its name before it.
+inline constexpr int buttonHeight = 50, buttonFrame = 6, buttonRow = 70, buttonSize = 24, factName = 150, factSize = 21;
+struct FactText {
+    std::vector<std::string> value, note;
+    int height = 0;
+};
+FactText lay_out_fact(const Measure&, const rb::Row&, int width);
+
+// Downloads. The height is at least 92, and 8 pixels follow it.
+struct DownloadRow {
+    Rect box, cover, text;
+};
+DownloadRow download_row(int y, int height);
+inline constexpr int downloadGap = 8, downloadWidth = 812;  // the width of its text
+inline constexpr int downloadNameSize = 23, fileLine = 26, filesGap = 6;
+struct DownloadText {
+    std::string name;
+    std::vector<std::string> status;  // with the note after it when there is room for both on one line
+    std::vector<std::string> note;
+    int height = 0;  // with the bar and the files
+};
+DownloadText lay_out_download(const Measure&, const rb::Row&, int width);
+
 // A picture of this size in the middle of a box.
 Rect centred(const Rect& box, int width, int height);
 

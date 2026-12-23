@@ -379,6 +379,12 @@ private:
         save();
         return false;
     }
+    // -1: none of its files.
+    void on_file(Entry& entry, int file) {
+        const std::lock_guard<Lock> guard(lock_);
+        entry.item.file = file;
+        entry.item.checked = 0;
+    }
     void recount(Entry& entry) {
         const std::lock_guard<Lock> guard(lock_);
         count(entry);
@@ -402,6 +408,7 @@ private:
             current_ = entry;
             if (entry->stage == Stage::Placing || fetch_all(*entry)) place(*entry);
             current_ = nullptr;
+            on_file(*entry, -1);
             const std::lock_guard<Lock> guard(lock_);
             if (entry->item.state == State::Downloading || entry->item.state == State::Checking)
                 entry->item.state = State::Waiting;
@@ -516,8 +523,10 @@ private:
             Sha1 received;
             if (!prepare(entry, i, received)) return false;
             if (entry.parts[i].checked) continue;
+            on_file(entry, static_cast<int>(i));
             if (!fetch(entry, i, received) || !check(entry, i, received)) return false;
         }
+        on_file(entry, -1);
         return check_cues(entry);
     }
 
@@ -748,8 +757,15 @@ private:
         Part& part = entry.parts[i];
         show(entry, State::Checking);
         std::atomic<bool> stop = !going();
-        const Verdict verdict = check_file(files_, part_path(place), file, place.check, received, &stop,
-                                           [&](uint64_t) { stop = !going(); });
+        uint64_t shownAt = renewedAt_;
+        const auto progress = [&](uint64_t checked) {
+            stop = !going();
+            if (shownAt == renewedAt_) return;  // for the player, once a second is enough
+            shownAt = renewedAt_;
+            const std::lock_guard<Lock> guard(lock_);
+            entry.item.checked = checked;
+        };
+        const Verdict verdict = check_file(files_, part_path(place), file, place.check, received, &stop, progress);
         if (broken_) return false;
         switch (verdict) {
             case Verdict::Stopped:

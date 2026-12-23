@@ -58,7 +58,7 @@ TEST(list_follows_the_cursor) {
     CHECK(first_row(list, heights, 9, 8, 200) == 8 && first_row(list, heights, 7, 8, 200) == 7);
     CHECK(first_row(list, heights, 5, 99, 1000) == 0 && first_row(list, heights, -1, 3, 200) == 0);
     CHECK(rows_that_fit(heights, 8, 200) == 4 && rows_that_fit(heights, 10, 200) == 2);
-    list[0].heading = true;  // the cursor can't get there, so it comes along
+    list[0].kind = rb::RowKind::Heading;  // the cursor can't get there, so it comes along
     CHECK(first_row(list, heights, 1, 5, 200) == 0);
     CHECK(first_row(list, {50, 500, 50, 50, 50, 50, 50, 50, 50, 50, 50, 50}, 1, 0, 200) == 1);  // higher than the screen
     CHECK(rows_that_fit({500}, 0, 200) == 1);
@@ -128,6 +128,48 @@ TEST(menu_at_the_left) {
 
 TEST(page_of_a_game) {
     CHECK(same(bigCover, {304, 92, 330, 446}) && gameTextLeft == 670 && gameTextWidth == 550);
+}
+
+TEST(facts_scroll_along) {
+    std::vector<Row> list(12, Row{"x"});
+    list[0].kind = list[1].kind = rb::RowKind::Fact;
+    CHECK(first_row(list, std::vector<int>(12, 50), 2, 5, 200) == 0);
+    list[0].kind = rb::RowKind::Button;
+    CHECK(first_row(list, std::vector<int>(12, 50), 2, 5, 200) == 1);
+}
+
+TEST(facts_beside_their_names) {
+    const FactText one = lay_out_fact(half, {.text = "Console", .detail = "PlayStation 3", .kind = rb::RowKind::Fact}, gameTextWidth);
+    CHECK(one.value == Lines{"PlayStation 3"} && one.note.empty() && one.height >= textLine);
+    const FactText two = lay_out_fact(half, {.text = "Goes to", .detail = "/dev_hdd0/packages", .note = std::string(60, 'n'), .kind = rb::RowKind::Fact},
+                                      gameTextWidth);
+    CHECK(two.note.size() == 2 && two.height == one.height + 2 * smallLine);
+    for (const std::string& text : two.note) CHECK(half(smallSize, text) <= gameTextWidth - factName);
+    CHECK(buttonRow >= buttonHeight + 2 * buttonFrame && factSize < 22);  // from 22 on the letters are bold
+}
+
+TEST(rows_of_downloads) {
+    const DownloadRow row = download_row(100, 92);
+    CHECK(same(row.box, {300, 100, 920, 92}) && same(row.cover, {316, 110, 54, 72}));
+    CHECK(row.text.x == 392 && row.text.x + row.text.w == 1204 && row.text.w == downloadWidth);
+    CHECK(row.text.y >= row.box.y && row.text.y + row.text.h <= row.box.y + row.box.h);
+    CHECK(contentTop + 5 * (92 + downloadGap) - downloadGap < contentBottom && contentBottom < 640);
+    CHECK(download_row(100, 200).box.h == 200 && download_row(100, 200).cover.h == 72);
+}
+
+TEST(texts_of_downloads) {
+    const DownloadText waiting = lay_out_download(half, {"Garden Heist", "Waiting, 7.4 GB"}, downloadWidth);
+    CHECK(waiting.name == "Garden Heist" && waiting.status == Lines{"Waiting, 7.4 GB"} && waiting.height == 92);
+    CHECK(lay_out_download(half, {.text = "A", .detail = "1.1 of 2.9 GB, 38%", .percent = 38}, downloadWidth).height == 92);
+    const DownloadText ready = lay_out_download(half, {.text = "A", .detail = "Ready, 2.1 MB", .note = "Open it."}, downloadWidth);
+    CHECK(ready.status == Lines{"Ready, 2.1 MB. Open it."} && ready.note.empty() && ready.height == 92);
+    // Not enough room on one line: the note has its own.
+    const DownloadText longer = lay_out_download(half, {.text = "A", .detail = std::string(70, 'd'), .note = std::string(70, 'n')}, downloadWidth);
+    CHECK(longer.status.size() == 1 && longer.note.size() == 1 && longer.height > 92);
+    CHECK(lay_out_download(half, {std::string(200, 'n'), "1 GB"}, downloadWidth).name.ends_with("\u2026"));
+    const DownloadText files = lay_out_download(half, {.text = "A", .detail = "1 of 3 GB", .percent = 33, .files = {{"a", "1 GB"}, {"b", "2 GB"}}}, downloadWidth);
+    const DownloadText more = lay_out_download(half, {.text = "A", .detail = "1 of 3 GB", .percent = 33, .files = {{"a", ""}, {"b", ""}, {"c", ""}}}, downloadWidth);
+    CHECK(files.height >= 90 + 2 * fileLine && more.height == files.height + fileLine);
 }
 
 TEST(a_list_that_slides_keeps_its_place) {

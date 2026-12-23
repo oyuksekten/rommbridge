@@ -16,7 +16,10 @@ uint64_t sum(uint64_t a, uint64_t b) { return a > most - b ? most : a + b; }
 uint64_t less(uint64_t a, uint64_t b) { return a > b ? a - b : 0; }
 std::string target(const Place& place) { return place.folder + "/" + place.name; }
 
-// Why nothing of the game can be downloaded: the first reason among those that say the most.
+constexpr char licenceThere[] = "Its licence is already on this PS3";
+
+}  // namespace
+
 std::string why_not(const Rom& rom, const Placement& placed) {
     std::string why;
     if (!supported(rom.platformSlug, why)) return why;
@@ -26,10 +29,6 @@ std::string why_not(const Rom& rom, const Placement& placed) {
                return refusal.second == badType || lower(refusal.first.name).ends_with(".rap") ? 1 : 0;
            })->second;
 }
-
-constexpr char licenceThere[] = "Its licence is already on this PS3";
-
-}  // namespace
 
 BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files& files, const std::vector<Item>& queued,
                      bool replaceExisting, const std::string& origin) {

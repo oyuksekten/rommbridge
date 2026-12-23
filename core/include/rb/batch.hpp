@@ -32,4 +32,7 @@ struct BatchPlan {
 BatchPlan plan_batch(const std::vector<Rom>&, const Folders&, Files&, const std::vector<Item>& queued,
                      bool replaceExisting, const std::string& origin = {});
 
+// Why nothing of the game can be downloaded: the first reason among those that say the most. placed: what place gave for it.
+std::string why_not(const Rom&, const Placement& placed);
+
 }  // namespace rb

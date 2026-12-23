@@ -27,10 +27,11 @@ std::string time_left(uint64_t seconds) {
     return std::to_string(minutes / 60) + " h " + std::to_string(minutes % 60) + " min left";
 }
 
-int percent(const Item& item) {
-    if (item.total == 0) return 0;
-    return std::min(100, static_cast<int>(static_cast<double>(item.done) * 100 / static_cast<double>(item.total)));
+int percent(uint64_t done, uint64_t total) {
+    if (total == 0) return 0;
+    return std::min(100, static_cast<int>(static_cast<double>(done) * 100 / static_cast<double>(total)));
 }
+std::string percent_text(uint64_t done, uint64_t total) { return std::to_string(percent(done, total)) + "%"; }
 
 constexpr const char* units[] = {" B", " KB", " MB", " GB"};
 
@@ -52,12 +53,21 @@ std::string number_in(size_t unit, uint64_t bytes) {
     return text;
 }
 
+// "1.1 of 2.9 GB", both in the unit of the total.
+std::string part_text(uint64_t bytes, uint64_t total) { return number_in(unit_of(total), bytes) + " of " + size_text(total); }
+
 // "2.9 GB", or "1.1 of 2.9 GB" when a part is there or on its way. Empty when the total isn't known.
 std::string progress_size(const Item& item) {
     if (item.total == 0) return "";
     const bool part = item.state == State::Downloading || (item.done > 0 && item.done < item.total);
     if (!part) return size_text(item.total);
-    return number_in(unit_of(item.total), item.done) + " of " + size_text(item.total);
+    return part_text(item.done, item.total);
+}
+
+// The file that is being checked, or null.
+const RomFile* checked_file(const Item& item) {
+    const bool known = item.state == State::Checking && item.file >= 0 && item.file < static_cast<int>(item.place.files.size());
+    return known ? &item.place.files[static_cast<size_t>(item.file)].first : nullptr;
 }
 
 }  // namespace
@@ -136,11 +146,11 @@ std::string queue_text(const std::vector<Item>& items) {
     return line;
 }
 
-Row item_row(const Item& item, uint64_t bytesPerSecond) {
+Row item_row(const Item& item, uint64_t bytesPerSecond, bool stalled) {
     Row row{item_name(item)};
-    const std::string done = std::to_string(percent(item)) + "%";
+    const std::string done = percent_text(item.done, item.total);
     const std::string size = progress_size(item);
-    if (unfinished(item) && item.done > 0) row.percent = percent(item);
+    if (unfinished(item) && item.state != State::Paused && item.done > 0) row.percent = percent(item.done, item.total);
     // After the status. One of them ends with a full stop.
     const auto with_size = [&](std::string status) {
         if (!size.empty()) status += (status.ends_with('.') ? " " : ", ") + size;
@@ -153,14 +163,28 @@ Row item_row(const Item& item, uint64_t bytesPerSecond) {
                                                                    : item.reason);
             break;
         case State::Downloading:
-            row.percent = percent(item);
+            row.percent = percent(item.done, item.total);
             row.detail = size.empty() ? done : size + ", " + done;
-            if (bytesPerSecond > 0) {
+            if (stalled) {
+                row.detail += ", Waiting for the server";
+            } else if (bytesPerSecond > 0) {
                 const uint64_t left = item.total > item.done ? item.total - item.done : 0;
                 row.detail += ", " + size_text(bytesPerSecond) + "/s, " + time_left(left / bytesPerSecond);
             }
             break;
-        case State::Checking: row.detail = with_size("Checking"); break;
+        case State::Checking: {
+            const RomFile* file = checked_file(item);
+            if (!file) {
+                row.detail = with_size("Checking");
+                break;
+            }
+            row.percent = percent(item.checked, file->size);
+            const bool last = static_cast<size_t>(item.file) + 1 == item.place.files.size();
+            row.detail = (last ? "" : item.place.files[static_cast<size_t>(item.file)].second.name + ": ") + "Checking, " +
+                         percent_text(item.checked, file->size);
+            if (bytesPerSecond > 0) row.detail += ", " + time_left((file->size - std::min(item.checked, file->size)) / bytesPerSecond);
+            break;
+        }
         case State::Paused:
             row.detail = with_size("Paused");
             if (item.done > 0) row.detail += ", " + done;
@@ -179,10 +203,39 @@ Row item_row(const Item& item, uint64_t bytesPerSecond) {
     return row;
 }
 
+std::vector<FileLine> file_lines(const Item& item) {
+    constexpr int most = 4;
+    const auto& files = item.place.files;
+    const int count = static_cast<int>(files.size());
+    if (!unfinished(item) || count < 2) return {};
+    // They come one after another. Without the queue's word, the bytes tell how far it is.
+    const auto size = [&](int file) { return files[static_cast<size_t>(file)].first.size; };
+    int current = 0;
+    uint64_t before = 0;
+    while (current < count && (item.file >= 0 ? current < item.file : before + size(current) <= item.done)) before += size(current++);
+    const uint64_t part = item.done > before ? item.done - before : 0;
+    const bool working = item.state == State::Downloading || item.state == State::Checking;
+    const int next = working || part > 0 ? current + 1 : current;
+
+    const auto state = [&](int file) -> std::string {
+        const std::string all = size_text(size(file));
+        if (file < current) return all + ", downloaded";
+        if (file == next) return all + ", next";
+        if (file > next) return all + ", waiting";
+        if (item.state == State::Checking) return all + ", checking, " + percent_text(item.checked, size(file));
+        return part >= size(file) ? all + ", downloaded" : part_text(part, size(file));
+    };
+    const int shown = count > most ? most - 1 : count, first = std::clamp(current - 1, 0, count - shown);
+    std::vector<FileLine> lines;
+    for (int file = first; file < first + shown; ++file) lines.push_back({files[static_cast<size_t>(file)].second.name, state(file)});
+    if (shown < count) lines.push_back({"and " + std::to_string(count - shown) + " more", ""});
+    return lines;
+}
+
 std::vector<Row> summary_rows(const BatchPlan& plan, const std::vector<std::string>& queued) {
     std::vector<Row> rows;
     const auto heading = [&](const char* text, bool any) {
-        if (any) rows.push_back({.text = text, .heading = true});
+        if (any) rows.push_back({.text = text, .kind = RowKind::Heading});
     };
     heading("Already on this PS3, will be skipped", !plan.existing.empty());
     for (const Rom& rom : plan.existing) rows.push_back({rom.name});

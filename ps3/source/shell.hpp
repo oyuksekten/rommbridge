@@ -35,9 +35,14 @@ private:
     void draw_list(int x, int y, int width);
     void draw_message_in_the_middle(int x, int width);
     void draw_notice(int x, const std::string& text);
+    void draw_download(const rb::Row& row, const sbui::Rect& box, const sbui::Rect& area, bool focused);
+    void draw_progress(const sbui::Rect& track, int percent);
+    void draw_button(const rb::Row& row, int x, int y, bool focused);
+    void draw_fact(const rb::Row& row, int x, int y, int width);
     void draw_row(const rb::Row& row, int x, int y, int width, int height, bool focused);
     void draw_bar();
-    void draw_cover(const rb::Cell& cell, int x, int y, int width, int height, int nameSize);
+    // nameSize: of the name that stands in for the picture; 0 for only its first character.
+    void draw_cover(const std::string& cover, const std::string& name, const sbui::Rect& box, int nameSize);
     // Returns the y below it.
     int draw_message(int x, int y, int width, int size, int line, size_t most);
     std::string dots() const;

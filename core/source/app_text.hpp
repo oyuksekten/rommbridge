@@ -36,8 +36,10 @@ size_t to_go(const std::vector<Item>&);  // those that are waiting or on their w
 std::string item_name(const Item&);
 // "10 ready, 2 need attention" when all is finished.
 std::string queue_text(const std::vector<Item>&);
-// bytesPerSecond: 0 when it isn't known.
-Row item_row(const Item&, uint64_t bytesPerSecond);
+// bytesPerSecond: of the download or the check, 0 when it isn't known. stalled: no byte has come for a while.
+Row item_row(const Item&, uint64_t bytesPerSecond, bool stalled = false);
+// The files of an unfinished item that has several: at most 4 lines, around the file that is on its way.
+std::vector<FileLine> file_lines(const Item&);
 
 // The part of the summary below its choices. queued: names of games that were left out because they are in the queue.
 std::vector<Row> summary_rows(const BatchPlan&, const std::vector<std::string>& queued);

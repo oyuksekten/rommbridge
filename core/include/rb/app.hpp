@@ -26,14 +26,24 @@ inline constexpr int tileColumns = 4, tilesShown = 12;
 enum class Key { Up, Down, Left, Right, Ok, Back, Select, Search, Downloads, Previous, Next, PreviousLetter, NextLetter };
 
 enum class Tick { None, Off, On };
+enum class RowKind { Plain, Heading, Fact, Button };  // the cursor is never on a Heading or Fact
+// One file of a download, such as "Main.pkg" and "7.8 GB, checking, 45%".
+struct FileLine {
+    std::string name, detail;
+    bool operator==(const FileLine&) const = default;
+};
 struct Row {
     std::string text, detail = {};  // detail: such as a size, or "43%, 7.5 MB/s, 12 min left"
     std::string note = {};          // a second line, such as how to start a finished game
-    bool heading = false;           // the cursor is never on one
-    Tick tick = Tick::None;         // a box in front of it
-    int percent = -1;               // for a progress bar; -1 without one
+    RowKind kind = RowKind::Plain;
+    Tick tick = Tick::None;  // a box in front of it
+    int percent = -1;        // for a progress bar; -1 without one
+    std::string cover = {};  // as in Cell; only in Downloads
+    bool coverReady = false;
+    std::vector<FileLine> files = {};  // only of the chosen download, when it has several
     bool operator==(const Row&) const = default;
 };
+inline bool takes_cursor(const Row& row) { return row.kind == RowKind::Plain || row.kind == RowKind::Button; }
 struct Cell {
     int id = 0;  // the game's id in RomM
     std::string name = {}, size = {};

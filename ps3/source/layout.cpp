@@ -96,7 +96,8 @@ int first_row(const std::vector<rb::Row>& rows, const std::vector<int>& heights,
     const int count = static_cast<int>(std::min(rows.size(), heights.size()));
     if (count == 0 || cursor < 0 || cursor >= count) return 0;
     const auto height = [&](int from, int to) { return std::accumulate(heights.begin() + from, heights.begin() + to, 0); };
-    const int top = cursor > 0 && rows[static_cast<size_t>(cursor - 1)].heading ? cursor - 1 : cursor;
+    int top = cursor;
+    while (top > 0 && !rb::takes_cursor(rows[static_cast<size_t>(top - 1)])) --top;
     int first = std::clamp(before, 0, top);
     while (first < cursor && height(first, cursor + 1) > area) ++first;
     while (first > 0 && height(first - 1, count) <= area) --first;
@@ -162,6 +163,38 @@ Hints hints_that_fit(Hints hints, const std::function<int(const Hints::value_typ
         std::erase_if(hints, [&](const auto& hint) { return hint.first == least; });
     }
     return hints;
+}
+
+FactText lay_out_fact(const Measure& measure, const rb::Row& row, int width) {
+    constexpr int padding = 4;
+    FactText text;
+    text.value = wrap(measure, factSize, width - factName, 2, row.detail);
+    text.note = wrap(measure, smallSize, width - factName, 3, row.note);
+    text.height = 2 * padding + static_cast<int>(std::max<size_t>(text.value.size(), 1)) * textLine +
+                  static_cast<int>(text.note.size()) * smallLine;
+    return text;
+}
+
+DownloadRow download_row(int y, int height) {
+    constexpr int padding = 10;
+    return {{300, y, 920, height}, {316, y + padding, 54, 72}, {392, y + padding, downloadWidth, height - 2 * padding}};
+}
+
+DownloadText lay_out_download(const Measure& measure, const rb::Row& row, int width) {
+    constexpr int padding = 10, bar = 15;
+    DownloadText text;
+    text.name = fit(measure, downloadNameSize, width, row.text);
+    const std::string together = row.detail + (row.detail.ends_with('.') ? " " : ". ") + row.note;
+    if (!row.note.empty() && measure(smallSize, together) <= width) {
+        text.status = {together};
+    } else {
+        text.status = wrap(measure, smallSize, width, 3, row.detail);
+        text.note = wrap(measure, smallSize, width, 2, row.note);
+    }
+    text.height = std::max(92, 2 * padding + textLine + static_cast<int>(text.status.size() + text.note.size()) * smallLine +
+                                   (row.percent >= 0 ? bar : 0) +
+                                   (row.files.empty() ? 0 : filesGap + static_cast<int>(row.files.size()) * fileLine));
+    return text;
 }
 
 Rect centred(const Rect& box, int width, int height) {
