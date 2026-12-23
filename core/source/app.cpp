@@ -226,6 +226,7 @@ public:
         const Page& page = pages_[static_cast<size_t>(screen)];
         view.title = page.title;
         view.message = screen == Screen::Downloads ? downloads_message() : page.message;
+        if (screen == Screen::Game && view.message.empty()) view.message = gameNote_;
         if (screen == Screen::Address && view.message.empty())
             view.message = "Type the address of your RomM server, for example romm.example.com";
         view.waiting = busy_ && screen == screen_;
@@ -691,6 +692,7 @@ private:
         if (pageNumber == 0) total_ = search_.empty() ? platform_.romCount : 0;  // until RomM says it
         gamesPage_ = pageNumber;
         games_.clear();
+        arrived_.clear();  // the look at the drive below finds what is there
         const int visit = go_to(Screen::Games, "Loading the games");
         page(Screen::Games).cursor = cursor;
         set_games_title();
@@ -789,7 +791,7 @@ private:
             game_ = game;
             page(Screen::Game) = {game_.rom.name, "", {}, 0};
             go_to(Screen::Game);
-            list_files();
+            refresh();  // lists the files, with the newest state of its download
         }
     }
 
@@ -822,31 +824,59 @@ private:
         return roms;
     }
 
-    // ---- One game. Row 0 is the download, when there is one, and the files follow.
+    // ---- One game. Row 0 is the download, or what there is to say about it, and the files follow.
+
+    // The download of the game whose page it is, while it isn't finished.
+    const Item* queued_game() const {
+        const std::string id = std::to_string(game_.rom.id), origin = account_now().origin;
+        const auto found = std::ranges::find_if(items_, [&](const Item& item) {
+            return item.id == id && item.origin == origin && item.state != State::Ready;
+        });
+        return found == items_.end() ? nullptr : &*found;
+    }
 
     void list_files() {
         const Placement placed = place(game_.rom, folders_);
-        const bool choice = packages_to_choose(game_.rom, placed) > 0;
+        const Item* queued = queued_game();
+        // What is in the queue can't be changed here.
+        const bool choice = !queued && packages_to_choose(game_.rom, placed) > 0;
         const auto out = leftOut_.find(game_.rom.id);
+        std::set<int> downloading;
+        if (queued)
+            for (const auto& [file, to] : queued->place.files) downloading.insert(file.id);
+        // None of them: the files have new numbers on the server since, or the item was kept without them.
+        const bool known = std::ranges::any_of(placed.files, [&](const auto& file) {
+            return downloading.contains(file.first.id);
+        });
         std::vector<Row> rows;
         gameFiles_.clear();
-        if (game_.downloadable) {
-            rows.push_back({"Download", size_text(game_.bytes)});
+        gameNote_.clear();
+        if (queued) {
+            const Row state = item_row(*queued, speed_);
+            rows.push_back({.text = "In your downloads", .detail = state.detail, .note = state.note, .percent = state.percent});
             gameFiles_.push_back(0);
+        } else if (game_.downloadable) {
+            rows.push_back({game_.onThisPs3 ? "Download again" : "Download", size_text(game_.bytes)});
+            gameFiles_.push_back(0);
+            if (game_.onThisPs3) {
+                const std::string how = place(chosen(game_.rom), folders_).whenReady;
+                gameNote_ = "This game is on this PS3." + (how.empty() ? "" : " " + how);
+            }
+        } else {
+            gameNote_ = "This game can't be downloaded.";
         }
         for (const auto& [file, to] : placed.files) {
             const bool taken = out == leftOut_.end() || !out->second.contains(file.id);
             const bool mayLeave = choice && to.check == Check::Package;
-            rows.push_back({.text = to.name, .detail = size_text(file.size), .tick = !mayLeave ? Tick::None
-                                                                                     : taken   ? Tick::On
-                                                                                               : Tick::Off});
+            const bool absent = known && !downloading.contains(file.id);
+            rows.push_back({.text = to.name, .detail = absent ? "Not in this download" : size_text(file.size),
+                            .tick = !mayLeave ? Tick::None : taken ? Tick::On : Tick::Off});
             gameFiles_.push_back(mayLeave ? file.id : 0);
         }
         for (const auto& [file, why] : placed.refused) {
             rows.push_back({file.name, why});
             gameFiles_.push_back(0);
         }
-        page(Screen::Game).message = game_.downloadable ? "" : "This game can't be downloaded.";
         set_rows(page(Screen::Game), std::move(rows));
     }
 
@@ -860,6 +890,7 @@ private:
             }
             out.insert(file);
         }
+        page(Screen::Game).message.clear();
         measure(game_);
         for (std::vector<Game>* list : {&games_, &selected_})
             for (Game& game : *list)
@@ -876,7 +907,15 @@ private:
         }
         if (busy_ || at >= gameFiles_.size() || (key != Key::Ok && key != Key::Select)) return;
         if (gameFiles_[at] != 0) return toggle_package(gameFiles_[at]);
-        if (key == Key::Ok && at == 0 && game_.downloadable) choose({chosen(game_.rom)}, From::GamePage);
+        if (key != Key::Ok || at != 0) return;
+        if (const Item* queued = queued_game()) return show_download(queued->id);
+        if (game_.downloadable) choose({chosen(game_.rom)}, From::GamePage);
+    }
+
+    // Downloads, with the cursor on this one.
+    void show_download(const std::string& id) {
+        page(Screen::Downloads).cursor = static_cast<size_t>(std::ranges::find(items_, id, &Item::id) - items_.begin());
+        open_downloads();
     }
 
     // ---- Starting downloads
@@ -963,22 +1002,28 @@ private:
     void refresh() {
         Page& shown = page(Screen::Downloads);
         const std::string current = shown.cursor < items_.size() ? items_[shown.cursor].id : "";
-        items_ = queue_.items();
+        const std::vector<Item> before = std::exchange(items_, queue_.items());
         const auto same = std::ranges::find(items_, current, &Item::id);
         if (same != items_.end()) shown.cursor = static_cast<size_t>(same - items_.begin());
 
-        const uint64_t speed = measure_speed();
+        speed_ = measure_speed();
         std::vector<Row> rows;
-        for (const Item& item : items_) rows.push_back(item_row(item, speed));
+        for (const Item& item : items_) rows.push_back(item_row(item, speed_));
         set_rows(shown, std::move(rows));
 
+        // Only what finished since the last time: a finished item stays in the list after its files were deleted.
         const std::string origin = account_now().origin;
         for (const Item& item : items_) {
             if (item.state != State::Ready || item.origin != origin) continue;
-            for (Game& game : games_)
-                if (std::to_string(game.rom.id) == item.id) game.onThisPs3 = true;
-            if (std::to_string(game_.rom.id) == item.id) game_.onThisPs3 = true;
+            if (std::ranges::none_of(before, [&](const Item& was) { return was.id == item.id && was.state == State::Ready; }))
+                arrived_.insert(item.id);
         }
+        const auto mark = [&](Game& game) {
+            if (arrived_.contains(std::to_string(game.rom.id))) game.onThisPs3 = true;
+        };
+        std::ranges::for_each(games_, mark);
+        mark(game_);
+        if (screen_ == Screen::Game) list_files();
     }
 
     // Of the item that is downloading, in bytes per second. 0 when it isn't known yet.
@@ -1158,6 +1203,7 @@ private:
                 break;
             case Screen::Game:
                 if (at < gameFiles_.size() && gameFiles_[at] != 0) add(Key::Select, "Choose");
+                else if (at == 0 && queued_game()) add(Key::Ok, "Open Downloads");
                 else if (at == 0 && game_.downloadable) add(Key::Ok, "Download");
                 add(Key::Back, "Back");
                 break;
@@ -1225,6 +1271,8 @@ private:
     uint64_t freeBytes_ = 0;                // 0 when it isn't known
     Game game_{};
     std::vector<int> gameFiles_;  // for each row of the game's page the file it can leave out, or 0
+    std::string gameNote_;        // the game page's message, when it has no other
+    std::set<std::string> arrived_;  // ids of the games that finished since this page of games was asked for
 
     std::optional<Offer> offer_;  // while the summary is open
     std::vector<Choice> choices_;
@@ -1232,6 +1280,7 @@ private:
     std::vector<Item> items_;  // one for each row of Downloads
     bool newOnesPaused_ = false;  // games were added while all was paused
     std::string speedOf_;
+    uint64_t speed_ = 0;
     std::deque<std::pair<uint64_t, uint64_t>> samples_;  // second, bytes
 };
 

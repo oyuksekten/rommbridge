@@ -801,6 +801,125 @@ TEST(game_page_and_its_packages) {
     CHECK(!has(ps3.files.files[queueFile].data, "extra.pkg"));
 }
 
+// ---- The page of a game that is downloading or already here
+
+namespace {
+const std::string alphaFile = "/dev_hdd0/ROMS/snes/alpha.sfc";
+const std::string onPs3 = "This game is on this PS3. Open it from your emulator.";
+
+// Alpha's download is started from its page. The view is the Downloads page, over that one.
+Ps3& start_alpha(Ps3& ps3) {
+    ps3.site.games.resize(1);
+    ps3.start().open_platform("Super Nintendo").press({Key::Ok, Key::Ok, Key::Ok});  // the summary reminds, the first time
+    CHECK(ps3.view().title == "Downloads");
+    return ps3;
+}
+}  // namespace
+
+TEST(the_page_of_a_download_follows_it) {
+    Ps3 ps3;
+    start_alpha(ps3).press(Key::Back);
+    CHECK(ps3.view().title == "Alpha" && ps3.view().message.empty());
+    CHECK(ps3.view().rows.at(0).text == "In your downloads" && ps3.view().rows.at(0).detail == "Waiting, 1000 B");
+    CHECK(label(ps3.view(), Key::Ok) == "Open Downloads");
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().title == "Downloads");
+    ps3.press({Key::Ok, Key::Back});  // paused there
+    CHECK(ps3.view().rows.at(0).detail == "Paused, 1000 B");
+    ps3.press({Key::Ok, Key::Ok, Key::Back});
+
+    ps3.press(Key::Down);  // on the file
+    std::vector<Row> seen;
+    ps3.downloads.beforeSink = [&](size_t) {
+        ++ps3.clock;
+        ps3.app->tick();
+        seen.push_back(ps3.view().rows.at(0));
+        CHECK(ps3.view().cursor == 1);
+    };
+    ps3.download();
+    CHECK(seen.size() == 25);
+    CHECK(seen.at(10).detail == "400 of 1000 B, 40%, 40 B/s, less than a minute left" && seen.at(10).percent == 40);
+
+    // Finished while the page is open.
+    CHECK(ps3.view().message == onPs3);
+    CHECK(ps3.view().rows.at(0).text == "Download again" && ps3.view().rows.at(0).detail == "1000 B");
+    CHECK(ps3.view().rows.at(0).percent == -1);
+    CHECK(ps3.view().cursor == 1);
+    CHECK(ps3.view().cells.at(0).onThisPs3);
+}
+
+TEST(downloading_a_game_again_asks_before_it_replaces) {
+    Ps3 ps3;
+    start_alpha(ps3).download();
+    ps3.press({Key::Back, Key::Back, Key::Ok});  // opened again
+    CHECK(ps3.view().message == onPs3 && ps3.view().rows.at(0).text == "Download again");
+    CHECK(label(ps3.view(), Key::Ok) == "Download");
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().title == "Nothing to download" && row(ps3.view(), "Replace").tick == rb::Tick::Off);
+    ps3.go_to("Go back").press(Key::Ok);
+    CHECK(ps3.view().title == "Alpha" && ps3.download().downloads.fetches.size() == 1);  // nothing was replaced
+    ps3.press(Key::Ok).go_to("Replace").press(Key::Ok).go_to("Download 1 game").press(Key::Ok);
+    CHECK(ps3.view().title == "Downloads");
+    ps3.press(Key::Back);
+    CHECK(ps3.view().rows.at(0).detail == "Waiting, 1000 B" && ps3.view().message.empty());
+    ps3.press(Key::Ok).press(Key::Search).go_to("Remove it").press({Key::Ok, Key::Back});
+    CHECK(ps3.view().message == onPs3);  // the old one is still there
+}
+
+TEST(a_removed_download_can_be_started_from_the_page_again) {
+    Ps3 ps3;
+    start_alpha(ps3).press(Key::Search).go_to("Remove it").press({Key::Ok, Key::Back});
+    CHECK(ps3.view().message.empty());
+    CHECK(ps3.view().rows.at(0).text == "Download" && ps3.view().rows.at(0).detail == "1000 B");
+    CHECK(label(ps3.view(), Key::Ok) == "Download");
+}
+
+TEST(a_game_deleted_outside_the_app_can_be_downloaded_again) {
+    for (const bool restart : {false, true}) {
+        Ps3 ps3;
+        start_alpha(ps3).download();
+        ps3.files.files.erase(alphaFile);
+        if (restart) ps3.start();
+        else ps3.press({Key::Back, Key::Back, Key::Back});
+        CHECK(ps3.view().title == "Platforms");
+        ps3.open_platform("Super Nintendo");
+        ps3.pass(2);
+        CHECK(!ps3.view().cells.at(0).onThisPs3);
+        ps3.press(Key::Ok);
+        CHECK(ps3.view().rows.at(0).text == "Download" && ps3.view().message.empty());
+    }
+}
+
+TEST(a_download_that_needs_attention_shows_on_the_page) {
+    Ps3 ps3;
+    ps3.downloads.refuses[rb::file_address(origin, 11, 111, "alpha.sfc")] = FetchEnd::Missing;
+    start_alpha(ps3).download();
+    ps3.press(Key::Back);
+    CHECK(ps3.view().rows.at(0).detail == "No longer on the server, 1000 B");
+    CHECK(ps3.view().rows.at(0).note == "Try again, or remove it from the list.");
+    CHECK(label(ps3.view(), Key::Ok) == "Open Downloads");
+}
+
+TEST(packages_of_a_queued_game_cannot_be_changed_on_its_page) {
+    Ps3 ps3;
+    ps3.site.platforms = R"([{"id":1,"slug":"ps3","name":"PlayStation 3","rom_count":1}])";
+    ps3.site.games = {{3, "Pack", "ps3", {{31, "base.pkg", 3000}, {32, "extra.pkg", 2000, "2026", "dlc"}}}};
+    ps3.serve();
+    ps3.start().open_platform("PlayStation 3").press(Key::Ok).go_to("extra.pkg").press(Key::Select);
+    ps3.go_to("Download").press({Key::Ok, Key::Ok, Key::Back});
+    CHECK(row(ps3.view(), "base.pkg").tick == rb::Tick::None && row(ps3.view(), "extra.pkg").tick == rb::Tick::None);
+    CHECK(row(ps3.view(), "base.pkg").detail == "2.9 KB");
+    CHECK(row(ps3.view(), "extra.pkg").detail == "Not in this download");
+    ps3.go_to("extra.pkg").press(Key::Select);
+    CHECK(label(ps3.view(), Key::Select).empty());
+
+    ps3.download();  // and on a finished game the boxes are back
+    CHECK(ps3.view().message == "This game is on this PS3. Install it from Package Manager on the home screen.");
+    CHECK(row(ps3.view(), "extra.pkg").tick == rb::Tick::Off);
+    ps3.press(Key::Select);
+    CHECK(row(ps3.view(), "extra.pkg").tick == rb::Tick::On && ps3.view().rows.at(0).detail == "4.9 KB");
+}
+
 // ---- Starting downloads
 
 TEST(the_first_batch_reminds_of_the_automatic_power_off) {
