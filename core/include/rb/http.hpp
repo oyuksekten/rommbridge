@@ -57,6 +57,7 @@ public:
     // Gives the sink the bytes from offset on, and nothing that isn't part of the expected file.
     virtual FetchEnd fetch(const Fetch&, const Sink&) = 0;
 };
-std::unique_ptr<Http> curl_http(std::string caFile);
+// While stop is set, send ends as Stopped within 0.1 seconds, but on PS3 not during a DNS lookup. fetch has its own.
+std::unique_ptr<Http> curl_http(std::string caFile, const std::atomic<bool>* stop = nullptr);
 
 }  // namespace rb

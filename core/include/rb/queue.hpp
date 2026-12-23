@@ -104,6 +104,9 @@ public:
     void resume(std::string_view id);
     // Also deletes what was downloaded, but never a finished game.
     void remove(std::string_view id);
+    // The PS3's network works again: a wait because the server could not be reached ends within a second, and the next
+    // waits are short again. Call it once each time the network comes back. It does nothing at other times.
+    void network_back();
 
     // Without rom.files and place.refused, which the queue doesn't keep.
     std::vector<Item> items() const;

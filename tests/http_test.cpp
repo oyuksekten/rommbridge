@@ -500,6 +500,23 @@ TEST(reply_over_limit) {
     }
 }
 
+TEST(send_can_be_stopped) {
+    std::atomic<bool> stop = false;
+    const auto http = rb::curl_http("", &stop);
+    rb::Reply reply;
+    CHECK(http->send({"GET", at("/echo"), "", ""}, reply) == Net::Ok);
+    std::thread later([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        stop = true;
+    });
+    const auto start = std::chrono::steady_clock::now();
+    CHECK(http->send({"GET", at("/stall/5/file/1000/quiet"), "", ""}, reply) == Net::Stopped);
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
+    CHECK(reply.body.empty());
+    later.join();
+    CHECK(http->send({"GET", at("/echo"), "", ""}, reply) == Net::Stopped);
+}
+
 TEST(send_methods) {
     const auto http = rb::curl_http("");
     rb::Reply reply;

@@ -124,7 +124,7 @@ struct Free {
 
 class CurlHttp final : public Http {
 public:
-    explicit CurlHttp(std::string caFile) : caFile_(std::move(caFile)) {
+    CurlHttp(std::string caFile, const std::atomic<bool>* stop) : caFile_(std::move(caFile)), stop_(stop) {
         static const CURLcode ready = curl_global_init(CURL_GLOBAL_DEFAULT);
         if (ready == CURLE_OK) multi_ = curl_multi_init();
     }
@@ -154,6 +154,7 @@ public:
         std::string body;
         bool redirected = false, tooLarge = false;
         Transfer transfer;
+        transfer.stop = stop_;
         transfer.onHead = [&](const Head& head) {
             reply.status = head.status;
             redirected = head.status >= 300 && head.status < 400;
@@ -167,6 +168,7 @@ public:
         const CURLcode code = run(easy, request.url, transfer);
         if (redirected) return Net::Redirected;
         if (tooLarge || transfer.threw) return Net::TooLarge;
+        if (transfer.stopped) return Net::Stopped;
         if (certificate_error(code)) return Net::BadCertificate;
         if (code != CURLE_OK) return Net::Offline;
         reply.body = std::move(body);
@@ -323,11 +325,14 @@ private:
     }
 
     std::string caFile_;
+    const std::atomic<bool>* const stop_;  // for send
     CURLM* multi_ = nullptr;
 };
 
 }  // namespace
 
-std::unique_ptr<Http> curl_http(std::string caFile) { return std::make_unique<CurlHttp>(std::move(caFile)); }
+std::unique_ptr<Http> curl_http(std::string caFile, const std::atomic<bool>* stop) {
+    return std::make_unique<CurlHttp>(std::move(caFile), stop);
+}
 
 }  // namespace rb

@@ -1286,6 +1286,32 @@ TEST(a_job_without_enough_memory_can_be_tried_again) {
     CHECK(ps3.press(Key::Downloads).view().title == "Ready to download");
 }
 
+TEST(network_back_reaches_the_queue) {
+    Ps3 ps3;
+    ps3.site.games.resize(1);
+    start_all(ps3);
+    ps3.downloads.next = {5, FetchEnd::Offline};
+    int waited = 0;
+    ps3.onWait = [&] {
+        if (++waited == 80) ps3.app->network_back();
+    };
+    ps3.app->work(Worker::Downloads);
+    CHECK(waited == 80 && ps3.downloads.fetches.size() == 6);
+}
+
+TEST(view_says_when_it_waits_for_an_answer) {
+    Ps3 ps3;
+    ps3.start();
+    CHECK(!ps3.view().waiting);
+    ps3.go_to("Super Nintendo").app->key(Key::Ok);
+    CHECK(ps3.view().waiting && has(ps3.view().message, "Loading"));
+    ps3.app->key(Key::Downloads);
+    CHECK(!ps3.view().waiting);  // another screen is on top
+    ps3.app->key(Key::Back);
+    CHECK(ps3.view().waiting);
+    CHECK(!ps3.settle().view().waiting);
+}
+
 TEST(stop_ends_a_download_and_keeps_it) {
     Ps3 ps3;
     ps3.site.games.resize(1);

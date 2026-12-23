@@ -220,6 +220,7 @@ public:
         const Page& page = pages_[static_cast<size_t>(screen)];
         view.title = page.title;
         view.message = screen == Screen::Downloads ? downloads_message() : page.message;
+        view.waiting = busy_ && screen == screen_;
         view.keyboard = keyboard_;
         view.total = static_cast<int>(page.rows.size());
         if (!page.rows.empty()) {
@@ -271,6 +272,8 @@ public:
         }
         return false;
     }
+
+    void network_back() { queue_.network_back(); }
 
     void stop() { stop_ = true; }
 
@@ -1232,6 +1235,7 @@ void App::tick() { work_->tick(); }
 View App::view() const { return work_->view(); }
 std::string App::cover(const std::string& cover) const { return work_->cover(cover); }
 bool App::work(Worker worker) { return work_->work(worker); }
+void App::network_back() { work_->network_back(); }
 void App::stop() { work_->stop(); }
 
 }  // namespace rb

@@ -1136,6 +1136,52 @@ TEST(waits_end_within_a_second) {
     }
 }
 
+TEST(network_back_ends_the_wait) {
+    World world;
+    world.http.next = {5, FetchEnd::Offline};
+    const Item one = game(world.http, 1);
+    world->queue.add({one});
+    world->onWait = [&] {
+        if (world->waited == 80) world->queue.network_back();
+    };
+    world->run();
+    CHECK(world->waits == (std::vector<int>{5, 10, 20, 40, 5}));
+    CHECK(world.complete(one));
+}
+
+TEST(network_back_is_no_fast_retry_while_the_server_is_down) {
+    World world;
+    world.http.next = {12, FetchEnd::Offline};
+    world->queue.add({game(world.http, 1)});
+    world->onWait = [&] {
+        if (world->waited == 80) world->queue.network_back();
+    };
+    world->run();
+    CHECK(world->waits == (std::vector<int>{5, 10, 20, 40, 5, 5, 10, 20, 40, 60, 60, 60}));
+}
+
+TEST(network_back_counts_only_during_a_wait) {
+    World world;
+    world.http.next = {2, FetchEnd::Offline};
+    world.http.onFetch = [&] { world->queue.network_back(); };
+    world->queue.network_back();
+    world->queue.add({game(world.http, 1)});
+    world->run();
+    CHECK(world->waits == (std::vector<int>{5, 10}));
+}
+
+// The server answers, so its pause has nothing to do with the PS3's network.
+TEST(network_back_leaves_a_busy_server_alone) {
+    for (const FetchEnd end : {FetchEnd::ServerBusy, FetchEnd::BadCertificate}) {
+        World world;
+        world.http.next = {4, end};
+        world->queue.add({game(world.http, 1)});
+        world->onWait = [&] { world->queue.network_back(); };
+        world->run();
+        CHECK(world->waits == (std::vector<int>{5, 10, 20, 40}));
+    }
+}
+
 TEST(stop_saves_the_position) {
     World world(1 << 20);
     const Item one = game(world.http, 1);

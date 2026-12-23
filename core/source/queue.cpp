@@ -120,6 +120,8 @@ public:
         return line_;
     }
 
+    void network_back() { networkBack_ = true; }
+
     void run(const std::atomic<bool>& stop) {
         if (stop || !lease_.take()) return;
         stop_ = &stop;
@@ -323,12 +325,19 @@ private:
     }
 
     // Waits 5, 10, 20, 40, 60, 60... seconds.
-    void wait_to_retry(Entry& entry, const char* reason) {
+    void wait_to_retry(Entry& entry, const char* reason, bool offline = false) {
         const int seconds = std::min(5 << std::min(failures_, 4), 60);
         ++failures_;
         show(entry, State::Waiting, reason);
         set_line(Line::WaitingForNetwork);
-        for (int i = 0; i < seconds && going(); ++i) wait_(1);
+        networkBack_ = false;
+        for (int i = 0; i < seconds && going(); ++i) {
+            if (offline && networkBack_) {
+                failures_ = 0;
+                return;
+            }
+            wait_(1);
+        }
     }
 
     // ---- What the player sees
@@ -638,7 +647,7 @@ private:
                     wait_to_retry(entry, badCertificate);
                     break;
                 case FetchEnd::Offline:
-                    wait_to_retry(entry, "");
+                    wait_to_retry(entry, "", true);
                     break;
                 default:  // stopped for something that is over by now, such as a pause
                     break;
@@ -850,6 +859,7 @@ private:
     const std::function<Account()> account_;
     const std::function<void(int)> wait_;
     const uint64_t saveEvery_;
+    std::atomic<bool> networkBack_ = false;  // for the wait in progress
 
     mutable Lock lock_;
     Entries entries_;
@@ -892,6 +902,9 @@ void Queue::resume(std::string_view id) {
 }
 void Queue::remove(std::string_view id) {
     if (ready()) work_->change({Change::Remove, std::string(id), {}});
+}
+void Queue::network_back() {
+    if (ready()) work_->network_back();
 }
 std::vector<Item> Queue::items() const { return ready() ? work_->items() : std::vector<Item>(); }
 Line Queue::line() const { return ready() ? work_->line() : Line::Idle; }

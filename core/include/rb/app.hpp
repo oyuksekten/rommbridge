@@ -53,6 +53,7 @@ struct View {
     int cursor = -1;           // index in rows, or in cells when there are no rows; -1 without either
     int first = 0, total = 0;  // the place of rows[0] in the whole list, and the length of that, for a scroll bar
     std::string message;       // may be long
+    bool waiting = false;      // the message says what this screen is waiting for, so show that it goes on
     std::string bar;           // the line at the bottom
     std::string qr;            // the text for a QR code; empty without one
     std::vector<std::pair<Key, std::string>> keys;  // what they do now, except the arrows
@@ -93,6 +94,9 @@ public:
 
     // The picture file for Cell::cover, a PNG or WebP; empty when it isn't here now. For any thread.
     std::string cover(const std::string& cover) const;
+
+    // Call it once each time the PS3's network works again: a download waiting to reach the server goes on at once.
+    void network_back();
 
     // Does one piece of work, which can take long. After false there was nothing left to do: wait before the next call, about
     // 0.1 seconds for Jobs and Covers, and 1 second for Downloads.
