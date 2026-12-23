@@ -27,10 +27,26 @@ std::unique_ptr<rb::Entry> entry(int id, rb::State state, size_t files) {
     return made;
 }
 
-void damage_every_byte(bool allPaused) {
+// An item with a zip to unpack, one plain file, and what became of them.
+std::unique_ptr<rb::Entry> zip_entry(int id) {
+    auto made = entry(id, rb::State::NeedsAttention, 2);
+    made->stage = rb::Stage::Placing;
+    for (rb::Part& part : made->parts) part = {.position = 1000, .checked = true};
+    rb::Place& zip = made->item.place.files[0].second;
+    zip.check = rb::Check::SizeOnly;
+    zip.gameFolder = "/dev_hdd0/ps3gba/roms";
+    made->parts[0].again = true;
+    made->games = made->item.place.files;
+    made->gameParts = made->parts;
+    made->games.push_back({{0, "a.gb", "", "", 50, "", "", "", false}, {zip.gameFolder, "a.gb", rb::Check::SizeOnly}});
+    made->gameParts.push_back({.position = 50, .checked = true, .hadOld = true});
+    return made;
+}
+
+void damage_every_byte(bool allPaused, bool zip = false) {
     Entries three;
     three.push_back(entry(1, rb::State::Waiting, 2));
-    three.push_back(entry(2, rb::State::Paused, 1));
+    three.push_back(zip ? zip_entry(2) : entry(2, rb::State::Paused, 1));
     three.push_back(entry(3, rb::State::NeedsAttention, 3));
     const std::string good = rb::to_text(three, allPaused);
     // Both without "end\n".
@@ -92,6 +108,37 @@ void damage_every_byte(bool allPaused) {
 }  // namespace
 
 TEST(one_damaged_byte_costs_at_most_its_own_item) { damage_every_byte(false); }
+TEST(one_damaged_byte_beside_or_in_a_zips_record) { damage_every_byte(false, true); }
+
+TEST(what_is_known_of_a_zip_survives) {
+    Entries one;
+    one.push_back(zip_entry(1));
+    const std::string text = rb::to_text(one, false);
+    Entries found;
+    bool paused = true;
+    CHECK(rb::from_text(text, found, paused) == Loaded::All && found.size() == 1 && rb::to_text(found, false) == text);
+    const rb::Entry& read = *found.at(0);
+    CHECK(read.games.size() == 3 && read.gameParts.at(2).hadOld && read.parts.at(0).again && !read.parts.at(1).again);
+    CHECK(rb::is_unpacked(read.item.place.files.at(0).second) && read.item.place.files.at(0).second.check == rb::Check::SizeOnly);
+    CHECK(!rb::is_unpacked(read.item.place.files.at(1).second) && read.games.at(2).second.name == "a.gb");
+
+    const auto refused = [&](auto change) {
+        Entries wrong;
+        wrong.push_back(zip_entry(1));
+        change(*wrong[0]);
+        return rb::from_text(rb::to_text(wrong, false), found, paused) == Loaded::SomeLost && found.empty();
+    };
+    CHECK(refused([](rb::Entry& e) { e.games[2].second.name = "../a.gb"; }));
+    CHECK(refused([](rb::Entry& e) { e.games[2].second.name = e.games[1].second.name, e.games[2].second.folder = e.games[1].second.folder; }));
+    CHECK(refused([](rb::Entry& e) { e.games.clear(), e.gameParts.clear(); }));
+    CHECK(refused([](rb::Entry& e) { e.gameParts[2] = {}; }));
+    CHECK(refused([](rb::Entry& e) { e.parts[0] = {}; }));
+    CHECK(refused([](rb::Entry& e) { e.item.place.files[0].second.gameFolder = "/dev_hdd0/../x"; }));
+    // Only a finished game's zip can be gone.
+    const auto finished = [](rb::Entry& e) { e.stage = rb::Stage::Placed, e.parts[0] = {}; };
+    CHECK(!refused(finished) && found.size() == 1);
+}
+
 TEST(one_damaged_byte_never_starts_a_paused_queue) { damage_every_byte(true); }
 
 TEST_MAIN

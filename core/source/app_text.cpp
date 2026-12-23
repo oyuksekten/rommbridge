@@ -187,6 +187,13 @@ Row item_row(const Item& item, uint64_t bytesPerSecond, bool stalled) {
             if (bytesPerSecond > 0) row.detail += ", " + time_left((file->size - std::min(item.checked, file->size)) / bytesPerSecond);
             break;
         }
+        case State::Unpacking:
+            row.steady = true;
+            row.percent = percent(item.checked, item.unpackWork);
+            row.detail = item_state(item);
+            if (bytesPerSecond > 0)
+                row.detail += ", " + time_left((item.unpackWork - std::min(item.checked, item.unpackWork)) / bytesPerSecond);
+            break;
         case State::Paused:
             row.detail = with_size("Paused");
             if (item.done > 0) row.detail += ", " + done;
@@ -212,6 +219,7 @@ std::string item_state(const Item& item) {
             const RomFile* file = checked_file(item);
             return file ? "Checking, " + percent_text(item.checked, file->size) : "Checking";
         }
+        case State::Unpacking: return "Unpacking, " + percent_text(item.checked, item.unpackWork);
         case State::Paused: return item.done > 0 ? "Paused, " + percent_text(item.done, item.total) : "Paused";
         case State::NeedsAttention: return "Needs attention";
         case State::Ready: break;
@@ -241,6 +249,7 @@ std::vector<FileLine> file_lines(const Item& item) {
         const std::string all = size_text(size(file));
         if (file == item.file && item.state == State::Checking)
             return all + ", checking, " + percent_text(item.checked, size(file));
+        if (file == item.file && item.state == State::Unpacking) return all + ", unpacking";
         if (file < current || (have(file) > 0 && have(file) >= size(file))) return all + ", downloaded";
         if (file == item.file || have(file) > 0) return part_text(have(file), size(file));
         return all + (file == next ? ", next" : ", waiting");

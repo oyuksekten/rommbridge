@@ -328,7 +328,8 @@ private:
                     return static_cast<uint64_t>(seconds);
                 },
             .wait = [](int seconds) { sleep(static_cast<unsigned>(seconds)); },
-            .random = random});
+            .random = random,
+            .log = [this](const char* what, long long value) { log_.add(what, value); }});
         if (!decoder_.ready() || !start_threads())
             problem_ = std::string("The PS3 has no room left to run ") + appName + ". Close " + appName + " and start it again.";
     }

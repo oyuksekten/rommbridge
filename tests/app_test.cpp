@@ -1,5 +1,6 @@
 #include "app_tools.hpp"
 #include "short_memory.hpp"
+#include "zips.hpp"
 
 #include <numeric>
 
@@ -293,7 +294,7 @@ TEST(disconnect_just_before_the_app_closes) {
     ps3.site.nets.clear();
     ps3.app->key(Key::Ok);  // asks for the consoles again
     Held held(ps3);
-    for (const Key key : {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok}) ps3.app->key(key);
+    for (const Key key : {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok}) ps3.app->key(key);
     CHECK(has(ps3.view().message, "Disconnecting"));
     ps3.app->stop();
     held.release();
@@ -500,11 +501,12 @@ TEST(settings_page) {
     ps3.files.space = 120 * GB;
     ps3.start().open_settings();
     const View view = ps3.view();
-    CHECK(view.title == "Settings" && view.rows.size() == 4 && view.bar == "120 GB free");
+    CHECK(view.title == "Settings" && view.rows.size() == 5 && view.bar == "120 GB free");
     CHECK(view.rows.at(0).text == "RomM server" && view.rows.at(0).detail == "romm.example.com");
     CHECK(view.rows.at(1).text == "Version" && view.rows.at(1).detail == "0.1");
     CHECK(view.rows.at(2).text == "Show all consoles" && view.rows.at(2).detail == "Off");
-    CHECK(view.rows.at(3).text == "Disconnect from RomM");
+    CHECK(view.rows.at(3).text == "Delete zips after unpacking" && view.rows.at(3).detail == "On");
+    CHECK(view.rows.at(4).text == "Disconnect from RomM");
     for (const char* text : {"RomM server", "Version"}) {
         ps3.go_to(text);
         const View before = ps3.view();
@@ -1897,13 +1899,13 @@ int badge(const View& view) { return view.menu.at(1).badge; }
 TEST(a_summary_never_comes_under_a_question) {
     Ps3 ps3;
     ask_for_a_summary(ps3);
-    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Ok});
+    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok});
     CHECK(ps3.settle().view().title == "Disconnect from RomM?");
     CHECK(ps3.press(Key::Ok).view().title == "Settings");  // stay connected
     CHECK(is_summary(ps3.press({Key::Left, Key::Up, Key::Up, Key::Right}).view()));
 
     ask_for_a_summary(ps3);
-    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Ok});
+    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok});
     ps3.settle().press({Key::Down, Key::Ok});
     CHECK(ps3.view().title == "Your RomM server" && ps3.view().message == "Disconnected");
     CHECK(ps3.press(Key::Ok).view().keyboard.has_value());
@@ -2165,9 +2167,9 @@ TEST(checking_shows_progress) {
     CHECK(rb::item_row(item, 0).detail == "Checking, 11%");
     item.file = 1;
     CHECK(rb::item_row(item, 0).before.empty());  // the last one
-    for (const State state : {State::Waiting, State::Downloading, State::Checking, State::Paused, State::Ready, State::NeedsAttention}) {
+    for (const State state : {State::Waiting, State::Downloading, State::Checking, State::Unpacking, State::Paused, State::Ready, State::NeedsAttention}) {
         item.state = state;
-        CHECK(rb::item_row(item, 0).steady == (state == State::Downloading || state == State::Checking));
+        CHECK(rb::item_row(item, 0).steady == (state == State::Downloading || state == State::Checking || state == State::Unpacking));
     }
 
     Ps3 ps3;
@@ -2607,7 +2609,7 @@ TEST(what_a_retry_asks_waits_for_its_page) {
         Ps3 ps3;  // disconnected before the server has answered
         retry(ps3);
         Held held(ps3);
-        keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
+        keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
         held.release();
         CHECK(ps3.settle().view().title == "Your RomM server");
         CHECK(ps3.press(Key::Downloads).view().title == "Downloads");
@@ -3511,6 +3513,241 @@ TEST(show_all_consoles_never_waits_for_the_drive) {
     CHECK(setting(ps3) == "On" && setting(ps3.settle()) == "On" && ps3.files.files.at(consolesFile).data == "all\n");
 }
 
+// ---- Zips
+
+namespace {
+const std::string keepFile = data + "/keep-zips.txt", gbZip = "/dev_hdd0/ROMS/gb/Tetra.zip", gbGame = "/dev_hdd0/ps3gba/roms/Tetra.gb";
+// A Game Boy with one zipped game of `size` bytes.
+struct ZipPs3 : Ps3 {
+    const std::string game, zip;
+    explicit ZipPs3(size_t size = 200000) : game(bytes(size, 5)), zip(zip_of({{"inside.gb", game, 0}})) {
+        files.files[data + "/reminded.txt"] = {"1", 1, true};
+        site.platforms = R"([{"id":4,"slug":"gb","name":"Game Boy","rom_count":1}])";
+        site.games = {{11, "Tetra", "gb", {{111, "Tetra.zip", zip.size()}}}};
+        serve_as(site.games[0], zip);
+        downloads.chunk = 1 << 16;
+        start();
+    }
+    // From Home.
+    ZipPs3& change_setting() {
+        open_settings().go_to("Delete zips").press({Key::Ok, Key::Left, Key::Up, Key::Up, Key::Right});
+        CHECK(view().kind == Kind::Home);
+        return *this;
+    }
+    ZipPs3& open_game() {
+        open_platform("Game Boy").press(Key::Ok);
+        CHECK(view().title == "Tetra");
+        return *this;
+    }
+};
+std::string delete_zips(Ps3& ps3) { return row(ps3.view(), "Delete zips after unpacking").detail; }
+}  // namespace
+
+TEST(unpacking_shows_progress) {
+    ZipPs3 ps3;
+    ps3.open_game();
+    CHECK(row(ps3.view(), "Goes to").detail == "/dev_hdd0/ps3gba/roms");
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().title == "Downloads");
+    std::vector<Row> rows, onPage;
+    ps3.files.before = [&](std::string_view, const std::string& path) {
+        if (path.starts_with(data)) return;
+        ++ps3.clock;
+        ps3.app->tick();
+        const Row now = ps3.view().rows.at(0);
+        if (!has(now.detail, "Unpacking")) return;
+        rows.push_back(now);
+        CHECK(now.steady && now.before.empty() && now.note.empty() && now.percent >= 0 && now.files.empty());
+        CHECK(!has(now.detail, "Waiting") && ps3.view().message.empty());
+        ps3.app->key(Key::Downloads);
+        CHECK(ps3.view().title == "Tetra");
+        onPage.push_back(ps3.view().rows.at(0));
+        ps3.app->key(Key::Downloads);
+    };
+    ps3.download();
+    ps3.files.before = nullptr;
+    CHECK(rows.size() > 10 && rows.front().detail == "Unpacking, 0%" && rows.back().percent > 80);
+    CHECK(std::ranges::is_sorted(rows, {}, &Row::percent));
+    CHECK(has(rows.back().detail, "%, less than a minute left"));
+    for (size_t i = 0; i < onPage.size(); ++i)
+        CHECK(onPage[i].text == "In your downloads" && onPage[i].detail == rows[i].detail && onPage[i].percent == rows[i].percent);
+    const Row ready = ps3.view().rows.at(0);
+    CHECK(ready.detail == "Ready, 195 KB" && ready.note == "Open it from your emulator." && ready.percent == -1);
+    CHECK(ps3.files.files.at(gbGame).data == ps3.game && !ps3.files.files.contains(gbZip));
+
+    ps3.press(Key::Downloads);
+    CHECK(has(ps3.view().message, "This game is on this PS3.") && ps3.view().cells.at(0).onThisPs3);
+}
+
+TEST(short_states_of_zips) {
+    using rb::State;
+    rb::Item item = pack({{"One.zip", GB}, {"Two.zip", GB}});
+    item.state = State::Unpacking;
+    item.fileDone = {GB, GB};
+    item.file = 1;
+    item.unpackWork = 8 * GB;
+    item.checked = 2 * GB;
+    CHECK(rb::item_state(item) == "Unpacking, 25%" && rb::item_row(item, 0).detail == "Unpacking, 25%" && rb::item_row(item, 0).percent == 25);
+    CHECK(rb::item_row(item, 50 << 20).detail == "Unpacking, 25%, 2 min left");
+    CHECK(rb::file_lines(item) == (Lines{{"One.zip", "1 GB, downloaded"}, {"Two.zip", "1 GB, unpacking"}}));
+    CHECK(rb::queue_text({item}) == "1 to go");
+    item.checked = item.unpackWork = 0;  // not known yet
+    CHECK(rb::item_row(item, 0).detail == "Unpacking, 0%");
+}
+
+TEST(an_unpacked_game_is_found_again) {
+    ZipPs3 ps3;
+    const auto there = [&] {
+        ps3.start().open_platform("Game Boy");
+        return ps3.view().cells.at(0).onThisPs3;
+    };
+    CHECK(!there());
+    ps3.press({Key::Ok, Key::Ok}).download();
+    CHECK(there());  // with the record in the queue
+    ps3.files.files.erase(queueFile);
+    CHECK(there());
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().rows.at(0).text == "Download again");
+    ps3.files.files.erase(gbGame);
+    ps3.files.files[gbZip] = {"kept", 4, true};
+    CHECK(!there());  // the zip alone is no game
+}
+
+TEST(what_was_wrong_with_a_zip) {
+    ZipPs3 ps3;
+    const std::string two = zip_of({{"a.gb", "one"}, {"b.gb", "two"}});
+    ps3.site.games[0].files[0].size = two.size();
+    ps3.serve_as(ps3.site.games[0], two);
+    ps3.start();
+    ps3.open_game().press(Key::Ok).download();
+    const Row found = ps3.view().rows.at(0);
+    CHECK(found.detail == "This zip has several games. Unpack it on a PC. " + rb::size_text(two.size()));
+    CHECK(found.note == "Try again, or remove it from the list.");
+    ps3.press(Key::Ok).download();  // the zip is still here
+    CHECK(ps3.view().rows.at(0) == found && ps3.downloads.fetches.size() == 1);
+}
+
+TEST(delete_zips_setting) {
+    for (const bool keep : {false, true}) {
+        ZipPs3 ps3;
+        CHECK(!ps3.files.files.contains(keepFile));
+        if (keep) {
+            ps3.change_setting();
+            CHECK(ps3.files.files.at(keepFile).data == "keep\n");
+            ps3.start();
+        }
+        ps3.open_game().press(Key::Ok).download();
+        CHECK(ps3.view().rows.at(0).detail == "Ready, 195 KB" && ps3.files.files.at(gbGame).data == ps3.game);
+        CHECK(ps3.files.files.contains(gbZip) == keep);
+        // The kept one stays when the item goes and the setting changes.
+        ps3.press(Key::Search).download();
+        CHECK(ps3.view().rows.empty() && ps3.files.files.contains(gbZip) == keep && ps3.files.files.contains(gbGame));
+    }
+    ZipPs3 ps3;
+    ps3.open_settings().go_to("Delete zips");
+    CHECK(delete_zips(ps3) == "On" && label(ps3.view(), Key::Ok) == "Change");
+    CHECK(delete_zips(ps3.press(Key::Ok)) == "Off" && ps3.view().cursor == 3 && ps3.view().title == "Settings");
+    CHECK(delete_zips(ps3.press(Key::Ok)) == "On" && ps3.files.files.at(keepFile).data == "delete\n");
+    for (const char* damaged : {"", "keep", "keep\nx", "KEEP\n", "Off\n", "keep\nkeep\nkeep\nkeep\n"}) {
+        ps3.files.files[keepFile] = {damaged, 0, true};
+        CHECK(delete_zips(ps3.start().open_settings()) == "On" && ps3.view().message.empty());
+    }
+}
+
+TEST(delete_zips_that_cannot_be_read_or_written) {
+    ZipPs3 ps3;
+    const auto fails = [&](std::string_view call, bool throws) {
+        ps3.files.before = [&ps3, call, throws](std::string_view name, const std::string& path) {
+            if (name != call || path != keepFile) return;
+            if (throws) throw std::bad_alloc();
+            ps3.files.failAt = ps3.files.calls + 1;
+        };
+    };
+    for (const bool throws : {false, true}) {
+        ps3.files.files.erase(keepFile);
+        fails("write_atomic", throws);
+        ps3.start().open_settings().go_to("Delete zips").press(Key::Ok);
+        CHECK(delete_zips(ps3) == "Off" && ps3.view().message.empty() && !ps3.files.files.contains(keepFile));
+        ps3.files.before = nullptr;
+        ps3.press({Key::Ok, Key::Ok});
+        CHECK(ps3.files.files.at(keepFile).data == "keep\n");
+        fails("read", throws);
+        CHECK(delete_zips(ps3.start().open_settings()) == "On" && ps3.view().message.empty());
+        ps3.files.before = nullptr;
+    }
+}
+
+TEST(delete_zips_never_waits_for_the_drive) {
+    ZipPs3 ps3;
+    ps3.open_settings().go_to("Delete zips");
+    const int calls = ps3.files.calls;
+    keys_only(ps3, Key::Ok);
+    CHECK(delete_zips(ps3) == "Off" && ps3.files.calls == calls);
+    int used = 0;
+    ps3.files.before = [&](std::string_view, const std::string& path) {
+        if (path == keepFile) used += delete_zips(ps3) == "Off";  // would never end with the lock held
+    };
+    ps3.settle();
+    CHECK(used == 1);
+    ps3.files.before = nullptr;
+    keys_only(ps3, Key::Ok);
+    ps3.app->stop();
+    ps3.app->work(Worker::Jobs);
+    CHECK(ps3.files.files.at(keepFile).data == "delete\n");
+}
+
+TEST(nothing_is_unpacked_before_the_choice_is_known) {
+    ZipPs3 ps3;
+    ps3.change_setting().open_game().press(Key::Ok);
+    ps3.downloads.next = {FetchEnd::Offline};
+    ps3.onWait = [&] { ps3.app->stop(); };
+    ps3.app->work(Worker::Downloads);
+    CHECK(ps3.downloads.fetches.size() == 1);
+    open_without_jobs(ps3);
+    ps3.app->work(Worker::Downloads);
+    CHECK(ps3.downloads.fetches.size() == 1);
+    ps3.settle().download();
+    CHECK(ps3.files.files.contains(gbZip) && ps3.files.files.contains(gbGame));
+}
+
+TEST(a_setting_without_memory_loses_the_whole_key) {
+    // Before the file was read. What it holds must not be replaced by a change that didn't happen.
+    bool done = false;
+    int thrown = 0;
+    for (int good = 0; good < 500 && !done; ++good) {
+        ZipPs3 ps3;
+        ps3.files.files[keepFile] = {"keep\n", 5, true};
+        open_without_jobs(ps3);
+        keys_only(ps3, Key::Left);
+        keys_only(ps3, Key::Down, 2);
+        keys_only(ps3, Key::Right);
+        keys_only(ps3, Key::Down, 3);
+        bool threw = false;
+        try {
+            const ShortMemory memory(good);
+            ps3.app->key(Key::Ok);
+        } catch (const std::bad_alloc&) {
+            threw = true;
+            ++thrown;
+        }
+        done = !ShortMemory::failed();
+        if (!threw) continue;
+        ps3.settle();
+        CHECK(ps3.files.files.at(keepFile).data == "keep\n" && delete_zips(ps3) == "Off");
+        if (check::failed) return std::printf("  allocation %d\n", good), void();
+    }
+    CHECK(done && thrown > 5);
+}
+
+TEST(a_kept_zip_that_is_there_is_replaced_only_by_choice) {
+    ZipPs3 ps3;
+    ps3.files.files[gbZip] = {"an old zip", 10, true};
+    ps3.change_setting().open_game().press(Key::Ok);
+    CHECK(ps3.view().title == "Nothing to download");
+    ps3.go_to("Replace").press(Key::Ok).go_to("Download").press(Key::Ok).download();
+    CHECK(ps3.files.files.at(gbZip).data == ps3.zip && ps3.files.files.at(gbGame).data == ps3.game);
+}
+
 TEST(search_only_playable_consoles) {
     Ps3 ps3;
     ps3.site.games = {{11, "Alpha", "snes", {{111, "alpha.sfc", 1000}}}, {12, "Alpha Two", "ps3", {{121, "alpha.pkg", 1000}}},
@@ -3657,6 +3894,7 @@ TEST(keys_without_memory_leave_nothing_half_done) {
         {"remove", [=](Ps3& ps3) { downloads(ps3); ps3.press({Key::Search, Key::Down}); }, press_only(Key::Ok), "Downloads"},
         {"settings", [](Ps3& ps3) { ps3.press({Key::Left, Key::Down}); }, press_only(Key::Down)},
         {"show all consoles", [](Ps3& ps3) { ps3.open_settings().go_to("Show all consoles"); }, press_only(Key::Ok)},
+        {"delete zips", [](Ps3& ps3) { ps3.open_settings().go_to("Delete zips"); }, press_only(Key::Ok)},
         {"disconnect", [](Ps3& ps3) { ps3.ask_to_disconnect().press(Key::Down); }, press_only(Key::Ok), "Settings"},
         {"another address", [](Ps3& ps3) { ps3.ask_to_disconnect().press({Key::Down, Key::Ok, Key::Ok}); },
          [](Ps3& ps3) { ps3.app->text("romm.example.com"); }, "Server address"},

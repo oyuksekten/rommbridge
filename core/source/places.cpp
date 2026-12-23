@@ -19,18 +19,22 @@ constexpr char licenceTwice[] = "This game has the same licence file twice";
 
 struct Row {
     std::string_view slugs, endings;  // words with spaces between them
-    std::string_view folder;          // empty for a retro platform, which also takes archives
+    std::string_view folder;          // for a retro platform only where its emulator needs one, see folders_for
     std::string_view ready;
     Check check;                      // RomHash: only when RomM has a hash
+    std::string_view archives = {};   // only of a retro platform
 };
 
 constexpr std::string_view install = "Install it from Package Manager on the home screen.";
 constexpr std::string_view licensed = "Once its package is installed, start the game from the home screen.";
 constexpr std::string_view refresh = "Refresh webMAN's games, then start it from there.";
 constexpr std::string_view open = "Open it from your emulator.";
-constexpr Row retro(std::string_view slugs, std::string_view endings) {
-    return {slugs, endings, "", open, Check::RomHash};
+constexpr std::string_view unpackFirst = "Unpack it on a PC first, then open it from your emulator.";
+constexpr char unpackOnPc[] = "A .7z file has to be unpacked on a PC first";
+constexpr Row retro(std::string_view slugs, std::string_view endings, std::string_view folder = {}) {
+    return {slugs, endings, folder, open, Check::RomHash, "zip 7z"};
 }
+constexpr std::string_view ps3gba = "/dev_hdd0/ps3gba/roms";
 
 constexpr Row rows[] = {
     {"ps3", "pkg", "/dev_hdd0/packages", install, Check::Package},
@@ -41,10 +45,10 @@ constexpr Row rows[] = {
     retro("nes famicom", "nes unf unif"),
     retro("fds", "fds"),
     retro("snes sfam", "sfc smc"),
-    retro("gb", "gb"),
-    retro("gbc", "gbc gb"),
-    retro("gba", "gba"),
-    {"nds", "nds", "/dev_hdd0/salsads", open, Check::RomHash},  // SalsaDS reads no archives
+    retro("gb", "gb", ps3gba),
+    retro("gbc", "gbc gb", ps3gba),
+    retro("gba", "gba", ps3gba),
+    {"nds", "nds", "/dev_hdd0/salsads", open, Check::RomHash, "zip"},
     retro("virtualboy", "vb"),
     retro("pokemon-mini", "min"),
     retro("genesis", "md gen smd bin"),
@@ -59,7 +63,7 @@ constexpr Row rows[] = {
     retro("lynx", "lnx"),
     retro("jaguar", "j64 jag"),
     retro("atari-st", "st msa stx"),
-    retro("neogeoaes neogeomvs arcade", ""),
+    retro("neogeoaes neogeomvs arcade", ""),  // their emulators need the zips as they are
     retro("neo-geo-pocket neo-geo-pocket-color", "ngp ngc"),
     retro("wonderswan wonderswan-color", "ws wsc"),
     retro("vectrex", "vec"),
@@ -89,11 +93,11 @@ std::string_view ending_of(std::string_view name) {
 const Row* row_for(std::string_view slug, std::string_view ending) {
     const std::string wanted = lower(ending);
     for (const Row& row : rows)
-        if (has_word(row.slugs, slug) &&
-            (has_word(row.endings, wanted) || (row.folder.empty() && has_word("zip 7z", wanted))))
-            return &row;
+        if (has_word(row.slugs, slug) && (has_word(row.endings, wanted) || has_word(row.archives, wanted))) return &row;
     return nullptr;
 }
+
+std::string_view stem_of(std::string_view name) { return name.substr(0, name.rfind('.')); }
 
 // Cuts so that the result with `tail` after it fits in a name, without splitting a UTF-8 letter.
 std::string fit(std::string_view stem, const std::string& tail) {
@@ -131,7 +135,8 @@ std::string numbered(const std::string& name, int number) {
     return fit(std::string_view(name).substr(0, dot), suffix + name.substr(dot));
 }
 
-std::string retro_folder(const Folders& folders, const std::string& slug) {
+// Empty without one that can be used.
+std::string chosen_folder(const Folders& folders, const std::string& slug) {
     const auto chosen = folders.retro.find(slug);
     // Only the internal drive: a USB drive can take "Game.sfc" and "game.sfc" for one file.
     constexpr std::string_view drive = "/dev_hdd0/";
@@ -147,7 +152,17 @@ std::string retro_folder(const Folders& folders, const std::string& slug) {
         }
         if (path.size() > drive.size() && !dots) return std::string(path);
     }
-    return "/dev_hdd0/ROMS/" + slug;
+    return {};
+}
+// Of a retro platform. An emulator with a folder of its own reads only unpacked games there, so archives stay out of it.
+struct RetroFolders {
+    std::string games, archives;
+};
+RetroFolders folders_for(const Row& row, const Folders& folders, const std::string& slug) {
+    std::string chosen = chosen_folder(folders, slug);
+    if (!chosen.empty()) return {chosen, chosen};
+    std::string usual = "/dev_hdd0/ROMS/" + slug;
+    return {row.folder.empty() ? usual : std::string(row.folder), usual};
 }
 
 bool in_ps3_game(std::string_view folder) {
@@ -170,25 +185,48 @@ struct Candidate {
     std::string refusal;  // empty when it is accepted
 
     bool is(std::string_view ending) const { return lower(ending_of(name)) == ending; }
+    bool unpacked() const { return row && is("zip") && !row->endings.empty(); }
+};
+
+// The names of some files. A zip that is unpacked also needs its name with every other ending.
+class Names {
+public:
+    void add(const std::string& name, bool unpacked) {
+        all_.insert(name);
+        const std::string stem(stem_of(name));
+        stems_.insert(stem);
+        if (unpacked) zips_.insert(stem);
+    }
+    bool have(const std::string& name, bool unpacked) const {
+        const std::string stem(stem_of(name));
+        return all_.contains(name) || zips_.contains(stem) || (unpacked && stems_.contains(stem));
+    }
+
+private:
+    std::set<std::string> all_, stems_, zips_;
 };
 
 // Gives each accepted file a name that no other accepted file has.
 void name_files(std::vector<Candidate>& candidates) {
-    std::set<std::string> wanted, taken;
+    Names wanted, taken;
     std::map<std::string, int> next;  // per name: the numbers below are all in use
     for (const Candidate& c : candidates)
-        if (c.refusal.empty()) wanted.insert(numbered(c.name, 1));
-    for (Candidate& c : candidates) {
-        if (!c.refusal.empty()) continue;
+        if (c.refusal.empty()) wanted.add(numbered(c.name, 1), c.unpacked());
+    const auto give = [&](Candidate& c) {
+        const bool unpacked = c.unpacked();
         std::string name = numbered(c.name, 1);
-        if (taken.contains(name)) {
+        if (taken.have(name, unpacked)) {
             int& number = next.try_emplace(name, 2).first->second;
             do name = numbered(c.name, number++);
-            while (taken.contains(name) || wanted.contains(name));  // never another file's own name
+            while (taken.have(name, unpacked) || wanted.have(name, unpacked));  // never another file's own name
         }
-        taken.insert(name);
+        taken.add(name, unpacked);
         c.name = std::move(name);
-    }
+    };
+    // Zips last: the names of the others can matter, such as those of a disc's tracks.
+    for (const bool unpacked : {false, true})
+        for (Candidate& c : candidates)
+            if (c.refusal.empty() && c.unpacked() == unpacked) give(c);
 }
 
 // Such as UP0001-ABCD12345_00-ABCDEFGHIJKLMNOP.
@@ -199,6 +237,8 @@ bool is_content_id(std::string_view text) {
         return kind == 'A' ? letter : kind == '0' ? digit : kind == '*' ? letter || digit : c == kind;
     });
 }
+
+constexpr char keepsNoNames[] = "This game's disc file names can't be kept on the PS3";
 
 bool licence(const Candidate& c) { return c.row && c.row->folder == licenceFolder; }
 
@@ -258,14 +298,73 @@ void check_disc_set(std::string_view slug, std::vector<Candidate>& candidates) {
     const char* reason = unsaved   ? "This app can't save all of this disc's tracks"
                          : gone    ? "Part of this disc is missing on the server"
                          : !track  ? "This disc has no track file to download"
-                         : renamed ? "This game's disc file names can't be kept on the PS3"
+                         : renamed ? keepsNoNames
                                    : nullptr;
     if (!reason) return;
     for (Candidate* c : set)
         if (c->refusal.empty()) c->refusal = reason;
 }
 
+constexpr char noGame[] = "This zip has no game for this console.";
+constexpr char severalGames[] = "This zip has several games. Unpack it on a PC.";
+
 }  // namespace
+
+bool same_file(const Place& a, const Place& b) {
+    if (a.folder == b.folder && a.name == b.name) return true;
+    if (!is_unpacked(a) && !is_unpacked(b)) return false;
+    const auto folder = [](const Place& place) -> const std::string& {
+        return is_unpacked(place) ? place.gameFolder : place.folder;
+    };
+    return folder(a) == folder(b) && stem_of(a.name) == stem_of(b.name);
+}
+
+std::vector<std::string> game_paths(std::string_view slug, const Place& zip) {
+    std::vector<std::string> paths;
+    const Row* row = row_for(slug, "zip");
+    std::optional<std::string_view> rest = row ? row->endings : std::string_view();
+    while (rest) {
+        const auto [ending, others] = split(*rest, ' ');
+        if (!ending.empty()) paths.push_back(zip.gameFolder + "/" + std::string(stem_of(zip.name)) + "." + std::string(ending));
+        rest = others;
+    }
+    return paths;
+}
+
+std::string choose_games(std::string_view slug, const Place& zip, const std::vector<std::string>& names, std::vector<Unpacked>& games) {
+    games.clear();
+    const Row* row = row_for(slug, "zip");
+    std::optional<Unpacked> cue;
+    for (size_t i = 0; i < names.size(); ++i) {
+        const std::string_view whole = names[i], name = whole.substr(whole.find_last_of("/\\") + 1);
+        // What a Mac adds for each file has the same ending as the file.
+        if (whole.starts_with("__MACOSX/") || name.starts_with("._")) continue;
+        if (!row || !has_word(row->endings, lower(ending_of(name)))) continue;
+        if (lower(ending_of(name)) != "cue") {
+            games.push_back({i, std::string(name)});
+            continue;
+        }
+        if (cue) return severalGames;
+        cue = {i, ""};
+    }
+    if (games.empty() && !cue) return noGame;
+    const auto named = [&](std::string_view ending) { return std::string(stem_of(zip.name)) + "." + std::string(ending); };
+    if (!cue) {
+        if (games.size() > 1) return severalGames;
+        games[0].name = named(lower(ending_of(games[0].name)));
+        return {};
+    }
+    // The .cue names its tracks, so they keep their own names.
+    std::set<std::string_view> tracks;
+    for (const Unpacked& game : games) {
+        const std::string ending = lower(ending_of(game.name));
+        if ((ending != "bin" && ending != "iso") || !tracks.insert(game.name).second) return severalGames;
+        if (game.name.size() > maxNameBytes || clean_name(game.name) != game.name || game.name.contains("\uFFFD")) return keepsNoNames;
+    }
+    cue->name = named("cue");
+    games.push_back(std::move(*cue));
+    return {};
+}
 
 bool supported(std::string_view slug, std::string& why) {
     why.clear();
@@ -299,7 +398,10 @@ Placement place(const Rom& rom, const Folders& folders) {
         const Row* row = row_for(rom.platformSlug, ending_of(name));
         std::string refusal;
         if (!row)
-            refusal = rom.platformSlug == "psx" && lower(ending_of(name)) == "chd" && !extra(file) ? ps1Chd : badType;
+            refusal = extra(file)                                                            ? badType
+                      : rom.platformSlug == "psx" && lower(ending_of(name)) == "chd"         ? ps1Chd
+                      : row_for(rom.platformSlug, "zip") && lower(ending_of(name)) == "7z" ? unpackOnPc
+                                                                                             : badType;
         else if (extra(file) && row->check != Check::Package && row->folder != licenceFolder)
             refusal = extraFile;
         else if (file.missing)
@@ -324,16 +426,25 @@ Placement place(const Rom& rom, const Folders& folders) {
         if (c.is("zip") || c.is("7z") || c.is("chd") ||
             (check == Check::RomHash && c.file->sha1.empty() && c.file->md5.empty()))
             check = Check::SizeOnly;
-        const std::string folder = row.folder.empty() ? retro_folder(folders, rom.platformSlug) : std::string(row.folder);
-        result.files.emplace_back(*c.file, Place{folder, c.name, check});
+        Place to{std::string(row.folder), c.name, check};
+        if (!row.archives.empty()) {
+            RetroFolders retro = folders_for(row, folders, rom.platformSlug);
+            to.folder = has_word(row.archives, lower(ending_of(c.name))) ? retro.archives : retro.games;
+            if (c.unpacked()) to.gameFolder = std::move(retro.games);
+        }
+        result.files.emplace_back(*c.file, std::move(to));
     }
     // In table order, each message once.
+    const auto say = [&](std::string_view ready) {
+        if (result.whenReady.find(ready) == std::string::npos)
+            result.whenReady += (result.whenReady.empty() ? "" : " ") + std::string(ready);
+    };
     for (const Row& row : rows)
-        if (result.whenReady.find(row.ready) == std::string::npos &&
-            std::ranges::any_of(candidates, [&](const Candidate& c) {
-                return c.refusal.empty() && !c.file->leftOut && c.row == &row;
-            }))
-            result.whenReady += (result.whenReady.empty() ? "" : " ") + std::string(row.ready);
+        for (const bool packed : {false, true})
+            if (std::ranges::any_of(candidates, [&](const Candidate& c) {
+                    return c.refusal.empty() && !c.file->leftOut && c.row == &row && (c.is("7z") && !row.endings.empty()) == packed;
+                }))
+                say(packed ? unpackFirst : row.ready);
     if (only_licences(result)) result.whenReady = licensed;
     return result;
 }

@@ -18,7 +18,7 @@ namespace rb {
 // Kept free on the drive.
 inline constexpr uint64_t spareBytes = 1ull << 30;
 
-enum class State { Waiting, Downloading, Checking, Ready, Paused, NeedsAttention };
+enum class State { Waiting, Downloading, Checking, Unpacking, Ready, Paused, NeedsAttention };
 // One of the texts in Item::reason. The app adds advice to it.
 inline constexpr char badCertificate[] = "Check the PS3's date and time, then the server's certificate";
 struct Item {
@@ -28,13 +28,14 @@ struct Item {
     bool replace = false;  // whether the player chose to replace a game that is already there
     State state = State::Waiting;
     std::string reason;  // to show the player; can also explain why an item is still waiting
-    uint64_t done = 0, total = 0;  // bytes, of all files together
+    uint64_t done = 0, total = 0;  // bytes, of all files together; once Ready, of a zip's game instead of the zip
     bool sizeOnly = false;  // no checksum was available for at least one file, licences not counted
     std::string origin;  // the server it came from
     // The rest is not saved. fileDone: of `done`, the bytes of each file in place.files.
     std::vector<uint64_t> fileDone = {};
     int file = -1;         // the one in place.files that is downloaded or checked now; -1 when none is
-    uint64_t checked = 0;  // bytes of it that were read back
+    uint64_t checked = 0;  // bytes of it that were read back; while Unpacking, how much of unpackWork is done
+    uint64_t unpackWork = 0;
     int silent = 0;        // seconds that the server has sent nothing, without the time that the PS3's drive took
 };
 // The game's id in RomM as text. A download of only a game's licence has "-licence" after it, so it stands in the queue
@@ -88,8 +89,19 @@ private:
     Watch lease_, ask_;
 };
 
+// For zips that are unpacked. Both are called on run's thread, and may be empty.
+struct Unpacking {
+    // Asked when a game has been unpacked: whether its zip is to stay, under its own name in its own folder. Without it, no.
+    std::function<bool()> keepZips = {};
+    // Gets a short text for the log, without anything of the player's.
+    std::function<void(const char* what, long long value)> log = {};
+};
+
 // Downloads its items one after another, checks them and gives them their names. It is kept in queue.tsv, so it continues
 // after a restart or a power loss.
+//
+// A zip whose Place says so is unpacked once it is complete, and then deleted or kept. After an interruption the unpacking
+// starts again from the zip.
 //
 // A licence that is already on the PS3 is left alone, even with replace: the item drops its own one and goes on without it.
 //
@@ -101,7 +113,7 @@ public:
     // wait sleeps for the given seconds, always 1.
     // saveEvery: how many bytes a power loss may cost.
     Queue(Files&, Http&, Lease&, std::function<Account()> account, std::function<void(int seconds)> wait,
-          uint64_t saveEvery = 64ull << 20);
+          uint64_t saveEvery = 64ull << 20, Unpacking = {});
     ~Queue();
 
     // False when the PS3 could not create the lock between the threads. Such a queue stays empty and Idle, and its calls do

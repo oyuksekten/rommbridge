@@ -15,6 +15,9 @@ enum class Check { Package, RomHash, SizeOnly };
 struct Place {
     std::string folder, name;
     Check check;
+    // For a zip that is unpacked after its download: the folder of the game in it. The game gets the zip's name with another
+    // ending. Empty for every other file.
+    std::string gameFolder = {};
 };
 struct Placement {
     std::vector<std::pair<RomFile, Place>> files;  // in the order to finish them: licences first, .cue files last
@@ -24,6 +27,9 @@ struct Placement {
 struct Folders {
     std::map<std::string, std::string> retro;  // slug -> folder chosen in Settings
 };
+inline bool is_unpacked(const Place& place) { return !place.gameFolder.empty(); }
+// Whether both can end up with the same file. Of what is in a zip only the ending isn't known before. Needs no memory.
+bool same_file(const Place&, const Place&);
 
 // Two of the reasons in refused. Every other one says more about the game.
 inline constexpr char badType[] = "This file type can't be downloaded";
@@ -41,5 +47,15 @@ bool only_licences(const Placement&);
 // why is the reason to show when the answer is false.
 bool supported(std::string_view slug, std::string& why);
 Placement place(const Rom&, const Folders&);
+
+// Every path that the game in this zip can get.
+std::vector<std::string> game_paths(std::string_view slug, const Place& zip);
+struct Unpacked {
+    size_t entry;      // index in names
+    std::string name;  // safe to use as a file name
+};
+// Which files of the zip are the game: one, or a .cue, which comes last, with its tracks. names: all in the zip. Returns the
+// reason to show when there is no such choice.
+std::string choose_games(std::string_view slug, const Place& zip, const std::vector<std::string>& names, std::vector<Unpacked>&);
 
 }  // namespace rb

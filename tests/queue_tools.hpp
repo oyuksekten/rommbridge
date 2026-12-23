@@ -201,10 +201,11 @@ struct Console {
     rb::Queue queue;
 
     Console(rb::Files& theFiles, FakeHttp& theHttp, uint64_t& theClock, uint64_t saveEvery = 100,
-            const std::string& owner = "app")
+            const std::string& owner = "app", rb::Unpacking unpacking = {})
         : files(theFiles), http(theHttp), clock(theClock), account(signed_in()),
           lease(files, owner, [this] { return clock; }),
-          queue(files, http, lease, [this] { return account; }, [this](int seconds) { wait(seconds); }, saveEvery) {}
+          queue(files, http, lease, [this] { return account; }, [this](int seconds) { wait(seconds); }, saveEvery,
+                std::move(unpacking)) {}
 
     static rb::Account signed_in() {
         rb::Account account;

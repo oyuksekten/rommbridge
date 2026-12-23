@@ -2,11 +2,13 @@
 
 #include "cue.hpp"
 #include "lock.hpp"
+#include "md5.hpp"
 #include "queue_file.hpp"
 #include "rb/check.hpp"
 #include "rb/sha1.hpp"
 #include "rb/url.hpp"
 #include "text.hpp"
+#include "zip.hpp"
 
 #include <algorithm>
 #include <exception>
@@ -19,6 +21,7 @@ const std::string queuePath = std::string(dataFolder) + "/queue.tsv";
 constexpr uint64_t maxQueueBytes = 16 << 20;
 constexpr size_t maxCueBytes = 64 << 10;
 constexpr int busyTries = 5;
+constexpr uint64_t mostUnpacked = 4ull << 30;  // bytes of one item
 constexpr int memorySeconds = 5;  // before the next run, when the memory was short
 
 constexpr char gone[] = "No longer on the server";
@@ -35,6 +38,13 @@ constexpr char blocked[] = "Waiting until an earlier game's files can be deleted
 constexpr char oldInTheWay[] = "An older file with .old after its name is in the way";
 constexpr char nothingToDownload[] = "This game has no file to download";
 constexpr char badCue[] = "This disc's .cue file doesn't match its other files";
+constexpr char badZip[] = "This zip is damaged on the server";
+constexpr char splitZip[] = "This zip has several parts or too many files. Unpack it on a PC.";
+constexpr char lockedZip[] = "This zip has a password. Unpack it on a PC.";
+constexpr char otherZip[] = "This zip is packed in a way that this app can't read. Unpack it on a PC.";
+constexpr char largeZip[] = "This zip holds more than 4 GB. Unpack it on a PC.";
+constexpr char sameInZips[] = "Two files in this game's zips have the same name. Unpack them on a PC.";
+constexpr char foreignTrack[] = "Another game on this PS3 has a file with the name of one of this disc's tracks";
 constexpr char cannotRead[] = "The PS3's drive couldn't be read";
 constexpr char cannotWrite[] = "The PS3's drive couldn't save this game";
 
@@ -48,12 +58,30 @@ std::string part_path(const Place& place) { return final_path(place) + ".part"; 
 std::string old_path(const Place& place) { return final_path(place) + ".old"; }
 bool is_cue(const Place& place) { return lower(place.name).ends_with(".cue"); }
 
+template <typename Is>
+bool any_place(const Entry& entry, Is is) {
+    const auto place = [&](const auto& file) { return is(file.second); };
+    return std::ranges::any_of(entry.item.place.files, place) || std::ranges::any_of(entry.games, place);
+}
+// Needs no memory.
 bool share_a_file(const Entry& a, const Entry& b) {
-    return std::ranges::any_of(a.item.place.files, [&](const auto& mine) {
-        return std::ranges::any_of(b.item.place.files, [&](const auto& other) {
-            return mine.second.name == other.second.name && mine.second.folder == other.second.folder;
-        });
+    return any_place(a, [&](const Place& mine) {
+        return any_place(b, [&](const Place& other) { return same_file(mine, other); });
     });
+}
+
+// The files that get their names in the end.
+struct Targets {
+    std::vector<std::pair<RomFile, Place>>& files;
+    std::vector<Part>& parts;
+};
+Targets targets(Entry& entry) {
+    if (has_zip(entry.item)) return {entry.games, entry.gameParts};
+    return {entry.item.place.files, entry.parts};
+}
+bool same_path(const Place& a, const Place& b) { return a.folder == b.folder && a.name == b.name; }
+bool among(const std::vector<std::pair<RomFile, Place>>& files, const Place& place) {
+    return std::ranges::any_of(files, [&](const auto& file) { return same_path(file.second, place); });
 }
 
 struct Change {
@@ -65,16 +93,16 @@ struct Change {
 }  // namespace
 
 // Which thread uses what:
-//   - Only run's thread uses files_, http_, lease_, `parts` and `stage` of the entries, and takes entries out of entries_
-//     and files out of an item.
-//   - lock_ guards entries_, the items and flags in them, changes_, allPaused_ and line_. It is never held during a file or
+//   - Only run's thread uses files_, http_, lease_, the parts and `stage` of the entries, takes entries out of entries_ and
+//     files out of an item, and changes `games`.
+//   - lock_ guards entries_, the items, games and flags in them, changes_, allPaused_ and line_. It is never held during a file or
 //     network call. run's thread may read without it what no other thread changes.
 class Queue::Work {
 public:
     Work(Files& files, Http& http, Lease& lease, std::function<Account()> account, std::function<void(int)> wait,
-         uint64_t saveEvery)
+         uint64_t saveEvery, Unpacking unpacking)
         : files_(files), http_(http), lease_(lease), account_(std::move(account)), wait_(std::move(wait)),
-          saveEvery_(saveEvery) {
+          saveEvery_(saveEvery), unpacking_(std::move(unpacking)) {
         if (!ready()) return;
         std::string text;
         read_queue(entries_, allPaused_, text);
@@ -155,6 +183,10 @@ public:
     }
 
 private:
+    static bool is_working(State state) {
+        return state == State::Downloading || state == State::Checking || state == State::Unpacking;
+    }
+
     // What isn't in the record by now may not reach the drive after another program has the lease.
     void give_back() {
         files_.drop();
@@ -171,7 +203,7 @@ private:
                 entry->item.file = -1;
                 entry->item.checked = 0;
                 State& state = entry->item.state;
-                if (state == State::Downloading || state == State::Checking) state = State::Waiting;
+                if (is_working(state)) state = State::Waiting;
             }
         }
         give_back();
@@ -241,6 +273,11 @@ private:
             entry.item.done += entry.item.fileDone[i] = entry.parts[i].position;
             entry.item.total += entry.item.place.files[i].first.size;
         }
+        if (entry.stage != Stage::Placed || entry.games.empty()) return;
+        entry.item.total = 0;
+        for (const auto& [file, place] : entry.games)
+            if (!is_unpacked(place)) entry.item.total += file.size;
+        entry.item.done = entry.item.total;
     }
 
     // ---- queue.tsv
@@ -450,7 +487,7 @@ private:
     void on_file(Entry& entry, int file) {
         const std::lock_guard<Lock> guard(lock_);
         entry.item.file = file;
-        entry.item.checked = 0;
+        entry.item.checked = entry.item.unpackWork = 0;
     }
     void recount(Entry& entry) {
         const std::lock_guard<Lock> guard(lock_);
@@ -473,12 +510,11 @@ private:
             if (signedOut) return true;
             refusedToken_.clear();
             current_ = entry;
-            if (entry->stage == Stage::Placing || fetch_all(*entry)) place(*entry);
+            if (entry->stage == Stage::Placing || (fetch_all(*entry) && unpack_all(*entry))) place(*entry);
             current_ = nullptr;
             on_file(*entry, -1);
             const std::lock_guard<Lock> guard(lock_);
-            if (entry->item.state == State::Downloading || entry->item.state == State::Checking)
-                entry->item.state = State::Waiting;
+            if (is_working(entry->item.state)) entry->item.state = State::Waiting;
         }
         return false;
     }
@@ -520,9 +556,18 @@ private:
         return !any || save();
     }
 
-    // Whether a finished item still has a .old file to delete.
+    // Whether a finished item still has a .old file or a zip to delete.
     static bool old_left(const Entry& entry) {
-        return entry.stage == Stage::Placed && std::ranges::any_of(entry.parts, &Part::hadOld);
+        if (entry.stage != Stage::Placed) return false;
+        if (std::ranges::any_of(entry.parts, &Part::hadOld) || std::ranges::any_of(entry.gameParts, &Part::hadOld)) return true;
+        for (size_t i = 0; i < entry.parts.size(); ++i)
+            if (zip_left(entry, i)) return true;
+        return false;
+    }
+    // A zip that is kept is one of the games, and has its final name by now.
+    static bool zip_left(const Entry& entry, size_t i) {
+        const Place& place = entry.item.place.files[i].second;
+        return is_unpacked(place) && entry.parts[i].checked && !among(entry.games, place);
     }
 
     // Goes on where a power loss interrupted the renaming, whatever the state of the item or the network.
@@ -575,6 +620,7 @@ private:
         if (entry.clash) return true;
         bool all = true;
         for (const auto& [file, place] : entry.item.place.files) all = remove(part_path(place)) && all;
+        for (const auto& [file, place] : entry.games) all = remove(part_path(place)) && all;
         return all;
     }
 
@@ -585,7 +631,7 @@ private:
         // A licence that was there already leaves nothing to do.
         if (entry.parts.empty() && !is_licence_only(entry.item)) return needs_attention(entry, nothingToDownload);
         std::vector<bool> old;
-        if (!names_free(entry, old)) return false;
+        if (!names_free(entry, entry.item.place.files, old, keep_zips())) return false;
         for (size_t i = 0; i < entry.parts.size(); ++i) {
             Sha1 received;
             if (!prepare(entry, i, received)) return false;
@@ -608,11 +654,14 @@ private:
     }
 
     // Whether the files can get their names. old: for each file, whether an old one certainly goes to .old, and that name
-    // is certainly free. Drops the licences that are there already.
-    bool names_free(Entry& entry, std::vector<bool>& old) {
-        const auto& files = entry.item.place.files;
+    // is certainly free. Drops the licences that are there already. files: the item's own, or its games.
+    bool names_free(Entry& entry, const std::vector<std::pair<RomFile, Place>>& files, std::vector<bool>& old, bool zips = true) {
         while (old.size() < files.size()) {
             const Place& place = files[old.size()].second;
+            if (is_unpacked(place) && !zips) {
+                old.push_back(false);
+                continue;
+            }
             uint64_t size = 0;
             const There final = look_at(final_path(place), size);
             if (final == There::Unknown) return needs_attention(entry, about(place, cannotRead));
@@ -668,7 +717,7 @@ private:
                 return needs_attention(entry, about(place, cannotWrite));
         } else {
             const bool recorded = part.position > 0;
-            part = {};
+            part = {.again = part.again};
             recount(entry);
             // Before the file changes, or the old position could be believed for the new bytes.
             if (recorded && !save()) return false;
@@ -861,7 +910,8 @@ private:
                 if (!broken_) remove(part_path(place));
                 return false;
             case Verdict::SizeOnly: {
-                if (is_licence(place)) break;  // the text about it is for the game
+                // The text about it is for the game. A zip has a checksum for what is in it.
+                if (is_licence(place) || is_unpacked(place)) break;
                 const std::lock_guard<Lock> guard(lock_);
                 entry.item.sizeOnly = true;
                 break;
@@ -893,6 +943,272 @@ private:
         return true;
     }
 
+    // ---- Unpacking. What it makes is in `games` and in the record before it is on the drive, and is thrown away and made
+    // again after an interruption. These return false when the item can't go on now, and have said why.
+
+    using PlacedFiles = std::vector<std::pair<RomFile, Place>>;
+    struct Source {
+        size_t zip, game;  // indexes in item.place.files and games
+        ZipEntry entry;
+        bool largest;  // of all in the zip, so the one that RomM's hashes are of
+    };
+
+    bool keep_zips() const { return unpacking_.keepZips && unpacking_.keepZips(); }
+
+    bool unpack_all(Entry& entry) {
+        if (!has_zip(entry.item)) return true;
+        show(entry, State::Unpacking);
+        set_line(Line::Running);
+        on_file(entry, -1);
+        if (!forget_games(entry)) return needs_attention(entry, cannotWrite);
+        PlacedFiles games;
+        std::vector<Source> sources;
+        if (!find_games(entry, games, sources) || !games_fit(entry, games, sources)) return false;
+        std::vector<Part> parts(games.size());
+        for (size_t i = 0; i < games.size(); ++i)
+            for (size_t own = 0; own < entry.parts.size(); ++own)
+                if (same_path(games[i].second, entry.item.place.files[own].second)) parts[i] = entry.parts[own];
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            entry.games.swap(games);
+            entry.gameParts.swap(parts);
+        }
+        if (!save()) return false;
+
+        uint64_t work = 0, done = 0;
+        for (const Source& source : sources) work += source.entry.size * 2;  // written, and read again
+        for (const Source& source : sources) {
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                entry.item.file = static_cast<int>(source.zip);
+                entry.item.unpackWork = work;
+            }
+            if (!unpack_one(entry, source, done)) return false;
+            done += source.entry.size * 2;
+        }
+        return going();
+    }
+
+    // Deletes what was unpacked. The item's own files stay, although some are among the games.
+    bool forget_games(Entry& entry) {
+        for (const auto& [file, place] : entry.games)
+            if (!among(entry.item.place.files, place) && !remove(part_path(place))) return false;
+        const std::lock_guard<Lock> guard(lock_);
+        entry.games.clear();
+        entry.gameParts.clear();
+        return true;
+    }
+    bool cannot_unpack(Entry& entry, std::string_view reason) {
+        if (broken_) return false;
+        (void)forget_games(entry);  // when it fails they stay in the record
+        return needs_attention(entry, reason);
+    }
+
+    // After anything but Ok from the zip with this index.
+    bool zip_failed(Entry& entry, size_t i, Zip result, const char* unsupported) {
+        if (broken_ || result == Zip::Stopped) return false;
+        const std::string path = part_path(entry.item.place.files[i].second);
+        uint64_t size = 0;
+        const bool gone = result == Zip::Unreadable && files_.size(path, size) == FileResult::Missing;
+        if (result == Zip::Unsupported) return cannot_unpack(entry, unsupported);
+        if (result != Zip::Damaged && !gone) return cannot_unpack(entry, result == Zip::NotSaved ? cannotWrite : cannotRead);
+        // The first time it is downloaded again: the item stays the next one of the queue.
+        const bool again = !entry.parts[i].again;
+        if (!forget_games(entry)) return needs_attention(entry, cannotWrite);
+        entry.parts[i] = {.again = again};
+        recount(entry);
+        if (again) save();
+        else needs_attention(entry, badZip);
+        if (!broken_) remove(path);  // only now, as in prepare
+        return false;
+    }
+
+    // Reads the zips. games: all that get their names in the end, sources: those of them that come out of a zip.
+    bool find_games(Entry& entry, PlacedFiles& games, std::vector<Source>& sources) {
+        uint64_t bytes = 0;
+        for (size_t i = 0; i < entry.parts.size(); ++i) {
+            const auto& [file, place] = entry.item.place.files[i];
+            if (!is_unpacked(place)) {
+                games.emplace_back(file, place);
+                continue;
+            }
+            const std::string path = part_path(place);
+            std::vector<ZipEntry> entries;
+            if (const Zip listed = list_zip(files_, path, entries); listed != Zip::Ok) return zip_failed(entry, i, listed, splitZip);
+            std::vector<std::string> names;
+            for (ZipEntry& one : entries) names.push_back(std::move(one.name));
+            std::vector<Unpacked> chosen;
+            if (const std::string why = choose_games(entry.item.rom.platformSlug, place, names, chosen); !why.empty())
+                return cannot_unpack(entry, why);
+            const auto largest = std::ranges::max_element(entries, {}, &ZipEntry::size);
+            std::vector<std::string> tracks;
+            for (const Unpacked& game : chosen) {
+                const ZipEntry& one = entries[game.entry];
+                if (one.method != 0 && one.method != 8) return cannot_unpack(entry, one.method == 99 ? lockedZip : otherZip);
+                if (one.size > mostUnpacked - bytes) return cannot_unpack(entry, largeZip);
+                bytes += one.size;
+                const Place to{place.gameFolder, game.name, Check::SizeOnly};
+                if (is_cue(to)) {
+                    if (!cue_fits(entry, i, one, tracks)) return false;
+                } else {
+                    tracks.push_back(game.name);
+                }
+                if (among(games, to)) return cannot_unpack(entry, sameInZips);
+                RomFile made{};
+                made.id = file.id;
+                made.name = game.name;
+                made.size = one.size;
+                sources.push_back({i, games.size(), one, &one == &*largest});
+                games.emplace_back(std::move(made), to);
+            }
+        }
+        return true;
+    }
+
+    // Looked at before gigabytes are written.
+    bool cue_fits(Entry& entry, size_t zip, const ZipEntry& cue, const std::vector<std::string>& tracks) {
+        if (cue.size > maxCueBytes) return cannot_unpack(entry, badCue);
+        std::string text;
+        const auto sink = [&](std::string_view data) {
+            text += data;
+            return true;
+        };
+        const Zip result = unpack(files_, part_path(entry.item.place.files[zip].second), cue, sink, [this](uint64_t) { return going(); });
+        if (result != Zip::Ok) return zip_failed(entry, zip, result, lockedZip);
+        return cue_matches(text, tracks) || cannot_unpack(entry, badCue);
+    }
+
+    // Whether the games can be written, and get their names later.
+    bool games_fit(Entry& entry, const PlacedFiles& games, const std::vector<Source>& sources) {
+        if (others_have(entry, games)) return needs_attention(entry, sameFile);
+        std::vector<bool> old;
+        if (!own_tracks(entry, games, sources) || !names_free(entry, games, old)) return false;
+        uint64_t needed = 0, free = 0;
+        for (const Source& source : sources) needed += source.entry.size;
+        if (files_.free_bytes(part_path(games.front().second), free) != FileResult::Ok) return needs_attention(entry, cannotRead);
+        return (free >= spareBytes && free - spareBytes >= needed) || needs_attention(entry, noSpace);
+    }
+
+    // The names of a disc's tracks weren't known when the items were added.
+    bool others_have(const Entry& entry, const PlacedFiles& games) const {
+        const std::lock_guard<Lock> guard(lock_);
+        return std::ranges::any_of(entries_, [&](const auto& other) {
+            if (other.get() == &entry || other->clash) return false;
+            if (!other->removed && other->item.state == State::Ready && !old_left(*other)) return false;
+            return any_place(*other, [&](const Place& place) {
+                return std::ranges::any_of(games, [&](const auto& game) { return same_file(game.second, place); });
+            });
+        });
+    }
+
+    // Tracks keep the names from the zip, which can be as plain as "Track 01.bin". One that is there already may only be
+    // replaced when it belongs to the same game, so when that one's .cue names it.
+    bool own_tracks(Entry& entry, const PlacedFiles& games, const std::vector<Source>& sources) {
+        for (const Source& cue : sources) {
+            const Place& place = games[cue.game].second;
+            if (!is_cue(place)) continue;
+            std::string text;
+            uint64_t size = 0;
+            if (look_at(final_path(place), size) == There::File && size <= maxCueBytes) {
+                text.resize(size);
+                size_t got = 0;
+                if (files_.read(final_path(place), 0, text.data(), text.size(), got) != FileResult::Ok)
+                    return needs_attention(entry, cannotRead);
+                text.resize(got);
+            }
+            const std::vector<std::string> named = cue_tracks(text);
+            for (const Source& track : sources) {
+                const Place& to = games[track.game].second;
+                if (track.zip == cue.zip && track.game != cue.game && !std::ranges::contains(named, to.name) &&
+                    look_at(final_path(to), size) == There::File)
+                    return needs_attention(entry, foreignTrack);
+            }
+        }
+        return true;
+    }
+
+    // before: the work done for the games before it.
+    bool unpack_one(Entry& entry, const Source& source, uint64_t before) {
+        const auto& [made, place] = entry.games[source.game];
+        const auto& [zip, zipPlace] = entry.item.place.files[source.zip];
+        const std::string path = part_path(place);
+        if (!remove(path) || !still_ours() || !files_.append(path, "")) return cannot_unpack(entry, cannotWrite);
+
+        uint64_t shownAt = 0;
+        const auto progress = [&](uint64_t bytes) {
+            const bool goes = going();
+            if (shownAt == renewedAt_) return goes;
+            shownAt = renewedAt_;
+            const std::lock_guard<Lock> guard(lock_);
+            entry.item.checked = before + bytes;
+            return goes;
+        };
+        const bool needsMd5 = source.largest && zip.sha1.empty() && !zip.md5.empty();
+        Sha1 written;
+        Md5 md5;
+        uint64_t unflushed = 0;
+        const auto sink = [&](std::string_view data) {
+            // Asked again because saving a change can block.
+            if (!still_ours() || !files_.append(path, data)) return false;
+            written.add(data.data(), data.size());
+            if (needsMd5) md5.add(data.data(), data.size());
+            unflushed += data.size();
+            if (unflushed < saveEvery_) return true;
+            unflushed = 0;
+            return files_.flush(path);
+        };
+        const Zip result = unpack(files_, part_path(zipPlace), source.entry, sink, progress);
+        if (result != Zip::Ok) return zip_failed(entry, source.zip, result, lockedZip);
+        if (!still_ours() || !files_.flush(path)) return cannot_unpack(entry, cannotWrite);
+
+        // The zip can go only when the drive has the same bytes.
+        std::atomic<bool> stop = false;
+        const Verdict verdict = check_file(files_, path, made, Check::SizeOnly, written, &stop,
+                                           [&](uint64_t bytes) { stop = !progress(made.size + bytes); });
+        if (broken_ || verdict == Verdict::Stopped) return false;
+        if (verdict == Verdict::Unreadable) return cannot_unpack(entry, cannotRead);
+        if (verdict == Verdict::Damaged) return cannot_unpack(entry, cannotWrite);
+        compare_with_romm(source, zip, written, md5);
+        Part& part = entry.gameParts[source.game];
+        part.position = made.size;
+        part.checked = true;
+        return true;
+    }
+
+    // RomM's hash can be of an older zip, or of another file when two are equally large. The zip's own CRC was right.
+    void compare_with_romm(const Source& source, const RomFile& zip, const Sha1& written, const Md5& md5) {
+        if (!source.largest || (zip.sha1.empty() && zip.md5.empty()) || !unpacking_.log) return;
+        const auto sha1 = written.done();
+        const bool same = zip.sha1.empty() ? hex(md5.done().data(), 16) == zip.md5 : hex(sha1.data(), sha1.size()) == zip.sha1;
+        if (!same) unpacking_.log("CRC right but not RomM's hash, unpacked files:", 1);
+    }
+
+    // The zips that stay become files to be named too. It is recorded together with Placing.
+    void keep_or_not(Entry& entry) {
+        if (!has_zip(entry.item) || !keep_zips()) return;
+        auto games = entry.games;
+        auto parts = entry.gameParts;
+        for (size_t i = 0; i < entry.parts.size(); ++i) {
+            if (!is_unpacked(entry.item.place.files[i].second)) continue;
+            games.push_back(entry.item.place.files[i]);
+            parts.push_back(entry.parts[i]);
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        entry.games.swap(games);
+        entry.gameParts.swap(parts);
+    }
+
+    // The only place that deletes the zip of a finished game. It still has its .part name.
+    bool delete_zips(Entry& entry) {
+        bool any = false;
+        for (size_t i = 0; i < entry.parts.size(); ++i) {
+            if (!zip_left(entry, i) || !remove(part_path(entry.item.place.files[i].second))) continue;
+            entry.parts[i] = {};
+            any = true;
+        }
+        return any;
+    }
+
     // ---- Giving the files their names. A power loss can come between any two calls.
 
     // Where the three names of one file stand.
@@ -902,35 +1218,44 @@ private:
         // The final name is certainly the new file's: it had its .part name when Placing was recorded.
         bool placed;
     };
-    Names look(const Entry& entry, size_t i) {
-        const auto& [file, place] = entry.item.place.files[i];
+    Names look(Entry& entry, size_t i) {
+        const auto& [file, place] = targets(entry).files[i];
+        const bool hadOld = targets(entry).parts[i].hadOld;
         uint64_t other = 0, size = 0;
         Names names{look_at(part_path(place), other), look_at(final_path(place), size),
                     is_licence(place) ? There::No : look_at(old_path(place), other), false, false};  // it has no .old
         names.known = names.part != There::Unknown && names.final != There::Unknown && names.old != There::Unknown;
         names.placed = names.known && names.part == There::No && names.final == There::File && size == file.size &&
-                       (names.old == There::File || !entry.parts[i].hadOld);
+                       (names.old == There::File || !hadOld);
         return names;
     }
 
     // Whether somebody else's licence has the final name, so that the item's own has to be dropped.
-    static bool already_there(const Entry& entry, size_t i, const Names& names) {
-        return is_licence(entry.item.place.files[i].second) &&
-               (entry.parts[i].hadOld || (names.part == There::File && names.final == There::File));
+    static bool already_there(Entry& entry, size_t i, const Names& names) {
+        return is_licence(targets(entry).files[i].second) &&
+               (targets(entry).parts[i].hadOld || (names.part == There::File && names.final == There::File));
     }
 
     void place(Entry& entry) {
         if (entry.stage == Stage::Fetching) {
+            keep_or_not(entry);
+            const auto [files, parts] = targets(entry);
             std::vector<bool> old;
-            if (!names_free(entry, old)) return;
-            for (size_t i = 0; i < entry.parts.size(); ++i) entry.parts[i].hadOld = old[i];
+            if (!names_free(entry, files, old)) {
+                if (!broken_ && has_zip(entry.item) && forget_games(entry)) save();
+                return;
+            }
+            for (size_t i = 0; i < parts.size(); ++i) parts[i].hadOld = old[i];
             entry.stage = Stage::Placing;
             if (!save()) return;
         }
         const std::string problem = move_all(entry);
         if (broken_) return;
         if (!problem.empty()) {
-            if (put_back(entry)) forget_lost_parts(entry);
+            if (put_back(entry)) {
+                forget_lost_parts(entry);
+                (void)forget_games(entry);
+            }
             if (!broken_) needs_attention(entry, problem);
             return;
         }
@@ -942,7 +1267,7 @@ private:
             const std::lock_guard<Lock> guard(lock_);
             entry.item.state = State::Ready;
             entry.item.reason.clear();
-            entry.item.done = entry.item.total;
+            count(entry);
         }
         (void)delete_old(entry);
     }
@@ -950,7 +1275,7 @@ private:
     // Returns the problem, or an empty text. The old files go first and the .cue leaves first and comes last, so a .cue
     // never stands beside tracks of the other version.
     std::string move_all(Entry& entry) {
-        const auto& files = entry.item.place.files;
+        const auto [files, parts] = targets(entry);
         for (size_t i = files.size(); i-- > 0;) {
             const Place& place = files[i].second;
             const Names names = look(entry, i);
@@ -963,12 +1288,12 @@ private:
             if (names.part != There::File) return about(place, damaged);
             if (names.final == There::Folder) return about(place, folderInTheWay);
             const bool final = names.final == There::File, old = names.old != There::No;
-            if (final && !entry.parts[i].hadOld) return alreadyThere;
+            if (final && !parts[i].hadOld) return alreadyThere;
             if (final && old) return oldInTheWay;
             if (final && !rename(final_path(place), old_path(place))) return cannotWrite;
-            if (!final && !old && entry.parts[i].hadOld) {
+            if (!final && !old && parts[i].hadOld) {
                 // Somebody deleted it. Without this, the new file could be taken for it later.
-                entry.parts[i].hadOld = false;
+                parts[i].hadOld = false;
                 if (!save()) return cannotWrite;
             }
         }
@@ -988,7 +1313,7 @@ private:
 
     // Undoes move_all. False when some file couldn't be put back; then the item stays in Placing and it is tried again.
     bool put_back(Entry& entry) {
-        const auto& files = entry.item.place.files;
+        const auto [files, parts] = targets(entry);
         for (size_t i = files.size(); i-- > 0;) {
             const Names names = look(entry, i);
             if (!names.known) return false;
@@ -997,29 +1322,31 @@ private:
         for (size_t i = 0; i < files.size(); ++i) {
             const Names names = look(entry, i);
             if (!names.known) return false;
-            if (entry.parts[i].hadOld && names.old == There::File && names.final == There::No &&
+            if (parts[i].hadOld && names.old == There::File && names.final == There::No &&
                 !rename(old_path(files[i].second), final_path(files[i].second)))
                 return false;
         }
-        for (Part& part : entry.parts) part.hadOld = false;
+        for (Part& part : parts) part.hadOld = false;
         entry.stage = Stage::Fetching;
         return save();
     }
 
     // So that the item doesn't count bytes that are gone.
     void forget_lost_parts(Entry& entry) {
+        if (has_zip(entry.item)) return;  // the next attempt looks at them
         for (size_t i = 0; i < entry.parts.size(); ++i) {
             const Names names = look(entry, i);
             if (names.part == There::No) entry.parts[i] = {};
         }
     }
 
-    // Every new file has its name by now. False when an old one is left.
+    // Every new file has its name by now. Deletes the old ones, and the zips. False when one is left.
     bool delete_old(Entry& entry) {
-        bool any = false;
-        for (size_t i = 0; i < entry.parts.size(); ++i) {
-            bool& hadOld = entry.parts[i].hadOld;
-            if (!hadOld || !remove(old_path(entry.item.place.files[i].second))) continue;
+        const auto [files, parts] = targets(entry);
+        bool any = delete_zips(entry);
+        for (size_t i = 0; i < parts.size(); ++i) {
+            bool& hadOld = parts[i].hadOld;
+            if (!hadOld || !remove(old_path(files[i].second))) continue;
             hadOld = false;
             any = true;
         }
@@ -1036,6 +1363,7 @@ private:
     const std::function<Account()> account_;
     const std::function<void(int)> wait_;
     const uint64_t saveEvery_;
+    const Unpacking unpacking_;
     std::atomic<bool> networkBack_ = false;  // since the last attempt began
     std::atomic<int> silent_ = 0;            // as Item::silent
 
@@ -1060,8 +1388,8 @@ private:
 };
 
 Queue::Queue(Files& files, Http& http, Lease& lease, std::function<Account()> account,
-             std::function<void(int seconds)> wait, uint64_t saveEvery)
-    : work_(std::make_unique<Work>(files, http, lease, std::move(account), std::move(wait), saveEvery)) {}
+             std::function<void(int seconds)> wait, uint64_t saveEvery, Unpacking unpacking)
+    : work_(std::make_unique<Work>(files, http, lease, std::move(account), std::move(wait), saveEvery, std::move(unpacking))) {}
 Queue::~Queue() = default;
 
 bool Queue::ready() const { return work_->ready(); }

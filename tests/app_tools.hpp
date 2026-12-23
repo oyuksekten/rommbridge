@@ -149,6 +149,7 @@ private:
         const std::string console = game.slug == "ps3"   ? "PlayStation 3"
                                     : game.slug == "ps2" ? "PlayStation 2"
                                     : game.slug == "psx" ? "PlayStation"
+                                    : game.slug == "gb"  ? "Game Boy"
                                                          : "Super Nintendo";
         return R"({"id":)" + id + R"(,"name":")" + game.name + R"(","fs_name":"x","platform_slug":")" + game.slug +
                R"(","platform_display_name":")" + console +
@@ -160,7 +161,7 @@ private:
         std::set<std::string> slugs;
         for (size_t at = url.find(name); at != url.npos; at = url.find(name, at + 1)) {
             const int id = std::atoi(url.c_str() + at + name.size());
-            slugs.insert(id == 1 ? "ps3" : id == 5 ? "psx" : id == 8 ? "n64" : id == 9 ? "ps2" : "snes");
+            slugs.insert(id == 1 ? "ps3" : id == 4 ? "gb" : id == 5 ? "psx" : id == 8 ? "n64" : id == 9 ? "ps2" : "snes");
         }
         const size_t offset = std::stoul(query(url, "offset")), limit = std::stoul(query(url, "limit"));
         std::vector<const Game*> found;
@@ -239,6 +240,12 @@ struct Ps3 {
         for (const Game& game : site.games)
             for (const GameFile& f : game.files)
                 if (f.size < 1 << 20) downloads.served[rb::file_address(origin, game.id, f.id, f.name)] = {bytes(f.size, f.id)};
+    }
+    // Another content for a file, which has to have this size in `site.games` too.
+    void serve_as(const Game& game, const std::string& content) {
+        const GameFile& f = game.files.at(0);
+        CHECK(f.size == content.size());
+        downloads.served[rb::file_address(origin, game.id, f.id, f.name)] = {content};
     }
     Ps3& start() {
         app.reset();

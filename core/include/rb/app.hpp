@@ -114,6 +114,8 @@ struct Outside {
     std::function<uint64_t()> seconds;            // the system time, called by the main and the Downloads thread
     std::function<void(int seconds)> wait;        // sleeps; called by the Downloads thread, always with 1
     std::array<uint8_t, 16> random;               // from the system's random number source, see install_id
+    // For the log, called by the Downloads thread; see Unpacking in queue.hpp. It may be empty.
+    std::function<void(const char* what, long long value)> log = {};
 };
 
 // Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures. Downloads runs the queue.

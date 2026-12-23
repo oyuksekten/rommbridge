@@ -60,7 +60,7 @@ LIBS     := $(UILIBS) -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -ljson-c -lz -lne
 LD       := $(CXX)
 
 # What the menu helper will use. The console's menu process has no exceptions. Run by ps3/check-helper.sh.
-HELPER := account batch check cue lease md5 places queue queue_file sha1 url
+HELPER := account batch check cue lease md5 places queue queue_file sha1 url zip
 .PHONY: helper
 helper: $(HELPER:%=helper__%.o)
 helper__%.o: $(REPO)/core/source/%.cpp

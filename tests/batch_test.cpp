@@ -308,6 +308,40 @@ TEST(thousands_of_games) {
     CHECK(plan(chosen, files, queue).start.size() == 2000);
 }
 
+// ---- Zips that are unpacked
+
+TEST(a_zipped_game_is_there_when_its_game_is) {
+    const Rom one = rom(1, {file("G.zip")}, "gbc");
+    const std::string games = "/dev_hdd0/ps3gba/roms/", zip = "/dev_hdd0/ROMS/gbc/G.zip";
+    for (const char* name : {"G.gbc", "G.gb"}) {
+        MemoryFiles files;
+        put(files, games + name);
+        CHECK(plan({one}, files).existing.size() == 1);
+        const BatchPlan replaced = plan({one}, files, {}, true);
+        CHECK(replaced.start.size() == 1 && replaced.start.at(0).replace);
+    }
+    MemoryFiles files;
+    put(files, games + "G.gba");
+    put(files, games + "G.zip");
+    put(files, zip);
+    CHECK(plan({one}, files).start.size() == 1 && !plan({one}, files).start.at(0).replace);
+    // A zip that is to stay needs its own name too.
+    CHECK(rb::plan_batch({one}, {}, files, {}, false, "", true).existing.size() == 1);
+    CHECK(rb::plan_batch({one}, {}, files, {}, true, "", true).start.at(0).replace);
+}
+
+TEST(zipped_games_of_two_consoles_with_one_name) {
+    MemoryFiles files;
+    const Rom gb = rom(1, {file("G.zip")}, "gb"), gbc = rom(2, {file("G.zip")}, "gbc"), gba = rom(3, {file("G.gba")}, "gba"),
+              plain = rom(4, {file("G (2).gb")}, "gb"), snes = rom(5, {file("G.zip")});
+    CHECK(names(plan({gb, gbc, gba, plain, snes}, files).start) == (Names{"Game 1", "Game 4", "Game 5"}));
+    CHECK(plan({gb, gbc, gba}, files).nameClash == (Names{"Game 2", "Game 3"}));
+    CHECK(plan({gbc, gba, plain}, files, {queued(gb, State::Waiting)}).nameClash == (Names{"Game 2", "Game 3"}));
+    CHECK(plan({gb}, files, {queued(gba, State::NeedsAttention)}).nameClash == Names{"Game 1"});
+    CHECK(plan({gb}, files, {queued(gb, State::NeedsAttention)}).start.size() == 1);
+    CHECK(plan({gb}, files, {queued(gba, State::Ready)}).start.size() == 1);
+}
+
 // ---- Licences
 
 namespace {

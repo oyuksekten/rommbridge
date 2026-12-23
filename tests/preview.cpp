@@ -5,6 +5,7 @@
 #include "sbui/widgets.hpp"
 #include "shell.hpp"
 #include "short_memory.hpp"
+#include "zips.hpp"
 
 #include <zlib.h>
 
@@ -423,7 +424,10 @@ void home(Preview& preview) {
         preview.draw("settings-menu", ps3);
         ps3.press(Key::Right).go_to("Show all consoles");
         preview.draw("settings-show-all", ps3);
-        ps3.press({Key::Ok, Key::Next});
+        ps3.go_to("Delete zips");
+        preview.draw("settings-zips", ps3);
+        ps3.press({Key::Ok, Key::Down});
+        ps3.go_to("Show all consoles").press({Key::Ok, Key::Next});
         preview.draw("settings", ps3);
         preview.draw("question", ps3.press(Key::Ok));
         ps3.press({Key::Back, Key::Left, Key::Up});
@@ -592,6 +596,52 @@ void downloads(Preview& preview) {
     CHECK(drawn.size() == 7);
 }
 
+void zips(Preview& preview) {
+    Ps3 ps3;
+    set_up(ps3);
+    ps3.files.files[data + "/reminded.txt"] = {"1", 1, true};
+    ps3.site.platforms = R"([{"id":4,"slug":"gb","name":"Game Boy","rom_count":4}])";
+    const std::string game = bytes(32 * MB, 1), several = zip_of({{"One.gb", "one", 0}, {"Two.gb", "two", 0}}),
+                      one = zip_of({{"One.gb", game, 0}}), small = zip_of({{"One.gb", bytes(131072, 2), 0}});
+    ps3.site.games = {{1, "Amber Road", "gb", {{11, "Amber Road.zip", small.size()}}},
+                      {2, "Hollow Peak", "gb", {{21, "Hollow Peak.zip", several.size()}}},
+                      {3, "Iron Tide", "gb", {{31, "Iron Tide.zip", one.size()}}},
+                      {4, "Lantern Bay", "gb", {{41, "Lantern Bay.7z", 90000}}}};
+    ps3.serve_as(ps3.site.games[0], small);
+    ps3.serve_as(ps3.site.games[1], several);
+    ps3.serve_as(ps3.site.games[2], one);
+    ps3.downloads.chunk = MB;
+    ps3.start().open_platform("Game Boy").press({Key::Right, Key::Right, Key::Right, Key::Ok});
+    preview.draw("game-7z", ps3);
+    ps3.press({Key::Back, Key::Left, Key::Ok});
+    preview.draw("game-zipped", ps3);
+    ps3.press({Key::Back, Key::Left, Key::Left}).select_games(3).press({Key::Downloads, Key::Ok});
+    CHECK(ps3.view().kind == Kind::Downloads && ps3.view().rows.size() == 3);
+    // Between its page and Downloads.
+    ps3.press({Key::Left, Key::Up, Key::Right, Key::Back}).open_platform("Game Boy").press({Key::Right, Key::Right, Key::Ok});
+    CHECK(ps3.view().title == "Iron Tide");
+    ps3.press(Key::Downloads).go_to("Iron Tide");
+    bool drawn = false;
+    ps3.files.before = [&](std::string_view call, const std::string& path) {
+        if (drawn || call != "read" || !has(path, "Iron Tide")) return;
+        ++ps3.clock;
+        ps3.app->tick();
+        const auto rows = ps3.view().rows;
+        if (!has(rows.at(2).detail, "Unpacking") || rows.at(2).percent < 45) return;
+        drawn = true;
+        preview.draw("downloads-unpacking", ps3);
+        ps3.app->key(Key::Downloads);
+        CHECK(ps3.view().title == "Iron Tide");
+        while (ps3.app->work(Worker::Covers)) {}
+        preview.draw("game-unpacking", ps3);
+        ps3.app->key(Key::Downloads);
+    };
+    ps3.download();
+    CHECK(drawn);
+    ps3.files.before = nullptr;
+    preview.draw("downloads-unpacked", ps3.go_to("Hollow Peak"));
+}
+
 void many_downloads(Preview& preview) {
     Ps3 ps3;
     set_up(ps3);
@@ -664,6 +714,7 @@ int main(int count, char** arguments) {
         many_downloads(preview);
         game_pages(preview);
         downloads(preview);
+        zips(preview);
     } catch (const std::exception& error) {
         std::printf("threw: %s\n", error.what());
         return 1;

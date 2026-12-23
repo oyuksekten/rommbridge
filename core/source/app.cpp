@@ -29,6 +29,7 @@ struct Remembered {
     const std::string_view yesLine, noLine;
     bool yes = false, toWrite = false;  // toWrite: yes isn't on the drive yet
 };
+constexpr uint64_t saveEvery = 64ull << 20;  // see Queue
 constexpr int listStep = 5;            // rows, for L1 and R1
 constexpr size_t iconsKept = 16;
 constexpr size_t coversKept = 24;
@@ -216,7 +217,8 @@ public:
     explicit Work(Outside outside)
         : files_(outside.files), seconds_(std::move(outside.seconds)), jobsHttp_(outside.http()),
           coversHttp_(outside.http()), queueHttp_(outside.http()), lease_(files_, "app", seconds_),
-          queue_(files_, *queueHttp_, lease_, [this] { return account_for_queue(); }, std::move(outside.wait)),
+          queue_(files_, *queueHttp_, lease_, [this] { return account_for_queue(); }, std::move(outside.wait), saveEvery,
+                 {.keepZips = [this] { return keeps_zips(); }, .log = std::move(outside.log)}),
           installId_(install_id(files_, outside.random)), lastSecond_(seconds_()) {
         page(Screen::Address).title = "Your RomM server";
         page(Screen::Downloads).title = "Downloads";
@@ -227,6 +229,10 @@ public:
         // First, so before the consoles or a library are there.
         later([this] { read(asList_, &Work::show_as_list); });
         later([this] { read(showAll_, &Work::show_all); });
+        later([this] {
+            read(keepZips_, &Work::keep_zips);
+            keepZipsKnown_ = true;
+        });
         if (stored) {
             set_account(*stored);
             show_home("");
@@ -361,6 +367,7 @@ public:
                 finish_disconnect();
                 write(asList_);
                 write(showAll_);
+                write(keepZips_);
             }
             return false;
         }
@@ -374,6 +381,8 @@ public:
                 }
             case Worker::Downloads: break;
         }
+        // A zip can't be brought back, so nothing is unpacked before the player's choice is known.
+        if (!keepZipsKnown_) return false;
         queue_.run(stop_);
         if (queue_.line() == Line::SignedOut) {
             try {
@@ -524,9 +533,9 @@ private:
     }
     // The player wants the other one. This one needs lock_ held.
     void change(Remembered& choice, void (Work::*use)(bool)) {
-        later([this, &choice] { write(choice); });
-        choice.toWrite = true;
+        later([this, &choice] { write(choice); });  // does nothing when the next line throws
         (this->*use)(!choice.yes);
+        choice.toWrite = true;
     }
 
     bool is_current(int visit) const {
@@ -675,8 +684,9 @@ private:
     Offer look(const std::vector<Rom>& roms, From from, const std::string& origin) {
         Offer offer{.from = from, .origin = origin};
         const std::vector<Item> queued = queue_.items();
-        offer.keep = plan_batch(roms, folders_, files_, queued, false, origin);
-        if (!offer.keep.existing.empty()) offer.replace = plan_batch(roms, folders_, files_, queued, true, origin);
+        const bool keepZips = keeps_zips();
+        offer.keep = plan_batch(roms, folders_, files_, queued, false, origin, keepZips);
+        if (!offer.keep.existing.empty()) offer.replace = plan_batch(roms, folders_, files_, queued, true, origin, keepZips);
         offer.queued = offer.keep.queued;
         offer.remind = from != From::Licence && from != From::Retry && !files_.exists(remindedPath);
         return offer;
@@ -875,20 +885,21 @@ private:
 
     // ---- Settings
 
-    std::vector<Row> settings_rows(bool showAll) const {
+    std::vector<Row> settings_rows(bool showAll, bool keepZips) const {
         return {{"RomM server", shown_server(account_now().origin)},
                 {"Version", appVersion},
                 {showAllText, showAll ? "On" : "Off"},
+                {deleteZipsText, keepZips ? "Off" : "On"},
                 {disconnectText}};
     }
-    void list_settings() { set_rows(page(Screen::Settings), settings_rows(showAll_.yes)); }
+    void list_settings() { set_rows(page(Screen::Settings), settings_rows(showAll_.yes, keepZips_.yes)); }
     bool on_setting(std::string_view text) const {
         const Page& page = pages_[static_cast<size_t>(Screen::Settings)];
         return page.cursor < page.rows.size() && page.rows[page.cursor].text == text;
     }
     // Whether Home has the consoles that the PS3 can't play too. When it throws, nothing has changed.
     void show_all(bool all) {
-        std::vector<Row> rows = settings_rows(all);
+        std::vector<Row> rows = settings_rows(all, keepZips_.yes);
         showAll_.yes = all;
         set_rows(page(Screen::Settings), std::move(rows));
         // The order stays, so the chosen tile keeps its place while it is there.
@@ -897,10 +908,21 @@ private:
         const int lastRow = std::max(count - 1, 0) / tileColumns * tileColumns;
         homeFirst_ = std::min(homeFirst_, std::max(lastRow - tilesShown + tileColumns, 0));
     }
+    void keep_zips(bool keep) {
+        std::vector<Row> rows = settings_rows(showAll_.yes, keep);
+        keepZips_.yes = keep;
+        set_rows(page(Screen::Settings), std::move(rows));
+    }
+    // Locks.
+    bool keeps_zips() const {
+        const std::lock_guard<Lock> guard(lock_);
+        return keepZips_.yes;
+    }
     void key_on_settings(Key key) {
         if (key == Key::Downloads) return open_downloads();
         if (key == Key::Back) return open_menu();
         if (key == Key::Ok && on_setting(showAllText)) return change(showAll_, &Work::show_all);
+        if (key == Key::Ok && on_setting(deleteZipsText)) return change(keepZips_, &Work::keep_zips);
         if (key != Key::Ok || !on_setting(disconnectText)) return;
         ask("Disconnect from RomM?",
             "This PS3 is signed out of " + shown_server(account_now().origin) +
@@ -1501,7 +1523,10 @@ private:
         };
         add_fact("Console", game_.rom.console.empty() ? platform_.name : game_.rom.console, "");
         const auto main = std::ranges::find_if(placed.files, [](const auto& file) { return !is_licence(file.second); });
-        if (main != placed.files.end()) add_fact("Goes to", main->second.folder, howIsSaid ? "" : wanted.whenReady);
+        if (main != placed.files.end()) {
+            const Place& place = main->second;
+            add_fact("Goes to", is_unpacked(place) ? place.gameFolder : place.folder, howIsSaid ? "" : wanted.whenReady);
+        }
         for (const auto& [file, to] : placed.files) {
             const bool taken = out == leftOut_.end() || !out->second.contains(file.id);
             const bool mayLeave = choice && can_leave_out(to);
@@ -1779,14 +1804,14 @@ private:
     // Sets speed_ and stalled_, for the item that is downloaded or checked.
     void measure_speed(const std::vector<Item>& items) {
         const auto item = std::ranges::find_if(items, [](const Item& one) {
-            return one.state == State::Downloading || one.state == State::Checking;
+            return one.state == State::Downloading || one.state == State::Checking || one.state == State::Unpacking;
         });
         speed_ = 0;
         stalled_ = false;
         if (item == items.end()) return samples_.clear();
-        const bool checking = item->state == State::Checking;
+        const bool unpacking = item->state == State::Unpacking, checking = item->state == State::Checking || unpacking;
         const uint64_t bytes = checking ? item->checked : item->done;
-        const std::string of = item->id + (checking ? " " + std::to_string(item->file) : "");
+        const std::string of = item->id + (unpacking ? " zip" : checking ? " " + std::to_string(item->file) : "");
         if (of != speedOf_ || samples_.empty() || bytes < samples_.back().second || lastSecond_ < samples_.back().first) {
             samples_.clear();
             speedOf_ = of;
@@ -2006,7 +2031,7 @@ private:
                 add(Key::Back, "Menu");
                 return keys;
             case Screen::Settings:
-                if (on_setting(showAllText)) add(Key::Ok, "Change");
+                if (on_setting(showAllText) || on_setting(deleteZipsText)) add(Key::Ok, "Change");
                 if (on_setting(disconnectText)) add(Key::Ok, "Choose");
                 add(Key::Back, "Menu");
                 return keys;
@@ -2063,6 +2088,7 @@ private:
     static constexpr char licenceButton[] = "Download the licence";
     static constexpr char licenceIsHere[] = "Its licence is already on this PS3.";
     static constexpr char showAllText[] = "Show all consoles";
+    static constexpr char deleteZipsText[] = "Delete zips after unpacking";
     static constexpr char disconnectText[] = "Disconnect from RomM";
     static inline const std::string searchAll = "Search all consoles";
 
@@ -2071,6 +2097,7 @@ private:
     const std::unique_ptr<Http> jobsHttp_, coversHttp_, queueHttp_;
     const Folders folders_;
     std::atomic<bool> stop_ = false;
+    std::atomic<bool> keepZipsKnown_ = false;  // its file was read, or can't be
 
     mutable Lock accountLock_;
     Account account_;
@@ -2099,6 +2126,7 @@ private:
 
     std::vector<Console> consoles_;  // all with games, first those that the PS3 can play
     Remembered showAll_{std::string(dataFolder) + "/consoles.txt", "all\n", "playable\n"};
+    Remembered keepZips_{std::string(dataFolder) + "/keep-zips.txt", "keep\n", "delete\n"};
     int homeCursor_ = 0, homeFirst_ = 0;        // places in consoles_
     std::map<std::string, PictureFile> icons_;  // by Console::icon, at most iconsKept
     std::set<std::string> noIcon_;              // those that the server doesn't have. Never written to the drive

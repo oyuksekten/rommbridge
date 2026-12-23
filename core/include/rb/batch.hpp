@@ -29,8 +29,9 @@ struct BatchPlan {
 
 // Only looks at the files. existing stays empty with replaceExisting. origin: the server of the games. It tells a queued
 // licence, or the game a licence belongs to, from one with the same id on another server; when empty, all are the same.
+// keepZips: a zip that is to stay counts as there too when there is one with its name. Without it only its game counts.
 BatchPlan plan_batch(const std::vector<Rom>&, const Folders&, Files&, const std::vector<Item>& queued,
-                     bool replaceExisting, const std::string& origin = {});
+                     bool replaceExisting, const std::string& origin = {}, bool keepZips = false);
 
 // Why nothing of the game can be downloaded: the first reason among those that say the most. placed: what place gave for it.
 std::string why_not(const Rom&, const Placement& placed);
