@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 
 namespace rb {
@@ -87,11 +88,24 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
                                                     : files.exists(entry->first);
         return entry->second;
     };
+    // Folder of unpacked games -> the paths in it, with small endings. None when it can't be listed.
+    std::map<std::string, std::optional<std::set<std::string>>> listed;
+    const auto games_in = [&](const std::string& folder) -> const std::optional<std::set<std::string>>& {
+        const auto [entry, added] = listed.try_emplace(folder);
+        std::vector<std::string> names;
+        if (added && files.list(folder, names) != FileResult::Failed) {
+            entry->second.emplace();
+            for (const std::string& name : names) entry->second->insert(folder + "/" + with_small_ending(name));
+        }
+        return entry->second;
+    };
     const auto there = [&](const Rom& rom, const auto& file) {
-        const std::string own = target(file.second);
-        if (!is_unpacked(file.second)) return path_there(file, own);
-        return std::ranges::any_of(game_paths(rom.platformSlug, file.second), [&](const auto& path) { return path_there(file, path); }) ||
-               (keepZips && path_there(file, own));
+        const auto& [made, place] = file;
+        if (!is_unpacked(place)) return path_there(file, target(place));
+        const auto& games = games_in(place.gameFolder);
+        return std::ranges::any_of(game_paths(rom.platformSlug, place),
+                                   [&](const std::string& path) { return games ? games->contains(path) : path_there(file, path); }) ||
+               (keepZips && path_there(file, target(place)));
     };
     for (const Rom& rom : roms) {
         if (!seen.insert(rom.id).second) continue;

@@ -48,7 +48,9 @@ bool only_licences(const Placement&);
 bool supported(std::string_view slug, std::string& why);
 Placement place(const Rom&, const Folders&);
 
-// Every path that the game in this zip can get.
+// The name with the letters of its ending made small. The rest of a name counts as it is.
+std::string with_small_ending(const std::string& name);
+// Every path that the game in this zip can get, with a small ending.
 std::vector<std::string> game_paths(std::string_view slug, const Place& zip);
 struct Unpacked {
     size_t entry;      // index in names

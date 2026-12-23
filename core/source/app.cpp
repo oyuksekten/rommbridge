@@ -28,6 +28,7 @@ struct Remembered {
     const std::string path;
     const std::string_view yesLine, noLine;
     bool yes = false, toWrite = false;  // toWrite: yes isn't on the drive yet
+    bool known = false;                 // what the file says was read, or the player has chosen since
 };
 constexpr uint64_t saveEvery = 64ull << 20;  // see Queue
 constexpr int listStep = 5;            // rows, for L1 and R1
@@ -118,7 +119,7 @@ bool same_files(const Placement& a, const Placement& b) {
     return std::ranges::equal(a.files, b.files, [](const auto& x, const auto& y) {
         return x.first.id == y.first.id && x.first.name == y.first.name && x.first.size == y.first.size &&
                x.first.updatedAt == y.first.updatedAt && x.second.folder == y.second.folder &&
-               x.second.name == y.second.name;
+               x.second.name == y.second.name && x.second.gameFolder == y.second.gameFolder;
     });
 }
 
@@ -218,7 +219,7 @@ public:
         : files_(outside.files), seconds_(std::move(outside.seconds)), jobsHttp_(outside.http()),
           coversHttp_(outside.http()), queueHttp_(outside.http()), lease_(files_, "app", seconds_),
           queue_(files_, *queueHttp_, lease_, [this] { return account_for_queue(); }, std::move(outside.wait), saveEvery,
-                 {.keepZips = [this] { return keeps_zips(); }, .log = std::move(outside.log)}),
+                 {.keepZips = [this] { return keeps_zips_for_queue(); }, .log = std::move(outside.log)}),
           installId_(install_id(files_, outside.random)), lastSecond_(seconds_()) {
         page(Screen::Address).title = "Your RomM server";
         page(Screen::Downloads).title = "Downloads";
@@ -230,8 +231,7 @@ public:
         later([this] { read(asList_, &Work::show_as_list); });
         later([this] { read(showAll_, &Work::show_all); });
         later([this] {
-            read(keepZips_, &Work::keep_zips);
-            keepZipsKnown_ = true;
+            if (!read(keepZips_, &Work::keep_zips)) keep_zips_for_now();
         });
         if (stored) {
             set_account(*stored);
@@ -381,8 +381,6 @@ public:
                 }
             case Worker::Downloads: break;
         }
-        // A zip can't be brought back, so nothing is unpacked before the player's choice is known.
-        if (!keepZipsKnown_) return false;
         queue_.run(stop_);
         if (queue_.line() == Line::SignedOut) {
             try {
@@ -508,17 +506,26 @@ private:
         }
     }
 
-    // A problem with the file of a choice only means that it is forgotten. use: sets it, with lock_ held.
-    void read(const Remembered& choice, void (Work::*use)(bool)) {
+    // use: sets it, with lock_ held. False when it isn't known what the file says. Doesn't throw.
+    bool read(Remembered& choice, void (Work::*use)(bool)) {
         char text[16] = {};
         size_t got = 0;
-        try {
-            if (files_.read(choice.path, 0, text, sizeof text, got) != FileResult::Ok) return;
+        {
             const std::lock_guard<Lock> guard(lock_);
-            if (!choice.toWrite) (this->*use)(std::string_view(text, got) == choice.yesLine);  // else the player was faster
+            if (choice.known) return true;
+        }
+        try {
+            const FileResult result = files_.read(choice.path, 0, text, sizeof text, got);
+            const std::lock_guard<Lock> guard(lock_);
+            if (choice.known) return true;  // the player was faster
+            if (result == FileResult::Failed) return false;
+            (this->*use)(result == FileResult::Ok && std::string_view(text, got) == choice.yesLine);
+            return choice.known = true;
         } catch (const std::exception&) {
+            return false;
         }
     }
+    // After a failure it is tried again with the player's next change of it, and when the app closes. Only for the Jobs thread.
     void write(Remembered& choice) {
         bool yes = false;
         {
@@ -527,15 +534,17 @@ private:
             yes = choice.yes;
         }
         try {
-            files_.write_atomic(choice.path, yes ? choice.yesLine : choice.noLine);
+            if (files_.write_atomic(choice.path, yes ? choice.yesLine : choice.noLine)) return;
         } catch (const std::exception&) {
         }
+        const std::lock_guard<Lock> guard(lock_);
+        choice.toWrite = true;  // the next try writes what is chosen then
     }
     // The player wants the other one. This one needs lock_ held.
     void change(Remembered& choice, void (Work::*use)(bool)) {
         later([this, &choice] { write(choice); });  // does nothing when the next line throws
         (this->*use)(!choice.yes);
-        choice.toWrite = true;
+        choice.toWrite = choice.known = true;
     }
 
     bool is_current(int visit) const {
@@ -913,10 +922,31 @@ private:
         keepZips_.yes = keep;
         set_rows(page(Screen::Settings), std::move(rows));
     }
-    // Locks.
+    // These lock.
     bool keeps_zips() const {
         const std::lock_guard<Lock> guard(lock_);
         return keepZips_.yes;
+    }
+    // A deleted zip can't be brought back, so while the player's choice can't be read, zips stay. Doesn't throw.
+    void keep_zips_for_now() {
+        const std::lock_guard<Lock> guard(lock_);
+        if (keepZips_.known) return;
+        keepZips_.yes = true;
+        try {
+            list_settings();
+        } catch (const std::exception&) {
+            // Out of memory: Settings shows it when it is opened again.
+        }
+    }
+    // Reads the file again when that has failed so far, or wasn't done yet. After another failure zips stay until the app
+    // is closed, or the player chooses.
+    bool keeps_zips_for_queue() {
+        if (!read(keepZips_, &Work::keep_zips)) {
+            keep_zips_for_now();
+            const std::lock_guard<Lock> guard(lock_);
+            keepZips_.known = true;
+        }
+        return keeps_zips();
     }
     void key_on_settings(Key key) {
         if (key == Key::Downloads) return open_downloads();
@@ -2097,7 +2127,6 @@ private:
     const std::unique_ptr<Http> jobsHttp_, coversHttp_, queueHttp_;
     const Folders folders_;
     std::atomic<bool> stop_ = false;
-    std::atomic<bool> keepZipsKnown_ = false;  // its file was read, or can't be
 
     mutable Lock accountLock_;
     Account account_;

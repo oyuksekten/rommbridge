@@ -306,6 +306,8 @@ void check_disc_set(std::string_view slug, std::vector<Candidate>& candidates) {
 }
 
 constexpr char noGame[] = "This zip has no game for this console.";
+constexpr char manyTracks[] = "This zip has more than 99 tracks. Unpack it on a PC.";
+constexpr size_t mostTracks = 99;  // of a CD
 constexpr char severalGames[] = "This zip has several games. Unpack it on a PC.";
 
 }  // namespace
@@ -317,6 +319,11 @@ bool same_file(const Place& a, const Place& b) {
         return is_unpacked(place) ? place.gameFolder : place.folder;
     };
     return folder(a) == folder(b) && stem_of(a.name) == stem_of(b.name);
+}
+
+std::string with_small_ending(const std::string& name) {
+    const std::string_view ending = ending_of(name);
+    return name.substr(0, name.size() - ending.size()) + lower(ending);
 }
 
 std::vector<std::string> game_paths(std::string_view slug, const Place& zip) {
@@ -354,6 +361,7 @@ std::string choose_games(std::string_view slug, const Place& zip, const std::vec
         games[0].name = named(lower(ending_of(games[0].name)));
         return {};
     }
+    if (games.size() > mostTracks) return manyTracks;
     // The .cue names its tracks, so they keep their own names.
     std::set<std::string_view> tracks;
     for (const Unpacked& game : games) {

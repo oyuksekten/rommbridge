@@ -242,6 +242,11 @@ TEST(what_in_a_zip_is_the_game) {
     CHECK(choose("segacd", {"d/a.CUE", "d/T 1.bin", "T 2.iso"}) == "1 T 1.bin;2 T 2.iso;0 The Game.v1.cue;");
     CHECK(choose("segacd", {"a.chd"}) == "0 The Game.v1.chd;" && choose("segacd", {"a.cue"}) == "0 The Game.v1.cue;");
     CHECK(choose("arcade", {"a.bin"}) == none);
+    Names disc = {"a.cue"};
+    for (int i = 1; i <= 99; ++i) disc.push_back("T" + std::to_string(i) + ".bin");
+    CHECK(choose("segacd", disc).ends_with(";99 T99.bin;0 The Game.v1.cue;"));
+    disc.push_back("T100.bin");
+    CHECK(choose("segacd", disc) == "This zip has more than 99 tracks. Unpack it on a PC.");
 }
 
 TEST(unsupported_platforms) {

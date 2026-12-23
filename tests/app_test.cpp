@@ -1,4 +1,5 @@
 #include "app_tools.hpp"
+#include "../core/source/queue_file.hpp"
 #include "short_memory.hpp"
 #include "zips.hpp"
 
@@ -3654,27 +3655,129 @@ TEST(delete_zips_setting) {
     }
 }
 
-TEST(delete_zips_that_cannot_be_read_or_written) {
-    ZipPs3 ps3;
-    const auto fails = [&](std::string_view call, bool throws) {
-        ps3.files.before = [&ps3, call, throws](std::string_view name, const std::string& path) {
-            if (name != call || path != keepFile) return;
-            if (throws) throw std::bad_alloc();
-            ps3.files.failAt = ps3.files.calls + 1;
-        };
+namespace {
+// The next calls of this kind for the file of the setting fail, or find no memory.
+void fail_on(Ps3& ps3, std::string_view call, int times, bool throws, std::function<void()> meanwhile = {}, std::string path = keepFile) {
+    ps3.files.before = [&ps3, call, throws, left = times, meanwhile, path](std::string_view name, const std::string& at) mutable {
+        if (name != call || at != path || left == 0) return;
+        --left;
+        if (meanwhile) meanwhile();
+        if (throws) throw std::bad_alloc();
+        ps3.files.failAt = ps3.files.calls + 1;
     };
-    for (const bool throws : {false, true}) {
-        ps3.files.files.erase(keepFile);
-        fails("write_atomic", throws);
-        ps3.start().open_settings().go_to("Delete zips").press(Key::Ok);
-        CHECK(delete_zips(ps3) == "Off" && ps3.view().message.empty() && !ps3.files.files.contains(keepFile));
-        ps3.files.before = nullptr;
-        ps3.press({Key::Ok, Key::Ok});
-        CHECK(ps3.files.files.at(keepFile).data == "keep\n");
-        fails("read", throws);
-        CHECK(delete_zips(ps3.start().open_settings()) == "On" && ps3.view().message.empty());
-        ps3.files.before = nullptr;
+}
+}  // namespace
+
+TEST(a_choice_that_cannot_be_read_never_deletes_a_zip) {
+    for (const std::string file : {"keep\n", "delete\n", ""}) {
+        for (const int failures : {0, 1, 1000}) {
+            for (const bool throws : {false, true}) {
+                ZipPs3 ps3;
+                if (!file.empty()) ps3.files.files[keepFile] = {file, file.size(), true};
+                fail_on(ps3, "read", failures, throws);
+                ps3.start().open_settings();
+                CHECK(delete_zips(ps3) == (failures > 0 || file == "keep\n" ? "Off" : "On") && ps3.view().message.empty());
+                ps3.press({Key::Left, Key::Up, Key::Up, Key::Right});
+                ps3.open_game().press(Key::Ok).download();
+                const bool kept = file == "keep\n" || failures > 1;
+                CHECK(ps3.view().rows.at(0).detail == "Ready, 195 KB" && ps3.files.files.at(gbGame).data == ps3.game);
+                CHECK(ps3.files.files.contains(gbZip) == kept);
+                ps3.files.before = nullptr;
+                ps3.press({Key::Left, Key::Down, Key::Right});
+                CHECK(delete_zips(ps3) == (kept ? "Off" : "On"));
+                // The player chose nothing, so the file stays as it was.
+                ps3.app->stop();
+                ps3.app->work(Worker::Jobs);
+                CHECK(file.empty() ? !ps3.files.files.contains(keepFile) : ps3.files.files.at(keepFile).data == file);
+                CHECK(delete_zips(ps3.start().open_settings()) == (file == "keep\n" ? "Off" : "On"));
+                if (check::failed) return std::printf("  file %s, %d failures, throws %d\n", file.c_str(), failures, throws), void();
+            }
+        }
     }
+}
+
+TEST(a_choice_made_while_the_file_is_read_counts) {
+    for (const bool throws : {false, true}) {
+        ZipPs3 ps3;
+        ps3.files.files[keepFile] = {"keep\n", 5, true};
+        fail_on(ps3, "read", 1, throws);
+        ps3.start();
+        ps3.open_game().press(Key::Ok).press({Key::Left, Key::Down, Key::Right}).go_to("Delete zips");
+        int presses = 0;
+        fail_on(ps3, "read", 1000, throws, [&] {
+            if (presses++ == 0) ps3.app->key(Key::Ok);
+        });
+        ps3.download();
+        CHECK(presses == 1 && delete_zips(ps3) == "On" && ps3.files.files.contains(gbGame) && !ps3.files.files.contains(gbZip));
+    }
+}
+
+TEST(choices_that_cannot_be_written_are_tried_again) {
+    for (const bool throws : {false, true}) {
+        for (const bool newer : {false, true}) {  // the player changes it again during the failure
+            ZipPs3 ps3;
+            ps3.open_settings().go_to("Delete zips");
+            int writes = 0;
+            fail_on(ps3, "write_atomic", 1, throws, [&] {
+                ++writes;
+                if (newer) ps3.app->key(Key::Ok);
+            });
+            ps3.press(Key::Ok);
+            CHECK(writes == 1 && delete_zips(ps3) == (newer ? "On" : "Off") && ps3.view().message.empty());
+            ps3.app->stop();
+            ps3.app->work(Worker::Jobs);
+            CHECK(ps3.files.files.at(keepFile).data == (newer ? "delete\n" : "keep\n"));
+            CHECK(delete_zips(ps3.start().open_settings()) == (newer ? "On" : "Off"));
+        }
+        // Never written: no endless tries.
+        ZipPs3 ps3;
+        ps3.open_settings().go_to("Delete zips");
+        int writes = 0;
+        fail_on(ps3, "write_atomic", 1000, throws, [&] { ++writes; });
+        ps3.press(Key::Ok).pass(5);
+        ps3.app->stop();
+        CHECK(!ps3.app->work(Worker::Jobs) && writes == 2 && !ps3.files.files.contains(keepFile));
+    }
+    for (const std::string& file : {data + "/view.txt", data + "/consoles.txt"}) {
+        Ps3 ps3;
+        ps3.start();
+        fail_on(ps3, "write_atomic", 1, false, {}, file);
+        if (file.ends_with("view.txt")) ps3.open_platform("Super Nintendo").press(Key::ChangeView);
+        else ps3.open_settings().go_to("Show all").press(Key::Ok);
+        CHECK(!ps3.files.files.contains(file));
+        ps3.app->stop();
+        ps3.app->work(Worker::Jobs);
+        CHECK(ps3.files.files.contains(file));
+    }
+}
+
+TEST(try_again_unpacks_a_zip_of_the_version_before) {
+    ZipPs3 ps3;
+    ps3.downloads.refuses[rb::file_address(origin, 11, 111, "Tetra.zip")] = FetchEnd::Missing;
+    ps3.open_game().press(Key::Ok).download();
+    CHECK(ps3.app->view().rows.at(0).detail.starts_with("No longer on the server"));
+    // As that version wrote it.
+    std::vector<std::unique_ptr<rb::Entry>> entries;
+    bool paused = false;
+    CHECK(rb::from_text(ps3.files.files.at(queueFile).data, entries, paused) == rb::Loaded::All && entries.size() == 1);
+    entries.at(0)->item.place.files.at(0).second.gameFolder.clear();
+    const std::string text = rb::to_text(entries, paused);
+    ps3.files.files[queueFile] = {text, text.size(), true};
+    ps3.downloads.refuses.clear();
+    ps3.start().download();
+    ps3.press(Key::Downloads).press(Key::Ok).download();
+    CHECK(ps3.view().rows.size() == 1 && ps3.view().rows.at(0).detail == "Ready, 195 KB");
+    CHECK(ps3.files.files.contains(gbGame) && !ps3.files.files.contains(gbZip));
+}
+
+TEST(a_game_with_a_capital_ending_is_found_and_replaced) {
+    ZipPs3 ps3;
+    const std::string capital = "/dev_hdd0/ps3gba/roms/Tetra.GB";
+    ps3.files.files[capital] = {"old", 3, true};
+    ps3.open_platform("Game Boy");
+    CHECK(ps3.view().cells.at(0).onThisPs3);
+    ps3.press({Key::Ok, Key::Ok}).go_to("Replace").press(Key::Ok).go_to("Download").press(Key::Ok).download();
+    CHECK(ps3.files.files.at(capital).data == ps3.game && !ps3.files.files.contains(gbGame));
 }
 
 TEST(delete_zips_never_waits_for_the_drive) {
@@ -3696,7 +3799,8 @@ TEST(delete_zips_never_waits_for_the_drive) {
     CHECK(ps3.files.files.at(keepFile).data == "delete\n");
 }
 
-TEST(nothing_is_unpacked_before_the_choice_is_known) {
+TEST(downloads_need_no_setting_until_they_are_unpacked) {
+    // The start job hasn't come to the setting yet: then the queue reads it.
     ZipPs3 ps3;
     ps3.change_setting().open_game().press(Key::Ok);
     ps3.downloads.next = {FetchEnd::Offline};
@@ -3705,8 +3809,6 @@ TEST(nothing_is_unpacked_before_the_choice_is_known) {
     CHECK(ps3.downloads.fetches.size() == 1);
     open_without_jobs(ps3);
     ps3.app->work(Worker::Downloads);
-    CHECK(ps3.downloads.fetches.size() == 1);
-    ps3.settle().download();
     CHECK(ps3.files.files.contains(gbZip) && ps3.files.files.contains(gbGame));
 }
 

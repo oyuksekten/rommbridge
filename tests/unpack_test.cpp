@@ -274,6 +274,70 @@ TEST(tracks_with_the_name_of_another_download) {
     CHECK(world->reason("1") == foreignTrackText && world.content(folder + "Track 01.bin") == "plain");
 }
 
+TEST(a_name_that_is_taken_while_the_drive_is_looked_at) {
+    const std::string cue = "FILE \"Track 01.bin\" BINARY\n", folder = ownFolder + "segacd/";
+    for (const std::string moment : {"exists", "size", "list", "free_bytes"}) {
+        Zips world;
+        const Item plain = item_of(world.http, 2, "segacd", {{"Track 01.bin", "plain"}});
+        world->queue.add({item_of(world.http, 1, "segacd", {{"Disc.zip", zip_of({{"d.cue", cue}, {"Track 01.bin", "track"}})}})});
+        bool added = false;
+        world.files.before = [&](std::string_view call, const std::string& path) {
+            if (added || call != moment || path.starts_with(data) || world->state("1") != State::Unpacking) return;
+            added = true;
+            world->queue.add({plain});
+        };
+        world->run();
+        world.files.before = nullptr;
+        if (!added) {
+            CHECK(moment == "exists");
+            continue;
+        }
+        CHECK(world->state("1") == State::NeedsAttention && world->reason("1") == "Another game in the queue has the same file name");
+        CHECK(world->state("2") == State::Ready && world.content(folder + "Track 01.bin") == "plain" && !world.has(folder + "Disc.cue"));
+    }
+}
+
+TEST(a_game_that_is_there_with_a_capital_ending) {
+    const std::string capital = gbaFolder + "Tetra.GB";
+    for (const bool replace : {false, true}) {
+        Zips world;
+        Item item = gb_game(world.http);
+        item.replace = replace;
+        world.put(capital, oldGame);
+        const std::string found = world.problem(item);
+        CHECK(world.content(capital) == (replace ? tetra : oldGame) && !world.has(tetraFile));
+        CHECK(replace ? world->state("1") == State::Ready && world.drive().size() == 1 : found == "Already on this PS3");
+    }
+    {
+        // When both are there, only the one with the usual name is this game's.
+        Zips world;
+        Item item = gb_game(world.http);
+        item.replace = true;
+        world.put(capital, "another");
+        world.put(tetraFile, oldGame);
+        world->queue.add({item});
+        world->run();
+        CHECK(world.drive() == (Drive{{capital, "another"}, {tetraFile, tetra}}));
+    }
+    const std::string cue = "FILE \"T.bin\" BINARY\n", folder = ownFolder + "segacd/";
+    Zips world;
+    Item item = item_of(world.http, 1, "segacd", {{"Disc.zip", zip_of({{"d.cue", cue}, {"T.bin", tetra}})}});
+    item.replace = true;
+    world.put(folder + "Disc.CUE", cue + "REM old");
+    world.put(folder + "T.bin", "old");
+    world->queue.add({item});
+    world->run();
+    CHECK(world.drive() == (Drive{{folder + "Disc.CUE", cue}, {folder + "T.bin", tetra}}));
+}
+
+TEST(a_disc_with_too_many_tracks) {
+    std::vector<Zipped> disc = {{"d.cue", "FILE \"T0.bin\" BINARY\n", 0}};
+    for (int i = 0; i < 9000; ++i) disc.push_back({"T" + std::to_string(i) + ".bin", "", 0});
+    Zips world;
+    CHECK(world.problem(item_of(world.http, 1, "segacd", {{"Disc.zip", zip_of(disc)}})) == "This zip has more than 99 tracks. Unpack it on a PC.");
+    CHECK(world.content(queueFile).size() < 2000);
+}
+
 TEST(romms_hash_of_another_file) {
     const std::string zip = zip_of({{"a.gb", tetra}, {"notes.txt", bytes(900, 1)}}), alone = zip_of({{"a.gb", tetra}});
     const std::string right = sha1_of(tetra), wrong(40, 'a'), wrongMd5(32, 'b');

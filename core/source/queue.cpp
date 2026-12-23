@@ -968,11 +968,15 @@ private:
         for (size_t i = 0; i < games.size(); ++i)
             for (size_t own = 0; own < entry.parts.size(); ++own)
                 if (same_path(games[i].second, entry.item.place.files[own].second)) parts[i] = entry.parts[own];
-        {
+        // Asked again, because another item can have been added since. From now on that one sees these names.
+        const bool taken = [&] {
             const std::lock_guard<Lock> guard(lock_);
+            if (others_have(entry, games)) return true;
             entry.games.swap(games);
             entry.gameParts.swap(parts);
-        }
+            return false;
+        }();
+        if (taken) return needs_attention(entry, sameFile);
         if (!save()) return false;
 
         uint64_t work = 0, done = 0;
@@ -1047,7 +1051,9 @@ private:
                 if (one.method != 0 && one.method != 8) return cannot_unpack(entry, one.method == 99 ? lockedZip : otherZip);
                 if (one.size > mostUnpacked - bytes) return cannot_unpack(entry, largeZip);
                 bytes += one.size;
-                const Place to{place.gameFolder, game.name, Check::SizeOnly};
+                Place to{place.gameFolder, game.name, Check::SizeOnly};
+                // The last one has the zip's name. The others are tracks, and keep the names that the .cue has for them.
+                if (&game == &chosen.back() && !use_spelling_there(to)) return cannot_unpack(entry, cannotRead);
                 if (is_cue(to)) {
                     if (!cue_fits(entry, i, one, tracks)) return false;
                 } else {
@@ -1056,12 +1062,23 @@ private:
                 if (among(games, to)) return cannot_unpack(entry, sameInZips);
                 RomFile made{};
                 made.id = file.id;
-                made.name = game.name;
+                made.name = to.name;
                 made.size = one.size;
                 sources.push_back({i, games.size(), one, &one == &*largest});
                 games.emplace_back(std::move(made), to);
             }
         }
+        return true;
+    }
+
+    // A game that is there can have its ending in capitals. The new one gets that name too, so that it replaces that game and
+    // doesn't stand beside it. False when the drive can't be read.
+    bool use_spelling_there(Place& place) {
+        if (files_.exists(final_path(place))) return true;
+        std::vector<std::string> names;
+        if (files_.list(place.folder, names) == FileResult::Failed) return false;
+        const auto found = std::ranges::find(names, place.name, with_small_ending);
+        if (found != names.end()) place.name = *found;
         return true;
     }
 
@@ -1080,7 +1097,11 @@ private:
 
     // Whether the games can be written, and get their names later.
     bool games_fit(Entry& entry, const PlacedFiles& games, const std::vector<Source>& sources) {
-        if (others_have(entry, games)) return needs_attention(entry, sameFile);
+        const bool taken = [&] {
+            const std::lock_guard<Lock> guard(lock_);
+            return others_have(entry, games);
+        }();
+        if (taken) return needs_attention(entry, sameFile);
         std::vector<bool> old;
         if (!own_tracks(entry, games, sources) || !names_free(entry, games, old)) return false;
         uint64_t needed = 0, free = 0;
@@ -1089,9 +1110,8 @@ private:
         return (free >= spareBytes && free - spareBytes >= needed) || needs_attention(entry, noSpace);
     }
 
-    // The names of a disc's tracks weren't known when the items were added.
+    // The names of a disc's tracks weren't known when the items were added. Needs lock_ held, and no memory.
     bool others_have(const Entry& entry, const PlacedFiles& games) const {
-        const std::lock_guard<Lock> guard(lock_);
         return std::ranges::any_of(entries_, [&](const auto& other) {
             if (other.get() == &entry || other->clash) return false;
             if (!other->removed && other->item.state == State::Ready && !old_left(*other)) return false;
