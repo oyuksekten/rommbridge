@@ -115,6 +115,7 @@ This measures how long Circle can hang. The PS3's name lookup can't be interrupt
 
 1. Write down the current value of Settings > Power Save Settings > System Auto-Off. Then set it to 1 hour. Leave the menu, open it
    again and check that it still says 1 hour. Check it once more after the test, before changing it.
+   Don't use FTP from here until the test is over: webMAN MOD would change the setting.
 2. Start the app, choose Idle and press Cross. It downloads the 5.5 GB file again and again.
 3. Put the controller down for 90 minutes.
 4. If the PS3 is off, turn it on, turn HEN on and read the log: the last line before the new `---- start` gives the time it went
@@ -151,8 +152,8 @@ Date: 2026-12-23. Firmware: 4.91 with HEN. Network: cable.
 | Name lookup with the cable in | 7 to 16 ms, once 1013 ms |
 | Name lookup with the cable out | 0 ms |
 | `stopping took`, cable out | 80 ms |
-| Auto-off setting used | unclear: set to 1 hour before the test, but it read Off afterwards |
-| Minutes until the PS3 turned off, or still on after 90 | still on after 93, which proves nothing if the setting was Off |
+| Auto-off setting used | set to 1 hour, but most likely Off during the test: see below |
+| Minutes until the PS3 turned off, or still on after 90 | still on after 93, which proves nothing |
 
 What the runs showed:
 
@@ -160,6 +161,9 @@ What the runs showed:
   runs at 7 to 7.8 MB/s, about as fast as HTTP. In memory the console then does ChaCha20-Poly1305 at 32.6 MB/s, AES-256-GCM at 15.6 MB/s
   and SHA-1 at 127.8 MB/s. Reading a file back went from 12.2 to 37.5 MB/s. A, B, D, D2 and the name lookup ran with the slow build.
 - The idle test downloaded the 5.5 GB file 11 times in 93 minutes, each with the right SHA-1, at 10.3 to 10.9 MB/s in the later rounds.
+- webMAN MOD turns System Auto-Off off while an FTP session is open. Afterwards it writes back the value from the first FTP session since
+  the PS3 started, which here was Off. The log was read by FTP just after the idle test began. The cause was found in webMAN's source
+  (`include/init/autopoweroff.h`) and fits what was seen.
 - During C the server sent almost nothing for about 80 s, twice. A PC saw gaps of 4 to 7 s at the first of these. The cause is unknown.
 - A download that starts just after a 5.5 GB file was deleted runs at about 1 MB/s for the first 80 s. Seen twice.
 - After the cable was back, the app waited out its full 60 s pause. It should try again as soon as the network is ready.
