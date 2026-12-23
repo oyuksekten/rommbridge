@@ -6,8 +6,6 @@
 namespace rb {
 namespace {
 
-constexpr std::string_view certificateReason = "Check the PS3's date and time, then the server's certificate";
-
 std::string count_text(size_t count, const char* one, const char* more) {
     return std::to_string(count) + " " + (count == 1 ? one : more);
 }
@@ -75,7 +73,7 @@ std::string shown_server(std::string_view origin) {
 }
 
 std::string certificate_text(std::string_view origin) {
-    std::string text(certificateReason);
+    std::string text(badCertificate);
     if (is_ip_address(origin))
         text += ". Also use the server's name instead of its number: the PS3 can't check certificates for IP addresses.";
     return text;
@@ -113,9 +111,9 @@ Row item_row(const Item& item, uint64_t bytesPerSecond) {
     if (unfinished(item) && item.done > 0) row.percent = percent(item);
     switch (item.state) {
         case State::Waiting:
-            row.detail = item.reason.empty()                ? "Waiting"
-                         : item.reason == certificateReason ? certificate_text(item.origin)
-                                                            : item.reason;
+            row.detail = item.reason.empty()             ? "Waiting"
+                         : item.reason == badCertificate ? certificate_text(item.origin)
+                                                         : item.reason;
             break;
         case State::Downloading:
             row.percent = percent(item);

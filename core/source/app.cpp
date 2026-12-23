@@ -145,8 +145,9 @@ public:
         page(Screen::Address).title = "Your RomM server";
         page(Screen::Downloads).title = "Downloads";
         if (!ready()) return;
+        const auto stored = load_account(files_);
         const std::lock_guard<Lock> guard(lock_);
-        if (const auto stored = load_account(files_)) {
+        if (stored) {
             set_account(*stored);
             show_platforms("");
         } else {
@@ -202,6 +203,7 @@ public:
         lastSecond_ = now;
         time_passed_for_pairing(passed);
         refresh();
+        if (!answers_.empty()) return;  // the open question comes first
         const Account account = account_now();
         if (!account.token.empty() && account.token == refused_token() && account.token != askedAgainFor_) sign_in_again();
     }
@@ -247,10 +249,19 @@ public:
     }
 
     bool work(Worker worker) {
-        if (!ready() || stop_) return false;
+        if (!ready()) return false;
+        if (stop_) {
+            if (worker == Worker::Jobs) finish_disconnect();
+            return false;
+        }
         switch (worker) {
             case Worker::Jobs: return next_job();
-            case Worker::Covers: return next_cover();
+            case Worker::Covers:
+                try {
+                    return next_cover();
+                } catch (const std::exception&) {
+                    return false;  // out of memory: the next call tries again
+                }
             case Worker::Downloads: break;
         }
         queue_.run(stop_);
@@ -309,6 +320,16 @@ private:
             page(downloadsOpen_ ? Screen::Downloads : screen_).message = "The PS3 ran out of memory. Try again.";
         }
         return true;
+    }
+
+    // After stop there is no time to tell the server, but the next start must not be signed in again.
+    void finish_disconnect() {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!accountToDelete_) return;
+            accountToDelete_ = false;
+        }
+        delete_account(files_);
     }
 
     bool is_current(int visit) const {
@@ -409,6 +430,15 @@ private:
         const auto action = key == Key::Ok ? std::move(answers_[page(Screen::Question).cursor].second) : nullptr;
         answers_.clear();
         if (action) action();
+        if (const auto waiting = std::exchange(afterQuestion_, nullptr)) waiting();
+    }
+    // For jobs, whose results can come at any time: an answer to the open question must not count for another one. The
+    // action waits until it is answered, and is dropped when the player has gone on by then.
+    void after_question(std::function<void()> action) {
+        if (answers_.empty()) return action();
+        afterQuestion_ = [this, visit = visit_, action = std::move(action)] {
+            if (visit == visit_) action();
+        };
     }
 
     // ---- The server's address, and pairing
@@ -422,32 +452,36 @@ private:
 
     void key_on_address(Key key) {
         if (key == Key::Downloads) return open_downloads();
-        if (key == Key::Ok) keyboard_ = Keyboard{"The address of your RomM server, such as romm.example.com", typed_};
+        if (key == Key::Ok) {
+            if (busy_) go_to(Screen::Address);  // the player wants another address than the one being tried
+            keyboard_ = Keyboard{"The address of your RomM server, such as romm.example.com", typed_};
+        }
         if (key == Key::Back && !account_now().token.empty()) show_platforms("");
     }
 
     void use_address(const std::string& address) {
         if (address.empty()) return;
+        answers_.clear();  // a question about the address before
         typed_ = address;
         const bool schemeGiven = address.find("://") != address.npos;
         const std::string origin = origin_of(schemeGiven ? address : "https://" + address);
         show_address(origin.empty() ? "This isn't an address the PS3 can use: " + address : "");
-        if (!origin.empty()) connect(origin, !schemeGiven);
+        if (!origin.empty()) connect(origin, schemeGiven ? "" : origin_of("http://" + address));
     }
 
-    void ask_for_http(const std::string& origin) {
+    void ask_for_http(const std::string& origin, const std::string& httpOrigin) {
         ask("Use HTTP?",
             shown_server(origin) + " doesn't answer over HTTPS. With HTTP, anyone on your network can read what the PS3 " +
                 "sends, including its sign-in to RomM. Use it only on a network you trust.",
-            {{"Go back", nullptr}, {"Use HTTP", [this] { connect(origin_of("http://" + typed_), false); }}});
+            {{"Go back", nullptr}, {"Use HTTP", [this, httpOrigin] { connect(httpOrigin, ""); }}});
     }
 
-    // Asks the server for a code, on the screen that is open.
-    void connect(const std::string& origin, bool offerHttp) {
+    // Asks the server for a code, on the screen that is open. httpOrigin: offered when there is no answer, unless empty.
+    void connect(const std::string& origin, const std::string& httpOrigin) {
         pairing_.reset();
         pairOrigin_ = origin;
         const int visit = go_to(screen_, "Connecting to " + shown_server(origin));
-        later([this, visit, origin, offerHttp] {
+        later([this, visit, origin, httpOrigin] {
             if (!is_current(visit)) return;
             Romm romm(*jobsHttp_, {origin, "", "", installId_, 0});
             std::string version;
@@ -462,8 +496,8 @@ private:
             std::string& message = page(screen_).message;
             if (api == Api::Ok)
                 show_code(origin, std::move(code));
-            else if (api == Api::Offline && offerHttp)
-                ask_for_http(origin);
+            else if (api == Api::Offline && !httpOrigin.empty())
+                after_question([this, origin, httpOrigin] { ask_for_http(origin, httpOrigin); });
             else if (api == Api::TooOld)
                 message = "This server has RomM " + version + ". RomMBridge needs RomM 5.5.2 or newer.";
             else if (api == Api::BadReply || api == Api::SignedOut)
@@ -492,7 +526,7 @@ private:
     void key_on_pairing(Key key) {
         if (key == Key::Downloads) open_downloads();
         if (key == Key::Back) show_address("");
-        if (key == Key::Ok && !pairing_ && !busy_) connect(pairOrigin_, false);
+        if (key == Key::Ok && !pairing_ && !busy_) connect(pairOrigin_, "");
     }
 
     // The server refused this PS3's sign-in.
@@ -502,12 +536,11 @@ private:
         forget_library();
         downloadsOpen_ = false;
         offer_.reset();
-        answers_.clear();
         keyboard_.reset();
         typed_ = shown_address(account.origin);
         page(Screen::Pairing) = {"Sign in to RomM again", "", {}, 0};
         screen_ = Screen::Pairing;
-        connect(account.origin, false);
+        connect(account.origin, "");
     }
 
     void time_passed_for_pairing(uint64_t passed) {
@@ -526,15 +559,22 @@ private:
                 if (visit == visit_) not_approved(state);
                 return;
             }
-            if (!is_current(visit)) {
-                // The player went back, so nobody would use this token again.
-                Romm(*jobsHttp_, account).disconnect();
-                return;
+            if (is_current(visit)) {
+                const bool saved = save_account(files_, account);
+                {
+                    const std::lock_guard<Lock> guard(lock_);
+                    accountToDelete_ = false;
+                    if (visit == visit_) {
+                        set_account(account);
+                        show_platforms(
+                            saved ? "" : "The PS3 couldn't save the sign-in. After closing the app you have to pair again.");
+                        return;
+                    }
+                }
+                delete_account(files_);
             }
-            const bool saved = save_account(files_, account);
-            const std::lock_guard<Lock> guard(lock_);
-            set_account(std::move(account));
-            show_platforms(saved ? "" : "The PS3 couldn't save the sign-in. After closing the app you have to pair again.");
+            // The player went back, so nobody would use this token again.
+            Romm(*jobsHttp_, account).disconnect();
         });
     }
 
@@ -550,6 +590,7 @@ private:
     void disconnect() {
         const Account old = account_now();
         set_account({});
+        accountToDelete_ = true;
         forget_library();
         typed_ = shown_address(old.origin);
         show_address("Disconnecting");
@@ -557,6 +598,7 @@ private:
             const Api told = Romm(*jobsHttp_, old).disconnect();
             const bool deleted = delete_account(files_);
             const std::lock_guard<Lock> guard(lock_);
+            accountToDelete_ = false;
             if (deleted && visit != visit_) return;
             const std::string byHand = " Delete this PS3's sign-in in RomM's settings.";
             page(Screen::Address).message = !deleted           ? "The sign-in couldn't be deleted from this PS3." + byHand
@@ -569,7 +611,7 @@ private:
 
     // For the screen that asked.
     void show_problem(Api api) {
-        if (api == Api::SignedOut) return sign_in_again();
+        if (api == Api::SignedOut) return after_question([this] { sign_in_again(); });
         page(screen_).message = problem_text(api, account_now().origin);
     }
 
@@ -895,11 +937,13 @@ private:
     void start(Offer& offer) {
         std::vector<Item> items = std::move(offer.plan().start);
         for (Item& item : items) item.origin = offer.origin;  // so that the queue doesn't have to ask for the account
+        resume_if_nothing_waits();
         queue_.add(std::move(items));
         if (offer.remind) later([this] { files_.write_atomic(remindedPath, "1\n"); });
         if (offer.from == From::Selection) selected_.clear();
         if (offer.from != From::Retry) open_downloads();
         refresh();
+        newOnesPaused_ = all_paused();
     }
 
     // ---- Downloads
@@ -943,6 +987,8 @@ private:
         const std::string& own = pages_[static_cast<size_t>(Screen::Downloads)].message;
         if (!own.empty()) return own;
         if (items_.empty()) return "No downloads yet.";
+        if (newOnesPaused_ && all_paused())
+            return "Your downloads are paused, so the new ones are paused too. Resume all to start them.";
         switch (queue_.line()) {
             case Line::WaitingForNetwork: return "Waiting for the network";
             case Line::SignedOut: return "Pair with RomM to go on.";
@@ -970,7 +1016,14 @@ private:
         refresh();
     }
 
+    // "Pause all" stays in the queue after its last paused game is gone. The player can't see that, and new downloads
+    // would never start.
+    void resume_if_nothing_waits() {
+        if (std::ranges::none_of(queue_.items(), unfinished)) queue_.resume_all();
+    }
+
     void pause_or_resume_all() {
+        newOnesPaused_ = false;
         const bool resume = all_paused();
         if (!resume) queue_.pause_all();
         else queue_.resume_all();
@@ -1026,8 +1079,10 @@ private:
             }
             const std::lock_guard<Lock> guard(lock_);
             page(Screen::Downloads).message.clear();
-            if (!offer) queue_.resume(item.id);
-            else if (offer->clear()) start(*offer);
+            if (!offer) {
+                resume_if_nothing_waits();
+                queue_.resume(item.id);
+            } else if (offer->clear()) start(*offer);
             else if (top() == Screen::Downloads) show_summary(std::move(*offer));
             refresh();
         });
@@ -1134,6 +1189,7 @@ private:
 
     mutable Lock lock_;
     std::deque<std::function<void()>> jobs_;
+    bool accountToDelete_ = false;  // a job is to disconnect, and hasn't deleted the account file yet
     int visit_ = 0;
     Screen screen_ = Screen::Address;  // one of the first five
     bool downloadsOpen_ = false;
@@ -1141,6 +1197,7 @@ private:
     std::array<Page, screenCount> pages_;
     std::optional<Keyboard> keyboard_;
     Answers answers_;  // not empty while a question is open
+    std::function<void()> afterQuestion_;
     uint64_t lastSecond_;
 
     std::string typed_, pairOrigin_, askedAgainFor_;
@@ -1155,13 +1212,14 @@ private:
     std::vector<Game> selected_;
     std::map<int, std::set<int>> leftOut_;  // game -> its packages that the player doesn't want
     uint64_t freeBytes_ = 0;                // 0 when it isn't known
-    Game game_;
+    Game game_{};
     std::vector<int> gameFiles_;  // for each row of the game's page the file it can leave out, or 0
 
     std::optional<Offer> offer_;  // while the summary is open
     std::vector<Choice> choices_;
 
     std::vector<Item> items_;  // one for each row of Downloads
+    bool newOnesPaused_ = false;  // games were added while all was paused
     std::string speedOf_;
     std::deque<std::pair<uint64_t, uint64_t>> samples_;  // second, bytes
 };

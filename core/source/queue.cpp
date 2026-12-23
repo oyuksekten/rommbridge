@@ -25,7 +25,6 @@ constexpr char damaged[] = "The download was damaged";
 constexpr char noSpace[] = "Not enough space";
 constexpr char alreadyThere[] = "Already on this PS3";
 constexpr char refused[] = "The server couldn't send this game";
-constexpr char certificate[] = "Check the PS3's date and time, then the server's certificate";
 constexpr char otherServer[] = "This game is on another RomM server";
 constexpr char sameFile[] = "Another game in the queue has the same file name";
 constexpr char folderInTheWay[] = "A folder with this game's file name is in the way";
@@ -636,7 +635,7 @@ private:
                     wait_to_retry(entry, "");
                     break;
                 case FetchEnd::BadCertificate:
-                    wait_to_retry(entry, certificate);
+                    wait_to_retry(entry, badCertificate);
                     break;
                 case FetchEnd::Offline:
                     wait_to_retry(entry, "");

@@ -76,8 +76,8 @@ enum class Worker { Jobs, Covers, Downloads };
 // The app without drawing: keys go in and a View comes out.
 //
 // The main thread calls key, text and tick, and draws view(). None of them waits for the network or the drive. App
-// starts no threads: the shell makes one for each Worker, which calls work(worker) again and again until stop was called.
-// Destroy App after those threads have ended.
+// starts no threads: the shell makes one for each Worker, which calls work(worker) again and again. After stop
+// it calls work until that returns false, and ends. Destroy App after those threads have ended.
 class App {
 public:
     // Reads the account and the queue from the drive.
@@ -99,6 +99,7 @@ public:
     bool work(Worker);
     // Ends the download in progress within 0.1 seconds, keeping what has arrived. A request to the server that Jobs or
     // Covers is waiting for ends by itself, at the latest after Http's own time limit.
+    // The next work(Worker::Jobs) finishes a disconnect on this PS3, without telling the server, so it must still be called.
     void stop();
 
 private:

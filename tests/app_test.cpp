@@ -1,5 +1,6 @@
 #include "rb/app.hpp"
 
+#include "../core/source/app_text.hpp"
 #include "../core/source/lock.hpp"
 #include "check.hpp"
 #include "memory_files.hpp"
@@ -258,6 +259,30 @@ struct Ps3 {
     Ps3& pair_with(const std::string& address) { return press(Key::Ok).type(address); }
 };
 
+// The Jobs thread, waiting for the server's answer to its next request.
+class Held {
+public:
+    explicit Held(Ps3& ps3) : ps3_(ps3) {
+        std::unique_lock lock(ps3_.site.mutex);
+        ps3_.site.hold = true;
+        jobs_ = std::thread([this] { ps3_.app->work(Worker::Jobs); });
+        ps3_.site.changed.wait(lock, [&] { return ps3_.site.held == 1; });
+    }
+    // Lets the answer come, and that one job end.
+    void release() {
+        {
+            const std::lock_guard lock(ps3_.site.mutex);
+            ps3_.site.hold = false;
+            ps3_.site.changed.notify_all();
+        }
+        jobs_.join();
+    }
+
+private:
+    Ps3& ps3_;
+    std::thread jobs_;
+};
+
 std::string all_text(const View& view) {
     std::string text = view.title + "\n" + view.message + "\n" + view.bar + "\n" + view.qr + "\n";
     for (const Row& row : view.rows) text += row.text + "|" + row.detail + "|" + row.note + "\n";
@@ -335,6 +360,24 @@ TEST(a_given_scheme_is_used) {
     CHECK(ps3.view().qr == "http://romm.example.com:8080/pair/device?user_code=ABCD2345");
 }
 
+TEST(a_new_address_replaces_the_one_being_tried) {
+    for (const bool answers : {false, true}) {
+        Ps3 ps3(false);
+        if (!answers) ps3.site.nets["https://a.example.com"] = rb::Net::Offline;
+        ps3.start().press(Key::Ok);
+        ps3.app->text("a.example.com");
+        Held held(ps3);
+        ps3.app->key(Key::Ok);
+        CHECK(ps3.view().keyboard.has_value());
+        held.release();
+        CHECK(has(ps3.view().title, "RomM server"));  // no question and no code of the first server
+        ps3.type("b.example.com");
+        CHECK(ps3.view().qr == "https://b.example.com/pair/device?user_code=ABCD2345");
+        CHECK(ps3.site.count("https://b.example.com:443/") == 2);
+        CHECK(ps3.site.count("http://") == 0);
+    }
+}
+
 TEST(bad_addresses_and_servers) {
     Ps3 ps3(false);
     ps3.start();
@@ -367,6 +410,12 @@ TEST(a_bad_certificate_is_explained) {
         CHECK(has(ps3.view().message, certificateText));
         CHECK(has(ps3.view().message, "use the server's name"));
     }
+    rb::Item waiting;  // the same advice for a download
+    waiting.reason = rb::badCertificate;
+    waiting.origin = "https://192.0.2.7:443";
+    CHECK(has(rb::item_row(waiting, 0).detail, "use the server's name"));
+    waiting.origin = origin;
+    CHECK(rb::item_row(waiting, 0).detail == certificateText);
     ps3.pair_with("1.example.com");
     CHECK(ps3.view().message == certificateText);
 }
@@ -464,6 +513,19 @@ TEST(back_leaves_pairing_and_an_unused_sign_in_is_revoked) {
     CHECK(!rb::load_account(ps3.files));
 }
 
+TEST(back_while_the_sign_in_is_saved) {
+    Ps3 ps3(false);
+    ps3.site.polls = {"approved"};
+    ps3.start().pair_with("romm.example.com");
+    ps3.files.before = [&](std::string_view name, const std::string& path) {
+        if (name == "write_atomic" && path == accountFile) ps3.app->key(Key::Back);
+    };
+    ps3.pass(5);
+    CHECK(has(ps3.view().title, "RomM server"));
+    CHECK(!ps3.files.files.contains(accountFile));
+    CHECK(ps3.site.asked.back().method == "DELETE" && ps3.site.asked.back().bearer == newToken);
+}
+
 TEST(a_sign_in_that_cannot_be_saved_still_works_now) {
     Ps3 ps3(false);
     ps3.site.polls = {"approved"};
@@ -508,6 +570,23 @@ TEST(disconnect) {
         CHECK(has(ps3.view().message, "couldn't be deleted from this PS3"));
         CHECK(!has(ps3.view().message, oldToken));
     }
+}
+
+TEST(disconnect_just_before_the_app_closes) {
+    Ps3 ps3;
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    ps3.start();
+    ps3.site.nets.clear();
+    ps3.app->key(Key::Ok);  // asks for the platforms again
+    Held held(ps3);
+    for (const Key key : {Key::Select, Key::Down, Key::Ok}) ps3.app->key(key);
+    CHECK(has(ps3.view().message, "Disconnecting"));
+    ps3.app->stop();
+    held.release();
+    CHECK(!ps3.app->work(Worker::Jobs));
+    CHECK(!ps3.files.files.contains(accountFile));
+    CHECK(ps3.site.count("client-tokens") == 0);  // no time for the server
+    CHECK(has(ps3.start().view().title, "RomM server"));
 }
 
 // ---- Browsing
@@ -895,6 +974,47 @@ TEST(pause_and_resume_all) {
     CHECK(label(ps3.view(), Key::Select).empty());
 }
 
+TEST(pause_all_ends_with_its_last_download) {
+    for (const bool restart : {false, true}) {
+        Ps3 ps3;
+        start_all(ps3).press(Key::Select);
+        for (int i = 0; i < 2; ++i) ps3.press(Key::Search).go_to("Remove it").press(Key::Ok);
+        CHECK(ps3.view().rows.empty());
+        ps3.download();
+        if (restart) ps3.start().open_platform("Super Nintendo");
+        else ps3.press(Key::Back);
+        ps3.press({Key::Select, Key::Downloads, Key::Ok});
+        CHECK(ps3.view().bar == "1 to go" && ps3.view().message.empty());
+        CHECK(ps3.download().view().bar == "1 ready");
+    }
+}
+
+TEST(try_again_after_pause_all_lost_its_downloads) {
+    Ps3 ps3;
+    ps3.downloads.refuses[rb::file_address(origin, 11, 111, "alpha.sfc")] = FetchEnd::Missing;
+    start_all(ps3).press({Key::Down, Key::Ok}).download();
+    CHECK(ps3.view().bar == "1 needs attention, 1 paused");
+    ps3.press({Key::Ok, Key::Select}).press(Key::Search).go_to("Remove it").press(Key::Ok);
+    CHECK(ps3.view().bar == "1 needs attention");
+    ps3.downloads.refuses.clear();
+    CHECK(ps3.press(Key::Ok).download().view().bar == "1 ready");
+}
+
+TEST(new_downloads_join_the_paused_ones) {
+    Ps3 ps3;
+    start_all(ps3).press(Key::Select);
+    CHECK(ps3.view().message.empty());
+    ps3.site.games.push_back({13, "Gamma", "snes", {{131, "gamma.sfc", 1000}}});
+    ps3.serve();
+    ps3.press({Key::Back, Key::Back}).open_platform("Super Nintendo");
+    ps3.press({Key::Right, Key::Right, Key::Select, Key::Downloads, Key::Ok});
+    CHECK(ps3.view().bar == "3 paused");
+    CHECK(has(ps3.view().message, "new ones are paused too"));
+    ps3.press(Key::Select);
+    CHECK(ps3.view().message.empty());
+    CHECK(ps3.download().view().bar == "3 ready");
+}
+
 TEST(remove_asks_before_it_deletes) {
     Ps3 ps3;
     start_all(ps3).press(Key::Search);
@@ -1017,6 +1137,52 @@ TEST(signed_out_shows_pairing_and_keeps_the_queue) {
         ps3.download().press(Key::Downloads);
         CHECK(ps3.view().bar == "2 ready");
         CHECK(browsing || ps3.downloads.fetches.back().bearer == newToken);
+    }
+}
+
+TEST(a_failed_connection_does_not_replace_an_open_question) {
+    Ps3 ps3;
+    start_all(ps3).press({Key::Back, Key::Back, Key::Select}).go_to("Disconnect").press(Key::Ok);
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    ps3.press(Key::Ok);
+    ps3.app->text("new.example.com");
+    Held held(ps3);
+    ps3.app->key(Key::Downloads);
+    ps3.app->key(Key::Search);
+    CHECK(ps3.view().title == "Remove Alpha?");
+    held.release();
+    CHECK(ps3.view().title == "Remove Alpha?");
+    ps3.press({Key::Down, Key::Ok});  // Remove it
+    CHECK(ps3.site.count("http://") == 0);
+    CHECK(ps3.view().title == "Use HTTP?");  // only now, with the cursor on the safe answer
+    CHECK(ps3.view().cursor == 0);
+    ps3.press(Key::Ok);
+    CHECK(ps3.site.count("http://") == 0);
+    CHECK(ps3.view().title == "Downloads");
+    CHECK(ps3.view().rows.size() == 1 && ps3.view().rows.at(0).text == "Beta");
+}
+
+TEST(a_refused_sign_in_does_not_replace_an_open_question) {
+    {
+        Ps3 ps3;
+        start_all(ps3).press({Key::Back, Key::Back});
+        ps3.site.replies["/api/roms?"] = {401, ""};
+        ps3.app->key(Key::Ok);
+        Held held(ps3);
+        ps3.app->key(Key::Downloads);
+        ps3.app->key(Key::Search);
+        held.release();
+        CHECK(ps3.view().title == "Remove Alpha?");
+        ps3.press({Key::Down, Key::Ok});
+        CHECK(has(ps3.view().title, "Sign in"));
+        CHECK(ps3.press(Key::Downloads).view().rows.size() == 1);
+    }
+    {
+        Ps3 ps3;  // the same when a download was refused
+        ps3.downloads.next = {FetchEnd::Unauthorized};
+        start_all(ps3).press(Key::Search).download();
+        CHECK(ps3.view().title == "Remove Alpha?");
+        CHECK(has(ps3.press(Key::Back).pass(1).view().title, "Sign in"));
     }
 }
 

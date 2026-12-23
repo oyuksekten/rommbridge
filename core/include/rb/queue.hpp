@@ -19,6 +19,8 @@ namespace rb {
 inline constexpr uint64_t spareBytes = 1ull << 30;
 
 enum class State { Waiting, Downloading, Checking, Ready, Paused, NeedsAttention };
+// One of the texts in Item::reason. The app adds advice to it.
+inline constexpr char badCertificate[] = "Check the PS3's date and time, then the server's certificate";
 struct Item {
     std::string id;  // the game's id in RomM, as text
     Rom rom;
