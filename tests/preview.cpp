@@ -1,11 +1,15 @@
 // Pictures of the app's screens, see preview.sh. The real App and Shell draw them. All games and covers are made up.
 #include "app_tools.hpp"
 #include "ps/gfx.hpp"
+#include "sbui/theme.hpp"
+#include "sbui/widgets.hpp"
 #include "shell.hpp"
+#include "short_memory.hpp"
 
 #include <zlib.h>
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -147,6 +151,26 @@ std::vector<Game> made_up_games() {
     return games;
 }
 
+// SDL's memory runs out together with ours.
+std::atomic<int> sdlBlocks = 0;
+void* sdl_malloc(size_t size) {
+    void* memory = ShortMemory::allocate(size);
+    sdlBlocks += memory != nullptr;
+    return memory;
+}
+void* sdl_calloc(size_t count, size_t size) {
+    void* memory = sdl_malloc(count * size);
+    return memory ? std::memset(memory, 0, count * size) : nullptr;
+}
+void* sdl_realloc(void* old, size_t size) {
+    sdlBlocks += old == nullptr;
+    return std::realloc(old, size);
+}
+void sdl_free(void* memory) {
+    sdlBlocks -= memory != nullptr;
+    std::free(memory);
+}
+
 class Preview {
 public:
     explicit Preview(std::string folder) : folder_(std::move(folder)) {
@@ -154,7 +178,75 @@ public:
         renderer_ = SDL_CreateSoftwareRenderer(canvas_);
         ps::gfx::initialize(renderer_, 1);
         ps::gfx::set_menu_label("START");
-        CHECK(ps::gfx::fonts_start("shared/fonts/IBMPlexSans-Regular.ttf", "shared/fonts/IBMPlexSans-SemiBold.ttf"));
+        start_fonts();
+    }
+    // Wherever the memory runs out, the app goes on, and the next picture has all shapes and letters again.
+    void draw_with_little_memory() {
+        const auto draw = [] {
+            using namespace sbui;
+            sb::gfx::fill(0, 0, 1280, 720, theme::GROUND);
+            fill_round({20, 20, 200, 60}, 9, theme::ACCENT);
+            draw_glyph({20, 100, 30, 30}, "cross", ps::Size::Big);
+            draw_glyph({60, 100, glyph_size("SELECT", ps::Size::Big), 30}, "SELECT", ps::Size::Big);
+            sb::gfx::text(20, 150, 24, sb::gfx::NO_WRAP, theme::TEXT, "Bag");
+            sb::gfx::text(20, 200, 18, sb::gfx::NO_WRAP, theme::TEXT, "Bag");
+        };
+        const auto pixels = [&] {
+            SDL_RenderPresent(renderer_);
+            return std::string(static_cast<const char*>(canvas_->pixels), static_cast<size_t>(canvas_->pitch) * 720);
+        };
+        draw();
+        const std::string whole = pixels();
+        bool done = false;
+        int tries = 0;
+        for (; tries < 5000 && !done; ++tries) {
+            ps::gfx::fonts_stop();
+            start_fonts();
+            try {
+                const ShortMemory memory(tries);
+                draw();
+                SDL_RenderPresent(renderer_);
+            } catch (const std::bad_alloc&) {
+            }
+            done = !ShortMemory::failed();
+            draw();
+            if (pixels() == whole) continue;
+            std::printf("  something is missing after allocation %d\n", tries);
+            CHECK(false);
+            break;
+        }
+        std::printf("drawn with little memory %d times\n", tries);
+        CHECK(done);
+    }
+    // No texture is left behind when a picture can't be taken over.
+    void take_pictures_with_little_memory(const Ps3& ps3) {
+        const View view = ps3.view();
+        const auto update = [&](int good) {
+            CoverDecoder decoder([&](const Cover& cover) { return ps3.app->cover(cover.name); });
+            Shell shell(decoder, false);
+            shell.update(view, "", 900);
+            while (decoder.work()) {}
+            View copy = view;
+            try {
+                const ShortMemory memory(good);
+                shell.update(std::move(copy), "", 900);
+            } catch (const std::bad_alloc&) {
+            }
+            shell.forget_pictures();
+        };
+        SDL_SetError("%s", std::string(500, 'x').c_str());  // keeps its memory
+        update(1000000);
+        const int before = sdlBlocks;
+        bool done = false;
+        for (int good = 0; good < 5000 && !done; ++good) {
+            update(good);
+            done = !ShortMemory::failed();
+            if (sdlBlocks <= before) continue;
+            std::printf("  %d blocks of SDL too many after allocation %d\n", sdlBlocks - before, good);
+            CHECK(false);
+            return;
+        }
+        CHECK(done);
     }
     void draw(const std::string& name, const Ps3& ps3, const std::string& notice = "") {
         CoverDecoder decoder([&](const Cover& cover) { return cover.icon ? ps3.app->icon(cover.name) : ps3.app->cover(cover.name); });
@@ -181,6 +273,9 @@ public:
     }
 
 private:
+    static void start_fonts() {
+        CHECK(ps::gfx::fonts_start("shared/fonts/IBMPlexSans-Regular.ttf", "shared/fonts/IBMPlexSans-SemiBold.ttf"));
+    }
     static std::string file(const char* path) {
         std::ifstream stream(path, std::ios::binary);
         return {std::istreambuf_iterator<char>(stream), {}};
@@ -308,6 +403,14 @@ void library_as_a_list(Preview& preview) {
     preview.draw("list-failed", ps3.settle());
     ps3.site.nets["https://"] = rb::Net::BadCertificate;
     preview.draw("list-certificate", ps3.press(Key::Ok));
+}
+
+void little_memory(Preview& preview) {
+    preview.draw_with_little_memory();
+    Ps3 ps3;
+    set_up(ps3);
+    ps3.open_platform("Super Nintendo");
+    preview.take_pictures_with_little_memory(ps3);
 }
 
 void home(Preview& preview) {
@@ -539,9 +642,10 @@ void waiting_and_failing(Preview& preview) {
 }  // namespace
 
 int main(int count, char** arguments) {
-    if (count != 2 || SDL_Init(0) != 0) return 2;
+    if (count != 2 || SDL_SetMemoryFunctions(sdl_malloc, sdl_calloc, sdl_realloc, sdl_free) != 0 || SDL_Init(0) != 0) return 2;
     try {
         Preview preview(arguments[1]);
+        little_memory(preview);
         home(preview);
         pairing(preview);
         library(preview);

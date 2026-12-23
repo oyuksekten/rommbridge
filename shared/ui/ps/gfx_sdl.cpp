@@ -11,12 +11,17 @@
 #include <cstdio>
 #include <fcntl.h>
 #include <map>
+#include <memory>
+#include <memory_resource>
 #include <unistd.h>
 #include <string>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
 
+// stb_truetype doesn't check all its allocations. These throw, and the memory of a glyph goes with its resource.
+#define STBTT_malloc(size, resource) (static_cast<std::pmr::memory_resource *>(resource)->allocate(size))
+#define STBTT_free(memory, resource) ((void)(memory), (void)(resource))
 #define STB_TRUETYPE_IMPLEMENTATION
 #include "stb_truetype.h"
 
@@ -41,19 +46,22 @@ namespace
     uint8_t blue(sb::gfx::Color c) { return static_cast<uint8_t>(c.rgba >> 8); }
     uint8_t alpha(sb::gfx::Color c) { return static_cast<uint8_t>(c.rgba); }
 
+    struct TextureEnd
+    {
+            void operator()(SDL_Texture *texture) const { SDL_DestroyTexture(texture); }
+    };
+    using OwnTexture = std::unique_ptr<SDL_Texture, TextureEnd>;
+
     /// A static texture of our image (argb: width x height, 0xAARRGGBB) on `renderer`, blended, with this scale mode; null if SDL can't
     /// make one. It may be wider than the image: draw it from the source rect {0, 0, width, height}.
-    SDL_Texture *argb_texture(SDL_Renderer *renderer, const uint32_t *argb, int width, int height, SDL_ScaleMode mode)
+    OwnTexture argb_texture(SDL_Renderer *renderer, const uint32_t *argb, int width, int height, SDL_ScaleMode mode)
     {
         const ps::TexturePixels made = ps::texture_pixels(argb, width, height, s_textureFormat);
         if (!renderer || made.pixels.empty()) { return nullptr; }
-        SDL_Texture *texture = SDL_CreateTexture(renderer, s_textureFormat, SDL_TEXTUREACCESS_STATIC, made.width, made.height);
-        if (texture)
-        {
-            SDL_UpdateTexture(texture, nullptr, made.pixels.data(), made.width * 4);
-            SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
-            SDL_SetTextureScaleMode(texture, mode);
-        }
+        OwnTexture texture{SDL_CreateTexture(renderer, s_textureFormat, SDL_TEXTUREACCESS_STATIC, made.width, made.height)};
+        if (!texture || SDL_UpdateTexture(texture.get(), nullptr, made.pixels.data(), made.width * 4) != 0) { return nullptr; }
+        SDL_SetTextureBlendMode(texture.get(), SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(texture.get(), mode);
         return texture;
     }
 
@@ -106,9 +114,10 @@ namespace
                 pixels[static_cast<size_t>(y) * radius + x] = (a << 24) | 0x00FFFFFFu;
             }
         }
-        SDL_Texture *texture = argb_texture(s_renderer, pixels.data(), radius, radius, SDL_ScaleModeNearest);
-        s_corners.emplace(radius, texture);
-        return texture;
+        OwnTexture texture = argb_texture(s_renderer, pixels.data(), radius, radius, SDL_ScaleModeNearest);
+        if (!texture) { return nullptr; }
+        s_corners.emplace(radius, texture.get());
+        return texture.release();
     }
 
     /// Reads a whole file by lseek and read: the SDK's stat sizes can't be trusted on the PS4 (Global Constraints).
@@ -199,13 +208,14 @@ namespace
         return drawn_as(cp);
     }
 
-    /// A glyph of the regular or semibold face rasterised at `size` screen pixels.
-    const Glyph *glyph_at(bool semibold, int size, uint32_t codepoint)
+    /// A glyph of the regular or semibold face rasterised at `size` screen pixels. When SDL can't make its texture, it has only its
+    /// width, and the next call tries again.
+    Glyph glyph_at(bool semibold, int size, uint32_t codepoint)
     {
         Face &face = s_faces[semibold ? 1 : 0];
-        if (!face.ready) { return nullptr; }
+        if (!face.ready) { return {}; }
         const uint64_t key = (static_cast<uint64_t>(semibold) << 56) | (static_cast<uint64_t>(size) << 32) | codepoint;
-        if (auto found = s_glyphs.find(key); found != s_glyphs.end()) { return &found->second; }
+        if (auto found = s_glyphs.find(key); found != s_glyphs.end()) { return found->second; }
 
         const float scale = stbtt_ScaleForMappingEmToPixels(&face.info, static_cast<float>(size));
         int advance = 0, bearing = 0;
@@ -213,27 +223,30 @@ namespace
         Glyph g{.advance = advance * scale};
 
         int w = 0, h = 0, xoff = 0, yoff = 0;
+        std::pmr::monotonic_buffer_resource memory{4096};
+        face.info.userdata    = &memory;
         unsigned char *bitmap = stbtt_GetCodepointBitmap(&face.info, scale, scale, static_cast<int>(codepoint), &w, &h, &xoff, &yoff);
+        OwnTexture texture{};
         if (bitmap && w > 0 && h > 0 && s_renderer)
         {
             // White, with the coverage as alpha; the colour comes from the texture's colour and alpha mods. Drawn 1:1 on whole pixels,
             // so filtering could only blur.
             std::vector<uint32_t> pixels(static_cast<size_t>(w) * h);
             for (size_t p = 0; p < pixels.size(); ++p) { pixels[p] = (static_cast<uint32_t>(ps::glyph_alpha(bitmap[p])) << 24) | 0x00FFFFFFu; }
-            if (SDL_Texture *texture = argb_texture(s_renderer, pixels.data(), w, h, SDL_ScaleModeNearest))
-            {
-                g.texture = texture;
-                g.width   = w;
-                g.height  = h;
-                g.left    = xoff;
-                g.top     = yoff;
-            }
+            texture = argb_texture(s_renderer, pixels.data(), w, h, SDL_ScaleModeNearest);
+            if (!texture) { return g; }
+            g.texture = texture.get();
+            g.width   = w;
+            g.height  = h;
+            g.left    = xoff;
+            g.top     = yoff;
         }
-        if (bitmap) { stbtt_FreeBitmap(bitmap, nullptr); }
-        return &s_glyphs.emplace(key, g).first->second;
+        s_glyphs.emplace(key, g);
+        (void)texture.release();
+        return g;
     }
 
-    const Glyph *glyph(int fontSize, uint32_t codepoint) { return glyph_at(fontSize >= ps::gfx::SEMIBOLD_FROM, pixel_size(fontSize), codepoint); }
+    Glyph glyph(int fontSize, uint32_t codepoint) { return glyph_at(fontSize >= ps::gfx::SEMIBOLD_FROM, pixel_size(fontSize), codepoint); }
 
     /// Width of a run in screen pixels.
     float run_width(int fontSize, std::string_view text)
@@ -243,7 +256,7 @@ namespace
         {
             const uint32_t cp = next_codepoint(text, i);
             if (cp == '\n') { continue; }
-            if (const Glyph *g = glyph(fontSize, cp)) { width += g->advance; }
+            width += glyph(fontSize, cp).advance;
         }
         return width;
     }
@@ -260,7 +273,7 @@ namespace
     }
 } // namespace
 
-void ps::gfx::initialize(SDL_Renderer *renderer, float scale) noexcept
+void ps::gfx::initialize(SDL_Renderer *renderer, float scale)
 {
     s_renderer = renderer;
     s_scale    = scale > 0 ? scale : 1.0f;
@@ -308,7 +321,7 @@ void sb::gfx::fill(int x, int y, int width, int height, sb::gfx::Color color)
     SDL_RenderFillRect(s_renderer, &r);
 }
 
-bool ps::gfx::fill_round(int x, int y, int width, int height, int radius, sb::gfx::Color color) noexcept
+bool ps::gfx::fill_round(int x, int y, int width, int height, int radius, sb::gfx::Color color)
 {
     if (!s_renderer || width <= 0 || height <= 0) { return false; }
     const SDL_Rect r = screen_rect(x, y, width, height);
@@ -351,13 +364,15 @@ namespace
         const double scale         = s_scale * ps::grown(100, size) / 100.0;
         const ps::GlyphImage image = ps::draw_bar_glyph(shape, width, height, scale, body, mark);
         // Drawn 1:1.
-        SDL_Texture *texture = image.argb.empty() ? nullptr : argb_texture(s_renderer, image.argb.data(), width, height, SDL_ScaleModeNearest);
-        s_barGlyphs.emplace(key, texture);
-        return texture;
+        if (image.argb.empty()) { return nullptr; }
+        OwnTexture texture = argb_texture(s_renderer, image.argb.data(), width, height, SDL_ScaleModeNearest);
+        if (!texture) { return nullptr; }
+        s_barGlyphs.emplace(key, texture.get());
+        return texture.release();
     }
 } // namespace
 
-bool ps::gfx::bar_glyph(ps::GlyphShape shape, int x, int y, int width, int height, sb::gfx::Color body, sb::gfx::Color mark, ps::Size size) noexcept
+bool ps::gfx::bar_glyph(ps::GlyphShape shape, int x, int y, int width, int height, sb::gfx::Color body, sb::gfx::Color mark, ps::Size size)
 {
     if (!s_renderer || width <= 0 || height <= 0) { return false; }
     const SDL_Rect r     = screen_rect(x, y, width, height);
@@ -399,7 +414,10 @@ void sb::gfx::Texture::draw_part(int sx, int sy, int sw, int sh, int x, int y, i
 
 sb::gfx::Image ps::gfx::texture(SDL_Texture *texture, int w, int h)
 {
-    return std::make_shared<sb::gfx::Texture>(std::make_unique<sb::gfx::Texture::Impl>(sb::gfx::Texture::Impl{texture, w, h}));
+    OwnTexture owned{texture};
+    sb::gfx::Image image = std::make_shared<sb::gfx::Texture>(std::make_unique<sb::gfx::Texture::Impl>(sb::gfx::Texture::Impl{texture, w, h}));
+    (void)owned.release();
+    return image;
 }
 
 bool ps::gfx::fonts_start(const char *regularPath, const char *semiboldPath)
@@ -461,17 +479,16 @@ void sb::gfx::text(int x, int y, int fontSize, int wrapWidth, sb::gfx::Color col
                 baseline += lineStep;
                 continue;
             }
-            const Glyph *g = glyph(fontSize, cp);
-            if (!g) { return; }
-            if (g->texture)
+            const Glyph g = glyph(fontSize, cp);
+            if (g.texture)
             {
-                const SDL_Rect src{0, 0, g->width, g->height};
-                const SDL_Rect dst{static_cast<int>(std::lround(penX)) + g->left, baseline + g->top, g->width, g->height};
-                SDL_SetTextureColorMod(g->texture, red(color), green(color), blue(color));
-                SDL_SetTextureAlphaMod(g->texture, alpha(color));
-                SDL_RenderCopy(s_renderer, g->texture, &src, &dst);
+                const SDL_Rect src{0, 0, g.width, g.height};
+                const SDL_Rect dst{static_cast<int>(std::lround(penX)) + g.left, baseline + g.top, g.width, g.height};
+                SDL_SetTextureColorMod(g.texture, red(color), green(color), blue(color));
+                SDL_SetTextureAlphaMod(g.texture, alpha(color));
+                SDL_RenderCopy(s_renderer, g.texture, &src, &dst);
             }
-            penX += g->advance;
+            penX += g.advance;
         }
     }
 }

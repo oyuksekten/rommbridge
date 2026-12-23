@@ -266,14 +266,14 @@ TEST(disconnect) {
         disconnect(ps3);
         CHECK(ps3.site.count("/api/client-tokens/40") == 1);
         CHECK(!ps3.files.files.contains(accountFile));
-        CHECK(ps3.view().message == "Disconnected");
+        CHECK(ps3.view().message == "Disconnected" && !ps3.view().waiting);
     }
     {
         Ps3 ps3;
         ps3.site.replies["client-tokens"] = {502, ""};
         disconnect(ps3);
         CHECK(!ps3.files.files.contains(accountFile));  // also when the server couldn't be told
-        CHECK(has(ps3.view().message, "server couldn't be told"));
+        CHECK(has(ps3.view().message, "server couldn't be told") && !ps3.view().waiting);
     }
     {
         Ps3 ps3;
@@ -281,7 +281,7 @@ TEST(disconnect) {
             if (name == "remove" && path == accountFile) ps3.files.failAt = ps3.files.calls + 1;
         };
         disconnect(ps3);
-        CHECK(has(ps3.view().message, "couldn't be deleted from this PS3"));
+        CHECK(has(ps3.view().message, "couldn't be deleted from this PS3") && !ps3.view().waiting);
         CHECK(!has(ps3.view().message, oldToken));
     }
 }
@@ -3491,6 +3491,69 @@ TEST(jobs_without_memory_never_throw) {
         if (has(ps3.view().message, "out of memory")) ps3.press(Key::Ok);
         CHECK(ps3.view().cells.size() == 2 && ps3.view().cursor == 0);
     }
+}
+
+// The memory runs out after the first game of two was added, and that one is ready before the player presses again.
+TEST(a_batch_added_in_part_starts_nothing_twice) {
+    int inPart = 0;
+    bool done = false;
+    for (int good = 0; good < 3000 && !done; ++good) {
+        Ps3 ps3;
+        ps3.files.write_atomic(data + "/reminded.txt", "1\n");
+        ps3.start().open_platform("Super Nintendo").select_games(2).press(Key::Downloads);
+        CHECK(ps3.view().title == "Ready to download");
+        try {
+            const ShortMemory memory(good);
+            ps3.app->key(Key::Ok);
+        } catch (const std::bad_alloc&) {
+        }
+        done = !ShortMemory::failed();
+        ps3.download();
+        const bool part = ps3.downloads.fetches.size() == 1;
+        inPart += part;
+        if (ps3.view().title == "Ready to download") ps3.press(Key::Ok);
+        const std::string first = row(ps3.view(), "Alpha").detail;
+        ps3.download();
+        if (ps3.downloads.fetches.size() == 2 && (!part || first.starts_with("Ready"))) continue;
+        std::printf("  allocation %d: %zu downloads, %s\n", good, ps3.downloads.fetches.size(), first.c_str());
+        CHECK(false);
+        return;
+    }
+    CHECK(done && inPart > 0);
+}
+
+// Another game is opened before the first one's size could be measured again.
+TEST(a_left_out_package_counts_also_after_short_memory) {
+    bool done = false;
+    int late = 0;
+    for (int good = 0; good < 3000 && !done; ++good) {
+        Ps3 ps3;
+        ps3.site.games = {{13, "Gamma", "ps3", {{131, "Main.pkg", 5000}, {132, "Extra.pkg", 700}}},
+                          {14, "Zeta", "ps3", {{141, "One.pkg", 3000}, {142, "Two.pkg", 900}}}};
+        ps3.start().open_platform("PlayStation 3").press({Key::Select, Key::Ok}).go_to("Extra.pkg");
+        bool threw = false;
+        try {
+            const ShortMemory memory(good);
+            ps3.app->key(Key::Select);
+        } catch (const std::bad_alloc&) {
+            threw = true;
+        }
+        done = !ShortMemory::failed();
+        for (const Key key : {Key::Back, Key::Right, Key::Ok}) ps3.app->key(key);
+        CHECK(ps3.view().title == "Zeta");
+        ps3.go_to("Two.pkg").press({Key::Select, Key::Back});
+        const std::string size = ps3.view().cells.at(0).size, bar = ps3.view().bar;
+        CHECK(ps3.view().cells.at(1).size == "2.9 KB");
+        ps3.press({Key::Left, Key::Ok});
+        const bool out = row(ps3.view(), "Extra.pkg").tick == rb::Tick::Off;
+        const std::string whole = out ? "4.9 KB" : "5.6 KB";
+        late += threw && out;
+        if (size == whole && has(bar, "1 game, " + whole)) continue;
+        std::printf("  allocation %d: %s, %s\n", good, size.c_str(), bar.c_str());
+        CHECK(false);
+        return;
+    }
+    CHECK(done && late > 0);
 }
 
 TEST_MAIN

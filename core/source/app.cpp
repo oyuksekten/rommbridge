@@ -82,6 +82,7 @@ struct Offer {
     BatchPlan keep = {}, replace = {};  // replace is empty when no game is there already
     std::vector<std::string> queued = {};
     std::string retried = {};  // the id of the item it is for, with From::Retry
+    std::vector<std::string> added = {};  // the ids that the queue has taken already
     bool remind = false, replacing = false;
 
     BatchPlan& plan() { return replacing ? replace : keep; }
@@ -1072,6 +1073,7 @@ private:
             const bool deleted = delete_account(files_);
             const std::lock_guard<Lock> guard(lock_);
             accountToDelete_ = false;
+            if (visit == visit_) busy_ = false;
             if (deleted && visit != visit_) return;
             const std::string byHand = " Delete this PS3's sign-in in RomM's settings.";
             page(Screen::Address).message = !deleted           ? "The sign-in couldn't be deleted from this PS3." + byHand
@@ -1504,6 +1506,7 @@ private:
     }
 
     void toggle_file(int file) {
+        if (choiceChanged_ != 0) follow_choice();
         std::set<int>& out = leftOut_[game_.rom.id];
         if (out.erase(file) == 0) {
             const Placement placed = place(game_.rom, folders_);
@@ -1513,20 +1516,20 @@ private:
             }
             out.insert(file);
         }
-        choiceChanged_ = true;
+        choiceChanged_ = game_.rom.id;
         page(Screen::Game).message.clear();
         follow_choice();
         list_files();
     }
     // The sizes of the game after toggle_file.
     void follow_choice() {
-        measure(game_);
         const auto again = [this](Game& game) {
-            if (game.rom.id == game_.rom.id) measure(game);
+            if (game.rom.id == choiceChanged_) measure(game);
         };
+        again(game_);
         games_.each(again);
         std::ranges::for_each(selected_, again);
-        choiceChanged_ = false;
+        choiceChanged_ = 0;
     }
 
     // Whether the page begins with a button. Start does the same as that one.
@@ -1658,9 +1661,17 @@ private:
     }
     void add_to_queue(Offer& offer) {
         std::vector<Item> items = offer.plan().start;
-        for (Item& item : items) item.origin = offer.origin;  // so that the queue doesn't have to ask for the account
+        offer.added.reserve(offer.added.size() + items.size());
         resume_if_nothing_waits();
-        queue_.add(std::move(items));
+        for (Item& item : items) {
+            if (std::ranges::contains(offer.added, item.id)) continue;
+            item.origin = offer.origin;  // so that the queue doesn't have to ask for the account
+            std::string id = item.id;
+            std::vector<Item> one;
+            one.push_back(std::move(item));
+            queue_.add(std::move(one));
+            offer.added.push_back(std::move(id));  // has its room already, so it can't throw
+        }
     }
     void started(const Offer& offer) {
         if (offer.remind) later([this] { files_.write_atomic(remindedPath, "1\n"); });
@@ -1711,7 +1722,7 @@ private:
         };
         games_.each(mark);
         mark(game_);
-        if (choiceChanged_) follow_choice();
+        if (choiceChanged_ != 0) follow_choice();
         if (screen_ == Screen::Game) list_files();
     }
 
@@ -2060,7 +2071,7 @@ private:
     Game game_{};
     std::vector<GameRow> gameRows_;  // one for each row of the game's page
     std::string gameNote_;           // the game page's message, when it has no other
-    bool choiceChanged_ = false;     // the sizes of game_ don't follow leftOut_ yet
+    int choiceChanged_ = 0;          // the game whose sizes don't follow leftOut_ yet
     std::set<std::string> arrived_;  // ids of the items that finished since this list was opened
 
     std::optional<Offer> offer_;  // while the summary is open
