@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds a PS3 package in Docker. From Git Bash:  bash ps3/build.sh [app|probe]
-#   app    out/RomMBridge.pkg (not written yet)
+#   app    out/RomMBridge.pkg
 #   probe  out/RomMBridgeProbe.pkg, the download test (docs/ps3-download-test.md)
 # Both have the id RMBR00001, so installing one replaces the other.
 set -e
@@ -8,7 +8,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 what=${1:-app}
 case "$what" in
     probe) name=RomMBridgeProbe ;;
-    app) echo "The app has no source yet (ps3/source/main.cpp). Build the download test with: bash ps3/build.sh probe" >&2; exit 1 ;;
+    app) name=RomMBridge ;;
     *) echo "usage: ps3/build.sh [app|probe]" >&2; exit 2 ;;
 esac
 
@@ -30,6 +30,10 @@ MSYS_NO_PATHCONV=1 docker run --rm --network none -e WHAT="$what" -e NAME="$name
 usrdir=/tmp/pkgfiles/USRDIR
 mkdir -p "$usrdir/assets" "$usrdir/licenses" /tmp/build
 cp /work/ps3/assets/roots.pem "$usrdir/assets/"
+if [ "$WHAT" = app ]; then
+    mkdir "$usrdir/fonts"
+    cp /work/shared/fonts/*.ttf "$usrdir/fonts/"
+fi
 cp /work/LICENSE /work/THIRD_PARTY_NOTICES.md "$usrdir/"
 cp /work/licenses/*.txt "$usrdir/licenses/"
 # The image has mbedTLS built without optimization, which made HTTPS and SHA-1 slow. Same source and flags, plus -O2.

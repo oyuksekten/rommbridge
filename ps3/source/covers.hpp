@@ -34,7 +34,7 @@ struct Cover {
 // Decodes covers on a thread of its own, because a large one takes a third of a second.
 class CoverDecoder {
 public:
-    // file gives the picture file, on the decoder's thread.
+    // file gives the picture file, on the decoder's thread. When it is empty, the cover can be asked for again.
     explicit CoverDecoder(std::function<std::string(const std::string& name)> file) : file_(std::move(file)) {}
 
     bool ready() const { return lock_.ready(); }

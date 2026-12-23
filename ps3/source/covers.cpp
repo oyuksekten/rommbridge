@@ -101,13 +101,16 @@ bool CoverDecoder::work() {
         current_ = cover;
     }
     Picture picture;
+    bool gone = false;
     try {
-        picture = decode_cover(file_(cover.name), cover.width, cover.height);
+        const std::string file = file_(cover.name);
+        gone = file.empty();
+        picture = decode_cover(file, cover.width, cover.height);
     } catch (const std::exception&) {
         // Out of memory: the name has to do.
     }
     const std::lock_guard<rb::Lock> guard(lock_);
     current_.reset();
-    done_.emplace_back(std::move(cover), std::move(picture));
+    if (!gone) done_.emplace_back(std::move(cover), std::move(picture));
     return true;
 }

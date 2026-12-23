@@ -1,0 +1,426 @@
+// RomMBridge for PS3: starts the console's parts, reads the pad, shows App's View and runs App's threads.
+#include "covers.hpp"
+#include "disk.hpp"
+#include "files_ps3.hpp"
+#include "input.hpp"
+#include "keyboard.hpp"
+#include "ps/gfx.hpp"
+#include "rb/app.hpp"
+#include "rsxutil.h"
+#include "shell.hpp"
+
+#include <io/pad.h>
+#include <lv2/system.h>
+#include <malloc.h>
+#include <mbedtls/x509_crt.h>
+#include <net/net.h>
+#include <net/netctl.h>
+#include <ppu-lv2.h>
+#include <sys/process.h>
+#include <sys/systime.h>
+#include <sys/thread.h>
+#include <sysmodule/sysmodule.h>
+#include <sysutil/sysutil.h>
+#include <sysutil/video.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstring>
+
+SYS_PROCESS_PARAM(1001, 0x100000);
+
+namespace {
+
+const std::string appFolder = "/dev_hdd0/game/" RB_APP_ID "/USRDIR";
+const std::string rootsPath = appFolder + "/assets/roots.pem";
+const std::string logPath = std::string(rb::dataFolder) + "/app.log";
+
+constexpr size_t MiB = 1024 * 1024;
+constexpr int longestText = 200;           // of an address or a search
+constexpr int64_t quitMilliseconds = 3000;  // the longest wait for the threads
+constexpr int64_t noticeMilliseconds = 6000;
+
+int64_t now() { return static_cast<int64_t>(disk::milliseconds()); }
+
+// Times and memory of this start, for finding out why something is slow. Never an address, a name, a code or a token.
+// The covers thread writes it, so that a busy disk doesn't hold up the screen.
+class Log {
+public:
+    void add(const char* what, long long value) {
+        if (!lock_.ready()) return;
+        char line[120];
+        std::snprintf(line, sizeof line, "%7lld ms  %s %lld\n", static_cast<long long>(now() - start_), what, value);
+        const std::lock_guard<rb::Lock> guard(lock_);
+        waiting_ += line;
+    }
+    void write() {
+        if (!lock_.ready()) return;
+        std::string text;
+        {
+            const std::lock_guard<rb::Lock> guard(lock_);
+            text.swap(waiting_);
+        }
+        if (text.empty()) return;
+        int file = -1;
+        if (disk::open(logPath, begun_ ? disk::Mode::Append : disk::Mode::Replace, file) != disk::Error::None) return;
+        begun_ = true;
+        disk::write(file, text.data(), text.size());
+        disk::close(file);
+    }
+
+private:
+    const int64_t start_ = now();
+    rb::Lock lock_;
+    std::string waiting_;
+    bool begun_ = false;
+};
+
+long long free_kilobytes() {
+    struct {
+        u32 total, available;
+    } info = {};
+    lv2syscall1(352, reinterpret_cast<u64>(&info));  // sys_memory_get_user_memory_size
+    return info.available / 1024;
+}
+
+// ---- The console's events. They come during sysUtilCheckCallback, on the main thread.
+
+ps3::Keyboard keyboard;
+bool exitAsked = false, menuOpen = false, systemDraws = false;
+
+void system_event(u64 status, u64, void*) {
+    switch (status) {
+        case SYSUTIL_EXIT_GAME: exitAsked = true; break;
+        case SYSUTIL_MENU_OPEN: menuOpen = true; break;
+        case SYSUTIL_MENU_CLOSE: menuOpen = false; break;
+        case SYSUTIL_DRAW_BEGIN: systemDraws = true; break;
+        case SYSUTIL_DRAW_END: systemDraws = false; break;
+        default: keyboard.on_sysutil(status);
+    }
+}
+
+// ---- The screen. SDL's software renderer draws in main memory, and each new frame is copied to the RSX's.
+
+class Screen {
+public:
+    bool start() {
+        if (SDL_Init(SDL_INIT_EVENTS) != 0) return false;
+        void* host = memalign(MiB, HOST_SIZE);
+        if (!host) return false;
+        // The CPU draws every pixel, so 720p: the PS3 or the TV makes it larger.
+        init_screen_at(host, HOST_SIZE, VIDEO_RESOLUTION_720);
+        setRenderTarget(curr_fb);
+        started_ = true;
+        canvas_ = SDL_CreateRGBSurfaceWithFormat(0, static_cast<int>(display_width), static_cast<int>(display_height), 32,
+                                                 SDL_PIXELFORMAT_ARGB8888);
+        renderer_ = canvas_ ? SDL_CreateSoftwareRenderer(canvas_) : nullptr;
+        if (!renderer_) return false;
+        const float scale = std::min(static_cast<float>(display_width) / 1280.0f, static_cast<float>(display_height) / 720.0f);
+        ps::gfx::initialize(renderer_, scale);
+        ps::gfx::set_menu_label("START");
+        SDL_SetRenderDrawColor(renderer_, 0x11, 0x15, 0x1B, 255);  // SaveBridge's ground colour
+        SDL_RenderClear(renderer_);
+        show();
+        return ps::gfx::fonts_start((appFolder + "/fonts/IBMPlexSans-Regular.ttf").c_str(),
+                                    (appFolder + "/fonts/IBMPlexSans-SemiBold.ttf").c_str());
+    }
+    // Shows what was drawn. Waits for the screen's next picture.
+    void show() {
+        SDL_RenderPresent(renderer_);
+        copy();
+        flip();
+        otherIsOld_ = true;
+    }
+    // The same picture again: what the system draws over the app needs that.
+    void show_again() {
+        if (otherIsOld_) copy();
+        otherIsOld_ = false;
+        flip();
+    }
+    void stop() {
+        if (!started_) return;
+        gcmSetWaitFlip(context);
+        rsxFinish(context, 1);
+    }
+
+private:
+    void copy() {
+        const size_t line = static_cast<size_t>(display_width) * 4;
+        for (u32 y = 0; y < display_height; ++y)
+            std::memcpy(reinterpret_cast<char*>(color_buffer[curr_fb]) + static_cast<size_t>(y) * color_pitch,
+                        static_cast<const char*>(canvas_->pixels) + static_cast<size_t>(y) * static_cast<size_t>(canvas_->pitch),
+                        line);
+    }
+
+    SDL_Surface* canvas_ = nullptr;
+    SDL_Renderer* renderer_ = nullptr;
+    bool started_ = false;
+    bool otherIsOld_ = false;  // the RSX has two pictures, and the other one is still the one before
+};
+
+// ---- The pad
+
+uint32_t held_buttons() {
+    static uint32_t held[MAX_PORT_NUM];
+    padInfo2 info = {};
+    ioPadGetInfo2(&info);
+    uint32_t all = 0;
+    for (size_t port = 0; port < MAX_PORT_NUM; ++port) {
+        if (!(info.port_status[port] & 1)) {
+            held[port] = 0;
+            continue;
+        }
+        padData data = {};
+        // Without anything new since the last call the length is 0.
+        if (ioPadGetData(static_cast<u32>(port), &data) == 0 && data.len > 0) {
+            held[port] = (data.BTN_UP ? PadUp : 0u) | (data.BTN_DOWN ? PadDown : 0u) | (data.BTN_LEFT ? PadLeft : 0u) |
+                         (data.BTN_RIGHT ? PadRight : 0u) | (data.BTN_CROSS ? PadCross : 0u) |
+                         (data.BTN_CIRCLE ? PadCircle : 0u) | (data.BTN_SQUARE ? PadSquare : 0u) |
+                         (data.BTN_TRIANGLE ? PadTriangle : 0u) | (data.BTN_START ? PadStart : 0u);
+            if (data.len >= 8) held[port] |= stick_arrow(static_cast<int>(data.ANA_L_H), static_cast<int>(data.ANA_L_V));
+        }
+        all |= held[port];
+    }
+    return all;
+}
+
+bool circle_is_ok() {
+    s32 cross = 1;
+    return sysUtilGetSystemParamInt(SYSUTIL_SYSTEMPARAM_ID_ENTER_BUTTON_ASSIGN, &cross) == 0 && cross == 0;
+}
+
+// ---- Threads
+
+class Thread {
+public:
+    // `run` has to stay until the thread has ended.
+    bool start(const char* name, s32 priority, const std::function<void()>& run) {
+        run_ = &run;
+        ended_ = false;
+        started_ = sysThreadCreate(&thread_, main, this, priority, MiB, THREAD_JOINABLE, const_cast<char*>(name)) == 0;
+        if (!started_) ended_ = true;
+        return started_;
+    }
+    bool ended() const { return ended_; }
+    void join() {
+        u64 result = 0;
+        if (started_) sysThreadJoin(thread_, &result);
+        started_ = false;
+    }
+
+private:
+    static void main(void* self) {
+        Thread& thread = *static_cast<Thread*>(self);
+        (*thread.run_)();
+        thread.ended_ = true;
+        sysThreadExit(0);
+    }
+
+    const std::function<void()>* run_ = nullptr;
+    sys_ppu_thread_t thread_ = 0;
+    bool started_ = false;
+    std::atomic<bool> ended_{true};
+};
+
+// ---- What has to be right before anything else. Each gives the problem, or nothing.
+
+std::string certificates_problem() {
+    mbedtls_x509_crt roots;
+    mbedtls_x509_crt_init(&roots);
+    const bool read = mbedtls_x509_crt_parse_file(&roots, rootsPath.c_str()) >= 0;
+    mbedtls_x509_crt_free(&roots);
+    return read ? ""
+                : "RomMBridge can't read its file assets/roots.pem. It needs that file to check that it is talking to your "
+                  "server. Install RomMBridge again.";
+}
+
+class Program {
+public:
+    void run() {
+        const bool screen = screen_.start();
+        log_.add("free memory in KB:", free_kilobytes());
+        if (screen) {
+            sysModuleLoad(SYSMODULE_FS);
+            const int net = netInitialize(), control = netCtlInit();
+            log_.add("network start:", net != 0 ? net : control);
+            start_app();
+            log_.add("started, free memory in KB:", free_kilobytes());
+            while (!exitAsked) frame();
+            quit();
+            netCtlTerm();
+            netDeinitialize();
+        }
+        screen_.stop();
+    }
+
+private:
+    void start_app() {
+        problem_ = certificates_problem();
+        std::array<uint8_t, 16> random = {};
+        if (problem_.empty() && sysGetRandomNumber(random.data(), random.size()) != 0)
+            problem_ = "The PS3 gave no random numbers. Restart the PS3 and try again.";
+        if (!problem_.empty()) return;
+        app_ = std::make_unique<rb::App>(rb::Outside{
+            .files = files_,
+            .http = [this] { return rb::curl_http(rootsPath, &stopping_); },
+            .seconds =
+                [] {
+                    u64 seconds = 0, nanoseconds = 0;
+                    sysGetCurrentTime(&seconds, &nanoseconds);
+                    return static_cast<uint64_t>(seconds);
+                },
+            .wait = [](int seconds) { sleep(static_cast<unsigned>(seconds)); },
+            .random = random});
+        if (!decoder_.ready() || !start_threads())
+            problem_ = "The PS3 has no room left to run RomMBridge. Close RomMBridge and start it again.";
+    }
+
+    // The main thread has priority 1001, and a higher number comes later: the screen goes first.
+    bool start_threads() {
+        const auto worker = [this](rb::Worker which, useconds_t pause) {
+            return [this, which, pause] {
+                work_until_stopped([&] { return app_->work(which); }, [&] { return stopping_.load(); },
+                                   [&] {
+                                       // In short steps, so that quitting doesn't wait for it.
+                                       for (useconds_t slept = 0; slept < pause && !stopping_; slept += 100000) usleep(100000);
+                                   });
+            };
+        };
+        runs_ = {worker(rb::Worker::Jobs, 100000), worker(rb::Worker::Covers, 100000), worker(rb::Worker::Downloads, 1000000),
+                 [this] {
+                     while (!stopping_) {
+                         const bool more = decoder_.work();
+                         log_.write();
+                         if (!more) usleep(50000);
+                     }
+                 }};
+        return threads_[0].start("rb jobs", 1050, runs_[0]) && threads_[1].start("rb covers", 1100, runs_[1]) &&
+               threads_[2].start("rb downloads", 1050, runs_[2]) && threads_[3].start("rb pictures", 1200, runs_[3]);
+    }
+
+    void frame() {
+        const int64_t time = now();
+        sysUtilCheckCallback();
+        const bool listening = !menuOpen && !systemDraws && !keyboard.is_open();
+        const std::vector<rb::Key> keys = buttons_.press(held_buttons(), time, listening);
+
+        rb::View view;
+        if (problem_.empty()) {
+            watch_network(time);
+            for (const rb::Key key : keys) app_->key(key);
+            app_->tick();
+            view = app_->view();
+            if (use_keyboard(view, time)) view = app_->view();
+        } else {
+            view.title = "RomMBridge";
+            view.message = problem_;
+        }
+        if (time >= noticeUntil_) notice_.clear();
+
+        const bool covered = menuOpen || systemDraws || keyboard.is_open();
+        changed_ |= shell_.update(std::move(view), notice_, time);
+        if (changed_ && !covered) {
+            shell_.draw();
+            changed_ = false;
+            slowestFrame_ = std::max(slowestFrame_, now() - time);
+            screen_.show();
+        } else {
+            screen_.show_again();
+        }
+        report(time);
+    }
+
+    // True when that changed the View.
+    bool use_keyboard(const rb::View& view, int64_t time) {
+        if (!keyboard.is_open()) {
+            if (!view.keyboard) return false;
+            if (keyboard.open(view.keyboard->title, view.keyboard->text, longestText)) return false;
+            return keyboard_failed(time);
+        }
+        switch (keyboard.poll()) {
+            case ps::Typed::Open: return false;
+            case ps::Typed::Entered: app_->text(keyboard.text()); return true;
+            case ps::Typed::Cancelled: app_->key(rb::Key::Back); return true;
+            case ps::Typed::Failed: break;
+        }
+        return keyboard_failed(time);
+    }
+    bool keyboard_failed(int64_t time) {
+        app_->key(rb::Key::Back);
+        notice_ = "The PS3's keyboard didn't open. Close RomMBridge and start it again.";
+        noticeUntil_ = time + noticeMilliseconds;
+        return true;
+    }
+
+    void watch_network(int64_t time) {
+        if (time < nextNetworkLook_) return;
+        nextNetworkLook_ = time + 1000;
+        s32 state = 0;
+        if (network_.is_back(netCtlGetState(&state) == 0 && state == NET_CTL_STATE_IPObtained)) app_->network_back();
+    }
+
+    void report(int64_t time) {
+        if (time < nextReport_) return;
+        nextReport_ = time + 60000;
+        const auto [atomic, flush] = files_.slowest();
+        log_.add("slowest small write in ms:", static_cast<long long>(atomic));
+        log_.add("slowest flush in ms:", static_cast<long long>(flush));
+        log_.add("slowest frame in ms:", slowestFrame_);
+        log_.add("free memory in KB:", free_kilobytes());
+        slowestFrame_ = 0;
+    }
+
+    // The console waits for this after Quit Game, so it ends in quitMilliseconds whatever the threads are doing.
+    void quit() {
+        const int64_t start = now();
+        keyboard.abort();
+        stopping_ = true;
+        if (app_) app_->stop();
+        const auto all_ended = [this] { return std::ranges::all_of(threads_, &Thread::ended); };
+        while (!all_ended() && now() - start < quitMilliseconds) {
+            sysUtilCheckCallback();
+            screen_.show_again();
+        }
+        const bool ended = all_ended();
+        // A thread can hang in a DNS lookup. The disconnect that Jobs would have finished is done here then: the drive is free,
+        // because every thread that uses it ends at once.
+        if (!ended && app_) app_->work(rb::Worker::Jobs);
+        log_.add(ended ? "quit after ms:" : "quit without all threads after ms:", now() - start);
+        log_.write();
+        if (!ended) {
+            screen_.stop();
+            sysProcessExit(0);
+        }
+        for (Thread& thread : threads_) thread.join();
+        shell_.forget_covers();
+        app_.reset();
+    }
+
+    Log log_;
+    Screen screen_;
+    Ps3Files files_;
+    std::atomic<bool> stopping_{false};
+    std::unique_ptr<rb::App> app_;
+    std::string problem_;
+    CoverDecoder decoder_{[this](const std::string& name) { return app_->cover(name); }};
+    const bool circleIsOk_ = circle_is_ok();
+    Shell shell_{decoder_, circleIsOk_};
+    Buttons buttons_{circleIsOk_};
+    NetworkWatch network_;
+    std::array<std::function<void()>, 4> runs_;
+    std::array<Thread, 4> threads_;
+    std::string notice_;
+    int64_t noticeUntil_ = 0, nextNetworkLook_ = 0, nextReport_ = now() + 60000, slowestFrame_ = 0;
+    bool changed_ = true;
+};
+
+}  // namespace
+
+int main() {
+    sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, system_event, nullptr);
+    ioPadInit(7);
+    disk::make_folder(std::string(rb::dataFolder));
+    Program().run();
+    return 0;
+}

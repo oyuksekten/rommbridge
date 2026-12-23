@@ -9,31 +9,40 @@ APP  ?= app
 
 ifeq ($(APP),probe)
 SRCS := $(REPO)/core/source/http.cpp $(REPO)/core/source/url.cpp $(ROOT)/source/probe.cpp $(REPO)/shared/ps3/rsxutil.cpp
+TARGET := RomMBridgeProbe
+TITLE  := RomMBridge Probe
+else ifeq ($(APP),app)
+SRCS := $(wildcard $(REPO)/core/source/*.cpp) \
+        $(addprefix $(ROOT)/source/,covers.cpp disk_ps3.cpp files_ps3.cpp input.cpp layout.cpp main.cpp shell.cpp) \
+        $(addprefix $(REPO)/shared/,ps3/rsxutil.cpp ps3/keyboard.cpp ui/ps/bar_glyph.cpp ui/ps/gfx_sdl.cpp \
+            ui/ps/keyboard_text.cpp ui/ps/texture_pixels.cpp ui/sbui/nav.cpp ui/sbui/qr.cpp ui/sbui/widgets.cpp \
+            qrcodegen/qrcodegen.c)
+TARGET := RomMBridge
+TITLE  := RomMBridge
+UILIBS := -lSDL2 -laudio
 else
-$(error "APP must be probe")
+$(error "APP must be app or probe")
 endif
-objname = $(subst /,__,$(patsubst $(REPO)/%.cpp,%.o,$(1)))
+objname = $(subst /,__,$(patsubst $(REPO)/%,%.o,$(basename $(1))))
 OFILES := $(foreach f,$(SRCS),$(call objname,$(f)))
 
 # Before the rules, which read these.
 APPID     := RMBR00001
 CONTENTID := UP0001-$(APPID)_00-0000000000000000
-TARGET    := RomMBridgeProbe
-TITLE     := RomMBridge Probe
 SFOXML    := $(ROOT)/sfo.xml
 BUILDDIR  := $(CURDIR)
 include $(PSL1GHT)/ppu_rules
 
 # The SDK and copied code are system headers, so only our own code has to be free of warnings.
 SYSTEM   := -isystem $(PORTLIBS)/include -isystem $(PSL1GHT)/ppu/include -isystem $(PSL1GHT)/ppu/include/simdmath \
-            -isystem $(REPO)/shared/ps3 -isystem $(REPO)/shared/stb
+            $(addprefix -isystem $(REPO)/shared/,ps3 stb ui qrcodegen)
 WARNINGS := -Wall -Wextra -Werror
 CXXFLAGS := -O2 -std=gnu++23 -mcpu=cell $(MACHDEP) -D_GLIBCXX11_USE_C99_STDIO -DRB_APP_ID=\"$(APPID)\" $(SYSTEM) \
             -I$(REPO)/core/include -ffile-prefix-map=$(REPO)/= -include $(REPO)/shared/ps3/compat.hpp
 LDFLAGS  := $(MACHDEP) -Wl,--gc-sections -Wl,-Map,$(TARGET).map
 # MBEDTLS: the folder with the optimized mbedTLS that ps3/build.sh makes. It must come first. The helper check doesn't link.
 LIBPATHS := $(MBEDTLS:%=-L%) -L$(PORTLIBS)/lib $(LIBPSL1GHT_LIB)
-LIBS     := -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -ljson-c -lz -lnetctl -lnet -lrsx -lgcm_sys -lio -lsysutil -lsysfs \
+LIBS     := $(UILIBS) -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -ljson-c -lz -lnetctl -lnet -lrsx -lgcm_sys -lio -lsysutil -lsysfs \
             -lsysmodule -lrt -llv2 -lm
 LD       := $(CXX)
 
@@ -50,7 +59,12 @@ define cxx_rule
 $(call objname,$(1)): $(1)
 	$$(CXX) -MMD -MP -MF $$(@:.o=.d) $$(CXXFLAGS) $(if $(filter $(REPO)/shared/%,$(1)),-w,$(WARNINGS)) -c $$< -o $$@
 endef
-$(foreach f,$(SRCS),$(eval $(call cxx_rule,$(f))))
+define c_rule
+$(call objname,$(1)): $(1)
+	$$(CC) -O2 -mcpu=cell $$(MACHDEP) -ffile-prefix-map=$(REPO)/= -w -c $$< -o $$@
+endef
+$(foreach f,$(filter %.cpp,$(SRCS)),$(eval $(call cxx_rule,$(f))))
+$(foreach f,$(filter %.c,$(SRCS)),$(eval $(call c_rule,$(f))))
 $(TARGET).elf: $(OFILES)
 ifneq ($(filter pkg,$(MAKECMDGOALS)),)
 ifeq ($(MBEDTLS),)

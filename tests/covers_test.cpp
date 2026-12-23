@@ -129,6 +129,17 @@ TEST(decoder_never_does_one_twice) {
     CHECK(!decoder.work() && times == 1 && decoder.take().size() == 1);
 }
 
+// App has the file for as long as its page is shown. When the player comes back to the page it is there again.
+TEST(a_file_that_is_gone_can_be_asked_for_again) {
+    std::string file;
+    CoverDecoder decoder([&](const std::string&) { return file; });
+    decoder.want({{"a", 134, 150}});
+    CHECK(decoder.work() && decoder.take().empty());
+    file = png(20, 30);
+    decoder.want({{"a", 134, 150}});
+    CHECK(decoder.work() && decoder.take().size() == 1);
+}
+
 TEST(decoder_with_two_threads) {
     CoverDecoder decoder([](const std::string&) { return png(20, 30); });
     std::atomic<bool> stop = false;
