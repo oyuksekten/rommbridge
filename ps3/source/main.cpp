@@ -250,6 +250,9 @@ public:
             quit();
             netCtlTerm();
             netDeinitialize();
+        } else {
+            log_.add("FAIL the screen or a font:", 0);
+            log_.write();
         }
         screen_.stop();
     }
@@ -383,8 +386,7 @@ private:
             screen_.show_again();
         }
         const bool ended = all_ended();
-        // A thread can hang in a DNS lookup. The disconnect that Jobs would have finished is done here then: the drive is free,
-        // because every thread that uses it ends at once.
+        // A thread can hang in a DNS lookup. The disconnect that Jobs would have finished is done here then.
         if (!ended && app_) app_->work(rb::Worker::Jobs);
         log_.add(ended ? "quit after ms:" : "quit without all threads after ms:", now() - start);
         log_.write();
