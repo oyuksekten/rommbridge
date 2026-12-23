@@ -28,3 +28,14 @@ licences. The texts are in `licenses/`. Every PS3 package carries `LICENSE`, thi
 | zlib | 1.2.13 | zlib, `licenses/zlib.txt` |
 | SDL (Copyright (C) 1997-2025 Sam Lantinga) | 2.0.13 for PSL1GHT | zlib, `licenses/SDL2.txt` |
 | newlib | 1.20.0 | BSD-style and others, `licenses/newlib.txt` |
+
+## From the PSP build image (`sb-psp:2026.11`, only for the PSP download test)
+
+| Component | Version | Licence |
+| --- | --- | --- |
+| PSPSDK and its runtime | pspdev image of SaveBridge | BSD, `licenses/pspsdk.txt` |
+| curl | 7.64.1 | curl (MIT-style), `licenses/curl-7.64.1.txt` |
+| mbedTLS | 2.28.10 | Apache-2.0, `licenses/Apache-2.0.txt` |
+| json-c | 0.17 | MIT, `licenses/json-c.txt` |
+| zlib | as in the image | zlib, `licenses/zlib.txt` |
+| newlib | as in the image | BSD-style and others, `licenses/newlib.txt` |

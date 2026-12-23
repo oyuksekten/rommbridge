@@ -31,6 +31,19 @@ Repository `savebridge-ps`, branch `open-source`, commit `e35c47ab2eb7870cb53f98
 | `shared/ps3/fontdata.h` | `ps3/source/cellos/` | no; first from PSL1GHT's `debugfont_renderer` sample |
 | `licenses/PSL1GHT.txt`, `curl-7.64.1.txt`, `Apache-2.0.txt`, `json-c.txt`, `zlib.txt` | same path | no |
 
+### For the PSP
+
+From the branch `save-sharing`, commit `2ba2eb9c889847779481b6d4aa1b0df630e652c5`.
+
+| Here | There | Changed |
+| --- | --- | --- |
+| `shared/psp/include/psp/net.hpp`, `net_plan.hpp`, `dns.hpp`, `dns_message.hpp`, `clock.hpp` | `psp/include/psp/` | no |
+| `shared/psp/source/net.cpp` | `psp/source/pspos/net.cpp` | the network's memory is 256 KB, not 128 |
+| `shared/psp/source/dns.cpp`, `clock.cpp`, `entropy.cpp` | `psp/source/pspos/` | no |
+| `shared/psp/source/net_plan.cpp`, `dns_message.cpp` | `psp/source/` | no |
+| `shared/psp/source/ark_stubs.S` | `psp/plugin/ark_stubs.S` | no |
+| `licenses/pspsdk.txt` | same path | no |
+
 ## SaveBridge for Switch
 
 SaveBridge's repository for Switch, branch `open-source`, commit `a301819cba051c603624449d37a73886288a2b4e`.

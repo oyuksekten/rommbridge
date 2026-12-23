@@ -1,0 +1,18 @@
+// The PSP's own DNS lookup, its hardware half (psp/source/pspos/dns.cpp): what curl's gethostbyname reaches in the app and the plugin
+// (both link with -Wl,--wrap=gethostbyname). It asks the servers psp::dns_servers names in turn over TCP (UDP replies never arrived on hardware), DNS_SERVER_MS each, so a lookup
+// ends within a few seconds, answered or not, instead of waiting in sceNetResolver, which sometimes never returns (seen in plugin.log).
+#pragma once
+
+#include <atomic>
+
+namespace psp
+{
+    /// @brief How long one server is waited for. Three servers at most: a lookup that gets no answer ends within about 9 s.
+    constexpr int DNS_SERVER_MS = 3000;
+
+    /// @brief One line per lookup (the name, the address and the server that answered, the time; or that none did) to this log.
+    void dns_set_log(void (*log)(const char *line));
+
+    /// @brief A lookup gives up, unanswered, as soon as this is raised (the plugin's halt: USB, a sleep, the XMB going away).
+    void dns_set_stop(const std::atomic<bool> *stop);
+} // namespace psp

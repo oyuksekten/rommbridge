@@ -39,7 +39,7 @@ server=$!
 export out
 export flags="-std=c++23 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread"
 # The SaveBridge and stb files are system headers: only our own code has to be free of warnings.
-export includes="-Icore/include -Ips3/source -Itests -isystem shared/ui -isystem shared/stb"
+export includes="-Icore/include -Ips3/source -Ipsp/source -Itests -isystem shared/ui -isystem shared/stb"
 compile() { g++ $flags $includes -c "$1" -o "$out/$(basename "$1" .cpp).o"; }
 link() { g++ $flags "$out/$1_test.o" "$out"/core.a -lcurl -ljson-c -lz -o "$out/$1_test"; }
 run() {
