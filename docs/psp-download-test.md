@@ -47,4 +47,22 @@ Circle stops. Square, pressed twice, deletes the test files.
 
 ## Results
 
-Not run on a PSP yet. In the PPSSPP emulator every step works, HTTPS included; its speeds say nothing about a real PSP.
+PSP-3000 with ARK-4, 2026-12-23, a WPA2-AES network in 802.11b/g/n mode on 2.4 GHz. PSP Go: not run yet.
+
+| Step | Speed |
+| --- | --- |
+| HTTP from the internet, 30 s each | 0.57 to 0.64 MB/s |
+| HTTPS from RomM, 30 s each | 0.47 to 0.56 MB/s |
+| Whole 110 MB file over HTTPS, with a cut at half and a resume | 0.42 MB/s, PASS |
+| Writing to the memory stick, 16 KB to 1 MB at a time | 12 to 13 MB/s |
+| Decrypting ChaCha20-Poly1305 / AES-128-GCM / AES-256-GCM | 5.8 / 1.8 / 1.6 MB/s |
+| SHA-1 in memory / reading and hashing the file | 14 to 16 / 7.8 MB/s |
+
+- Wi-Fi is the limit. A 64 KB receive buffer and writing to the stick make little difference.
+- The 222 MHz steps ran at 333 MHz: the custom firmware's overclock setting kept the clock up. 222 MHz is still to be measured.
+- One stick write in each of two steps took about 3 seconds, so a download needs a buffer or must survive the pause.
+- HTTPS takes about 2 seconds to the first byte. The heap held at most 1035 KB.
+- Joining Wi-Fi took 6 to 10 seconds, and failed once after 30.
+- On a guest network that is cut off from the home network, neither the PC nor RomM can be reached. Sometimes nothing answers there at all,
+  although the PSP has an address and full signal. While online on the home network, the PSP did not answer broadcast ARP requests.
+  ARK's WPA2 support is a possible cause; not proven.
