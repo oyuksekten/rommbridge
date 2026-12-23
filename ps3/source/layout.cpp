@@ -1,0 +1,130 @@
+#include "layout.hpp"
+
+#include <algorithm>
+#include <numeric>
+
+namespace layout {
+namespace {
+
+bool inside_character(char c) { return (c & 0xC0) == 0x80; }
+
+// The length of the longest start that is at most this wide, in whole characters.
+size_t longest(const Measure& measure, int size, int width, std::string_view text) {
+    size_t fits = 0, end = text.size();
+    while (fits < end) {
+        size_t middle = fits + (end - fits + 1) / 2;
+        while (middle < text.size() && inside_character(text[middle])) ++middle;
+        if (middle <= end && measure(size, text.substr(0, middle)) <= width) {
+            fits = middle;
+        } else {
+            end = fits + (end - fits + 1) / 2 - 1;
+            while (end > fits && inside_character(text[end])) --end;
+        }
+    }
+    return fits;
+}
+
+std::string_view without_spaces_at_the_end(std::string_view text) {
+    while (text.ends_with(' ')) text.remove_suffix(1);
+    return text;
+}
+
+}  // namespace
+
+std::string fit(const Measure& measure, int size, int width, std::string_view text) {
+    if (measure(size, text) <= width) return std::string(text);
+    constexpr std::string_view ellipsis = "\u2026";
+    const int room = width - measure(size, ellipsis);
+    if (room < 0) return {};
+    return std::string(without_spaces_at_the_end(text.substr(0, longest(measure, size, room, text)))).append(ellipsis);
+}
+
+std::vector<std::string> wrap(const Measure& measure, int size, int width, size_t most, std::string_view text) {
+    std::vector<std::string> lines;
+    while (!text.empty() && lines.size() < most) {
+        const std::string_view line = text.substr(0, text.find('\n'));
+        size_t end = longest(measure, size, width, line);
+        if (end == line.size()) {
+            lines.emplace_back(line);
+            text.remove_prefix(std::min(end + 1, text.size()));
+            continue;
+        }
+        if (lines.size() + 1 == most) {
+            lines.push_back(fit(measure, size, width, line));
+            break;
+        }
+        if (line[end] != ' ') {
+            const size_t gap = end > 0 ? line.find_last_of(" /_-", end - 1) : line.npos;
+            if (gap != line.npos) end = gap + 1;
+        }
+        // Always goes on, even when not one character fits.
+        if (end == 0)
+            for (end = 1; end < line.size() && inside_character(line[end]);) ++end;
+        lines.emplace_back(without_spaces_at_the_end(line.substr(0, end)));
+        text.remove_prefix(end);
+        while (text.starts_with(' ')) text.remove_prefix(1);
+    }
+    return lines;
+}
+
+RowText lay_out(const Measure& measure, const rb::Row& row, int width) {
+    constexpr int gap = 24;
+    if (row.tick != rb::Tick::None) width -= tickWidth;
+    const int detailWidth = measure(smallSize, row.detail);
+    RowText result;
+    int textWidth = width;
+    if (row.detail.empty()) {
+        result.beside = false;
+    } else if (measure(textSize, row.text) + gap + detailWidth <= width || detailWidth <= width / 3) {
+        result.detail = {row.detail};
+        textWidth = width - gap - detailWidth;
+    } else {
+        result.beside = false;
+        result.detail = wrap(measure, smallSize, width, 3, row.detail);
+    }
+    result.text = wrap(measure, textSize, textWidth, 2, row.text);
+    result.note = wrap(measure, smallSize, width, 3, row.note);
+    const size_t small = (result.beside ? 0 : result.detail.size()) + result.note.size();
+    result.height = 2 * rowPadding + static_cast<int>(std::max<size_t>(result.text.size(), 1)) * textLine +
+                    static_cast<int>(small) * smallLine + (row.percent >= 0 ? progressHeight : 0);
+    return result;
+}
+
+int first_row(const std::vector<rb::Row>& rows, const std::vector<int>& heights, int cursor, int before, int area) {
+    const int count = static_cast<int>(std::min(rows.size(), heights.size()));
+    if (count == 0 || cursor < 0 || cursor >= count) return 0;
+    const auto height = [&](int from, int to) { return std::accumulate(heights.begin() + from, heights.begin() + to, 0); };
+    const int top = cursor > 0 && rows[static_cast<size_t>(cursor - 1)].heading ? cursor - 1 : cursor;
+    int first = std::clamp(before, 0, top);
+    while (first < cursor && height(first, cursor + 1) > area) ++first;
+    while (first > 0 && height(first - 1, count) <= area) --first;
+    return first;
+}
+
+int rows_that_fit(const std::vector<int>& heights, int first, int area) {
+    int count = 0;
+    for (size_t i = static_cast<size_t>(first); i < heights.size(); ++i) {
+        area -= heights[i];
+        if (area < 0 && count > 0) break;
+        ++count;
+    }
+    return count;
+}
+
+Rect grid_cell(int index) {
+    constexpr int stepX = coverBoxWidth + (width - rb::gridColumns * coverBoxWidth) / (rb::gridColumns - 1);
+    constexpr int stepY = coverBoxHeight + 16;
+    return {left + index % rb::gridColumns * stepX, contentTop + index / rb::gridColumns * stepY, coverBoxWidth, coverBoxHeight};
+}
+
+Rect centred(const Rect& box, int width, int height) {
+    return {box.x + (box.w - width) / 2, box.y + (box.h - height) / 2, width, height};
+}
+
+Thumb scroll_thumb(int first, int shown, int total, int area) {
+    if (shown >= total || total <= 0) return {};
+    const int height = std::max(24, area * shown / total);
+    return {(area - height) * first / (total - shown), height};
+}
+
+}  // namespace layout

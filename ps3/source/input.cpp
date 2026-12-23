@@ -1,0 +1,41 @@
+#include "input.hpp"
+
+#include "sbui/nav.hpp"
+
+#include <algorithm>
+#include <cstdlib>
+#include <utility>
+
+uint32_t stick_arrow(int x, int y) {
+    const int right = x - 128, down = y - 128;
+    if (std::max(std::abs(right), std::abs(down)) < 64) return 0;
+    if (std::abs(right) > std::abs(down)) return right > 0 ? PadRight : PadLeft;
+    return down > 0 ? PadDown : PadUp;
+}
+
+std::vector<rb::Key> Buttons::press(uint32_t held, int64_t milliseconds, bool listening) {
+    constexpr uint32_t arrows = PadUp | PadDown | PadLeft | PadRight;
+    if (!listening) ignored_ |= held;
+    ignored_ &= held;
+    const uint32_t down = held & ~ignored_, fresh = down & ~before_;
+
+    uint32_t now = fresh;
+    if ((down & arrows) != (before_ & arrows)) {
+        since_ = milliseconds;
+    } else if ((down & arrows) && sbui::repeat_fires(static_cast<long>(last_ - since_), static_cast<long>(milliseconds - since_))) {
+        now |= down & arrows;
+    }
+    last_ = milliseconds;
+    before_ = down;
+
+    const std::pair<uint32_t, rb::Key> meanings[] = {
+        {PadUp, rb::Key::Up},          {PadDown, rb::Key::Down},
+        {PadLeft, rb::Key::Left},      {PadRight, rb::Key::Right},
+        {PadSquare, rb::Key::Select},  {PadTriangle, rb::Key::Search},
+        {PadStart, rb::Key::Downloads}, {circleIsOk_ ? PadCircle : PadCross, rb::Key::Ok},
+        {circleIsOk_ ? PadCross : PadCircle, rb::Key::Back}};
+    std::vector<rb::Key> keys;
+    for (const auto& [button, key] : meanings)
+        if (now & button) keys.push_back(key);
+    return keys;
+}

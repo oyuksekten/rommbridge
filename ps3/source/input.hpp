@@ -1,0 +1,61 @@
+// What the buttons mean, and when. Without anything of the console, so that the PC tests cover it.
+#pragma once
+#include "rb/app.hpp"
+
+#include <cstdint>
+#include <vector>
+
+enum Button : uint32_t {
+    PadUp = 1,
+    PadDown = 2,
+    PadLeft = 4,
+    PadRight = 8,
+    PadCross = 16,
+    PadCircle = 32,
+    PadSquare = 64,
+    PadTriangle = 128,
+    PadStart = 256
+};
+
+// The arrow that an analog stick stands for, or 0. x and y go from 0 to 255 with 128 in the middle.
+uint32_t stick_arrow(int x, int y);
+
+class Buttons {
+public:
+    // On consoles sold in Japan, Circle means OK and Cross means Back.
+    explicit Buttons(bool circleIsOk) : circleIsOk_(circleIsOk) {}
+
+    // `held`: the Buttons that are down now. An arrow that stays down repeats. While not listening, for example because the
+    // PS menu is open, all is ignored, and what is down then counts only after it was let go.
+    std::vector<rb::Key> press(uint32_t held, int64_t milliseconds, bool listening);
+
+private:
+    const bool circleIsOk_;
+    uint32_t before_ = 0, ignored_ = 0;
+    int64_t since_ = 0, last_ = 0;  // of the arrow that is down
+};
+
+// Tells once when the network works again after it didn't.
+class NetworkWatch {
+public:
+    bool is_back(bool ready) {
+        const bool back = ready && !ready_;
+        ready_ = ready;
+        return back;
+    }
+
+private:
+    bool ready_ = true;
+};
+
+// What each thread does: work() until there is nothing left, then wait(). After stopping() it goes on until work() has
+// nothing left, because App finishes something then.
+template <typename Work, typename Stopping, typename Wait>
+void work_until_stopped(Work work, Stopping stopping, Wait wait) {
+    for (;;) {
+        const bool last = stopping();
+        if (work()) continue;
+        if (last) return;
+        wait();
+    }
+}

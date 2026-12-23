@@ -54,9 +54,7 @@ in_parallel() { xargs -P "$(nproc)" -I{} bash -c "$1 {}"; }
 
 core=(core/source/*.cpp)
 # The parts of the PS3 app that use nothing of the console.
-for name in files_ps3 covers layout input; do
-  if [ -f "ps3/source/$name.cpp" ]; then core+=("ps3/source/$name.cpp"); fi
-done
+core+=(ps3/source/{covers,files_ps3,input,layout}.cpp shared/ui/sbui/nav.cpp)
 tests=("${names[@]/#/tests/}")
 printf '%s\n' "${core[@]}" "${tests[@]/%/_test.cpp}" | in_parallel compile
 for source in "${core[@]}"; do echo "$out/$(basename "$source" .cpp).o"; done | xargs ar rcs "$out/core.a"
