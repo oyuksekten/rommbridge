@@ -1,7 +1,9 @@
 #include "layout.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <numeric>
+#include <utility>
 
 namespace layout {
 namespace {
@@ -111,10 +113,32 @@ int rows_that_fit(const std::vector<int>& heights, int first, int area) {
     return count;
 }
 
-Rect grid_cell(int index) {
-    constexpr int stepX = coverBoxWidth + (width - rb::gridColumns * coverBoxWidth) / (rb::gridColumns - 1);
-    constexpr int stepY = coverBoxHeight + 16;
-    return {left + index % rb::gridColumns * stepX, contentTop + index / rb::gridColumns * stepY, coverBoxWidth, coverBoxHeight};
+Rect cover_cell(int index) {
+    constexpr int gap = 18;
+    return {mainLeft + index % coverColumns * (coverBoxWidth + gap), contentTop + index / coverColumns * (coverBoxHeight + gap),
+            coverBoxWidth, coverBoxHeight};
+}
+
+Rect letter_box(int index) { return {1194, contentTop + index * 19, 26, 19}; }
+
+std::vector<int> nearest_cells(int cursor, int count) {
+    std::vector<int> cells(static_cast<size_t>(std::max(count, 0)));
+    std::iota(cells.begin(), cells.end(), 0);
+    cursor = std::max(cursor, 0);
+    std::ranges::stable_sort(cells, {}, [&](int cell) {
+        return std::pair(std::abs(cell / coverColumns - cursor / coverColumns), std::abs(cell % coverColumns - cursor % coverColumns));
+    });
+    return cells;
+}
+
+Hints hints_that_fit(Hints hints, const std::function<int(const Hints::value_type&)>& width, int room) {
+    for (const rb::Key least : {rb::Key::NextLetter, rb::Key::Next}) {
+        int used = 0;
+        for (const auto& hint : hints) used += width(hint);
+        if (used <= room) break;
+        std::erase_if(hints, [&](const auto& hint) { return hint.first == least; });
+    }
+    return hints;
 }
 
 Rect centred(const Rect& box, int width, int height) {

@@ -1,0 +1,338 @@
+// A RomM server and a PS3 in memory, with the real App, for app_test.cpp and preview.cpp.
+#pragma once
+#include "../core/source/lock.hpp"
+#include "../core/source/text.hpp"
+#include "check.hpp"
+#include "memory_files.hpp"
+#include "queue_tools.hpp"
+#include "rb/app.hpp"
+
+#include <condition_variable>
+#include <cstdlib>
+#include <mutex>
+#include <thread>
+
+using rb::App;
+using rb::Cell;
+using rb::Key;
+using rb::Row;
+using rb::View;
+using rb::Worker;
+
+inline constexpr uint64_t GB = 1ull << 30;
+inline const std::string origin = "https://romm.example.com:443";
+inline const std::string deviceCode = "secret-device-code", newToken = "rmm_new-token", oldToken = "rmm_old-token";
+inline const std::string certificateText = "Check the PS3's date and time, then the server's certificate";
+
+inline bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
+
+struct GameFile {
+    int id;
+    std::string name;
+    uint64_t size;
+    std::string updated = "2026-01-02", category = "game", folder = "roms/x";
+};
+struct Game {
+    int id;
+    std::string name, slug;
+    std::vector<GameFile> files;
+    bool cover = true;
+};
+
+// A RomM server in memory, for all threads.
+struct Site {
+    std::mutex mutex;
+    std::condition_variable changed;
+    std::vector<rb::Request> asked;
+    std::map<std::string, rb::Net> nets;       // by the start of the address, for what doesn't answer
+    std::map<std::string, rb::Reply> replies;  // by part of the address: answers that replace the normal ones
+    std::string version = "5.5.2";
+    std::deque<std::string> polls;  // RomM's words, "approved", or "offline"; pending when empty
+    std::string platforms = R"([{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":2},
+        {"id":9,"slug":"ps2","name":"PlayStation 2","rom_count":4},{"id":1,"slug":"ps3","name":"PlayStation 3","rom_count":3},
+        {"id":8,"slug":"n64","name":"Nintendo 64","rom_count":1}])";
+    std::vector<Game> games;
+    size_t mostGames = 1000;  // a longer page is too large
+    int monster = 0;          // a game that is too large by itself
+    bool charIndex = true;    // false: a RomM that doesn't know with_char_index
+    std::function<std::string(const std::string& url)> picture = [](const std::string& url) { return "picture " + url; };
+    std::function<void()> afterPage;  // after each page of games, for changes in the library
+    bool hold = false;        // requests wait until it is false again
+    int held = 0;
+
+    rb::Net send(const rb::Request& request, rb::Reply& reply) {
+        std::unique_lock lock(mutex);
+        asked.push_back(request);
+        ++held;
+        changed.notify_all();
+        changed.wait(lock, [&] { return !hold; });
+        --held;
+        for (const auto& [start, net] : nets)
+            if (request.url.starts_with(start)) return net;
+        for (const auto& [part, other] : replies)
+            if (has(request.url, part)) {
+                reply = other;
+                return rb::Net::Ok;
+            }
+        reply = {200, ""};
+        if (has(request.url, "/api/heartbeat")) {
+            reply.body = R"({"SYSTEM":{"VERSION":")" + version + R"("}})";
+        } else if (has(request.url, "/api/auth/device/init")) {
+            reply.body = R"({"device_code":")" + deviceCode + R"(","user_code":"ABCD2345","verification_path":"/pair/device",
+                "verification_path_complete":"/pair/device?user_code=ABCD2345","expires_in":600,"interval":5})";
+        } else if (has(request.url, "/api/auth/device/token")) {
+            const std::string poll = polls.empty() ? "authorization_pending" : polls.front();
+            if (!polls.empty()) polls.pop_front();
+            if (poll == "offline") return rb::Net::Offline;
+            if (poll == "approved") {
+                reply.body = R"({"id":41,"access_token":")" + newToken + R"(","device_id":"device-7"})";
+            } else {
+                reply = {400, R"({"detail":")" + poll + R"("})"};
+            }
+        } else if (request.method == "DELETE") {
+            reply.body = "null";
+        } else if (has(request.url, "/api/platforms")) {
+            reply.body = platforms;
+        } else if (has(request.url, "/api/roms?")) {
+            reply = page(request.url);
+            if (afterPage) afterPage();
+        } else if (has(request.url, "/api/roms/")) {
+            reply = {404, R"({"detail":"Not found"})"};
+            const int id = std::atoi(request.url.c_str() + request.url.rfind('/') + 1);
+            for (const Game& game : games)
+                if (game.id == id) reply = {200, json(game)};
+        } else {
+            reply.body = picture(request.url);
+        }
+        return rb::Net::Ok;
+    }
+
+    int count(const std::string& part) {
+        const std::lock_guard lock(mutex);
+        return count_now(part);
+    }
+    int count_now(const std::string& part) const {  // with the mutex held
+        return static_cast<int>(std::ranges::count_if(asked, [&](const rb::Request& r) { return has(r.url, part); }));
+    }
+
+private:
+    static std::string query(const std::string& url, const std::string& name) {
+        const size_t at = url.find(name + "=");
+        if (at == url.npos) return "";
+        const size_t start = at + name.size() + 1;
+        return url.substr(start, url.find('&', start) - start);
+    }
+    static std::string json(const Game& game) {
+        std::string files;
+        for (const GameFile& f : game.files)
+            files += std::string(files.empty() ? "" : ",") + R"({"id":)" + std::to_string(f.id) + R"(,"file_name":")" + f.name +
+                     R"(","file_path":")" + f.folder + R"(","category":")" + f.category + R"(","file_size_bytes":)" +
+                     std::to_string(f.size) + R"(,"updated_at":")" + f.updated + R"(","missing_from_fs":false})";
+        const std::string id = std::to_string(game.id);
+        const std::string console = game.slug == "ps3" ? "PlayStation 3" : game.slug == "psx" ? "PlayStation" : "Super Nintendo";
+        return R"({"id":)" + id + R"(,"name":")" + game.name + R"(","fs_name":"x","platform_slug":")" + game.slug +
+               R"(","platform_display_name":")" + console +
+               R"(","full_path":"roms/x/)" + id + R"(","path_cover_small":)" +
+               (game.cover ? "\"/covers/" + id + ".png\"" : "null") + R"(,"missing_from_fs":false,"files":[)" + files + "]}";
+    }
+    rb::Reply page(const std::string& url) const {
+        const std::string platform = query(url, "platform_ids"), search = query(url, "search_term");
+        const std::string slug = platform == "1" ? "ps3" : platform == "5" ? "psx" : "snes";
+        const size_t offset = std::stoul(query(url, "offset")), limit = std::stoul(query(url, "limit"));
+        std::vector<const Game*> found;
+        for (const Game& game : games)
+            if ((platform.empty() || game.slug == slug) && has(game.name, search)) found.push_back(&game);
+        std::string items;
+        for (size_t i = offset; i < std::min(found.size(), offset + limit); ++i) {
+            if (limit > mostGames || found[i]->id == monster) return {200, "[]"};
+            items += (items.empty() ? "" : ",") + json(*found[i]);
+        }
+        std::string letters;
+        if (charIndex && query(url, "with_char_index") == "true") {
+            std::map<char, size_t> starts;
+            for (size_t i = 0; i < found.size(); ++i) starts.emplace(rb::lower(found[i]->name.substr(0, 1)).at(0), i);
+            for (const auto& [letter, first] : starts)
+                letters += std::string(letters.empty() ? "" : ",") + '"' + letter + "\":" + std::to_string(first);
+            letters = R"(,"char_index":{)" + letters + "}";
+        }
+        return {200, R"({"items":[)" + items + R"(],"total":)" + std::to_string(found.size()) + letters + "}"};
+    }
+};
+
+// One thread's connection to it. Files come from queue_tools.hpp's FakeHttp.
+struct SiteHttp final : rb::Http {
+    Site& site;
+    FakeHttp& downloads;
+    SiteHttp(Site& s, FakeHttp& d) : site(s), downloads(d) {}
+    rb::Net send(const rb::Request& request, rb::Reply& reply) override { return site.send(request, reply); }
+    FetchEnd fetch(const rb::Fetch& request, const rb::Sink& sink) override { return downloads.fetch(request, sink); }
+};
+
+// MemoryFiles for several threads.
+struct SharedFiles final : rb::Files {
+    MemoryFiles& files;
+    std::recursive_mutex mutex;
+    explicit SharedFiles(MemoryFiles& f) : files(f) {}
+    template <typename Call>
+    auto alone(Call call) {
+        const std::lock_guard lock(mutex);
+        return call();
+    }
+    using R = rb::FileResult;
+    using S = const std::string&;
+    bool exists(S p) override { return alone([&] { return files.exists(p); }); }
+    R size(S p, uint64_t& b) override { return alone([&] { return files.size(p, b); }); }
+    R read(S p, uint64_t o, char* d, size_t n, size_t& g) override { return alone([&] { return files.read(p, o, d, n, g); }); }
+    bool write_atomic(S p, std::string_view c) override { return alone([&] { return files.write_atomic(p, c); }); }
+    bool append(S p, std::string_view d) override { return alone([&] { return files.append(p, d); }); }
+    bool flush(S p) override { return alone([&] { return files.flush(p); }); }
+    bool truncate(S p, uint64_t b) override { return alone([&] { return files.truncate(p, b); }); }
+    bool rename(S f, S t) override { return alone([&] { return files.rename(f, t); }); }
+    bool remove(S p) override { return alone([&] { return files.remove(p); }); }
+    R free_bytes(S p, uint64_t& b) override { return alone([&] { return files.free_bytes(p, b); }); }
+    R list(S p, std::vector<std::string>& n) override { return alone([&] { return files.list(p, n); }); }
+};
+
+inline const std::string accountFile = data + "/account.txt";
+
+// A PS3 with the app. Without threads: settle and download do the workers' work.
+struct Ps3 {
+    MemoryFiles files;
+    SharedFiles shared{files};
+    Site site;
+    FakeHttp downloads;
+    std::atomic<uint64_t> clock = 1000;
+    std::function<void()> onWait;
+    std::unique_ptr<App> app;
+
+    explicit Ps3(bool paired = true) {
+        if (paired) rb::save_account(files, {origin, oldToken, "device-7", std::string(32, 'a'), 40});
+        site.games = {{11, "Alpha", "snes", {{111, "alpha.sfc", 1000}}}, {12, "Beta", "snes", {{121, "beta.sfc", 1000}}}};
+        serve();
+    }
+    void serve() {
+        for (const Game& game : site.games)
+            for (const GameFile& f : game.files)
+                if (f.size < 1 << 20) downloads.served[rb::file_address(origin, game.id, f.id, f.name)] = {bytes(f.size, f.id)};
+    }
+    Ps3& start() {
+        app.reset();
+        app = std::make_unique<App>(rb::Outside{shared, [this] { return std::make_unique<SiteHttp>(site, downloads); },
+                                                [this] { return clock.load(); },
+                                                [this](int seconds) {
+                                                    clock += static_cast<uint64_t>(seconds);
+                                                    app->tick();
+                                                    if (onWait) onWait();
+                                                },
+                                                {1, 2, 3}});
+        return settle();
+    }
+    Ps3& settle() {
+        app->tick();
+        while (app->work(Worker::Jobs) || app->work(Worker::Covers)) {}
+        app->tick();
+        return *this;
+    }
+    Ps3& pass(int seconds) {
+        for (int i = 0; i < seconds; ++i) {
+            ++clock;
+            settle();
+        }
+        return *this;
+    }
+    Ps3& press(Key key) {
+        app->key(key);
+        return settle();
+    }
+    Ps3& press(std::initializer_list<Key> keys) {
+        for (const Key key : keys) press(key);
+        return *this;
+    }
+    Ps3& type(const std::string& text) {
+        CHECK(view().keyboard.has_value());
+        app->text(text);
+        return settle();
+    }
+    Ps3& download() {
+        app->work(Worker::Downloads);
+        return pass(1);
+    }
+    View view() const { return app->view(); }
+
+    // Puts the cursor on the first row that holds the text.
+    Ps3& go_to(const std::string& text) {
+        press({Key::Left, Key::Left, Key::Left});
+        for (int i = 0; i < 100; ++i) {
+            const View now = view();
+            if (now.cursor >= 0 && has(now.rows.at(static_cast<size_t>(now.cursor)).text, text)) return *this;
+            press(Key::Down);
+        }
+        std::printf("  no row: %s\n", text.c_str());
+        CHECK(false);
+        return *this;
+    }
+    Ps3& open_platform(const std::string& name) { return go_to(name).press(Key::Ok); }
+    // Square on the first games, row by row. The cursor starts on the first one and ends on the last.
+    Ps3& select_games(int count) {
+        for (int i = 0; i < count; ++i) {
+            if (i > 0 && i % 5 == 0) press({Key::Down, Key::Left, Key::Left, Key::Left, Key::Left});
+            else if (i > 0) press(Key::Right);
+            press(Key::Select);
+        }
+        return *this;
+    }
+    Ps3& pair_with(const std::string& address) { return press(Key::Ok).type(address); }
+};
+
+// The Jobs thread, waiting for the server's answer to its next request.
+class Held {
+public:
+    explicit Held(Ps3& ps3) : ps3_(ps3) {
+        std::unique_lock lock(ps3_.site.mutex);
+        ps3_.site.hold = true;
+        jobs_ = std::thread([this] { ps3_.app->work(Worker::Jobs); });
+        ps3_.site.changed.wait(lock, [&] { return ps3_.site.held == 1; });
+    }
+    // Lets the answer come, and that one job end.
+    void release() {
+        {
+            const std::lock_guard lock(ps3_.site.mutex);
+            ps3_.site.hold = false;
+            ps3_.site.changed.notify_all();
+        }
+        jobs_.join();
+    }
+
+private:
+    Ps3& ps3_;
+    std::thread jobs_;
+};
+
+inline std::string all_text(const View& view) {
+    std::string text = view.title + "\n" + view.detail + "\n" + view.message + "\n" + view.bar + "\n" + view.qr + "\n";
+    for (const Row& row : view.rows) text += row.text + "|" + row.detail + "|" + row.note + "\n";
+    for (const Cell& cell : view.cells) text += cell.name + "|" + cell.size + "|" + cell.cover + "\n";
+    for (const auto& [key, label] : view.keys) text += label + "\n";
+    if (view.keyboard) text += view.keyboard->title + "|" + view.keyboard->text + "\n";
+    return text;
+}
+inline Row row(const View& view, const std::string& text) {
+    for (const Row& row : view.rows)
+        if (has(row.text, text)) return row;
+    std::printf("  no row: %s\n%s", text.c_str(), all_text(view).c_str());
+    CHECK(false);
+    return {};
+}
+inline std::string label(const View& view, Key wanted) {
+    for (const auto& [key, label] : view.keys)
+        if (key == wanted) return label;
+    return "";
+}
+inline std::vector<Game> many_games(int count, uint64_t size = 1000) {
+    std::vector<Game> games;
+    for (int i = 0; i < count; ++i) {
+        const std::string name = "Game " + std::to_string(100 + i);
+        games.push_back({100 + i, name, "snes", {{1000 + i, name + ".sfc", size}}});
+    }
+    return games;
+}

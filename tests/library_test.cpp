@@ -156,6 +156,76 @@ TEST(jump_into_the_last_row) {
     CHECK(is(list, 996, 990));
 }
 
+TEST(pages) {
+    GameList list = list_of(1000);
+    go(list, Move::Down, 1);
+    go(list, Move::Right, 2);
+    go(list, Move::Down, 1);
+    go(list, Move::Up, 1);
+    CHECK(is(list, 7, 5));
+    list.page(true);
+    CHECK(is(list, 17, 15));
+    go(list, Move::Up, 1);
+    go(list, Move::Down, 2);
+    CHECK(is(list, 22, 15));
+    list.page(true);
+    CHECK(is(list, 32, 25));  // the same spot on the screen
+    list.page(false);
+    list.page(false);
+    CHECK(is(list, 12, 5));
+    list.page(false);
+    CHECK(is(list, 2, 0));
+    list.page(false);
+    CHECK(is(list, 0, 0));
+    list.page(false);
+    CHECK(is(list, 0, 0));
+
+    GameList second = list_of(1000);  // from the lower row of the first page
+    go(second, Move::Down, 1);
+    second.page(false);
+    CHECK(is(second, 0, 0));
+}
+
+TEST(pages_at_the_end) {
+    GameList list = list_of(33);
+    go(list, Move::Right, 4);
+    for (const auto& [cursor, first] : {std::pair{14, 10}, {24, 20}, {32, 25}, {32, 25}}) {
+        list.page(true);
+        CHECK(is(list, cursor, first));
+    }
+    list.page(false);
+    CHECK(is(list, 22, 15));
+
+    GameList twelve = list_of(12);
+    twelve.page(true);
+    CHECK(is(twelve, 10, 5));
+    twelve.page(false);
+    CHECK(is(twelve, 0, 0));
+    go(twelve, Move::Right, 3);
+    twelve.page(true);
+    CHECK(is(twelve, 11, 5));
+
+    GameList three = list_of(3);
+    three.page(true);
+    CHECK(is(three, 2, 0));
+    GameList empty = list_of(0), unknown;
+    for (GameList* none : {&empty, &unknown}) {
+        none->page(true);
+        none->page(false);
+        CHECK(is(*none, 0, 0));
+    }
+}
+
+TEST(pages_before_their_games) {
+    GameList list = list_of(1000);
+    for (int i = 0; i < 30; i++) list.page(true);
+    CHECK(is(list, 300, 300) && !list.loaded(300) && list.pictures().empty());
+    CHECK(serve(list, 1000) == std::vector{300, 325, 275});
+    for (int i = 0; i < 10; i++) list.page(false);
+    CHECK(is(list, 200, 200));
+    CHECK(serve(list, 1000) == std::vector{200, 175, 225});  // now back is the way the player goes
+}
+
 TEST(no_letters) {
     GameList list(true);
     list.put(0, with_letters(0, 10, {}));  // asked for, but RomM gave none

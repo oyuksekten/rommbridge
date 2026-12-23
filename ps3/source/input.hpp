@@ -16,7 +16,11 @@ enum Button : uint32_t {
     PadCircle = 32,
     PadSquare = 64,
     PadTriangle = 128,
-    PadStart = 256
+    PadStart = 256,
+    PadL1 = 512,
+    PadR1 = 1024,
+    PadL2 = 2048,
+    PadR2 = 4096
 };
 
 // The arrow that an analog stick stands for, or 0. x and y go from 0 to 255 with 128 in the middle.
@@ -27,7 +31,7 @@ public:
     // On consoles sold in Japan, Circle means OK and Cross means Back.
     explicit Buttons(bool circleIsOk) : circleIsOk_(circleIsOk) {}
 
-    // `held`: the Buttons that are down now. An arrow that stays down repeats. While not listening, for example because the
+    // `held`: the Buttons that are down now. An arrow, L1 or R1 that stays down repeats. While not listening, for example because the
     // PS menu is open, all is ignored, and what is down then counts only after it was let go. reported: a pad sent something
     // new since the last call. The button that closed the menu can come with the first report after it, so that one is
     // ignored too, when it comes soon.
@@ -38,7 +42,7 @@ private:
     uint32_t before_ = 0, ignored_ = 0;
     bool awaitsReport_ = false;
     int64_t deaf_ = 0;  // when it was last not listening
-    int64_t since_ = 0, last_ = 0;  // of the arrow that is down
+    int64_t since_ = 0, last_ = 0;  // of the button that repeats
 };
 
 // Whose text the PS3's keyboard is for. App can drop its request while the keyboard is still open.

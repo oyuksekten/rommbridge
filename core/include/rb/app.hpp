@@ -14,13 +14,14 @@
 
 namespace rb {
 
-// The games of one page, in gridRows rows.
-inline constexpr int gridColumns = 8, gridRows = 3, gamesPerPage = gridColumns * gridRows;
+// The most games in one View: two full rows and the top of the third.
+inline constexpr int gamesShown = 15;
 // The most rows of a list in one View.
 inline constexpr int rowsShown = 12;
 
-// Select is Square, Search is Triangle and Downloads is Start. View::keys says what each one does now.
-enum class Key { Up, Down, Left, Right, Ok, Back, Select, Search, Downloads };
+// Select is Square, Search is Triangle, Downloads is Start, Previous and Next (a page) are L1 and R1, PreviousLetter and
+// NextLetter are L2 and R2. View::keys says what each one does now.
+enum class Key { Up, Down, Left, Right, Ok, Back, Select, Search, Downloads, Previous, Next, PreviousLetter, NextLetter };
 
 enum class Tick { None, Off, On };
 struct Row {
@@ -33,11 +34,13 @@ struct Row {
 };
 struct Cell {
     int id = 0;  // the game's id in RomM
-    std::string name, size;
-    std::string cover;        // for App::cover; empty when the game has none. Another picture has another one
+    std::string name = {}, size = {};
+    std::string cover = {};   // for App::cover; empty when the game has none. Another picture has another one
     bool coverReady = false;  // App::cover has it now
     bool onThisPs3 = false;
     bool selected = false;  // chosen for the next batch
+    std::string console = {};  // only in a search over all consoles
+    bool loaded = true;        // false: the game isn't known yet, and all else here is empty
     bool operator==(const Cell&) const = default;
 };
 struct Keyboard {
@@ -47,16 +50,20 @@ struct Keyboard {
 // All there is to draw. It holds only what fits on the screen, and never the token or the device code.
 struct View {
     std::string title;
+    std::string detail;  // at the right end of the title's line, such as "48 games"
     // A list, a grid of games, or both on a game's own page, where the only cell is that game.
     std::vector<Row> rows;
     std::vector<Cell> cells;
     int cursor = -1;           // index in rows, or in cells when there are no rows; -1 without either
-    int first = 0, total = 0;  // the place of rows[0] in the whole list, and the length of that, for a scroll bar
+    int first = 0, total = 0;  // the place of rows[0] or cells[0] in the whole list, and the length of that
+    std::string letters;       // those that have games, such as "#ABDZ"; empty: draw none
+    char letter = 0;           // the cursor's
     std::string message;       // may be long
     bool waiting = false;      // the message says what this screen is waiting for, so show that it goes on
     std::string bar;           // the line at the bottom
     std::string qr;            // the text for a QR code; empty without one
-    std::vector<std::pair<Key, std::string>> keys;  // what they do now, except the arrows
+    // What they do now, except the arrows. Next and NextLetter stand for the way back too.
+    std::vector<std::pair<Key, std::string>> keys;
     // While it is there, show the on-screen keyboard. Answer with App::text or App::cancel_text.
     std::optional<Keyboard> keyboard;
     bool operator==(const View&) const = default;

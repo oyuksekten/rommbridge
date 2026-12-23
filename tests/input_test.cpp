@@ -13,6 +13,19 @@ TEST(each_button_once) {
     CHECK((buttons.press(PadSquare | PadTriangle | PadStart, 5030, true) == Keys{Key::Select, Key::Search, Key::Downloads}));
 }
 
+TEST(pages_repeat_and_letters_do_not) {
+    Buttons buttons(false);
+    CHECK(buttons.press(PadL1, 0, true) == Keys{Key::Previous});
+    CHECK(buttons.press(PadL1 | PadR1, 10, true) == Keys{Key::Next});
+    CHECK(buttons.press(PadL2, 20, true) == Keys{Key::PreviousLetter});
+    CHECK(buttons.press(PadL2 | PadR2, 30, true) == Keys{Key::NextLetter});
+    for (int ms = 40; ms <= 1000; ms += 10) CHECK(buttons.press(PadL2 | PadR2, ms, true).empty());
+    int pages = 0;
+    for (int ms = 1010; ms <= 2010; ms += 10)
+        for (const Key key : buttons.press(PadR1 | PadR2, ms, true)) pages += key == Key::Next;
+    CHECK(pages == 1 + 7);
+}
+
 TEST(circle_can_mean_ok) {
     Buttons buttons(true);
     CHECK(buttons.press(PadCircle, 0, true) == Keys{Key::Ok});

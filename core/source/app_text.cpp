@@ -64,7 +64,11 @@ std::string progress_size(const Item& item) {
 
 std::string size_text(uint64_t bytes) { return number_in(unit_of(bytes), bytes) + units[unit_of(bytes)]; }
 
-std::string games_text(size_t count) { return count_text(count, "game", "games"); }
+std::string games_text(size_t count) {
+    std::string text = std::to_string(count);
+    for (size_t at = text.size(); at > 3;) text.insert(at -= 3, ",");
+    return text + (count == 1 ? " game" : " games");
+}
 
 std::string selection_text(size_t count, uint64_t bytes, std::optional<uint64_t> freeBytes) {
     std::string line;

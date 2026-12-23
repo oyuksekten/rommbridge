@@ -1,3 +1,4 @@
+#include "../core/source/library.hpp"
 #include "check.hpp"
 #include "layout.hpp"
 
@@ -64,18 +65,55 @@ TEST(list_follows_the_cursor) {
     CHECK(first_row({}, {}, 0, 0, 200) == 0);
 }
 
-TEST(grid_stays_on_the_screen) {
-    for (int i = 0; i < rb::gamesPerPage; ++i) {
-        const Rect cell = grid_cell(i);
-        CHECK(cell.x >= left && cell.x + cell.w <= right && cell.y >= contentTop - 10 && cell.y + cell.h <= contentBottom - 50);
-        CHECK(cell.w == coverBoxWidth && cell.h == coverBoxHeight);
+namespace {
+bool apart(const Rect& a, const Rect& b) {
+    return a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y;
+}
+bool same(const Rect& a, const Rect& b) { return a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h; }
+}  // namespace
+
+TEST(covers_in_the_library) {
+    CHECK(coverColumns == rb::GameList::columns);
+    CHECK(same(cover_cell(0), {304, 92, 154, 208}) && same(cover_cell(6), {476, 318, 154, 208}) && cover_cell(10).y == 544);
+    for (int i = 0; i < rb::gamesShown; ++i) {
+        const Rect cell = cover_cell(i);
+        constexpr int frame = 4;
+        const Rect framed = {cell.x - frame, cell.y - frame, cell.w + 2 * frame, cell.h + 2 * frame};
+        CHECK(framed.x >= gridArea.x && framed.x + framed.w <= gridArea.x + gridArea.w && framed.y >= gridArea.y);
+        CHECK(i >= 10 || framed.y + framed.h <= gridArea.y + gridArea.h);
         for (int j = 0; j < i; ++j) {
-            const Rect other = grid_cell(j);
-            CHECK(other.x + other.w + 12 <= cell.x || cell.x + cell.w + 12 <= other.x || other.y + other.h + 10 <= cell.y);
+            const Rect other = cover_cell(j);
+            CHECK(apart(framed, other));
         }
     }
+    CHECK(gridArea.x >= sideWidth && gridArea.y + gridArea.h <= nameY && mainLeft + mainWidth == right);
     const Rect inner = centred({10, 20, 100, 200}, 50, 100);
     CHECK(inner.x == 35 && inner.y == 70 && inner.w == 50 && inner.h == 100);
+}
+
+TEST(letters_beside_the_covers) {
+    CHECK(same(letter_box(0), {1194, 92, 26, 19}));
+    CHECK(letter_box(26).y + letter_box(26).h == 605);
+    for (int i = 0; i < 27; ++i) CHECK(apart(letter_box(i), gridArea) && letter_box(i).x + letter_box(i).w <= right);
+}
+
+TEST(covers_nearest_to_the_cursor) {
+    CHECK((nearest_cells(6, 12) == std::vector{6, 5, 7, 8, 9, 1, 11, 0, 2, 10, 3, 4}));
+    CHECK((nearest_cells(0, 3) == std::vector{0, 1, 2}) && nearest_cells(-1, 2).size() == 2 && nearest_cells(-1, 0).empty());
+}
+
+TEST(bar_leaves_out_hints) {
+    using rb::Key;
+    const Hints all = {{Key::Ok, ""}, {Key::Next, ""}, {Key::NextLetter, ""}, {Key::Downloads, ""}, {Key::Back, ""}};
+    const auto hints = [&](int room) {
+        std::vector<Key> keys;
+        for (const auto& [key, text] : hints_that_fit(all, [](const auto&) { return 100; }, room)) keys.push_back(key);
+        return keys;
+    };
+    CHECK(hints(500).size() == 5);
+    CHECK((hints(499) == std::vector{Key::Ok, Key::Next, Key::Downloads, Key::Back}));
+    CHECK((hints(399) == std::vector{Key::Ok, Key::Downloads, Key::Back}));
+    CHECK(hints(100).size() == 3);  // the others always stay
 }
 
 TEST(thumb) {

@@ -30,7 +30,7 @@ struct GamePart {
 // A long list of which only some parts are here. Without lock, network or drive.
 class GameList {
 public:
-    static constexpr int columns = 5, shown = 15, perLoad = 25;  // shown: two full rows and the top of the third
+    static constexpr int columns = 5, onePage = 2 * columns, shown = 15, perLoad = 25;  // shown: two full rows and the top of the third
     static constexpr int mostGames = 1000000;  // a larger total counts as this
 
     explicit GameList(bool withLetters = false);
@@ -48,6 +48,7 @@ public:
     void put(int first, GamePart);
 
     bool move(sbui::Move);    // false: Left from the first column or in an empty list, so go to the menu
+    void page(bool forward);  // two full rows; the cursor keeps its spot on the screen, or goes to the end that is near
     void jump(bool forward);  // to the next or previous letter
     const std::vector<Letter>& letters() const { return letters_; }
     char letter() const;                // the cursor's, 0 without letters

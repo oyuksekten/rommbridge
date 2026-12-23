@@ -14,7 +14,7 @@ uint32_t stick_arrow(int x, int y) {
 }
 
 std::vector<rb::Key> Buttons::press(uint32_t held, int64_t milliseconds, bool listening, bool reported) {
-    constexpr uint32_t arrows = PadUp | PadDown | PadLeft | PadRight;
+    constexpr uint32_t repeating = PadUp | PadDown | PadLeft | PadRight | PadL1 | PadR1;
     if (!listening) {
         ignored_ |= held;
         deaf_ = milliseconds;
@@ -28,10 +28,10 @@ std::vector<rb::Key> Buttons::press(uint32_t held, int64_t milliseconds, bool li
     const uint32_t down = held & ~ignored_, fresh = down & ~before_;
 
     uint32_t now = fresh;
-    if ((down & arrows) != (before_ & arrows)) {
+    if ((down & repeating) != (before_ & repeating)) {
         since_ = milliseconds;
-    } else if ((down & arrows) && sbui::repeat_fires(static_cast<long>(last_ - since_), static_cast<long>(milliseconds - since_))) {
-        now |= down & arrows;
+    } else if ((down & repeating) && sbui::repeat_fires(static_cast<long>(last_ - since_), static_cast<long>(milliseconds - since_))) {
+        now |= down & repeating;
     }
     last_ = milliseconds;
     before_ = down;
@@ -40,7 +40,10 @@ std::vector<rb::Key> Buttons::press(uint32_t held, int64_t milliseconds, bool li
         {PadUp, rb::Key::Up},          {PadDown, rb::Key::Down},
         {PadLeft, rb::Key::Left},      {PadRight, rb::Key::Right},
         {PadSquare, rb::Key::Select},  {PadTriangle, rb::Key::Search},
-        {PadStart, rb::Key::Downloads}, {circleIsOk_ ? PadCircle : PadCross, rb::Key::Ok},
+        {PadStart, rb::Key::Downloads},
+        {PadL1, rb::Key::Previous},    {PadR1, rb::Key::Next},
+        {PadL2, rb::Key::PreviousLetter}, {PadR2, rb::Key::NextLetter},
+        {circleIsOk_ ? PadCircle : PadCross, rb::Key::Ok},
         {circleIsOk_ ? PadCross : PadCircle, rb::Key::Back}};
     std::vector<rb::Key> keys;
     for (const auto& [button, key] : meanings)

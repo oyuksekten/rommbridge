@@ -24,6 +24,8 @@ namespace {
 const std::string remindedPath = std::string(dataFolder) + "/reminded.txt";
 constexpr uint64_t speedSeconds = 10;  // the speed shown is the average of this time
 
+static_assert(gamesShown == GameList::shown);
+
 // The first five stay below the others: Downloads, Summary and Question open on top of them, in this order.
 enum class Screen { Address, Pairing, Platforms, Games, Game, Downloads, Summary, Question };
 constexpr size_t screenCount = 8;
@@ -117,13 +119,27 @@ void keep_chosen_files(const Item& item, Rom& fresh) {
     for (RomFile& file : fresh.files) file.leftOut = !wanted(file);
 }
 
-// One page of games. When it is too large for one reply it comes in smaller ones, and one game that is too large by itself
-// is left out.
-Api read_games(Romm& romm, int platform, const std::string& search, int first, RomPage& page, bool& leftOut) {
-    int limit = gamesPerPage;
-    for (int at = first, end = first + gamesPerPage; at < end;) {
-        RomPage part;
-        const Api api = romm.roms(platform, search, at, std::min(limit, end - at), part);
+// A part of a list, for the Jobs thread to load.
+struct WantedPart {
+    int visit = 0, first = 0;  // visit: listVisit_ when it was asked for
+    bool letters = false;
+    int platform = 0;
+    std::string search = {};
+};
+
+struct ReadPart {
+    std::vector<std::optional<Rom>> roms;  // one for each place, as far as the list goes
+    int total = 0;
+    std::vector<Letter> letters;
+};
+// When it is too large for one reply it comes in smaller ones, and one game that is too large by itself leaves its place
+// empty.
+Api read_games(Romm& romm, const WantedPart& part, ReadPart& read) {
+    int limit = GameList::perLoad;
+    bool letters = part.letters, leftOut = false;
+    for (int at = part.first, end = part.first + GameList::perLoad; at < end;) {
+        RomPage page;
+        const Api api = romm.roms(part.platform, part.search, at, limit, page, letters);
         if (api == Api::BadReply && limit > 1) {
             limit /= 2;
         } else if (api == Api::BadReply && !leftOut) {
@@ -132,11 +148,14 @@ Api read_games(Romm& romm, int platform, const std::string& search, int first, R
         } else if (api != Api::Ok) {
             return api;
         } else {
-            page.total = part.total;
-            end = std::min(end, part.total);
-            if (part.items.empty()) break;
-            at += static_cast<int>(part.items.size());
-            std::ranges::move(part.items, std::back_inserter(page.items));
+            if (letters) read.letters = std::move(page.letters);
+            letters = false;
+            read.total = page.total;
+            end = std::min(part.first + GameList::perLoad, page.total);  // the library can change in between
+            read.roms.resize(static_cast<size_t>(std::max(end - part.first, 0)));
+            if (page.items.empty()) break;
+            for (Rom& rom : page.items)
+                if (at < end) read.roms[static_cast<size_t>(at++ - part.first)] = std::move(rom);
         }
     }
     return Api::Ok;
@@ -181,7 +200,7 @@ public:
         }
         const Screen screen = top();
         if (key == Key::Up || key == Key::Down || key == Key::Left || key == Key::Right) {
-            if (screen == Screen::Games) return move_in_grid(key);
+            if (screen == Screen::Games) return move_in_games(key);
             const int by = key == Key::Up || key == Key::Down ? 1 : rowsShown;
             return move_in_list(page(screen), key == Key::Up || key == Key::Left ? -by : by);
         }
@@ -204,7 +223,7 @@ public:
         keyboard_.reset();
         if (screen_ == Screen::Games) {
             search_ = trimmed(text);
-            show_games(0, 0);
+            show_games();
         } else if (screen_ == Screen::Address) {
             use_address(trimmed(text));
         }
@@ -257,8 +276,20 @@ public:
             view.cursor = static_cast<int>(page.cursor - first);
         }
         if (screen == Screen::Games) {
-            for (const Game& game : games_) view.cells.push_back(cell(game));
-            if (!games_.empty()) view.cursor = static_cast<int>(page.cursor);
+            const int first = games_.first(), total = std::max(games_.total(), 0);
+            for (int place = first; place < std::min(first + gamesShown, total); ++place) view.cells.push_back(cell_at(place));
+            view.first = first;
+            view.total = total;
+            if (total > 0) {
+                view.cursor = games_.cursor() - first;
+                view.detail = games_text(static_cast<size_t>(total));
+            }
+            for (const Letter& letter : games_.letters()) view.letters += letter.name;
+            view.letter = games_.letter();
+            if (view.message.empty()) {
+                view.message = games_message();
+                view.waiting = games_missing() && listProblem_.empty();
+            }
         }
         if (screen == Screen::Game) view.cells.push_back(cell(game_));
         if (screen == Screen::Pairing && pairing_) view.qr = shown_address(pairing_->code.pageWithCode);
@@ -331,21 +362,30 @@ private:
     void later(std::function<void()> job) { jobs_.push_back(std::move(job)); }  // except this one
 
     bool next_job() {
-        std::function<void()> job;
-        {
-            const std::lock_guard<Lock> guard(lock_);
-            if (jobs_.empty()) return false;
-            job = std::move(jobs_.front());
-            jobs_.pop_front();
-        }
+        std::optional<WantedPart> part;
         try {
-            job();
+            std::function<void()> job;
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                if (!jobs_.empty()) {
+                    job = std::move(jobs_.front());
+                    jobs_.pop_front();
+                } else if (part = wanted_part(); !part) {
+                    return false;
+                }
+            }
+            if (part) load(*part);
+            else job();
         } catch (const std::exception&) {
             const std::lock_guard<Lock> guard(lock_);
+            if (part) {
+                if (still_wanted(*part)) listProblem_ = outOfMemory;
+                return true;
+            }
             busy_ = false;
             if (pairing_) pairing_->asking = false;
             page(Screen::Downloads).message.clear();
-            page(downloadsOpen_ ? Screen::Downloads : screen_).message = "The PS3 ran out of memory. Try again.";
+            page(downloadsOpen_ ? Screen::Downloads : screen_).message = outOfMemory;
         }
         return true;
     }
@@ -369,19 +409,30 @@ private:
         Rom rom;
         {
             const std::lock_guard<Lock> guard(lock_);
-            const auto wanted = std::ranges::find_if(games_, [&](const Game& game) {
-                return !game.rom.cover.empty() && !covers_.contains(game.rom.cover);
-            });
-            if (wanted == games_.end()) return false;
-            rom.cover = wanted->rom.cover;
+            const std::vector<std::string> near = covers_near();
+            std::erase_if(covers_, [&](const auto& cover) { return !std::ranges::contains(near, cover.first); });
+            const auto wanted = std::ranges::find_if(near, [&](const std::string& cover) { return !covers_.contains(cover); });
+            if (wanted == near.end()) return false;
+            rom.cover = *wanted;
         }
-        // Without an answer the picture stays empty, and isn't asked for again while this page is shown.
+        // Without an answer the picture stays empty, and isn't asked for again while the cursor is near it.
         std::string picture;
         Romm(*coversHttp_, account_now()).cover(rom, picture);
         const std::lock_guard<Lock> guard(lock_);
-        if (std::ranges::any_of(games_, [&](const Game& game) { return game.rom.cover == rom.cover; }))
-            covers_[rom.cover] = std::move(picture);
+        if (std::ranges::contains(covers_near(), rom.cover)) covers_[rom.cover] = std::move(picture);
         return true;
+    }
+
+    // The covers to have here, the most urgent first: at most 24, and that of the open game.
+    std::vector<std::string> covers_near() const {
+        std::vector<std::string> covers;
+        const auto add = [&](const Game& game) {
+            if (!game.rom.cover.empty() && !std::ranges::contains(covers, game.rom.cover)) covers.push_back(game.rom.cover);
+        };
+        if (screen_ == Screen::Game) add(game_);
+        if (list_open())
+            for (const int place : games_.pictures()) add(*games_.at(place));
+        return covers;
     }
 
     // Looks at the drive, so only for jobs.
@@ -404,21 +455,22 @@ private:
         return here;
     }
 
-    // For jobs. All games that are shown, because two can have the same licence. When a download has finished, this comes
-    // after the job that loads the games, if that is still on its way.
+    // For jobs. All games that are here, because two can have the same licence. A part that is still on its way when a
+    // download finishes is loaded before this, or looks at the drive later.
     void look_for_licences() {
         std::map<int, Rom> roms;
         {
             const std::lock_guard<Lock> guard(lock_);
             const auto add = [&](const Game& game) { roms.emplace(game.rom.id, game.rom); };
-            std::ranges::for_each(games_, add);
+            games_.each(add);
             add(game_);
         }
         for (const auto& [id, rom] : roms) {
             const std::set<int> here = licences_here(rom);
             const std::lock_guard<Lock> guard(lock_);
-            for (Game& game : games_)
+            games_.each([&](Game& game) {
                 if (game.rom.id == id) game.licencesHere = here;
+            });
             if (game_.rom.id == id) game_.licencesHere = here;
         }
         const std::lock_guard<Lock> guard(lock_);
@@ -672,7 +724,7 @@ private:
     // The selection ends here too.
     void forget_library() {
         platforms_.clear();
-        games_.clear();
+        close_list();
         selected_.clear();
         leftOut_.clear();
         covers_.clear();
@@ -727,108 +779,118 @@ private:
         const Platform& chosen = platforms_[page(Screen::Platforms).cursor];
         if (!supported(chosen.slug, why)) return;
         platform_ = chosen;
-        show_games(0, 0);
+        show_games();
     }
 
-    void show_games(int pageNumber, size_t cursor) {
-        if (pageNumber == 0) total_ = search_.empty() ? platform_.romCount : 0;  // until RomM says it
-        gamesPage_ = pageNumber;
-        games_.clear();
-        arrived_.clear();  // the look at the drive below finds what is there
-        const int visit = go_to(Screen::Games, "Loading the games");
-        page(Screen::Games).cursor = cursor;
-        set_games_title();
-        later([this, visit, platform = platform_.id, search = search_, first = pageNumber * gamesPerPage] {
-            if (!is_current(visit)) return;
-            RomPage found{};
-            bool leftOut = false;
-            Romm romm(*jobsHttp_, account_now());
-            const Api api = read_games(romm, platform, search, first, found, leftOut);
-            // With an empty queue this only finds out what is on the drive.
-            const BatchPlan here = plan_batch(found.items, folders_, files_, {}, false);
-            std::map<int, std::set<int>> licences;
-            for (const Rom& rom : found.items) licences[rom.id] = licences_here(rom);
+    // Whether games_ is in use, also when something else is on top of it.
+    bool list_open() const { return screen_ == Screen::Games || screen_ == Screen::Game; }
 
+    void close_list() {
+        ++listVisit_;
+        games_ = GameList();
+        listProblem_.clear();
+        arrived_.clear();  // the look at the drive that comes with each part finds what is there
+    }
+
+    // The games of platform_ and search_, from the first one. The Jobs thread sees by itself which parts are missing.
+    void show_games() {
+        close_list();
+        games_ = GameList(search_.empty());
+        page(Screen::Games).title = platform_.name + (search_.empty() ? "" : ", search: " + search_);
+        go_to(Screen::Games);
+    }
+
+    std::optional<WantedPart> wanted_part() const {
+        const std::optional<int> first = list_open() && listProblem_.empty() ? games_.wanted() : std::nullopt;
+        if (!first) return {};
+        return WantedPart{listVisit_, *first, games_.letters_wanted(), platform_.id, search_};
+    }
+    // False when the player has gone elsewhere meanwhile, so that its failure doesn't matter.
+    bool still_wanted(const WantedPart& part) const { return part.visit == listVisit_ && games_.wanted() == part.first; }
+
+    // Asks the server and looks at the drive, so only for the Jobs thread.
+    void load(const WantedPart& part) {
+        ReadPart read;
+        Romm romm(*jobsHttp_, account_now());
+        const Api api = read_games(romm, part, read);
+        if (api != Api::Ok) {
             const std::lock_guard<Lock> guard(lock_);
-            if (visit != visit_) return;
-            go_to(Screen::Games);
-            if (api != Api::Ok) return show_problem(api);
-            freeBytes_ = here.freeBytes;
-            total_ = found.total;
-            if (found.items.empty() && gamesPage_ > 0 && total_ > 0 && gamesPage_ >= page_count())
-                return show_games(page_count() - 1, 0);  // there are fewer games than before
-            for (Rom& rom : found.items) {
-                Game game{.rom = std::move(rom)};
-                game.onThisPs3 = std::ranges::any_of(here.existing, [&](const Rom& r) { return r.id == game.rom.id; });
-                game.licencesHere = licences[game.rom.id];
-                measure(game);
-                games_.push_back(std::move(game));
-            }
-            std::erase_if(covers_, [&](const auto& cover) {
-                return std::ranges::none_of(games_, [&](const Game& game) { return game.rom.cover == cover.first; });
-            });
-            Page& shown = page(Screen::Games);
-            shown.cursor = games_.empty() ? 0 : std::min(shown.cursor, games_.size() - 1);
-            if (leftOut) shown.message = "One game on this page is too large to show.";
-            else if (games_.empty()) shown.message = search_.empty() ? "This platform has no games." : "No games found.";
-            set_games_title();
-            refresh();
-        });
-    }
-
-    int page_count() const { return (total_ + gamesPerPage - 1) / gamesPerPage; }
-
-    void set_games_title() {
-        std::string& title = page(Screen::Games).title;
-        title = platform_.name;
-        if (!search_.empty()) title += ", search: " + search_;
-        if (page_count() > 1) title += ", page " + std::to_string(gamesPage_ + 1) + " of " + std::to_string(page_count());
-    }
-
-    void move_in_grid(Key key) {
-        size_t& at = page(Screen::Games).cursor;
-        const bool forward = key == Key::Right || key == Key::Down, rows = key == Key::Up || key == Key::Down;
-        const size_t step = rows ? gridColumns : 1, column = at % gridColumns;
-        if (!games_.empty()) {
-            const size_t last = games_.size() - 1;
-            if (forward && at + step <= last) {
-                at += step;
-                return;
-            }
-            if (!forward && at >= step) {
-                at -= step;
-                return;
-            }
-            if (key == Key::Down && at / gridColumns < last / gridColumns) {
-                at = last;
-                return;
-            }
+            if (!still_wanted(part)) return;
+            listProblem_ = api == Api::SignedOut ? "The server refused this PS3's sign-in."
+                                                 : problem_text(api, account_now().origin);
+            if (api == Api::SignedOut) after_question([this] { sign_in_again(); });
+            return;
         }
-        const int next = gamesPage_ + (forward ? 1 : -1);
-        if (next < 0 || next >= page_count()) return;
-        const size_t lastRow = gamesPerPage - gridColumns;
-        show_games(next, forward ? (rows ? column : 0) : rows ? lastRow + column : gamesPerPage - 1);
+        std::vector<Rom> roms;
+        for (const std::optional<Rom>& rom : read.roms)
+            if (rom) roms.push_back(*rom);
+        // With an empty queue this only finds out what is on the drive.
+        const BatchPlan here = plan_batch(roms, folders_, files_, {}, false);
+        GamePart loaded{.games = {}, .total = read.total, .letters = {}};
+        if (part.letters) loaded.letters = std::move(read.letters);
+        for (std::optional<Rom>& rom : read.roms) {
+            std::optional<Game>& game = loaded.games.emplace_back();
+            if (!rom) continue;
+            game = Game{.rom = std::move(*rom)};
+            game->onThisPs3 = std::ranges::contains(here.existing, game->rom.id, &Rom::id);
+            game->licencesHere = licences_here(game->rom);
+        }
+
+        const std::lock_guard<Lock> guard(lock_);
+        if (part.visit != listVisit_) return;
+        freeBytes_ = here.freeBytes;
+        for (std::optional<Game>& game : loaded.games)
+            if (game) measure(*game);
+        games_.put(part.first, std::move(loaded));
+        refresh();
+    }
+
+    // Whether the cursor is on a place that isn't loaded. Also before the first answer.
+    bool games_missing() const { return games_.total() != 0 && !games_.loaded(games_.cursor()); }
+
+    std::string games_message() const {
+        if (games_.total() == 0) return search_.empty() ? "This platform has no games." : "No games found.";
+        if (!games_missing()) return "";
+        return listProblem_.empty() ? "Loading the games" : listProblem_;
+    }
+
+    void move_in_games(Key key) {
+        const int before = games_.cursor() / GameList::perLoad;
+        switch (key) {
+            case Key::Up: games_.move(sbui::Move::Up); break;
+            case Key::Down: games_.move(sbui::Move::Down); break;
+            case Key::Left: games_.move(sbui::Move::Left); break;
+            case Key::Right: games_.move(sbui::Move::Right); break;
+            case Key::Previous:
+            case Key::Next: games_.page(key == Key::Next); break;
+            case Key::PreviousLetter:
+            case Key::NextLetter: games_.jump(key == Key::NextLetter); break;
+            default: return;
+        }
+        if (games_.cursor() / GameList::perLoad != before) listProblem_.clear();
+        if (!busy_) page(Screen::Games).message.clear();  // it stands where the game's name belongs
     }
 
     void key_on_games(Key key) {
-        Page& shown = page(Screen::Games);
         if (key == Key::Back) {
             if (search_.empty()) return leave_games();
             search_.clear();
-            return show_games(0, 0);
+            return show_games();
         }
         if (key == Key::Search) {
             keyboard_ = Keyboard{"Search " + platform_.name, search_};
             return;
         }
         if (key == Key::Downloads && selected_.empty()) return open_downloads();
+        if (key == Key::Next || key == Key::Previous || key == Key::NextLetter || key == Key::PreviousLetter)
+            return move_in_games(key);
         if (busy_) return;
         if (key == Key::Downloads) return choose(roms_selected(), From::Selection);
-        if (games_.empty()) {
-            if (key == Key::Ok) show_games(gamesPage_, shown.cursor);
-            return;
-        }
-        const Game& game = games_[shown.cursor];
+        if (games_.total() == 0 && key == Key::Ok) return show_games();
+        if (games_missing() && key == Key::Ok) listProblem_.clear();  // so that it is asked for again
+        const Game* chosen = games_.at(games_.cursor());
+        if (!chosen) return;
+        const Game& game = *chosen;
         if (key == Key::Select) {
             if (std::erase_if(selected_, [&](const Game& other) { return other.rom.id == game.rom.id; }) == 0)
                 selected_.push_back(game);
@@ -976,9 +1038,11 @@ private:
         }
         page(Screen::Game).message.clear();
         measure(game_);
-        for (std::vector<Game>* list : {&games_, &selected_})
-            for (Game& game : *list)
-                if (game.rom.id == game_.rom.id) measure(game);
+        const auto again = [&](Game& game) {
+            if (game.rom.id == game_.rom.id) measure(game);
+        };
+        games_.each(again);
+        std::ranges::for_each(selected_, again);
         list_files();
     }
 
@@ -1118,7 +1182,7 @@ private:
         const auto mark = [&](Game& game) {
             if (arrived_.contains(std::to_string(game.rom.id))) game.onThisPs3 = true;
         };
-        std::ranges::for_each(games_, mark);
+        games_.each(mark);
         mark(game_);
         if (screen_ == Screen::Game) list_files();
     }
@@ -1245,6 +1309,12 @@ private:
 
     // ---- What the View adds
 
+    Cell cell_at(int place) const {
+        if (!games_.loaded(place)) return {.loaded = false};
+        const Game* game = games_.at(place);
+        return game ? cell(*game) : Cell{.name = "This game is too large to show"};
+    }
+
     Cell cell(const Game& game) const {
         const auto cover = covers_.find(game.rom.cover);
         return {.id = game.rom.id,
@@ -1294,12 +1364,19 @@ private:
                 add(Key::Select, "Disconnect");
                 break;
             case Screen::Games:
-                if (!games_.empty()) add(Key::Ok, "Open");
-                else if (!busy_) add(Key::Ok, "Try again");
-                if (!games_.empty()) add(Key::Select, "Select");
+                if (games_.at(games_.cursor())) {
+                    add(Key::Ok, "Open");
+                    add(Key::Select, "Select");
+                } else if (games_.total() == 0 || (games_missing() && !listProblem_.empty())) {
+                    add(Key::Ok, "Try again");
+                }
                 add(Key::Search, "Search");
+                if (games_.total() > GameList::onePage) add(Key::Next, "Page");
+                if (!games_.letters().empty()) add(Key::NextLetter, "Letter");
+                // Without a selection Start opens Downloads here too. The bar has no room to say so.
+                if (!selected_.empty()) add(Key::Downloads, "Download selected");
                 add(Key::Back, search_.empty() ? "Back" : "End the search");
-                break;
+                return keys;
             case Screen::Game:
                 if (at_row()) {
                     const GameRow::Kind kind = gameRows_[at].kind;
@@ -1325,10 +1402,11 @@ private:
                 add(Key::Back, "Back");
                 return keys;
         }
-        add(Key::Downloads, screen == Screen::Games && !selected_.empty() ? "Download selected" : "Downloads");
+        add(Key::Downloads, "Downloads");
         return keys;
     }
 
+    static constexpr char outOfMemory[] = "The PS3 ran out of memory. Try again.";
     static constexpr char codeExpired[] = "The code has expired. Get a new code to try again.";
     static constexpr char licenceIsHere[] = "Its licence is already on this PS3.";
     static constexpr char notSupported[] = "Not supported on this PS3 yet";
@@ -1366,16 +1444,17 @@ private:
     std::vector<Platform> platforms_;  // one for each row; the heading's is empty
     Platform platform_{};
     std::string search_;
-    int gamesPage_ = 0, total_ = 0;
-    std::vector<Game> games_;  // of this page
-    std::map<std::string, std::string> covers_;  // by Rom::cover, for games_ only; empty when there is no picture
+    GameList games_;
+    int listVisit_ = 0;        // another one for each console or search that is opened
+    std::string listProblem_;  // why the last part didn't come. Until it is empty again no other one is asked for
+    std::map<std::string, std::string> covers_;  // by Rom::cover, for covers_near only; empty when there is no picture
     std::vector<Game> selected_;
     std::map<int, std::set<int>> leftOut_;  // game -> its packages and licences that the player doesn't want
     uint64_t freeBytes_ = 0;                // 0 when it isn't known
     Game game_{};
     std::vector<GameRow> gameRows_;  // one for each row of the game's page
     std::string gameNote_;           // the game page's message, when it has no other
-    std::set<std::string> arrived_;  // ids of the items that finished since this page of games was asked for
+    std::set<std::string> arrived_;  // ids of the items that finished since this list was opened
 
     std::optional<Offer> offer_;  // while the summary is open
     std::vector<Choice> choices_;

@@ -28,6 +28,10 @@ namespace
         if (g == "triangle") { return ps::GlyphShape::Triangle; }
         return ps::GlyphShape::Disc;
     }
+
+    // The buttons drawn as a box with their label: "menu" (the console's own word) and the pairs of shoulder buttons.
+    bool is_boxed(std::string_view g) { return g == "menu" || g == "L1 R1" || g == "L2 R2"; }
+    std::string_view boxed_label(std::string_view g) { return g == "menu" ? ps::gfx::menu_label() : g; }
 } // namespace
 
 void sbui::fill_round(const Rect &r, int radius, sb::gfx::Color c)
@@ -40,16 +44,16 @@ void sbui::fill_round(const Rect &r, int radius, sb::gfx::Color c)
 
 int sbui::glyph_size(std::string_view name, ps::Size size)
 {
-    if (name == "menu") { return tw(ps::grown(12, size), ps::gfx::menu_label()) + ps::grown(16, size); }
+    if (is_boxed(name)) { return tw(ps::grown(12, size), boxed_label(name)) + ps::grown(16, size); }
     return ps::grown(ps::bar_glyph::HEIGHT, size);
 }
 
 void sbui::draw_glyph(const Rect &r, std::string_view name, ps::Size size)
 {
-    if (name == "menu")
+    if (is_boxed(name))
     {
         ps::gfx::bar_glyph(ps::GlyphShape::Box, r.x, r.y, r.w, r.h, theme::EDGE, theme::GROUND, size);
-        put_center(r, ps::grown(12, size), theme::QUIET, ps::gfx::menu_label());
+        put_center(r, ps::grown(12, size), theme::QUIET, boxed_label(name));
         return;
     }
     ps::gfx::bar_glyph(disc_shape(name), r.x, r.y, r.w, r.h, theme::TEXT, theme::GROUND, size);

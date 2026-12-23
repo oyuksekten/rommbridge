@@ -18,7 +18,10 @@ public:
 
 private:
     void draw_pairing();
-    void draw_grid();
+    void draw_library();
+    void draw_name();
+    void draw_letters();
+    void draw_scroll_bar(int x, int y, int height, int first, int shown, int total);
     void draw_list(int x, int y, int width);
     void draw_row(const rb::Row& row, int x, int y, int width, int height, bool focused);
     void draw_bar();

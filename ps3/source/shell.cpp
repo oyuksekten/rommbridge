@@ -1,7 +1,9 @@
 #include "shell.hpp"
 
 #include "layout.hpp"
+#include "look.hpp"
 #include "ps/gfx.hpp"
+#include "rb/name.hpp"
 #include "sbui/qr.hpp"
 #include "sbui/theme.hpp"
 #include "sbui/widgets.hpp"
@@ -30,11 +32,11 @@ void frame(const Rect& box, int thickness, int radius, gfx::Color edge, gfx::Col
 
 void tick(const Rect& box, bool on) {
     if (!on) return frame(box, 3, 7, theme::QUIET, theme::GROUND);
-    sbui::fill_round(box, 7, theme::ACCENT);
+    sbui::fill_round(box, 7, look::accent);
     // Two strokes made of small squares, because the font has no tick.
     const int unit = box.w / 14, x = box.x + box.w / 2 - 4 * unit, y = box.y + box.h / 2;
-    for (int i = 0; i < 3 * unit; ++i) gfx::fill(x + i, y + i - unit / 2, unit + 1, unit + 1, theme::ON_ACCENT);
-    for (int i = 0; i < 5 * unit; ++i) gfx::fill(x + 3 * unit + i, y + 5 * unit / 2 - i, unit + 1, unit + 1, theme::ON_ACCENT);
+    for (int i = 0; i < 3 * unit; ++i) gfx::fill(x + i, y + i - unit / 2, unit + 1, unit + 1, look::onAccent);
+    for (int i = 0; i < 5 * unit; ++i) gfx::fill(x + 3 * unit + i, y + 5 * unit / 2 - i, unit + 1, unit + 1, look::onAccent);
 }
 
 gfx::Image image_of(const Picture& picture) {
@@ -70,8 +72,10 @@ bool Shell::update(rb::View view, const std::string& notice, int64_t millisecond
         changed = true;
     }
     std::vector<Cover> wanted;
-    for (const rb::Cell& cell : view_.cells)
+    for (const int i : layout::nearest_cells(view_.cursor, static_cast<int>(view_.cells.size()))) {
+        const rb::Cell& cell = view_.cells[static_cast<size_t>(i)];
         if (cell.coverReady && !covers_.find(wanted_cover(view_, cell))) wanted.push_back(wanted_cover(view_, cell));
+    }
     decoder_.want(std::move(wanted));
     drawn_ = true;
     return changed;
@@ -79,24 +83,27 @@ bool Shell::update(rb::View view, const std::string& notice, int64_t millisecond
 
 void Shell::draw() {
     gfx::fill(0, 0, gfx::SCREEN_W, gfx::SCREEN_H, theme::GROUND);
-    line(layout::left, layout::titleY, layout::titleSize, theme::TEXT,
-         layout::fit(measure, layout::titleSize, layout::width, view_.title));
+    const bool library = view_.rows.empty() && !view_.cells.empty();
+    const int left = library ? layout::mainLeft : layout::left, detail = measure(layout::smallSize, view_.detail);
+    line(left, layout::titleY, layout::titleSize, theme::TEXT,
+         layout::fit(measure, layout::titleSize, layout::right - left - (detail > 0 ? detail + 30 : 0), view_.title));
+    line(layout::right - detail, layout::titleY + 12, layout::smallSize, theme::QUIET, view_.detail);
     if (!view_.qr.empty()) {
         draw_pairing();
-    } else if (view_.rows.empty() && !view_.cells.empty()) {
-        draw_grid();
+    } else if (library) {
+        draw_library();
     } else if (!view_.cells.empty()) {
         const Rect& cover = layout::bigCover;
         const rb::Cell& cell = view_.cells.front();
         draw_cover(cell, cover.x, cover.y, cover.w, cover.h, 28);
-        if (cell.onThisPs3) line(cover.x, cover.y + cover.h + 14, layout::textSize, theme::ACCENT, "On this PS3");
+        if (cell.onThisPs3) line(cover.x, cover.y + cover.h + 14, layout::textSize, look::accent, "On this PS3");
         draw_list(cover.x + cover.w + 40, layout::contentTop, layout::width - cover.w - 40);
     } else {
         draw_list(layout::left, layout::contentTop, layout::width);
     }
     draw_bar();
     if (notice_.empty()) return;
-    const Rect box = {layout::left, layout::contentBottom - 48, layout::width, 48};
+    const Rect box = {left, layout::contentBottom - 48, layout::right - left, 48};
     frame(box, 2, 10, theme::INFO, theme::BANNER_INFO);
     line(box.x + 20, text_y(box.y, box.h, bodySize), bodySize, theme::TEXT, layout::fit(measure, bodySize, box.w - 40, notice_));
 }
@@ -124,7 +131,7 @@ void Shell::draw_pairing() {
         y += 34;
         const int size = code ? 64 : 28;
         for (const std::string& text : layout::wrap(measure, size, width, 3, row.detail)) {
-            line(x, y, size, code ? theme::ACCENT : theme::TEXT, text);
+            line(x, y, size, code ? look::accent : theme::TEXT, text);
             y += size * 5 / 4;
         }
         y += 32;
@@ -134,7 +141,8 @@ void Shell::draw_pairing() {
 
 void Shell::draw_cover(const rb::Cell& cell, int x, int y, int width, int height, int nameSize) {
     const Rect box = {x, y, width, height};
-    const Shown* shown = cell.coverReady ? covers_.find(wanted_cover(view_, cell)) : nullptr;
+    // Also when App has dropped the file since.
+    const Shown* shown = cell.cover.empty() ? nullptr : covers_.find(wanted_cover(view_, cell));
     if (shown && shown->image) {
         gfx::fill(x, y, width, height, theme::PANEL);
         const Rect at = layout::centred(box, shown->width, shown->height);
@@ -151,37 +159,86 @@ void Shell::draw_cover(const rb::Cell& cell, int x, int y, int width, int height
     }
 }
 
-void Shell::draw_grid() {
-    for (size_t i = 0; i < view_.cells.size() && i < static_cast<size_t>(rb::gamesPerPage); ++i) {
-        const rb::Cell& cell = view_.cells[i];
-        const Rect box = layout::grid_cell(static_cast<int>(i));
-        if (static_cast<int>(i) == view_.cursor) sbui::fill_round({box.x - 6, box.y - 6, box.w + 12, box.h + 12}, 8, theme::ACCENT);
-        draw_cover(cell, box.x, box.y, box.w, box.h, 18);
+void Shell::draw_library() {
+    gfx::fill(0, 0, layout::sideWidth, layout::barY, theme::SIDE);
+    line(48, layout::titleY, 27, theme::TEXT, rb::appName);
+
+    const Rect& area = layout::gridArea;
+    const SDL_Rect clip = {area.x, area.y, area.w, area.h};
+    SDL_RenderSetClipRect(ps::gfx::renderer(), &clip);
+    const int count = std::min(static_cast<int>(view_.cells.size()), rb::gamesShown);
+    for (int i = 0; i < count; ++i) {
+        const rb::Cell& cell = view_.cells[static_cast<size_t>(i)];
+        const Rect box = layout::cover_cell(i);
+        if (i == view_.cursor) sbui::fill_round({box.x - 4, box.y - 4, box.w + 8, box.h + 8}, 4, look::accent);
+        if (!cell.loaded) {
+            gfx::fill(box.x, box.y, box.w, box.h, theme::PANEL);
+            continue;
+        }
+        draw_cover(cell, box.x, box.y, box.w, box.h, 20);
         if (cell.onThisPs3) {
             constexpr std::string_view mark = "On this PS3";
-            gfx::fill(box.x, box.y + box.h - 28, box.w, 28, theme::rgb(0x11151B, 0xE0));
-            line(box.x + (box.w - measure(18, mark)) / 2, text_y(box.y + box.h - 28, 28, 18), 18, theme::ACCENT, mark);
+            constexpr int size = layout::smallSize, height = 32;
+            const int y = box.y + box.h - height;
+            gfx::fill(box.x, y, box.w, height, theme::rgb(0x11151B, 0xE0));
+            line(box.x + (box.w - measure(size, mark)) / 2, text_y(y, height, size), size, look::accent, mark);
         }
         if (cell.selected) {
             sbui::fill_round({box.x + box.w - 42, box.y + 4, 38, 38}, 9, theme::GROUND);
             tick({box.x + box.w - 39, box.y + 7, 32, 32}, true);
         }
     }
-    const int y = layout::contentBottom - 38;
+    SDL_RenderSetClipRect(ps::gfx::renderer(), nullptr);
+
+    draw_name();
+    if (!view_.letters.empty()) return draw_letters();
+    const int rows = (view_.total + layout::coverColumns - 1) / layout::coverColumns;
+    if (view_.total > rb::gamesShown) draw_scroll_bar(layout::right - 16, layout::contentTop, area.y + area.h - layout::contentTop,
+                                                      view_.first / layout::coverColumns, 2, rows);
+}
+
+// The chosen game, or what there is to say in its place.
+void Shell::draw_name() {
+    constexpr int width = 842, nameSize = 24;
     if (!view_.message.empty()) {
-        draw_message(layout::left, y - 2, layout::width, layout::smallSize, layout::smallLine, 2);
-    } else if (view_.cursor >= 0 && view_.cursor < static_cast<int>(view_.cells.size())) {
-        const rb::Cell& cell = view_.cells[static_cast<size_t>(view_.cursor)];
-        const int size = measure(layout::textSize, cell.size);
-        line(layout::left, y, 26, theme::TEXT, layout::fit(measure, 26, layout::width - size - 30, cell.name));
-        line(layout::right - size, y + 3, layout::textSize, theme::QUIET, cell.size);
+        if (measure(bodySize, view_.message) <= width - 24) {
+            draw_message(layout::mainLeft, layout::nameY + 2, width, bodySize, bodyLine, 1);
+        } else {
+            draw_message(layout::mainLeft, layout::nameY - 6, width, 18, 22, 2);
+        }
+        return;
     }
+    if (view_.cursor < 0 || view_.cursor >= static_cast<int>(view_.cells.size())) return;
+    const rb::Cell& cell = view_.cells[static_cast<size_t>(view_.cursor)];
+    const int size = measure(bodySize, cell.size);
+    line(layout::mainLeft, layout::nameY, nameSize, theme::TEXT, layout::fit(measure, nameSize, width - size - 30, cell.name));
+    line(layout::mainLeft + width - size, layout::nameY + 3, bodySize, theme::QUIET, cell.size);
+}
+
+void Shell::draw_letters() {
+    for (int i = 0; i < 27; ++i) {
+        const char letter = i == 0 ? '#' : static_cast<char>('A' + i - 1);
+        const bool current = letter == view_.letter, any = view_.letters.contains(letter);
+        const int size = current ? 22 : 16;
+        gfx::Color color = current ? look::accent : theme::QUIET;
+        if (!any) color.rgba = (color.rgba & 0xFFFFFF00) | 0x80;
+        const Rect box = layout::letter_box(i);
+        const std::string_view text(&letter, 1);
+        line(box.x + (box.w - measure(size, text)) / 2, text_y(box.y, box.h, size), size, color, text);
+    }
+}
+
+void Shell::draw_scroll_bar(int x, int y, int height, int first, int shown, int total) {
+    const auto thumb = layout::scroll_thumb(first, shown, total, height);
+    if (thumb.height == 0) return;
+    sbui::fill_round({x, y, 6, height}, 3, theme::LINE);
+    sbui::fill_round({x, y + thumb.y, 6, thumb.height}, 3, theme::QUIET);
 }
 
 void Shell::draw_row(const rb::Row& row, int x, int y, int width, int height, bool focused) {
     const layout::RowText text = layout::lay_out(measure, row, width);
     const int below = y + height;
-    if (focused) frame({x - 16, y, width + 32, height}, 3, 10, theme::ACCENT, theme::RAISED);
+    if (focused) frame({x - 16, y, width + 32, height}, 3, 10, look::accent, look::raised);
     y += layout::rowPadding;
     if (row.tick != rb::Tick::None) {
         tick({x, y, 28, 28}, row.tick == rb::Tick::On);
@@ -192,7 +249,7 @@ void Shell::draw_row(const rb::Row& row, int x, int y, int width, int height, bo
         line(x + width - measure(layout::smallSize, text.detail[0]), text_y(y, layout::textLine, layout::smallSize),
              layout::smallSize, focused ? theme::TEXT : theme::QUIET, text.detail[0]);
     for (const std::string& part : text.text) {
-        line(x, text_y(y, layout::textLine, layout::textSize), layout::textSize, row.heading ? theme::ACCENT : theme::TEXT, part);
+        line(x, text_y(y, layout::textLine, layout::textSize), layout::textSize, row.heading ? look::accent : theme::TEXT, part);
         y += layout::textLine;
     }
     const auto small = [&](const std::vector<std::string>& lines) {
@@ -206,7 +263,7 @@ void Shell::draw_row(const rb::Row& row, int x, int y, int width, int height, bo
     if (row.percent < 0) return;
     const Rect track = {x, below - layout::rowPadding - 9, width, 8};
     sbui::fill_round(track, 4, theme::EDGE);
-    if (row.percent > 0) sbui::fill_round({track.x, track.y, std::max(8, width * std::min(row.percent, 100) / 100), 8}, 4, theme::ACCENT);
+    if (row.percent > 0) sbui::fill_round({track.x, track.y, std::max(8, width * std::min(row.percent, 100) / 100), 8}, 4, look::accent);
 }
 
 void Shell::draw_list(int x, int y, int width) {
@@ -229,12 +286,7 @@ void Shell::draw_list(int x, int y, int width) {
     for (const rb::Row& row : view_.rows) heights.push_back(layout::lay_out(measure, row, width).height);
     firstRow_ = layout::first_row(view_.rows, heights, view_.cursor, firstRow_, area);
     const int shown = layout::rows_that_fit(heights, firstRow_, area);
-    const auto thumb = layout::scroll_thumb(view_.first + firstRow_, shown, view_.total, area);
-    if (thumb.height > 0) {
-        const int at = layout::right + 26;
-        sbui::fill_round({at, y, 6, area}, 3, theme::LINE);
-        sbui::fill_round({at, y + thumb.y, 6, thumb.height}, 3, theme::QUIET);
-    }
+    draw_scroll_bar(layout::right + 26, y, area, view_.first + firstRow_, shown, view_.total);
     for (int i = firstRow_; i < firstRow_ + shown; ++i) {
         const size_t row = static_cast<size_t>(i);
         draw_row(view_.rows[row], x, y, width, heights[row], i == view_.cursor);
@@ -243,26 +295,34 @@ void Shell::draw_list(int x, int y, int width) {
 }
 
 void Shell::draw_bar() {
-    gfx::fill(layout::left, layout::barY, layout::width, 2, theme::LINE);
-    constexpr int size = layout::smallSize, height = 30;
-    const int y = layout::barY + 14;
+    constexpr int left = 48, height = 30, gap = 26, textSize = bodySize;
+    constexpr int y = layout::barY + (gfx::SCREEN_H - layout::barY - 14 - height) / 2;  // a little above the middle
+    gfx::fill(0, layout::barY, gfx::SCREEN_W, gfx::SCREEN_H - layout::barY, theme::GROUND);
+    gfx::fill(0, layout::barY, gfx::SCREEN_W, 1, theme::LINE);
     const auto glyph = [&](rb::Key key) -> std::string_view {
         switch (key) {
             case rb::Key::Ok: return circleIsOk_ ? "circle" : "cross";
             case rb::Key::Back: return circleIsOk_ ? "cross" : "circle";
             case rb::Key::Select: return "square";
             case rb::Key::Search: return "triangle";
+            case rb::Key::Next: return "L1 R1";
+            case rb::Key::NextLetter: return "L2 R2";
             default: return "menu";
         }
     };
-    int x = layout::right;
-    for (auto key = view_.keys.rbegin(); key != view_.keys.rend(); ++key) {
-        x -= measure(size, key->second);
-        line(x, text_y(y, height, size), size, theme::TEXT, key->second);
-        const int width = sbui::glyph_size(glyph(key->first), ps::Size::Big);
-        x -= width + 9;
-        sbui::draw_glyph({x, y, width, height}, glyph(key->first), ps::Size::Big);
-        x -= 24;
+    const auto width = [&](const layout::Hints::value_type& hint) {
+        return gap + sbui::glyph_size(glyph(hint.first), ps::Size::Big) + 9 + measure(textSize, hint.second);
+    };
+    const int room = layout::right - left - measure(layout::smallSize, view_.bar);
+    int x = layout::right + gap;
+    const layout::Hints hints = layout::hints_that_fit(view_.keys, width, room);
+    for (const auto& hint : hints) x -= width(hint);
+    line(left, text_y(y, height, layout::smallSize), layout::smallSize, theme::QUIET,
+         layout::fit(measure, layout::smallSize, x - gap - left, view_.bar));
+    for (const auto& hint : hints) {
+        const int glyphWidth = sbui::glyph_size(glyph(hint.first), ps::Size::Big);
+        sbui::draw_glyph({x, y, glyphWidth, height}, glyph(hint.first), ps::Size::Big);
+        line(x + glyphWidth + 9, text_y(y, height, textSize), textSize, theme::TEXT, hint.second);
+        x += width(hint);
     }
-    line(layout::left, text_y(y, height, size), size, theme::QUIET, layout::fit(measure, size, x - layout::left, view_.bar));
 }

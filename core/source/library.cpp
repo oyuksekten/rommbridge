@@ -91,6 +91,15 @@ bool GameList::move(sbui::Move move) {
     return true;
 }
 
+void GameList::page(bool forward) {
+    if (total_ <= 0) return;
+    const int by = forward ? onePage : -onePage, next = std::clamp(cursor_ + by, 0, total_ - 1);
+    if (next == cursor_) return;
+    forward_ = forward;
+    first_ = std::max(first_ + by, 0);
+    go_to(next);
+}
+
 void GameList::jump(bool forward) {
     auto to = letters_.cend();
     if (forward) {

@@ -1,318 +1,8 @@
-#include "rb/app.hpp"
+#include "app_tools.hpp"
 
 #include "../core/source/app_text.hpp"
-#include "../core/source/lock.hpp"
-#include "check.hpp"
-#include "memory_files.hpp"
-#include "queue_tools.hpp"
 
-#include <condition_variable>
-#include <cstdlib>
-#include <mutex>
 #include <set>
-#include <thread>
-
-using rb::App;
-using rb::Cell;
-using rb::Key;
-using rb::Row;
-using rb::View;
-using rb::Worker;
-
-namespace {
-
-constexpr uint64_t GB = 1ull << 30;
-const std::string origin = "https://romm.example.com:443";
-const std::string deviceCode = "secret-device-code", newToken = "rmm_new-token", oldToken = "rmm_old-token";
-const std::string certificateText = "Check the PS3's date and time, then the server's certificate";
-
-bool has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
-
-struct GameFile {
-    int id;
-    std::string name;
-    uint64_t size;
-    std::string updated = "2026-01-02", category = "game", folder = "roms/x";
-};
-struct Game {
-    int id;
-    std::string name, slug;
-    std::vector<GameFile> files;
-};
-
-// A RomM server in memory, for all threads.
-struct Site {
-    std::mutex mutex;
-    std::condition_variable changed;
-    std::vector<rb::Request> asked;
-    std::map<std::string, rb::Net> nets;       // by the start of the address, for what doesn't answer
-    std::map<std::string, rb::Reply> replies;  // by part of the address: answers that replace the normal ones
-    std::string version = "5.5.2";
-    std::deque<std::string> polls;  // RomM's words, "approved", or "offline"; pending when empty
-    std::string platforms = R"([{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":2},
-        {"id":9,"slug":"ps2","name":"PlayStation 2","rom_count":4},{"id":1,"slug":"ps3","name":"PlayStation 3","rom_count":3},
-        {"id":8,"slug":"n64","name":"Nintendo 64","rom_count":1}])";
-    std::vector<Game> games;
-    size_t mostGames = 1000;  // a longer page is too large
-    int monster = 0;          // a game that is too large by itself
-    bool hold = false;        // requests wait until it is false again
-    int held = 0;
-
-    rb::Net send(const rb::Request& request, rb::Reply& reply) {
-        std::unique_lock lock(mutex);
-        asked.push_back(request);
-        ++held;
-        changed.notify_all();
-        changed.wait(lock, [&] { return !hold; });
-        --held;
-        for (const auto& [start, net] : nets)
-            if (request.url.starts_with(start)) return net;
-        for (const auto& [part, other] : replies)
-            if (has(request.url, part)) {
-                reply = other;
-                return rb::Net::Ok;
-            }
-        reply = {200, ""};
-        if (has(request.url, "/api/heartbeat")) {
-            reply.body = R"({"SYSTEM":{"VERSION":")" + version + R"("}})";
-        } else if (has(request.url, "/api/auth/device/init")) {
-            reply.body = R"({"device_code":")" + deviceCode + R"(","user_code":"ABCD2345","verification_path":"/pair/device",
-                "verification_path_complete":"/pair/device?user_code=ABCD2345","expires_in":600,"interval":5})";
-        } else if (has(request.url, "/api/auth/device/token")) {
-            const std::string poll = polls.empty() ? "authorization_pending" : polls.front();
-            if (!polls.empty()) polls.pop_front();
-            if (poll == "offline") return rb::Net::Offline;
-            if (poll == "approved") {
-                reply.body = R"({"id":41,"access_token":")" + newToken + R"(","device_id":"device-7"})";
-            } else {
-                reply = {400, R"({"detail":")" + poll + R"("})"};
-            }
-        } else if (request.method == "DELETE") {
-            reply.body = "null";
-        } else if (has(request.url, "/api/platforms")) {
-            reply.body = platforms;
-        } else if (has(request.url, "/api/roms?")) {
-            reply = page(request.url);
-        } else if (has(request.url, "/api/roms/")) {
-            reply = {404, R"({"detail":"Not found"})"};
-            const int id = std::atoi(request.url.c_str() + request.url.rfind('/') + 1);
-            for (const Game& game : games)
-                if (game.id == id) reply = {200, json(game)};
-        } else {
-            reply.body = "picture " + request.url;
-        }
-        return rb::Net::Ok;
-    }
-
-    int count(const std::string& part) {
-        const std::lock_guard lock(mutex);
-        return static_cast<int>(std::ranges::count_if(asked, [&](const rb::Request& r) { return has(r.url, part); }));
-    }
-
-private:
-    static std::string query(const std::string& url, const std::string& name) {
-        const size_t at = url.find(name + "=");
-        if (at == url.npos) return "";
-        const size_t start = at + name.size() + 1;
-        return url.substr(start, url.find('&', start) - start);
-    }
-    static std::string json(const Game& game) {
-        std::string files;
-        for (const GameFile& f : game.files)
-            files += std::string(files.empty() ? "" : ",") + R"({"id":)" + std::to_string(f.id) + R"(,"file_name":")" + f.name +
-                     R"(","file_path":")" + f.folder + R"(","category":")" + f.category + R"(","file_size_bytes":)" +
-                     std::to_string(f.size) + R"(,"updated_at":")" + f.updated + R"(","missing_from_fs":false})";
-        const std::string id = std::to_string(game.id);
-        return R"({"id":)" + id + R"(,"name":")" + game.name + R"(","fs_name":"x","platform_slug":")" + game.slug +
-               R"(","full_path":"roms/x/)" + id + R"(","path_cover_small":"/covers/)" + id +
-               R"(.png","missing_from_fs":false,"files":[)" + files + "]}";
-    }
-    rb::Reply page(const std::string& url) const {
-        const std::string platform = query(url, "platform_ids"), search = query(url, "search_term");
-        const std::string slug = platform == "1" ? "ps3" : platform == "5" ? "psx" : "snes";
-        const size_t offset = std::stoul(query(url, "offset")), limit = std::stoul(query(url, "limit"));
-        std::vector<const Game*> found;
-        for (const Game& game : games)
-            if (game.slug == slug && has(game.name, search)) found.push_back(&game);
-        std::string items;
-        for (size_t i = offset; i < std::min(found.size(), offset + limit); ++i) {
-            if (limit > mostGames || found[i]->id == monster) return {200, "[]"};
-            items += (items.empty() ? "" : ",") + json(*found[i]);
-        }
-        return {200, R"({"items":[)" + items + R"(],"total":)" + std::to_string(found.size()) + "}"};
-    }
-};
-
-// One thread's connection to it. Files come from queue_tools.hpp's FakeHttp.
-struct SiteHttp final : rb::Http {
-    Site& site;
-    FakeHttp& downloads;
-    SiteHttp(Site& s, FakeHttp& d) : site(s), downloads(d) {}
-    rb::Net send(const rb::Request& request, rb::Reply& reply) override { return site.send(request, reply); }
-    FetchEnd fetch(const rb::Fetch& request, const rb::Sink& sink) override { return downloads.fetch(request, sink); }
-};
-
-// MemoryFiles for several threads.
-struct SharedFiles final : rb::Files {
-    MemoryFiles& files;
-    std::recursive_mutex mutex;
-    explicit SharedFiles(MemoryFiles& f) : files(f) {}
-    template <typename Call>
-    auto alone(Call call) {
-        const std::lock_guard lock(mutex);
-        return call();
-    }
-    using R = rb::FileResult;
-    using S = const std::string&;
-    bool exists(S p) override { return alone([&] { return files.exists(p); }); }
-    R size(S p, uint64_t& b) override { return alone([&] { return files.size(p, b); }); }
-    R read(S p, uint64_t o, char* d, size_t n, size_t& g) override { return alone([&] { return files.read(p, o, d, n, g); }); }
-    bool write_atomic(S p, std::string_view c) override { return alone([&] { return files.write_atomic(p, c); }); }
-    bool append(S p, std::string_view d) override { return alone([&] { return files.append(p, d); }); }
-    bool flush(S p) override { return alone([&] { return files.flush(p); }); }
-    bool truncate(S p, uint64_t b) override { return alone([&] { return files.truncate(p, b); }); }
-    bool rename(S f, S t) override { return alone([&] { return files.rename(f, t); }); }
-    bool remove(S p) override { return alone([&] { return files.remove(p); }); }
-    R free_bytes(S p, uint64_t& b) override { return alone([&] { return files.free_bytes(p, b); }); }
-    R list(S p, std::vector<std::string>& n) override { return alone([&] { return files.list(p, n); }); }
-};
-
-const std::string accountFile = data + "/account.txt";
-
-// A PS3 with the app. Without threads: settle and download do the workers' work.
-struct Ps3 {
-    MemoryFiles files;
-    SharedFiles shared{files};
-    Site site;
-    FakeHttp downloads;
-    std::atomic<uint64_t> clock = 1000;
-    std::function<void()> onWait;
-    std::unique_ptr<App> app;
-
-    explicit Ps3(bool paired = true) {
-        if (paired) rb::save_account(files, {origin, oldToken, "device-7", std::string(32, 'a'), 40});
-        site.games = {{11, "Alpha", "snes", {{111, "alpha.sfc", 1000}}}, {12, "Beta", "snes", {{121, "beta.sfc", 1000}}}};
-        serve();
-    }
-    void serve() {
-        for (const Game& game : site.games)
-            for (const GameFile& f : game.files)
-                if (f.size < 1 << 20) downloads.served[rb::file_address(origin, game.id, f.id, f.name)] = {bytes(f.size, f.id)};
-    }
-    Ps3& start() {
-        app.reset();
-        app = std::make_unique<App>(rb::Outside{shared, [this] { return std::make_unique<SiteHttp>(site, downloads); },
-                                                [this] { return clock.load(); },
-                                                [this](int seconds) {
-                                                    clock += static_cast<uint64_t>(seconds);
-                                                    app->tick();
-                                                    if (onWait) onWait();
-                                                },
-                                                {1, 2, 3}});
-        return settle();
-    }
-    Ps3& settle() {
-        app->tick();
-        while (app->work(Worker::Jobs) || app->work(Worker::Covers)) {}
-        app->tick();
-        return *this;
-    }
-    Ps3& pass(int seconds) {
-        for (int i = 0; i < seconds; ++i) {
-            ++clock;
-            settle();
-        }
-        return *this;
-    }
-    Ps3& press(Key key) {
-        app->key(key);
-        return settle();
-    }
-    Ps3& press(std::initializer_list<Key> keys) {
-        for (const Key key : keys) press(key);
-        return *this;
-    }
-    Ps3& type(const std::string& text) {
-        CHECK(view().keyboard.has_value());
-        app->text(text);
-        return settle();
-    }
-    Ps3& download() {
-        app->work(Worker::Downloads);
-        return pass(1);
-    }
-    View view() const { return app->view(); }
-
-    // Puts the cursor on the first row that holds the text.
-    Ps3& go_to(const std::string& text) {
-        press({Key::Left, Key::Left, Key::Left});
-        for (int i = 0; i < 100; ++i) {
-            const View now = view();
-            if (now.cursor >= 0 && has(now.rows.at(static_cast<size_t>(now.cursor)).text, text)) return *this;
-            press(Key::Down);
-        }
-        std::printf("  no row: %s\n", text.c_str());
-        CHECK(false);
-        return *this;
-    }
-    Ps3& open_platform(const std::string& name) { return go_to(name).press(Key::Ok); }
-    Ps3& pair_with(const std::string& address) { return press(Key::Ok).type(address); }
-};
-
-// The Jobs thread, waiting for the server's answer to its next request.
-class Held {
-public:
-    explicit Held(Ps3& ps3) : ps3_(ps3) {
-        std::unique_lock lock(ps3_.site.mutex);
-        ps3_.site.hold = true;
-        jobs_ = std::thread([this] { ps3_.app->work(Worker::Jobs); });
-        ps3_.site.changed.wait(lock, [&] { return ps3_.site.held == 1; });
-    }
-    // Lets the answer come, and that one job end.
-    void release() {
-        {
-            const std::lock_guard lock(ps3_.site.mutex);
-            ps3_.site.hold = false;
-            ps3_.site.changed.notify_all();
-        }
-        jobs_.join();
-    }
-
-private:
-    Ps3& ps3_;
-    std::thread jobs_;
-};
-
-std::string all_text(const View& view) {
-    std::string text = view.title + "\n" + view.message + "\n" + view.bar + "\n" + view.qr + "\n";
-    for (const Row& row : view.rows) text += row.text + "|" + row.detail + "|" + row.note + "\n";
-    for (const Cell& cell : view.cells) text += cell.name + "|" + cell.size + "|" + cell.cover + "\n";
-    for (const auto& [key, label] : view.keys) text += label + "\n";
-    if (view.keyboard) text += view.keyboard->title + "|" + view.keyboard->text + "\n";
-    return text;
-}
-Row row(const View& view, const std::string& text) {
-    for (const Row& row : view.rows)
-        if (has(row.text, text)) return row;
-    std::printf("  no row: %s\n%s", text.c_str(), all_text(view).c_str());
-    CHECK(false);
-    return {};
-}
-std::string label(const View& view, Key wanted) {
-    for (const auto& [key, label] : view.keys)
-        if (key == wanted) return label;
-    return "";
-}
-std::vector<Game> many_games(int count, uint64_t size = 1000) {
-    std::vector<Game> games;
-    for (int i = 0; i < count; ++i) {
-        const std::string name = "Game " + std::to_string(100 + i);
-        games.push_back({100 + i, name, "snes", {{1000 + i, name + ".sfc", size}}});
-    }
-    return games;
-}
-
-}  // namespace
 
 // ---- Pairing
 
@@ -662,95 +352,407 @@ TEST(games_page) {
     CHECK(view.bar == "120 GB free");
 }
 
-TEST(pages_and_the_cursor) {
+namespace {
+// Without doing any work, as when the player is faster than the server.
+void keys_only(Ps3& ps3, Key key, int times = 1) {
+    for (int i = 0; i < times; ++i) ps3.app->key(key);
+}
+Cell at_cursor(const View& view) {
+    if (view.cursor >= 0 && view.cursor < static_cast<int>(view.cells.size())) return view.cells[static_cast<size_t>(view.cursor)];
+    CHECK(!"the cursor is on a game");
+    return {};
+}
+Ps3& open_games(Ps3& ps3, std::vector<Game> games) {
+    ps3.site.games = std::move(games);
+    ps3.serve();
+    return ps3.start().open_platform("Super Nintendo");
+}
+// 200 games of A and 100 of Z.
+std::vector<Game> a_to_z(uint64_t size = 1000) {
+    std::vector<Game> games = many_games(300, size);
+    for (size_t i = 0; i < games.size(); ++i) games[i].name = (i < 200 ? "A" : "Z") + games[i].name;
+    return games;
+}
+int requests(Ps3& ps3) { return ps3.site.count("/api/roms?"); }
+}  // namespace
+
+TEST(library_scrolls_and_loads_ahead) {
     Ps3 ps3;
-    ps3.site.games = many_games(60);
-    ps3.start().open_platform("Super Nintendo");
-    CHECK(ps3.view().cells.size() == 24);
-    CHECK(has(ps3.view().title, "page 1 of 3"));
+    open_games(ps3, many_games(60));
+    View view = ps3.view();
+    CHECK(view.cells.size() == 15 && view.first == 0 && view.total == 60 && view.cursor == 0);
+    CHECK(view.title == "Super Nintendo" && view.detail == "60 games" && view.message.empty() && !view.waiting);
+    CHECK(requests(ps3) == 2);
+    CHECK(ps3.site.count("with_char_index=true&") == 1);
+    for (const rb::Request& request : ps3.site.asked)
+        if (has(request.url, "with_char_index=true&")) CHECK(has(request.url, "&offset=0&limit=25&"));
     ps3.press({Key::Up, Key::Left});  // nothing before it
     CHECK(ps3.view().cursor == 0);
-    ps3.press({Key::Right, Key::Right, Key::Down, Key::Down});
-    CHECK(ps3.view().cursor == 2 + 2 * rb::gridColumns);
+    ps3.press({Key::Down, Key::Down, Key::Down});
+    CHECK(ps3.view().first == 10 && at_cursor(ps3.view()).name == "Game 115");
+    CHECK(requests(ps3) == 2);
     ps3.press(Key::Down);
-    CHECK(has(ps3.view().title, "page 2 of 3"));
-    CHECK(ps3.view().cursor == 2 && ps3.view().cells.at(0).name == "Game 124");
-    ps3.press(Key::Up);
-    CHECK(has(ps3.view().title, "page 1 of 3") && ps3.view().cursor == 2 + 2 * rb::gridColumns);
-    ps3.press({Key::Down, Key::Down, Key::Down, Key::Down});
-    CHECK(has(ps3.view().title, "page 3 of 3") && ps3.view().cells.size() == 12);
-    ps3.press({Key::Right, Key::Right, Key::Right, Key::Down});  // to the shorter last row
-    CHECK(ps3.view().cursor == 11);
-    ps3.press({Key::Down, Key::Right});  // nothing after it
-    CHECK(ps3.view().cursor == 11 && has(ps3.view().title, "page 3 of 3"));
+    CHECK(ps3.view().first == 15 && requests(ps3) == 3);
+
+    for (int i = 0; i < 20; ++i) ps3.press(Key::Down);
+    for (int i = 0; i < 9; ++i) ps3.press(Key::Right);
+    view = ps3.view();
+    CHECK(view.first == 50 && view.cells.size() == 10 && view.cursor == 9 && at_cursor(view).name == "Game 159");
+    CHECK(requests(ps3) == 3);
+}
+
+TEST(numbers_of_games) {
+    CHECK(rb::games_text(0) == "0 games" && rb::games_text(1) == "1 game" && rb::games_text(999) == "999 games");
+    CHECK(rb::games_text(1000) == "1,000 games" && rb::games_text(1241) == "1,241 games");
+    CHECK(rb::games_text(1000000) == "1,000,000 games");
+}
+
+TEST(letters_in_the_library) {
+    Ps3 ps3;
+    std::vector<Game> games = many_games(100);
+    for (size_t i = 0; i < games.size(); ++i) games[i].name = (i < 3 ? "7" : i < 60 ? "D" : "M") + games[i].name;
+    open_games(ps3, games);
+    CHECK(ps3.view().letters == "#DM" && ps3.view().letter == '#' && label(ps3.view(), Key::NextLetter) == "Letter");
+    ps3.press(Key::NextLetter);
+    CHECK(ps3.view().letter == 'D' && at_cursor(ps3.view()).name == "DGame 103");
+    ps3.press(Key::NextLetter);
+    CHECK(ps3.view().letter == 'M' && at_cursor(ps3.view()).name == "MGame 160");
+    ps3.press({Key::NextLetter, Key::Down, Key::PreviousLetter});
+    CHECK(at_cursor(ps3.view()).name == "DGame 103");
+
+    CHECK(label(ps3.view(), Key::Downloads).empty());  // it still opens Downloads
+    ps3.press(Key::Select);
+    CHECK(label(ps3.view(), Key::Downloads) == "Download selected");
+    ps3.press(Key::PreviousLetter);
+    CHECK(ps3.view().letter == '#' && ps3.view().letters == "#DM");
+
+    ps3.press(Key::Select).press(Key::Search).type("Game");
+    const auto no_letters = [&] {
+        CHECK(ps3.view().letters.empty() && ps3.view().letter == 0 && label(ps3.view(), Key::NextLetter).empty());
+        const View before = ps3.view();
+        ps3.press({Key::NextLetter, Key::PreviousLetter});
+        CHECK(ps3.view() == before);
+    };
+    no_letters();
+    CHECK(ps3.site.count("with_char_index=true") == 1);
+    ps3.site.charIndex = false;
+    ps3.press(Key::Back);
+    CHECK(ps3.view().total == 100);
+    no_letters();
+    CHECK(ps3.site.count("with_char_index=true") == 2);  // it isn't asked again and again
+}
+
+TEST(pages_in_the_library) {
+    Ps3 ps3;
+    open_games(ps3, many_games(60)).press({Key::Right, Key::Down, Key::Down});
+    CHECK(label(ps3.view(), Key::Next) == "Page" && ps3.view().first == 5);
+    ps3.press(Key::Next);
+    CHECK(ps3.view().first == 15 && ps3.view().cursor == 6 && at_cursor(ps3.view()).name == "Game 121");
+    ps3.press(Key::Previous);
+    CHECK(ps3.view().first == 5 && ps3.view().cursor == 6);
+    for (int i = 0; i < 9; ++i) ps3.press(Key::Next);
+    CHECK(at_cursor(ps3.view()).name == "Game 159");
+
+    // Also in a search and without letters. A single page needs no hint.
+    ps3.site.charIndex = false;
+    ps3.press(Key::Search).type("Game").press(Key::Next);
+    CHECK(at_cursor(ps3.view()).name == "Game 110" && label(ps3.view(), Key::Next) == "Page");
+    CHECK(label(ps3.view(), Key::NextLetter).empty());
+    ps3.press(Key::Back).press(Key::Next);
+    CHECK(at_cursor(ps3.view()).name == "Game 110");
+    ps3.site.games.resize(10);
+    ps3.press(Key::Search).type("Game");
+    CHECK(ps3.view().total == 10 && label(ps3.view(), Key::Next).empty());
+    ps3.press(Key::Next);
+    CHECK(ps3.view().cursor == 9);
+}
+
+TEST(a_part_that_is_still_loading) {
+    Ps3 ps3;
+    std::vector<Game> games = many_games(200);
+    games.back().name = "Zebra";
+    open_games(ps3, games);
+    const int before = requests(ps3);
+    keys_only(ps3, Key::NextLetter);
+    const auto waits = [&] {
+        const View view = ps3.view();
+        CHECK(!view.cells.empty() && std::ranges::none_of(view.cells, &Cell::loaded));
+        CHECK(view.message == "Loading the games" && view.waiting && view.total == 200);
+        CHECK(label(view, Key::Ok).empty() && label(view, Key::Select).empty() && label(view, Key::Search) == "Search");
+    };
+    waits();
+    CHECK(ps3.view().first == 190 && ps3.view().cursor == 9);
+    keys_only(ps3, Key::Ok);
+    keys_only(ps3, Key::Select);
+    waits();
+    CHECK(ps3.view().title == "Super Nintendo" && !has(ps3.view().bar, "1 game"));
+    keys_only(ps3, Key::Up, 2);
+    keys_only(ps3, Key::Right);
+    waits();
+    CHECK(ps3.view().first == 185 && ps3.view().cursor == 4 && requests(ps3) == before);
+    ps3.settle();
+    CHECK(at_cursor(ps3.view()).name == "Game 289" && std::ranges::all_of(ps3.view().cells, &Cell::loaded));
+    CHECK(ps3.view().message.empty() && !ps3.view().waiting && label(ps3.view(), Key::Ok) == "Open");
+    CHECK(requests(ps3) == before + 2);  // nothing of what lies between
+}
+
+TEST(a_failed_part_can_be_tried_again) {
+    for (const bool memory : {false, true}) {
+        Ps3 ps3;
+        open_games(ps3, many_games(300));
+        const auto fail = [&](bool on) {
+            if (!memory) return ps3.site.nets.clear(), on ? void(ps3.site.nets["https://"] = rb::Net::Offline) : void();
+            ps3.files.before = nullptr;
+            if (on) ps3.files.before = [](std::string_view name, const std::string&) {
+                if (name == "free_bytes") throw std::bad_alloc();
+            };
+        };
+        const auto failed = [&] {
+            const View view = ps3.view();
+            CHECK(view.message == (memory ? "The PS3 ran out of memory. Try again."
+                                          : "The server can't be reached. Check the network and the server."));
+            CHECK(!view.waiting && !at_cursor(view).loaded);
+            CHECK(label(view, Key::Ok) == "Try again" && label(view, Key::Select).empty());
+            const int before = requests(ps3);
+            for (int i = 0; i < 10; ++i) ps3.settle();
+            CHECK(requests(ps3) == before);
+        };
+        fail(true);
+        for (int i = 0; i < 30 && at_cursor(ps3.view()).loaded; ++i) ps3.press(Key::Down);
+        CHECK(ps3.view().first > 0);
+        failed();
+        ps3.press(Key::Ok);
+        failed();
+        fail(false);
+        ps3.press(Key::Ok);
+        CHECK(at_cursor(ps3.view()).loaded && ps3.view().message.empty() && label(ps3.view(), Key::Ok) == "Open");
+
+        // Moving on tries again too, once for each part.
+        fail(true);
+        const int before = requests(ps3);
+        for (int i = 0; i < 20; ++i) ps3.press(Key::Down);
+        failed();
+        CHECK(requests(ps3) - before <= 6);
+        fail(false);
+        for (int i = 0; i < 5; ++i) ps3.press(Key::Down);
+        CHECK(at_cursor(ps3.view()).loaded && ps3.view().message.empty());
+    }
+}
+
+// The failure of what the player has left behind says nothing about where they are now.
+TEST(a_late_failure_does_not_stop_the_next_part) {
+    Ps3 ps3;
+    open_games(ps3, a_to_z());
+    keys_only(ps3, Key::Down, 12);  // to the third part, which isn't here yet
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    Held held(ps3);
+    keys_only(ps3, Key::NextLetter);
+    held.release();
+    ps3.site.nets.clear();
+    CHECK(ps3.view().message == "Loading the games");
+    CHECK(at_cursor(ps3.settle().view()).name == "ZGame 300");
+}
+
+// A library that shrinks or grows while the player is in it.
+TEST(games_that_come_and_go_while_scrolling) {
+    Ps3 ps3;
+    open_games(ps3, a_to_z());
+    keys_only(ps3, Key::NextLetter);
+    keys_only(ps3, Key::Down, 19);
+    ps3.site.games.erase(ps3.site.games.begin() + 10, ps3.site.games.end());
+    ps3.settle();
+    CHECK(ps3.view().total == 10 && ps3.view().detail == "10 games" && ps3.view().letters == "A");
+    CHECK(ps3.view().cursor == 9 && at_cursor(ps3.view()).name == "AGame 109");
+    ps3.site.games.clear();
+    ps3.press({Key::Search}).type("").press(Key::Ok);
+    CHECK(ps3.view().cells.empty() && ps3.view().cursor == -1 && ps3.view().message == "This platform has no games.");
+    ps3.site.games = many_games(3);
+    CHECK(label(ps3.view(), Key::Ok) == "Try again" && ps3.press(Key::Ok).view().cells.size() == 3);
+}
+
+TEST(a_refused_part_signs_in_again) {
+    Ps3 ps3;
+    open_games(ps3, many_games(100)).press({Key::Select, Key::Downloads, Key::Ok, Key::Back});
+    CHECK(ps3.view().title == "Super Nintendo");
+    ps3.site.replies["/api/roms?"] = {401, ""};
+    for (int i = 0; i < 6; ++i) ps3.press(Key::Down);
+    CHECK(has(ps3.view().title, "Sign in") && has(all_text(ps3.view()), "ABCD2345"));
+    CHECK(ps3.press(Key::Downloads).view().rows.size() == 1);
+}
+
+// Opening a game isn't another visit of the list.
+TEST(opening_a_game_does_not_load_the_list_again) {
+    Ps3 ps3;
+    open_games(ps3, many_games(60)).press({Key::Down, Key::Down, Key::Right});
+    const int before = requests(ps3);
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().title == "Game 111");
+    ps3.press({Key::Downloads, Key::Back, Key::Back});
+    CHECK(at_cursor(ps3.view()).name == "Game 111" && ps3.view().first == 5 && requests(ps3) == before);
 }
 
 TEST(a_page_too_large_is_read_in_parts) {
     Ps3 ps3;
-    ps3.site.games = many_games(30);
     ps3.site.mostGames = 7;
-    ps3.start().open_platform("Super Nintendo");
-    CHECK(ps3.view().cells.size() == 24);
-    CHECK(ps3.view().cells.at(23).name == "Game 123");
-    CHECK(ps3.view().message.empty());
+    open_games(ps3, many_games(30));
+    CHECK(ps3.view().cells.size() == 15 && ps3.view().cells.at(14).name == "Game 114" && ps3.view().message.empty());
+    CHECK(ps3.view().letters == "G");
+    for (int i = 0; i < 6; ++i) ps3.press(Key::Down);
+    CHECK(at_cursor(ps3.view()).name == "Game 125");
 
-    ps3.site.monster = 103;  // one game is left out, the others stay in their places
+    ps3.site.monster = 103;  // one game can't be shown, and the others stay in their places
     ps3.press(Key::Back).open_platform("Super Nintendo");
-    CHECK(ps3.view().cells.size() == 23);
-    CHECK(has(ps3.view().message, "One game"));
+    CHECK(ps3.view().total == 30 && ps3.view().message.empty());
+    CHECK(ps3.view().cells.at(3).name == "This game is too large to show" && ps3.view().cells.at(3).loaded);
+    CHECK(ps3.view().cells.at(4).name == "Game 104" && label(ps3.view(), Key::Ok) == "Open");
+    ps3.press({Key::Right, Key::Right, Key::Right});
+    CHECK(ps3.view().cursor == 3 && label(ps3.view(), Key::Ok).empty() && label(ps3.view(), Key::Select).empty());
+    const View before = ps3.view();
+    CHECK(ps3.press({Key::Ok, Key::Select}).view() == before);
 
     ps3.site.mostGames = 0;
     ps3.press(Key::Back);
-    const int before = ps3.site.count("/api/roms?");
+    const int asked = requests(ps3);
     ps3.open_platform("Super Nintendo");
-    CHECK(ps3.view().cells.empty());
-    CHECK(has(ps3.view().message, "couldn't be read"));
-    CHECK(ps3.site.count("/api/roms?") - before < 10);
+    CHECK(ps3.view().cells.empty() && has(ps3.view().message, "couldn't be read"));
+    CHECK(label(ps3.view(), Key::Ok) == "Try again" && requests(ps3) - asked < 10);
 }
 
-TEST(covers_of_the_page_only) {
+TEST(a_library_that_grows_while_a_part_is_read) {
     Ps3 ps3;
-    ps3.site.games = many_games(30);
+    ps3.site.mostGames = 6;
+    ps3.site.afterPage = [&] { ps3.site.games = many_games(ps3.site.count_now("limit=6&") > 0 ? 20 : 8); };
+    open_games(ps3, many_games(8));
+    CHECK(ps3.view().total == 20 && ps3.view().cells.size() == 15);
+    for (size_t i = 0; i < ps3.view().cells.size(); ++i)
+        CHECK(ps3.view().cells.at(i).name == "Game " + std::to_string(100 + i));
+}
+
+TEST(covers_nearest_first) {
+    Ps3 ps3;
     ps3.site.replies["/covers/101.png"] = {404, ""};
-    ps3.start().open_platform("Super Nintendo");
+    open_games(ps3, a_to_z());
+    const auto covers = [&] {
+        std::vector<std::string> asked;
+        for (const rb::Request& request : ps3.site.asked)
+            if (has(request.url, "/covers/")) asked.push_back(request.url.substr(request.url.rfind('/') + 1));
+        return asked;
+    };
+    std::vector<std::string> asked = covers();
+    CHECK(asked.size() == 20 && asked.at(0) == "100.png" && asked.at(1) == "101.png");
     const std::string first = ps3.view().cells.at(0).cover;
-    CHECK(ps3.view().cells.at(0).coverReady);
-    CHECK(has(ps3.app->cover(first), "picture https://romm.example.com:443/covers/100.png"));
-    CHECK(!ps3.view().cells.at(1).coverReady);
-    CHECK(ps3.site.count("/covers/") == 24);  // each once, also the missing one
-    ps3.press({Key::Down, Key::Down, Key::Down});
-    CHECK(ps3.site.count("/covers/") == 30);
-    CHECK(ps3.app->cover(first).empty());
-    CHECK(!has(all_text(ps3.view()), oldToken));
+    CHECK(ps3.view().cells.at(0).coverReady && !ps3.view().cells.at(1).coverReady);
+    CHECK(ps3.app->cover(first) == "picture https://romm.example.com:443/covers/100.png");
+    ps3.press({Key::Down, Key::Down, Key::Right});
+    asked = covers();
+    CHECK(std::set(asked.begin(), asked.end()).size() == asked.size());  // each once, also the missing one
+
+    const size_t before = asked.size();
+    keys_only(ps3, Key::NextLetter);
+    ps3.settle();
+    asked = covers();
+    CHECK(asked.at(before) == "300.png" && asked.size() - before == 24);
+    CHECK(ps3.app->cover(first).empty() && !ps3.app->cover(at_cursor(ps3.view()).cover).empty());
+    ps3.settle();
+    CHECK(covers().size() == asked.size() && !has(all_text(ps3.view()), oldToken));
 }
 
-TEST(selections_survive_pages_and_searches) {
+TEST(games_without_a_cover) {
     Ps3 ps3;
-    ps3.site.games = many_games(60, GB);
-    ps3.site.games.push_back({900, "Zebra", "snes", {{9000, "zebra.sfc", 2 * GB}}});
+    std::vector<Game> games = many_games(10);
+    games.at(0).cover = false;
+    open_games(ps3, games);
+    CHECK(ps3.view().cells.at(0).cover.empty() && !ps3.view().cells.at(0).coverReady && ps3.view().cells.at(1).coverReady);
+    CHECK(ps3.site.count("/covers/") == 9);
+}
+
+TEST(selections_survive_scrolling_and_searches) {
+    Ps3 ps3;
+    std::vector<Game> games = a_to_z(GB);
+    for (const size_t place : {0u, 200u}) games.at(place).files.at(0).size = 1000;
     ps3.files.space = 120 * GB;
-    ps3.start().open_platform("Super Nintendo").press({Key::Select, Key::Right, Key::Select});
+    open_games(ps3, games).press({Key::Select, Key::NextLetter});
+    for (int i = 0; i < 20; ++i) ps3.press(Key::Down);
+    ps3.press({Key::Select, Key::PreviousLetter, Key::PreviousLetter});  // to Z, then to A
+    CHECK(ps3.view().first == 0 && ps3.view().cells.at(0).selected && !ps3.view().cells.at(1).selected);
+    ps3.press({Key::Select, Key::Right, Key::Select});
     CHECK(ps3.view().bar == "2 games, 2 GB, 120 GB free");
-    ps3.press({Key::Down, Key::Down, Key::Down});
-    CHECK(has(ps3.view().title, "page 2"));
-    CHECK(!ps3.view().cells.at(0).selected);
-    ps3.press(Key::Select);
-    ps3.press(Key::Search).type(" Zebra ");
-    CHECK(has(ps3.view().title, "Zebra"));
+
+    ps3.press(Key::Search).type(" 250 ");
+    CHECK(ps3.view().title == "Super Nintendo, search: 250" && ps3.view().detail == "1 game");
     CHECK(ps3.view().cells.size() == 1);
+    ps3.press(Key::Select);
     CHECK(ps3.view().bar == "3 games, 3 GB, 120 GB free");
-    ps3.press(Key::Select);
-    CHECK(ps3.view().bar == "4 games, 5 GB, 120 GB free");
     ps3.press(Key::Search);
-    CHECK(ps3.view().keyboard && ps3.view().keyboard->text == "Zebra");
+    CHECK(ps3.view().keyboard && ps3.view().keyboard->text == "250");
     ps3.type("");
-    CHECK(ps3.view().cells.at(0).selected && ps3.view().cells.at(1).selected && !ps3.view().cells.at(2).selected);
-    ps3.press(Key::Select);
-    CHECK(ps3.view().bar == "3 games, 4 GB, 120 GB free");
+    CHECK(!ps3.view().cells.at(0).selected && ps3.view().cells.at(1).selected);
+    ps3.press({Key::Right, Key::Select});
+    CHECK(ps3.view().bar == "2 games, 2 GB, 120 GB free");
 
     ps3.press(Key::Back).open_platform("Super Nintendo");
-    CHECK(ps3.view().bar == "120 GB free");
-    CHECK(!ps3.view().cells.at(1).selected);
+    CHECK(ps3.view().bar == "120 GB free" && !ps3.view().cells.at(1).selected);
+
+    // Both ends of the list, in one batch.
+    ps3.press({Key::Select, Key::NextLetter, Key::Select, Key::Downloads, Key::Ok}).download();
+    CHECK(ps3.view().bar == "2 ready" && ps3.view().rows.at(0).text == "AGame 100" && ps3.view().rows.at(1).text == "ZGame 300");
+}
+
+TEST(a_left_out_package_survives_scrolling) {
+    Ps3 ps3;
+    for (int i = 0; i < 300; ++i) {
+        const std::string name = (i < 200 ? "A" : "Z") + std::to_string(100 + i);
+        ps3.site.games.push_back({100 + i, name, "ps3", {{1000 + i, name + ".pkg", 3000}}});
+    }
+    ps3.site.games.at(2).files = {{311, "base.pkg", 3000}, {312, "extra.pkg", 2000, "2026", "dlc"}};
+    ps3.serve();
+    ps3.start().open_platform("PlayStation 3").press(Key::Ok).go_to("extra.pkg").press({Key::Select, Key::Back, Key::Select});
+    CHECK(ps3.view().bar.starts_with("1 game, 2.9 KB, "));
+    ps3.press({Key::NextLetter, Key::PreviousLetter});
+    CHECK(ps3.view().cells.at(0).selected && ps3.view().cells.at(0).size == "2.9 KB");
+    ps3.press(Key::Ok);
+    CHECK(row(ps3.view(), "extra.pkg").tick == rb::Tick::Off);
+    ps3.press({Key::Back, Key::Downloads, Key::Ok}).download();
+    CHECK(ps3.view().bar == "1 ready" && ps3.files.files.contains("/dev_hdd0/packages/base.pkg"));
+    CHECK(!ps3.files.files.contains("/dev_hdd0/packages/extra.pkg"));
+}
+
+TEST(a_game_that_finished_out_of_sight) {
+    Ps3 ps3;
+    open_games(ps3, a_to_z()).press({Key::Select, Key::Downloads, Key::Ok, Key::Back, Key::NextLetter});
+    CHECK(ps3.view().letter == 'Z');
+    ps3.download().press(Key::PreviousLetter);
+    CHECK(ps3.view().cells.at(0).name == "AGame 100" && ps3.view().cells.at(0).onThisPs3);
+    CHECK(!ps3.view().cells.at(1).onThisPs3);
+
+    // It finishes while its part is on the way, after the look at the drive.
+    ps3.press({Key::Right, Key::Select, Key::Downloads, Key::Ok, Key::Back, Key::NextLetter});
+    keys_only(ps3, Key::PreviousLetter);
+    bool looked = false;
+    ps3.files.before = [&](std::string_view name, const std::string&) {
+        if (name != "free_bytes" || looked) return;
+        looked = true;
+        ps3.app->work(Worker::Downloads);
+        ps3.clock += 1;
+        ps3.app->tick();
+    };
+    ps3.settle();
+    ps3.files.before = nullptr;
+    CHECK(looked && ps3.view().cells.at(1).onThisPs3);
+}
+
+TEST(a_long_way_down_during_a_download) {
+    Ps3 ps3;
+    open_games(ps3, many_games(300)).press({Key::Select, Key::Downloads, Key::Ok, Key::Back});
+    int pressed = 0;
+    ps3.downloads.beforeSink = [&](size_t) {
+        for (; pressed < 50; ++pressed) ps3.app->key(Key::Down);
+        CHECK(ps3.view().waiting && ps3.view().first == 245);
+    };
+    ps3.download();
+    CHECK(pressed == 50 && ps3.downloads.fetches.size() == 1);
+    CHECK(ps3.files.files.at("/dev_hdd0/ROMS/snes/Game 100.sfc").data.size() == 1000);
+    CHECK(at_cursor(ps3.view()).name == "Game 350" && ps3.press(Key::Downloads).view().bar == "1 ready");
 }
 
 TEST(back_ends_a_search_first) {
@@ -770,7 +772,7 @@ TEST(selection_bar) {
     ps3.site.games = many_games(12, 38 * GB / 12);
     ps3.files.space = 120 * GB;
     ps3.start().open_platform("Super Nintendo");
-    for (int i = 0; i < 12; ++i) ps3.press({Key::Select, Key::Right});
+    ps3.select_games(12);
     CHECK(ps3.view().bar == "12 games, 38 GB, 120 GB free");
 }
 
@@ -1225,7 +1227,7 @@ TEST(the_summary_asks_once) {
                       {6, "Twin B", "snes", {{60, "twin.sfc", 5}}}};
     ps3.files.files["/dev_hdd0/ROMS/snes/here.sfc"] = {"old", 3, true};
     ps3.start().open_platform("Super Nintendo");
-    for (int i = 0; i < 6; ++i) ps3.press({Key::Select, Key::Right});
+    ps3.select_games(6);
     ps3.press(Key::Downloads);
     const std::string text = all_text(ps3.view());
     const auto under = [](const std::string& all, const std::string& heading, const std::string& name) {
@@ -1252,7 +1254,7 @@ TEST(the_summary_asks_once) {
     CHECK(ps3.view().rows.size() == 2);
     CHECK(ps3.view().rows.at(0).text == "Fits" && ps3.view().rows.at(1).text == "Twin A");
 
-    ps3.press({Key::Back, Key::Left, Key::Left, Key::Left, Key::Left, Key::Left, Key::Left, Key::Select, Key::Downloads});
+    ps3.press({Key::Back, Key::Up, Key::Select, Key::Downloads});
     CHECK(has(ps3.view().title, "Nothing to download"));
     CHECK(under(all_text(ps3.view()), "Already in your downloads", "Fits"));
     CHECK(ps3.press(Key::Ok).view().cells.size() == 6);  // Go back is the only choice
@@ -1270,7 +1272,7 @@ namespace {
 // Starts all games of the platform. The view is the Downloads page.
 Ps3& start_all(Ps3& ps3) {
     ps3.start().open_platform("Super Nintendo");
-    for (size_t i = 0; i < ps3.site.games.size(); ++i) ps3.press({Key::Select, Key::Right});
+    ps3.select_games(static_cast<int>(ps3.site.games.size()));
     ps3.press({Key::Downloads, Key::Ok});
     CHECK(ps3.view().title == "Downloads");
     return ps3;
@@ -1718,10 +1720,13 @@ TEST(all_threads_together) {
         }
     };
     ps3.app->key(Key::Ok);
-    until([](const View& view) { return view.cells.size() == 24; });
+    const auto all_loaded = [](const View& view) { return view.cells.size() == 15 && std::ranges::all_of(view.cells, &Cell::loaded); };
+    until(all_loaded);
     for (int i = 0; i < 24; ++i) {
+        if (i > 0) ps3.app->key(i % 5 == 0 ? Key::Down : Key::Right);
+        for (int left = 0; left < 4 && i % 5 == 0; ++left) ps3.app->key(Key::Left);
+        until(all_loaded);
         ps3.app->key(Key::Select);
-        if (i < 23) ps3.app->key(Key::Right);
     }
     ps3.app->key(Key::Downloads);
     until([](const View& view) { return view.title == "Ready to download"; });

@@ -15,7 +15,7 @@ namespace rb {
 
 // "4.7 GB". A GB is 1024 MB, as in the PS3's own menu.
 std::string size_text(uint64_t bytes);
-std::string games_text(size_t count);  // "1 game", "12 games"
+std::string games_text(size_t count);  // "1 game", "1,241 games"
 // "12 games, 38 GB, 120 GB free", without the parts that aren't there.
 std::string selection_text(size_t count, uint64_t bytes, std::optional<uint64_t> freeBytes);
 

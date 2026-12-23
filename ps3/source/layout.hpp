@@ -16,7 +16,7 @@ using Measure = std::function<int(int size, std::string_view text)>;
 
 // TVs can hide a strip along each edge.
 inline constexpr int left = 60, right = 1220, width = right - left;
-inline constexpr int titleY = 36, contentTop = 92, contentBottom = 624, barY = 640;
+inline constexpr int titleY = 34, contentTop = 92, contentBottom = 624, barY = 640;
 
 inline constexpr int titleSize = 32, textSize = 22, smallSize = 20;
 inline constexpr int textLine = 28, smallLine = 27;
@@ -39,9 +39,19 @@ int first_row(const std::vector<rb::Row>& rows, const std::vector<int>& heights,
 // How many rows fit from `first` on.
 int rows_that_fit(const std::vector<int>& heights, int first, int area);
 
-// A game in the grid: the box for its cover, and the frame around that when the cursor is on it.
-inline constexpr int coverBoxWidth = 128, coverBoxHeight = 150;
-Rect grid_cell(int index);
+// The library, beside the strip at the left. nameY: the line below the covers.
+inline constexpr int sideWidth = 272, mainLeft = 304, mainWidth = 916, nameY = 596;
+inline constexpr int coverColumns = 5, coverBoxWidth = 154, coverBoxHeight = 208;
+Rect cover_cell(int index);
+inline constexpr Rect gridArea = {300, 88, 850, 496};  // nothing of a cover is drawn outside
+Rect letter_box(int index);                            // 0 is '#', 26 is 'Z'
+// The places of `count` cells, the nearest to the cursor first.
+std::vector<int> nearest_cells(int cursor, int count);
+
+// View::keys without the hints that have no room: first the letters go, then the pages. Never another one.
+using Hints = decltype(rb::View::keys);
+Hints hints_that_fit(Hints, const std::function<int(const Hints::value_type&)>& width, int room);
+
 // The cover on the game's own page.
 inline constexpr Rect bigCover = {left, contentTop, 320, 450};
 // A picture of this size in the middle of a box.
