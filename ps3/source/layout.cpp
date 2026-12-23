@@ -121,8 +121,18 @@ Rect tile(int index) {
     constexpr int width = 217, height = 168, gap = 16;
     return {mainLeft + index % rb::tileColumns * (width + gap), contentTop + index / rb::tileColumns * (height + gap), width, height};
 }
-Rect tile_icon(const Rect& tile) {
-    constexpr int side = 92;
+TileName tile_name(const Measure& measure, std::string_view name, bool withIcon) {
+    constexpr int width = 201, size = 21, step = 27, countLine = 23;
+    if (!withIcon) {
+        std::vector<std::string> lines = wrap(measure, size, width, 3, name);
+        const int height = static_cast<int>(lines.size()) * step + countLine;
+        return {std::move(lines), size, step, (tile(0).h - height) / 2};
+    }
+    if (measure(size, name) <= width) return {{std::string(name)}, size, step, 109};
+    return {wrap(measure, 18, width, 2, name), 18, 21, 90};
+}
+Rect tile_icon(const Rect& tile, size_t nameLines) {
+    const int side = nameLines > 1 ? 76 : 92;
     return {tile.x + (tile.w - side) / 2, tile.y + 10, side, side};
 }
 

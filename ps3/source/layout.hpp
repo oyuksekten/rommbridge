@@ -48,7 +48,15 @@ Rect menu_item(int index);
 
 // Home.
 Rect tile(int index);
-Rect tile_icon(const Rect& tile);
+// A console's name, always in letters of the same weight. y: of its first line, from the top of the tile. The number of
+// games has the line below the name.
+struct TileName {
+    std::vector<std::string> lines;
+    int size, step, y;
+};
+TileName tile_name(const Measure&, std::string_view name, bool withIcon);
+// Smaller above a name of two lines.
+Rect tile_icon(const Rect& tile, size_t nameLines);
 
 // The library. nameY: the line below the covers.
 inline constexpr int nameY = 596;

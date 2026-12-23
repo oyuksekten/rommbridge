@@ -573,6 +573,37 @@ TEST(icons_nearest_first) {
     CHECK(std::ranges::count(asked, "folder101.ico") == 1 && ps3.view().tiles.at(0).iconReady);
 }
 
+TEST(icons_stay_while_there_is_room) {
+    Ps3 ps3;
+    ps3.site.platforms = many_consoles(40);
+    ps3.site.replies["/snes.ico"] = {404, ""};
+    ps3.site.icon = [](const std::string&) { return rb::Reply{200, an_ico(smallPng)}; };
+    const auto asked = [&] { return ps3.site.count("/folder"); };
+    const auto here = [&](int console) { return !ps3.app->icon("snes/folder" + std::to_string(100 + console)).empty(); };
+    const auto shown = [&] { return std::ranges::all_of(ps3.view().tiles, &Tile::iconReady); };
+    const auto all_here = [&] {
+        int count = 0;
+        for (int i = 0; i < 40; ++i) count += here(i);
+        return count;
+    };
+    const auto rows = [&](Key key, int count) {
+        for (int i = 0; i < count; ++i) CHECK(ps3.press(key).view().tiles.size() == 12 && shown() && all_here() <= 16);
+    };
+    ps3.start();
+    CHECK(asked() == 16 && shown());
+    rows(Key::Down, 3);
+    CHECK(ps3.view().first == 4 && asked() == 16);
+    rows(Key::Up, 3);
+    CHECK(ps3.view().first == 0 && asked() == 16);
+    rows(Key::Down, 4);
+    CHECK(ps3.view().first == 8 && asked() == 20 && !here(0) && here(4));  // the furthest went
+    rows(Key::Up, 3);
+    CHECK(ps3.view().first == 4 && asked() == 20);
+    rows(Key::Down, 8);
+    rows(Key::Up, 9);
+    CHECK(all_here() == 16);
+}
+
 TEST(icons_that_failed_are_asked_for_when_home_opens) {
     for (const bool memory : {false, true}) {
         Ps3 ps3;
@@ -1740,6 +1771,119 @@ TEST(the_summary_asks_once) {
     CHECK(ps3.press(Key::Ok).view().cells.size() == 6);  // Go back is the only choice
 }
 
+namespace {
+void keys_only(Ps3& ps3, std::initializer_list<Key> keys) {
+    for (const Key key : keys) keys_only(ps3, key);
+}
+// The first game of a console is selected, and Start has just been pressed: the PS3 hasn't looked at its drive yet.
+void ask_for_a_summary(Ps3& ps3) {
+    ps3.start().open_platform("Super Nintendo").press(Key::Select);
+    keys_only(ps3, Key::Downloads);
+    CHECK(ps3.view().waiting);
+}
+bool is_summary(const View& view) { return view.title == "Ready to download"; }
+int badge(const View& view) { return view.menu.at(1).badge; }
+}  // namespace
+
+TEST(a_summary_never_comes_under_a_question) {
+    Ps3 ps3;
+    ask_for_a_summary(ps3);
+    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Ok});
+    CHECK(ps3.settle().view().title == "Disconnect from RomM?");
+    CHECK(ps3.press(Key::Ok).view().title == "Settings");  // stay connected
+    CHECK(is_summary(ps3.press({Key::Left, Key::Up, Key::Up, Key::Right}).view()));
+
+    ask_for_a_summary(ps3);
+    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Ok});
+    ps3.settle().press({Key::Down, Key::Ok});
+    CHECK(ps3.view().title == "Your RomM server" && ps3.view().message == "Disconnected");
+    CHECK(ps3.press(Key::Ok).view().keyboard.has_value());
+    ps3.press({Key::Back, Key::Downloads});
+    CHECK(ps3.view().title == "Downloads" && ps3.view().rows.empty());
+    ps3.site.polls = {"approved"};
+    ps3.press(Key::Downloads).pair_with("romm.example.com").pass(5);
+    CHECK(ps3.view().kind == Kind::Home);
+    CHECK(ps3.open_platform("Super Nintendo").view().kind == Kind::Library);
+}
+
+TEST(a_summary_waits_until_the_menu_is_closed) {
+    for (const Key close : {Key::Ok, Key::Right}) {
+        Ps3 ps3;
+        ask_for_a_summary(ps3);
+        keys_only(ps3, Key::Left);
+        ps3.settle();
+        CHECK(ps3.view().inMenu && ps3.view().kind == Kind::Library && !ps3.view().waiting);
+        ps3.press(close);
+        CHECK(is_summary(ps3.view()) && badge(ps3.view()) == 0);
+        ps3.press(Key::Back);
+        CHECK(ps3.view().kind == Kind::Library && ps3.view().cells.at(0).selected);
+        CHECK(ps3.press({Key::Left, Key::Right}).view().kind == Kind::Library);  // it comes once
+        CHECK(ps3.press({Key::Downloads, Key::Ok}).view().title == "Downloads" && badge(ps3.view()) == 1);
+    }
+}
+
+TEST(a_summary_waits_while_another_page_is_open) {
+    Ps3 ps3;
+    ask_for_a_summary(ps3);
+    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right});
+    CHECK(ps3.settle().view().title == "Settings" && !ps3.view().inMenu);
+    CHECK(ps3.press({Key::Downloads}).view().title == "Downloads" && ps3.view().rows.empty());
+    CHECK(is_summary(ps3.press(Key::Downloads).view()));
+    CHECK(ps3.press(Key::Ok).view().title == "Downloads" && ps3.view().rows.size() == 1);
+}
+
+TEST(a_summary_is_dropped_when_another_library_or_game_opens) {
+    {
+        Ps3 ps3;
+        ask_for_a_summary(ps3);
+        keys_only(ps3, Key::Search);
+        CHECK(ps3.settle().view().keyboard.has_value());
+        ps3.type("Beta");
+        CHECK(ps3.view().title == "Super Nintendo, search: Beta" && ps3.view().cells.size() == 1);
+        CHECK(ps3.press(Key::Back).view().kind == Kind::Library);
+        CHECK(ps3.press(Key::Ok).view().kind == Kind::Game);
+    }
+    {
+        Ps3 ps3;
+        ask_for_a_summary(ps3);
+        keys_only(ps3, Key::Search);
+        ps3.settle().app->cancel_text();
+        CHECK(is_summary(ps3.view()));  // the same library
+    }
+    {
+        Ps3 ps3;
+        ask_for_a_summary(ps3);
+        keys_only(ps3, Key::Back);
+        CHECK(ps3.settle().open_platform("PlayStation 3").view().title == "PlayStation 3");
+        CHECK(ps3.press(Key::Back).open_platform("Super Nintendo").view().kind == Kind::Library);
+    }
+}
+
+TEST(a_game_starts_without_moving_the_player) {
+    Ps3 ps3;
+    ps3.start().open_platform("Super Nintendo").press({Key::Ok, Key::Ok, Key::Ok});  // the reminder comes only once
+    ps3.press({Key::Search, Key::Down, Key::Ok, Key::Downloads});
+    const auto open_game = [&] {
+        CHECK(ps3.view().kind == Kind::Game && badge(ps3.view()) == 0);
+        keys_only(ps3, Key::Ok);
+        CHECK(ps3.view().waiting);
+    };
+    const auto remove = [&] { ps3.press({Key::Downloads, Key::Search, Key::Down, Key::Ok, Key::Downloads}); };
+    open_game();
+    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right});
+    ps3.settle();
+    CHECK(ps3.view().title == "Settings" && !ps3.view().inMenu && badge(ps3.view()) == 1);
+    remove();
+    open_game();
+    keys_only(ps3, Key::Left);
+    ps3.settle();
+    CHECK(ps3.view().inMenu && ps3.view().kind == Kind::Game && badge(ps3.view()) == 1);
+    CHECK(ps3.press(Key::Ok).view().rows.at(0).text == "In your downloads");
+    remove();
+    open_game();
+    CHECK(ps3.settle().view().title == "Downloads" && badge(ps3.view()) == 1);
+}
+
 TEST(a_batch_starts_in_the_order_of_the_list) {
     Ps3 ps3;
     ps3.start().open_platform("Super Nintendo").press({Key::Right, Key::Select, Key::Left, Key::Select, Key::Downloads, Key::Ok});
@@ -2050,6 +2194,49 @@ TEST(retry_offers_to_replace_a_game_that_is_there) {
     CHECK(ps3.files.files["/dev_hdd0/ROMS/snes/alpha.sfc"].data.size() == 1000);
 }
 
+TEST(what_a_retry_asks_waits_for_its_page) {
+    const auto retry = [](Ps3& ps3) {
+        ps3.site.games.resize(1);
+        start_all(ps3);
+        ps3.files.files["/dev_hdd0/ROMS/snes/alpha.sfc"] = {"old", 3, true};
+        ps3.download();
+        keys_only(ps3, Key::Ok);
+    };
+    {
+        Ps3 ps3;
+        retry(ps3);
+        keys_only(ps3, Key::Left);
+        CHECK(ps3.settle().view().inMenu && ps3.view().title == "Downloads");
+        CHECK(ps3.press({Key::Down}).view().title == "Settings");
+        CHECK(has(all_text(ps3.press({Key::Up, Key::Ok}).view()), "Replace the games"));
+    }
+    {
+        Ps3 ps3;  // disconnected before the server has answered
+        retry(ps3);
+        Held held(ps3);
+        keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
+        held.release();
+        CHECK(ps3.settle().view().title == "Your RomM server");
+        CHECK(ps3.press(Key::Downloads).view().title == "Downloads");
+        CHECK(row(ps3.view(), "Alpha").detail == "Already on this PS3, 1000 B" && ps3.view().message != "Asking the server about Alpha");
+    }
+}
+
+TEST(signed_out_while_in_the_menu) {
+    Ps3 ps3;
+    ps3.start().site.replies["/api/roms?"] = {401, ""};
+    ps3.go_to_tile("Super Nintendo");
+    keys_only(ps3, {Key::Ok, Key::Left});
+    CHECK(ps3.view().inMenu && ps3.view().kind == Kind::Library);
+    ps3.settle();
+    CHECK(has(ps3.view().title, "Sign in") && ps3.view().menu.empty() && !ps3.view().inMenu);
+    const View before = ps3.view();
+    CHECK(ps3.press({Key::Ok, Key::Left}).view() == before);
+    ps3.site.replies.clear();
+    ps3.site.polls = {"approved"};
+    CHECK(ps3.pass(5).view().kind == Kind::Home && !ps3.view().inMenu && ps3.view().menu.size() == 3);
+}
+
 TEST(signed_out_shows_pairing_and_keeps_the_queue) {
     for (const bool browsing : {true, false}) {
         Ps3 ps3;
@@ -2149,6 +2336,17 @@ TEST(long_lists_come_in_parts) {
     CHECK(ps3.view().first == 4 && ps3.view().cursor == 0);
     const View before = ps3.view();
     CHECK(ps3.press(Key::Right).view() == before);
+}
+
+TEST(a_hint_for_pages_in_long_lists) {
+    for (const int games : {12, 13}) {
+        Ps3 ps3;
+        open_games(ps3, many_games(games)).select_games(games).press(Key::Downloads);
+        CHECK(label(ps3.view(), Key::Next) == "Page");  // the choices and headings count too
+        ps3.press(Key::Ok);
+        CHECK(ps3.view().title == "Downloads" && label(ps3.view(), Key::Next) == (games > rb::rowsShown ? "Page" : ""));
+        CHECK(label(ps3.open_settings().view(), Key::Next).empty());
+    }
 }
 
 // A heading has no cursor, so it comes along with the row below it.

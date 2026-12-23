@@ -81,12 +81,27 @@ std::string pad(size_t kind) {
     }
     return png(side, side, rows, true);
 }
+// A picture that fills all of its square.
+std::string full_square() {
+    constexpr int side = 256;
+    std::string rows;
+    for (int y = 0; y < side; ++y) {
+        rows += '\0';
+        for (int x = 0; x < side; ++x) {
+            const bool edge = std::min({x, y, side - 1 - x, side - 1 - y}) < 14, mark = std::abs(x - 128) + std::abs(y - 128) < 70;
+            const uint32_t color = edge ? 0xE8B04A : mark ? 0xF4F4F0 : 0x2F6DB5;
+            for (const int shift : {16, 8, 0}) rows += static_cast<char>(color >> shift & 255);
+            rows += '\xFF';
+        }
+    }
+    return png(side, side, rows, true);
+}
 rb::Reply pad_for(const std::string& url) {
     const std::string name = url.substr(url.rfind('/') + 1);
     if (name == "vsmile.ico" || name == "arcade.ico") return {404, ""};
     static std::map<std::string, std::string> made;  // drawing takes long
     std::string& icon = made[name];
-    if (icon.empty()) icon = an_ico(pad(name == "ps3.ico" ? 0 : std::hash<std::string>{}(name)));
+    if (icon.empty()) icon = an_ico(name == "nes.ico" || name == "gb.ico" ? full_square() : pad(name == "ps3.ico" ? 0 : std::hash<std::string>{}(name)));
     return {200, icon};
 }
 

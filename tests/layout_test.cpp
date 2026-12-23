@@ -96,11 +96,27 @@ TEST(tiles_of_consoles) {
     const Rect last = tile(rb::tilesShown - 1);
     CHECK(last.x + last.w == right && last.y + last.h == 628 && last.y + last.h < barY);
     for (int i = 0; i < rb::tilesShown; ++i) {
-        const Rect box = tile(i), icon = tile_icon(box);
-        CHECK(icon.w == 92 && icon.h == 92 && icon.y == box.y + 10);
-        CHECK(icon.x - box.x == box.x + box.w - icon.x - icon.w || icon.x - box.x + 1 == box.x + box.w - icon.x - icon.w);
+        const Rect box = tile(i), icon = tile_icon(box, 1), smaller = tile_icon(box, 2);
+        CHECK(icon.w == 92 && icon.h == 92 && smaller.w == 76 && smaller.h == 76);
+        for (const Rect& at : {icon, smaller}) {
+            const int before = at.x - box.x, after = box.x + box.w - at.x - at.w;
+            CHECK(at.y == box.y + 10 && (before == after || before + 1 == after));
+        }
         for (int j = 0; j < i; ++j) CHECK(apart(box, tile(j)));
     }
+}
+
+TEST(names_on_tiles) {
+    constexpr int countHeight = 23;
+    const int height = tile(0).h;
+    const TileName one = tile_name(half, "PSX", true);
+    CHECK(one.lines.size() == 1 && one.y >= 10 + 92 && one.y + one.step + countHeight <= height - 8);
+    const TileName two = tile_name(half, "Nintendo Entertainment System", true);
+    CHECK(two.lines.size() == 2 && two.y == 90 && two.y + 2 * two.step + countHeight <= height - 8);
+    const TileName alone = tile_name(half, "Nintendo Entertainment System", false);
+    CHECK(alone.size == one.size && alone.y > 8 && alone.y + static_cast<int>(alone.lines.size()) * alone.step + countHeight < height - 8);
+    CHECK(one.size < 22 && two.size < 22);  // from 22 on the letters are bold
+    CHECK(tile_name(half, std::string(200, 'x'), true).lines.size() == 2 && tile_name(half, std::string(200, 'x'), false).lines.size() == 3);
 }
 
 TEST(menu_at_the_left) {

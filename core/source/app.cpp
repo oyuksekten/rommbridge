@@ -24,6 +24,7 @@ namespace {
 // Written when the player has seen the reminder about the automatic power-off.
 const std::string remindedPath = std::string(dataFolder) + "/reminded.txt";
 constexpr int listStep = 5;            // rows, for L1 and R1
+constexpr size_t iconsKept = 16;
 constexpr uint64_t speedSeconds = 10;  // the speed shown is the average of this time
 
 static_assert(gamesShown == GameList::shown);
@@ -222,34 +223,9 @@ public:
     void key(Key key) {
         if (!ready()) return;
         const std::lock_guard<Lock> guard(lock_);
-        if (keyboard_) {
-            if (key == Key::Back) keyboard_.reset();
-            return;
-        }
-        const Screen screen = top();
-        if (screen == Screen::Home && !consoles_.empty()) page(Screen::Home).message.clear();  // a notice over the tiles
-        if (in_menu()) return key_in_menu(key);
-        const bool leftOrRight = key == Key::Left || key == Key::Right;
-        if (key == Key::Up || key == Key::Down || leftOrRight) {
-            if (screen == Screen::Games) return move_in_games(key);
-            if (screen == Screen::Home) return move_in_home(key);
-            if (key == Key::Left) return open_menu();
-            if (key != Key::Right) move_in_list(page(screen), key == Key::Up ? -1 : 1);
-            return;
-        }
-        if ((key == Key::Previous || key == Key::Next) && screen != Screen::Games && screen != Screen::Home)
-            return move_in_list(page(screen), key == Key::Previous ? -listStep : listStep);
-        switch (screen) {
-            case Screen::Address: return key_on_address(key);
-            case Screen::Pairing: return key_on_pairing(key);
-            case Screen::Home: return key_on_home(key);
-            case Screen::Games: return key_on_games(key);
-            case Screen::Game: return key_on_game(key);
-            case Screen::Downloads: return key_on_downloads(key);
-            case Screen::Settings: return key_on_settings(key);
-            case Screen::Summary: return key_on_summary(key);
-            case Screen::Question: return key_on_question(key);
-        }
+        if (!keyboard_) key_on_page(key);
+        else if (key == Key::Back) keyboard_.reset();
+        show_waiting_offer();
     }
 
     void text(const std::string& text) {
@@ -275,6 +251,7 @@ public:
         if (!ready()) return;
         const std::lock_guard<Lock> guard(lock_);
         keyboard_.reset();
+        show_waiting_offer();
     }
 
     void tick() {
@@ -503,8 +480,8 @@ private:
         {
             const std::lock_guard<Lock> guard(lock_);
             if (screen_ != Screen::Home) return false;
-            const std::vector<const Console*> near = icons_near();
-            std::erase_if(icons_, [&](const auto& icon) { return !is_near(near, icon.first); });
+            std::vector<const Console*> near = consoles_by_distance();
+            if (near.size() > iconsKept) near.resize(iconsKept);
             const auto wanted = std::ranges::find_if(near, [&](const Console* console) {
                 return !icons_.contains(console->icon()) && !noIcon_.contains(console->icon());
             });
@@ -518,29 +495,40 @@ private:
         picture.failed = api != Api::Ok;
         const std::lock_guard<Lock> guard(lock_);
         if (api != Api::Ok && tries != iconTries_) return true;
-        if (api == Api::BadReply) noIcon_.insert(name);
-        else if (is_near(icons_near(), name)) icons_[name] = std::move(picture);
+        if (api == Api::BadReply) {
+            noIcon_.insert(name);
+        } else {
+            icons_[name] = std::move(picture);
+            drop_far_icons();
+        }
         return true;
     }
 
-    // The consoles whose icons to have here, the most urgent first: those on the screen, the row below and the row above.
-    std::vector<const Console*> icons_near() const {
-        constexpr size_t most = 16;
+    // All consoles, those whose icons matter most first: on the screen, then the nearest rows. Of rows that are equally far
+    // those that are here come first, so that none is fetched again for one that is no nearer.
+    std::vector<const Console*> consoles_by_distance() const {
         const int count = static_cast<int>(consoles_.size()), row = homeCursor_ / tileColumns;
-        std::vector<int> places;
-        for (int place = 0; place < count; ++place)
-            if (place >= homeFirst_ - tileColumns && place < homeFirst_ + tilesShown + tileColumns) places.push_back(place);
-        std::ranges::stable_sort(places, {}, [&](int place) {
-            const int side = place < homeFirst_ ? 2 : place >= homeFirst_ + tilesShown ? 1 : 0;
-            return std::tuple(place != homeCursor_, side, std::abs(place / tileColumns - row));
-        });
-        std::vector<const Console*> near;
-        for (const int place : places)
-            if (near.size() < most) near.push_back(&consoles_[static_cast<size_t>(place)]);
-        return near;
+        const int top = homeFirst_ / tileColumns, bottom = (homeFirst_ + tilesShown - 1) / tileColumns;
+        std::vector<std::pair<std::tuple<int, bool, int>, const Console*>> all;
+        for (int place = 0; place < count; ++place) {
+            const Console& console = consoles_[static_cast<size_t>(place)];
+            const std::string icon = console.icon();
+            const int at = place / tileColumns;
+            const bool missing = !icons_.contains(icon) && !noIcon_.contains(icon);
+            all.push_back({{std::max({top - at, at - bottom, 0}), missing, place == homeCursor_ ? -1 : std::abs(at - row)}, &console});
+        }
+        std::ranges::stable_sort(all, {}, [](const auto& one) { return one.first; });
+        std::vector<const Console*> consoles;
+        for (const auto& [distance, console] : all) consoles.push_back(console);
+        return consoles;
     }
-    static bool is_near(const std::vector<const Console*>& near, const std::string& icon) {
-        return std::ranges::contains(near, icon, &Console::icon);
+
+    // Lets go of the furthest icons when there are too many.
+    void drop_far_icons() {
+        std::set<std::string> kept;
+        for (const Console* console : consoles_by_distance())
+            if (kept.size() < iconsKept && icons_.contains(console->icon())) kept.insert(console->icon());
+        std::erase_if(icons_, [&](const auto& icon) { return !kept.contains(icon.first); });
     }
 
     // Those that are missing for another reason than that there is none.
@@ -658,10 +646,13 @@ private:
         }
     }
 
-    // Shows another screen, or the same one again. Results that are still on their way for the old one are dropped.
+    // Shows another screen, or the same one again. Results for the old one are dropped, also those that are still on
+    // their way.
     int go_to(Screen screen) {
         screen_ = screen;
         busy_ = false;
+        offerThere_.reset();
+        offerInDownloads_.reset();
         page(screen).message.clear();
         return ++visit_;
     }
@@ -696,6 +687,34 @@ private:
             page.cursor = static_cast<size_t>(next);
         }
         if (size > 0) scroll(page);
+    }
+
+    // For what is on top, when the keyboard is closed.
+    void key_on_page(Key key) {
+        const Screen screen = top();
+        if (screen == Screen::Home && !consoles_.empty()) page(Screen::Home).message.clear();  // a notice over the tiles
+        if (in_menu()) return key_in_menu(key);
+        const bool leftOrRight = key == Key::Left || key == Key::Right;
+        if (key == Key::Up || key == Key::Down || leftOrRight) {
+            if (screen == Screen::Games) return move_in_games(key);
+            if (screen == Screen::Home) return move_in_home(key);
+            if (key == Key::Left) return open_menu();
+            if (key != Key::Right) move_in_list(page(screen), key == Key::Up ? -1 : 1);
+            return;
+        }
+        if ((key == Key::Previous || key == Key::Next) && screen != Screen::Games && screen != Screen::Home)
+            return move_in_list(page(screen), key == Key::Previous ? -listStep : listStep);
+        switch (screen) {
+            case Screen::Address: return key_on_address(key);
+            case Screen::Pairing: return key_on_pairing(key);
+            case Screen::Home: return key_on_home(key);
+            case Screen::Games: return key_on_games(key);
+            case Screen::Game: return key_on_game(key);
+            case Screen::Downloads: return key_on_downloads(key);
+            case Screen::Settings: return key_on_settings(key);
+            case Screen::Summary: return key_on_summary(key);
+            case Screen::Question: return key_on_question(key);
+        }
     }
 
     // ---- The menu
@@ -934,6 +953,7 @@ private:
         forget_library();
         place_ = MenuPlace::Home;
         inMenu_ = false;
+        offer_.reset();
         typed_ = shown_address(old.origin);
         show_address("Disconnecting");
         later([this, visit = visit_, old] {
@@ -1378,11 +1398,19 @@ private:
                 return;
             }
             if ((from == From::GamePage || from == From::Licence) && offer.clear() && !offer.remind) return start(offer);
-            show_summary(std::move(offer));
+            offerThere_ = std::move(offer);
+            show_waiting_offer();
         });
     }
 
     enum class Choice { Start, Replace, GoBack };
+
+    // Only on the page that asked for it, and never under the player's fingers in the menu or over a question.
+    void show_waiting_offer() {
+        if (offer_ || keyboard_ || in_menu() || place_ == MenuPlace::Settings || !answers_.empty()) return;
+        std::optional<Offer>& waiting = place_ == MenuPlace::Downloads ? offerInDownloads_ : offerThere_;
+        if (waiting) show_summary(*std::exchange(waiting, std::nullopt));
+    }
 
     void show_summary(Offer offer) {
         offer_ = std::move(offer);
@@ -1440,7 +1468,7 @@ private:
         queue_.add(std::move(items));
         if (offer.remind) later([this] { files_.write_atomic(remindedPath, "1\n"); });
         if (offer.from == From::Selection) selected_.clear();
-        if (offer.from != From::Retry) open_downloads();
+        if (offer.from != From::Retry && top() == screen_ && !in_menu()) open_downloads();
         refresh();
         newOnesPaused_ = all_paused();
     }
@@ -1594,11 +1622,13 @@ private:
             }
             const std::lock_guard<Lock> guard(lock_);
             page(Screen::Downloads).message.clear();
+            if (account_now().token != account.token) return;  // signed out meanwhile
             if (!offer) {
                 resume_if_nothing_waits();
                 queue_.resume(item.id);
             } else if (offer->clear()) start(*offer);
-            else if (top() == Screen::Downloads) show_summary(std::move(*offer));
+            else if (!offer_ || offer_->from != From::Retry) offerInDownloads_ = std::move(offer);
+            show_waiting_offer();
             refresh();
         });
     }
@@ -1648,6 +1678,9 @@ private:
         const auto add = [&](Key key, const char* text) { keys.emplace_back(key, text); };
         const Page& page = pages_[static_cast<size_t>(screen)];
         const size_t at = page.cursor;
+        const auto add_pages = [&] {
+            if (page.rows.size() > static_cast<size_t>(rowsShown)) add(Key::Next, "Page");
+        };
         if (in_menu()) {
             add(Key::Ok, "Open");
             return keys;
@@ -1693,6 +1726,7 @@ private:
                     if (kind == GameRow::Queued) add(Key::Ok, "Open Downloads");
                     if (kind == GameRow::Licence || kind == GameRow::Download) add(Key::Ok, "Download");
                 }
+                add_pages();
                 add(Key::Back, "Back");
                 break;
             case Screen::Downloads:
@@ -1703,11 +1737,13 @@ private:
                     add(Key::Search, "Remove");
                 }
                 if (any_unfinished()) add(Key::Select, all_paused() ? "Resume all" : "Pause all");
+                add_pages();
                 add(Key::Back, has_menu() ? "Menu" : "Back");
                 return keys;
             case Screen::Summary:
             case Screen::Question:
                 if (screen == Screen::Question || at < choices_.size()) add(Key::Ok, "Choose");
+                add_pages();
                 add(Key::Back, "Back");
                 return keys;
         }
@@ -1753,7 +1789,7 @@ private:
 
     std::vector<Console> consoles_;
     int homeCursor_ = 0, homeFirst_ = 0;        // places in consoles_
-    std::map<std::string, PictureFile> icons_;  // by Console::icon, for icons_near only
+    std::map<std::string, PictureFile> icons_;  // by Console::icon, at most iconsKept
     std::set<std::string> noIcon_;              // those that the server doesn't have. Never written to the drive
     int iconTries_ = 0;                         // another one each time that failed icons may be asked for again
     Platform platform_{};  // whose games are listed. Its id is 0 in a search over all consoles
@@ -1773,6 +1809,8 @@ private:
     std::set<std::string> arrived_;  // ids of the items that finished since this list was opened
 
     std::optional<Offer> offer_;  // while the summary is open
+    // Those that came while their page wasn't on top: that of screen_, and Downloads. go_to drops them.
+    std::optional<Offer> offerThere_, offerInDownloads_;
     std::vector<Choice> choices_;
 
     std::vector<Item> items_;  // one for each row of Downloads

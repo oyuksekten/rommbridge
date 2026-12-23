@@ -55,7 +55,7 @@ Cover wanted_cover(const rb::View& view, const rb::Cell& cell) {
     return {cell.cover, layout::bigCover.w, layout::bigCover.h};
 }
 Cover wanted_icon(const rb::Tile& tile) {
-    const Rect box = layout::tile_icon({});
+    const Rect box = layout::tile_icon({}, layout::tile_name(measure, tile.name, true).lines.size());
     return {tile.icon, box.w, box.h, true};
 }
 
@@ -183,8 +183,9 @@ void Shell::draw_tile(const rb::Tile& tile, const Rect& box, bool chosen) {
 
     const Shown* shown = tile.icon.empty() ? nullptr : icons_.find(wanted_icon(tile));
     const bool picture = !tile.icon.empty() && (!shown || shown->image);  // also one that is on its way
+    const layout::TileName name = layout::tile_name(measure, tile.name, picture);
     if (shown && shown->image) {
-        const Rect at = layout::centred(layout::tile_icon(box), shown->width, shown->height);
+        const Rect at = layout::centred(layout::tile_icon(box, name.lines.size()), shown->width, shown->height);
         shown->image->draw(at.x, at.y, at.w, at.h);
     }
     if (!tile.usable) {
@@ -197,16 +198,10 @@ void Shell::draw_tile(const rb::Tile& tile, const Rect& box, bool chosen) {
     gfx::Color detailColor = chosen ? theme::TEXT : theme::QUIET;
     if (!tile.usable && !chosen) detailColor.rgba = (detailColor.rgba & 0xFFFFFF00) | 0xC0;
 
-    const int room = box.w - 16;
-    int size = 22, step = 27;
-    if (picture && measure(size, tile.name) > room) size = 20;
-    if (picture && measure(size, tile.name) > room) size = 18, step = 21;
-    const std::vector<std::string> name = layout::wrap(measure, size, room, picture ? 2 : 3, tile.name);
-    const int lines = static_cast<int>(name.size());
-    int y = box.y + (picture ? (lines > 1 ? 101 : 109) : (box.h - lines * step - 24) / 2);
-    for (const std::string& text : name) {
-        centred_line(box, y, size, nameColor, text);
-        y += step;
+    int y = box.y + name.y;
+    for (const std::string& text : name.lines) {
+        centred_line(box, y, name.size, nameColor, text);
+        y += name.step;
     }
     centred_line(box, y, countSize, detailColor, tile.detail);
 }

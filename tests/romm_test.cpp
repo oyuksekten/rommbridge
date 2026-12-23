@@ -565,7 +565,7 @@ TEST(icons) {
         for (size_t i = 0; i < std::min(http.asked.size(), names.size()); ++i) {
             const rb::Request& request = http.asked[i];
             CHECK(request.method == "GET" && request.url == main_origin() + "/assets/platforms/" + names[i]);
-            CHECK(request.bearer.empty() && request.maxBytes == 1u << 20);
+            CHECK(request.bearer.empty() && request.maxBytes == 256u << 10);
         }
     };
     asks(ps3, Api::Ok, {"ps3.ico"});
