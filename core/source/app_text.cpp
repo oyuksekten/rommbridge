@@ -60,6 +60,9 @@ std::string progress_size(const Item& item) {
     return number_in(unit_of(item.total), item.done) + " of " + size_text(item.total);
 }
 
+// A game's licence can stand beside the game itself.
+std::string item_name(const Item& item) { return item.rom.name + (is_licence_only(item) ? " (licence)" : ""); }
+
 }  // namespace
 
 std::string size_text(uint64_t bytes) { return number_in(unit_of(bytes), bytes) + units[unit_of(bytes)]; }
@@ -123,7 +126,7 @@ std::string queue_text(const std::vector<Item>& items) {
 }
 
 Row item_row(const Item& item, uint64_t bytesPerSecond) {
-    Row row{item.rom.name};
+    Row row{item_name(item)};
     const std::string done = std::to_string(percent(item)) + "%";
     const std::string size = progress_size(item);
     if (unfinished(item) && item.done > 0) row.percent = percent(item);
@@ -152,7 +155,9 @@ Row item_row(const Item& item, uint64_t bytesPerSecond) {
             if (item.done > 0) row.detail += ", " + done;
             break;
         case State::Ready:
-            row.detail = with_size(item.sizeOnly ? "Size checked; RomM has no checksum for this game" : "Ready");
+            row.detail = with_size(is_licence_only(item) ? "Licence ready"
+                                   : item.sizeOnly       ? "Size checked; RomM has no checksum for this game"
+                                                         : "Ready");
             row.note = item.place.whenReady;
             break;
         case State::NeedsAttention:
@@ -180,7 +185,7 @@ std::vector<Row> summary_rows(const BatchPlan& plan, const std::vector<std::stri
     for (const std::string& name : queued) rows.push_back({name});
     heading(plan.noSpace.empty() ? "Will be downloaded" : "These fit", !plan.start.empty());
     for (const Item& item : plan.start)
-        rows.push_back({item.rom.name, item.replace ? "Replaces the one on this PS3" : size_text(item.total)});
+        rows.push_back({item_name(item), item.replace ? "Replaces the one on this PS3" : size_text(item.total)});
     return rows;
 }
 

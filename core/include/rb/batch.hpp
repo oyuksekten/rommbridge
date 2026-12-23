@@ -9,14 +9,18 @@
 namespace rb {
 
 // What becomes of the games chosen together. A game chosen twice counts once. Each one ends in exactly one of start,
-// existing, noSpace, unsupported or nameClash, unless it is left out because it is queued and neither Ready nor
-// NeedsAttention.
+// existing, noSpace, unsupported or nameClash, unless it is in queued.
+//
+// A licence never decides whether a game is there or replaces one, and is left out when it is on the PS3 already.
 struct BatchPlan {
     // For Queue::add. One that replaces a game can still end as NeedsAttention there: when a folder has the file's name,
     // or an older file with .old after its name is left.
     std::vector<Item> start;
     std::vector<Rom> existing, noSpace;
     std::vector<std::pair<Rom, std::string>> unsupported;  // with the reason, to show the player
+    // Names of the games left out because they are in the queue and neither Ready nor NeedsAttention. For only a licence,
+    // also because the whole game is NeedsAttention there.
+    std::vector<std::string> queued;
     std::vector<std::string> nameClash;  // games that would use the file name of another one that is queued or starting
     uint64_t bytes = 0;  // of all in start
     // 0 also when it couldn't be read. Then nothing is in noSpace, and the queue's own check decides for each game.

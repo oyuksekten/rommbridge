@@ -152,6 +152,24 @@ inline Item game(FakeHttp& http, int id, size_t size = 1000) {
     return game(http, id, {{"game" + std::to_string(id) + ".sfc", bytes(size, id)}});
 }
 
+// A PS3 game with a licence and a package. Everything about it is made up.
+inline const std::string licencePath = "/dev_hdd0/exdata/UP0001-ABCD12345_00-ABCDEFGHIJKLMNOP.rap";
+inline const std::string licenceKey = "SIXTEEN-BYTE-KEY", foreignKey = "SOMEBODYS-OLDKEY";
+inline Item store_game(FakeHttp& http, int id = 1, size_t size = 300) {
+    const std::string package = "game" + std::to_string(id) + ".pkg";
+    Item item = game(http, id, {{licencePath.substr(licencePath.rfind('/') + 1), licenceKey}, {package, bytes(size, id)}},
+                     "/dev_hdd0/packages/");
+    item.rom.platformSlug = "ps3";
+    item.place.files[0].second.folder = rb::licenceFolder;
+    item.place.files[1].second.check = rb::Check::Package;
+    return item;
+}
+inline Item only_licence(Item item) {
+    item.id = rb::item_id(item.rom.id, true);
+    item.place.files.resize(1);
+    return item;
+}
+
 struct Console {
     rb::Files& files;
     FakeHttp& http;

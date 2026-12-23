@@ -1612,4 +1612,175 @@ TEST(many_changes_from_another_thread) {
         CHECK(world.content(roms + item.place.files[0].second.name) == world.http.served[address(item)].content);
 }
 
+// ---- Licences
+
+namespace {
+const std::string packagePath = "/dev_hdd0/packages/game1.pkg";
+}  // namespace
+
+TEST(licence_and_package) {
+    World world;
+    const Item one = store_game(world.http);
+    world->queue.add({one});
+    CHECK(world->item("1").total == 316);
+    world->run();
+    CHECK(world->all_ready() && world.complete(one) && !world->item("1").sizeOnly);
+    CHECK(world.http.fetches.size() == 2 && world.http.fetches[0].url == address(one, 0));
+    CHECK(world->item("1").done == 316);
+}
+
+TEST(licence_without_a_hash_says_nothing_about_the_package) {
+    World world;
+    Item one = store_game(world.http);
+    one.place.files[0].first.sha1.clear();
+    one.place.files[0].second.check = rb::Check::SizeOnly;
+    world->queue.add({one});
+    world->run();
+    CHECK(world->all_ready() && !world->item("1").sizeOnly);
+}
+
+TEST(damaged_licence_is_not_kept) {
+    World world;
+    const Item one = store_game(world.http);
+    world.http.served[address(one, 0)].content[3] ^= 1;
+    world->queue.add({one});
+    world->run();
+    CHECK(world->state("1") == State::NeedsAttention && world->reason("1") == "The download was damaged");
+    CHECK(!world.has(licencePath) && !world.has(licencePath + ".part") && !world.has(packagePath));
+}
+
+TEST(licence_that_is_there_stays) {
+    for (const bool replace : {false, true}) {
+        World world;
+        Item one = store_game(world.http);
+        one.replace = replace;
+        world.put(licencePath, foreignKey);
+        world.put(licencePath + ".old", "not ours");
+        if (replace) world.put(packagePath, "old");
+        world->queue.add({one});
+        world->run();
+        CHECK(world->all_ready() && world->item("1").total == 300 && world->item("1").place.files.size() == 1);
+        CHECK(world.content(licencePath) == foreignKey && world.content(licencePath + ".old") == "not ours");
+        CHECK(world.content(packagePath) == bytes(300, 1) && !world.has(packagePath + ".old"));
+        CHECK(world.http.fetches.size() == 1);
+        CHECK(world.start().all_ready());
+        world->queue.remove("1");
+        world->run();
+        CHECK(world.content(licencePath) == foreignKey && world->queue.items().empty());
+    }
+}
+
+TEST(licence_that_comes_at_any_moment_stays) {
+    int calls = 0;
+    for (int at = 0; at == 0 || at <= calls; ++at) {
+        World world;
+        const Item one = store_game(world.http);
+        world->queue.add({one});
+        bool put = false;
+        world.files.before = [&](std::string_view, const std::string&) {
+            if (world.files.calls + 1 == at && !world.has(licencePath)) {
+                world.put(licencePath, foreignKey);
+                put = true;
+            }
+        };
+        world->run();
+        if (at == 0) calls = world.files.calls;
+        const bool good = world->all_ready() && world.content(licencePath) == (put ? foreignKey : licenceKey) &&
+                          !world.has(licencePath + ".part") && world.content(packagePath) == bytes(300, 1);
+        if (!good) std::printf("  call %d of %d: %s\n", at, calls, world->reason("1").c_str());
+        CHECK(good);
+    }
+    CHECK(calls > 30);
+}
+
+TEST(removed_while_a_licence_is_there) {
+    World world;
+    const Item one = store_game(world.http);
+    world->queue.add({one});
+    world.http.onChunk = [&](size_t) {
+        if (world.http.fetches.size() != 2) return;
+        world.put(licencePath, foreignKey);
+        world->queue.remove("1");
+    };
+    world->run();
+    CHECK(world->queue.items().empty() && world.content(licencePath) == foreignKey);
+    CHECK(!world.has(licencePath + ".part") && !world.has(packagePath + ".part"));
+}
+
+TEST(what_a_licence_holds_is_only_in_its_own_file) {
+    World world(1);
+    world.http.chunk = 5;
+    world.http.next = {FetchEnd::Offline};
+    world.http.dropAfter = 10;
+    std::string digits;
+    for (const char c : licenceKey.substr(0, 5)) {
+        digits += "0123456789abcdef"[c >> 4];
+        digits += "0123456789abcdef"[c & 15];
+    }
+    const auto look = [&] {
+        for (const auto& [path, file] : world.files.files)
+            if (!path.starts_with(licencePath))
+                CHECK(file.data.find(digits) == std::string::npos && file.data.find(licenceKey.substr(0, 5)) == std::string::npos);
+    };
+    world.files.before = [&](std::string_view, const std::string&) { look(); };
+    const Item one = store_game(world.http);
+    world->queue.add({one});
+    world->run();
+    look();
+    CHECK(world->all_ready() && world.complete(one));
+}
+
+TEST(licence_starts_again_after_a_stop) {
+    World world;
+    world.http.chunk = 5;
+    const Item one = store_game(world.http);
+    world->queue.add({one});
+    world.http.onChunk = [&](size_t sent) { world->stop = sent == 10; };
+    world->run();
+    CHECK(world.content(licencePath + ".part") == licenceKey.substr(0, 10));
+    world.http.onChunk = nullptr;
+    world.start().run();
+    CHECK(world->all_ready() && world.complete(one) && world.http.fetches.at(1).offset == 0);
+}
+
+TEST(only_a_licence_beside_its_finished_game) {
+    World world;
+    const Item one = store_game(world.http);
+    Item package = one;
+    package.place.files.erase(package.place.files.begin());
+    world->queue.add({package});
+    world->run();
+    world->queue.add({only_licence(one)});
+    CHECK(world->queue.items().size() == 2);
+    world->run();
+    CHECK(world->all_ready() && world->queue.items().size() == 2 && world.complete(one));
+    CHECK(world->item("1").total == 300 && world->item("1-licence").total == 16);
+    CHECK(world.http.fetches.size() == 2);
+    CHECK(world.start().all_ready() && world->queue.items().size() == 2);
+}
+
+TEST(only_a_licence_that_is_there_by_now) {
+    World world;
+    world->queue.add({only_licence(store_game(world.http))});
+    world.put(licencePath, foreignKey);
+    world->run();
+    CHECK(world->state("1-licence") == State::Ready && world.http.fetches.empty());
+    CHECK(world.content(licencePath) == foreignKey);
+    CHECK(world.start().state("1-licence") == State::Ready);
+}
+
+TEST(a_whole_game_takes_over_from_its_failed_licence) {
+    World world;
+    const Item one = store_game(world.http);
+    world.http.refuses[address(one, 0)] = FetchEnd::Missing;
+    world->queue.add({only_licence(one)});
+    world->run();
+    CHECK(world->state("1-licence") == State::NeedsAttention);
+    world.http.refuses.clear();
+    world->queue.add({one});
+    CHECK(world->queue.items().size() == 1);
+    world->run();
+    CHECK(world->all_ready() && world.complete(one));
+}
+
 TEST_MAIN

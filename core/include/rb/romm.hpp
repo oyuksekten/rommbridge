@@ -30,6 +30,8 @@ struct RomFile {
     uint64_t size;
     std::string updatedAt, sha1, md5;  // hashes in lower case, empty when RomM has none
     bool missing;
+    // The player doesn't want it: it is still a file of the game, but place() leaves it out.
+    bool leftOut = false;
 };
 struct Rom {
     int id;

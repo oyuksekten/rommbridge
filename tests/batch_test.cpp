@@ -308,4 +308,88 @@ TEST(thousands_of_games) {
     CHECK(plan(chosen, files, queue).start.size() == 2000);
 }
 
+// ---- Licences
+
+namespace {
+const std::string licencePath = "/dev_hdd0/exdata/" + contentId + ".rap", packagePath = "/dev_hdd0/packages/a.pkg";
+Rom store_game(int id = 1) { return rom(id, {file("a.pkg"), rap(contentId + ".rap")}, "ps3"); }
+Rom licence_of(Rom game) {
+    for (RomFile& one : game.files) one.leftOut = !one.name.ends_with(".rap");
+    return game;
+}
+Item queued_licence(const Rom& of, State state) {
+    Item item = queued(licence_of(of), state);
+    item.id = rb::item_id(of.id, true);
+    return item;
+}
+BatchPlan look(const Rom& one, MemoryFiles& files, const std::vector<Item>& queue = {}, bool replace = false) {
+    return rb::plan_batch({one}, {}, files, queue, replace);
+}
+}  // namespace
+
+TEST(a_licence_that_is_there_is_left_out) {
+    MemoryFiles files;
+    const BatchPlan fresh = plan({store_game()}, files);
+    CHECK(fresh.start.size() == 1 && fresh.start[0].place.files.size() == 2 && fresh.bytes == 1016);
+    put(files, licencePath);
+    for (const bool replace : {false, true}) {
+        const BatchPlan result = plan({store_game()}, files, {}, replace);
+        CHECK(result.existing.empty() && result.start.size() == 1 && result.bytes == 1000);
+        CHECK(result.start.size() == 1 && !result.start[0].replace && result.start[0].place.files.size() == 1);
+    }
+    put(files, packagePath);
+    CHECK(plan({store_game()}, files).existing.size() == 1);
+    const BatchPlan replaced = plan({store_game()}, files, {}, true);
+    CHECK(replaced.start.size() == 1 && replaced.start[0].replace && replaced.start[0].total == 1000);
+}
+
+TEST(a_licence_that_cannot_be_looked_at_is_left_to_the_queue) {
+    MemoryFiles files;
+    files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "size" && path == licencePath) files.failAt = files.calls + 1;
+    };
+    CHECK(look(store_game(), files).start.at(0).place.files.size() == 2);
+}
+
+TEST(only_the_licence) {
+    MemoryFiles files;
+    put(files, packagePath);
+    const Rom only = licence_of(store_game());
+    const BatchPlan result = plan({only}, files, {queued(store_game(), State::Ready)});
+    CHECK(result.existing.empty() && result.start.size() == 1 && result.bytes == 16);
+    CHECK(result.start.size() == 1 && result.start[0].id == "1-licence" && result.start[0].rom.id == 1);
+    CHECK(result.start.size() == 1 && !result.start[0].replace && rb::is_licence_only(result.start[0]));
+    CHECK(rb::game_id(result.start.at(0)) == "1" && rb::game_id(queued(store_game(), State::Ready)) == "1");
+
+    put(files, licencePath);
+    CHECK(refusal(only).empty());
+    const BatchPlan there = plan({only}, files);
+    CHECK(there.start.empty() && there.unsupported.at(0).second == "Its licence is already on this PS3");
+}
+
+TEST(a_game_and_its_licence_in_the_queue) {
+    MemoryFiles files;
+    const Rom whole = store_game(), only = licence_of(whole);
+    for (const State state : {State::Waiting, State::Downloading, State::Checking, State::Paused}) {
+        CHECK(look(whole, files, {queued(whole, state)}).queued == Names{"Game 1"});
+        CHECK(look(whole, files, {queued_licence(whole, state)}).queued == Names{"Game 1"});
+        CHECK(look(only, files, {queued(whole, state)}).queued == Names{"Game 1"});
+        CHECK(look(only, files, {queued_licence(whole, state)}).queued == Names{"Game 1"});
+    }
+    CHECK(look(whole, files, {queued(whole, State::NeedsAttention)}).start.size() == 1);
+    CHECK(look(whole, files, {queued_licence(whole, State::NeedsAttention)}).start.size() == 1);
+    CHECK(look(only, files, {queued_licence(whole, State::NeedsAttention)}).start.size() == 1);
+    // The failed game has the licence too, and what it has downloaded stays.
+    CHECK(look(only, files, {queued(whole, State::NeedsAttention)}).queued == Names{"Game 1"});
+    // Another game with the same licence.
+    CHECK(look(store_game(2), files, {queued_licence(whole, State::Waiting)}).nameClash == Names{"Game 2"});
+}
+
+TEST(why_a_game_with_a_licence_cannot_be_downloaded) {
+    RomFile gone = file("a.pkg");
+    gone.missing = true;
+    CHECK(refusal(rom(1, {rap(contentId + ".rap"), gone}, "ps3")) == "Missing on the server");
+    CHECK(refusal(rom(1, {rap(contentId + ".rap")}, "ps3")) == "This game has a licence file but no package");
+}
+
 TEST_MAIN

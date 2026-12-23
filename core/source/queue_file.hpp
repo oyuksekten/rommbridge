@@ -15,10 +15,11 @@ namespace rb {
 struct Part {
     // This many bytes are on the disk for certain. 0 starts again, whatever the .part file holds.
     uint64_t position = 0;
-    std::string hash;  // Sha1::save() at that position
+    std::string hash;  // Sha1::save() at that position; empty for a licence
     std::string validator;
     bool checked = false;  // complete and passed its checks
     // While Placing: a file had the final name before, and goes to .old. While Placed: that .old is still to be deleted.
+    // Of a licence, only while Placing: the final name is somebody else's file, and this one is being dropped.
     bool hadOld = false;
 };
 // Placing: from the moment any file gets another name until all have their final ones.

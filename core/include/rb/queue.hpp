@@ -22,16 +22,27 @@ enum class State { Waiting, Downloading, Checking, Ready, Paused, NeedsAttention
 // One of the texts in Item::reason. The app adds advice to it.
 inline constexpr char badCertificate[] = "Check the PS3's date and time, then the server's certificate";
 struct Item {
-    std::string id;  // the game's id in RomM, as text
+    std::string id;  // see item_id
     Rom rom;
     Placement place;
     bool replace = false;  // whether the player chose to replace a game that is already there
     State state = State::Waiting;
     std::string reason;  // to show the player; can also explain why an item is still waiting
     uint64_t done = 0, total = 0;  // bytes, of all files together
-    bool sizeOnly = false;  // no checksum was available for at least one file
+    bool sizeOnly = false;  // no checksum was available for at least one file, licences not counted
     std::string origin;  // the server it came from
 };
+// The game's id in RomM as text. A download of only a game's licence has "-licence" after it, so it stands in the queue
+// beside the finished download of the packages instead of taking its place.
+inline constexpr std::string_view licenceOnly = "-licence";
+inline std::string item_id(int rom, bool onlyLicence) {
+    return std::to_string(rom) + (onlyLicence ? std::string(licenceOnly) : "");
+}
+inline bool is_licence_only(const Item& item) { return item.id.ends_with(licenceOnly); }
+// Of its game, the same for both downloads.
+inline std::string game_id(const Item& item) {
+    return item.id.substr(0, item.id.size() - (is_licence_only(item) ? licenceOnly.size() : 0));
+}
 // WaitingForNetwork also covers a server that is busy or whose certificate is refused.
 enum class Line { Running, WaitingForNetwork, SignedOut, Idle };
 
@@ -75,6 +86,8 @@ private:
 // Downloads its items one after another, checks them and gives them their names. It is kept in queue.tsv, so it continues
 // after a restart or a power loss.
 //
+// A licence that is already on the PS3 is left alone, even with replace: the item drops its own one and goes on without it.
+//
 // run may be called on one thread while others call the other methods. Those return quickly and use no files: run does the
 // work for them, and saves it. A change made while run isn't working or has no lease is kept and saved by the next run.
 class Queue {
@@ -93,7 +106,8 @@ public:
     // Needs id, rom and place; replace and origin are optional: without an origin it is the account's, now or when there is
     // one. An item without an id is not taken. One whose files can't be saved safely is kept without them, as
     // NeedsAttention with a reason; resume can't repair it. An id that is already queued is ignored, unless that
-    // item is Ready or NeedsAttention: then the new one takes over, at the end of the queue.
+    // item is Ready or NeedsAttention: then the new one takes over, at the end of the queue. A whole game also takes over
+    // from a download of only its licence that is NeedsAttention.
     void add(std::vector<Item>);
     void pause(std::string_view id);
     // Until resume_all, nothing starts and unfinished items are shown as Paused. Items paused singly stay paused after it.

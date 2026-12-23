@@ -2,6 +2,7 @@
 
 #include "text.hpp"
 
+#include <algorithm>
 #include <map>
 #include <set>
 
@@ -9,6 +10,12 @@ namespace rb {
 namespace {
 
 constexpr size_t maxNameBytes = 200;
+constexpr uint64_t licenceBytes = 16;
+
+constexpr char licenceName[] = "A licence file's name has to be the game's content ID";
+constexpr char licenceSize[] = "A licence file has to be exactly 16 bytes";
+constexpr char licenceAlone[] = "This game has a licence file but no package";
+constexpr char licenceTwice[] = "This game has the same licence file twice";
 
 struct Row {
     std::string_view slugs, endings;  // words with spaces between them
@@ -18,6 +25,7 @@ struct Row {
 };
 
 constexpr std::string_view install = "Install it from Package Manager on the home screen.";
+constexpr std::string_view licensed = "Once its package is installed, start the game from the home screen.";
 constexpr std::string_view refresh = "Refresh webMAN's games, then start it from there.";
 constexpr std::string_view open = "Open it from your emulator.";
 constexpr Row retro(std::string_view slugs, std::string_view endings) {
@@ -26,6 +34,7 @@ constexpr Row retro(std::string_view slugs, std::string_view endings) {
 
 constexpr Row rows[] = {
     {"ps3", "pkg", "/dev_hdd0/packages", install, Check::Package},
+    {"ps3", "rap", licenceFolder, "", Check::RomHash},
     {"ps3", "iso", "/dev_hdd0/PS3ISO", refresh, Check::SizeOnly},  // RomM never hashes PS3 files
     {"psx", "bin cue iso", "/dev_hdd0/PSXISO", refresh, Check::RomHash},
     {"psp", "iso", "/dev_hdd0/PSPISO", refresh, Check::RomHash},
@@ -181,6 +190,35 @@ void name_files(std::vector<Candidate>& candidates) {
     }
 }
 
+// Such as UP0001-ABCD12345_00-ABCDEFGHIJKLMNOP.
+bool is_content_id(std::string_view text) {
+    constexpr std::string_view form = "AA0000-AAAA00000_00-****************";  // *: a letter or a digit
+    return std::ranges::equal(text, form, [](char c, char kind) {
+        const bool letter = c >= 'A' && c <= 'Z', digit = c >= '0' && c <= '9';
+        return kind == 'A' ? letter : kind == '0' ? digit : kind == '*' ? letter || digit : c == kind;
+    });
+}
+
+bool licence(const Candidate& c) { return c.row && c.row->folder == licenceFolder; }
+
+// Gives each licence the name the PS3 looks for. A package that the player left out counts: it can be on the PS3 already.
+void check_licences(std::vector<Candidate>& candidates) {
+    const bool package = std::ranges::any_of(candidates, [](const Candidate& c) {
+        return c.refusal.empty() && c.row->check == Check::Package;
+    });
+    std::set<std::string_view> taken;
+    for (Candidate& c : candidates) {
+        if (!c.refusal.empty() || !licence(c)) continue;
+        const std::string_view name = c.file->name, id = name.substr(0, name.rfind('.'));
+        // The server's own name: cleaning can turn another one into a content ID.
+        if (!is_content_id(id) || lower(ending_of(name)) != "rap") c.refusal = licenceName;
+        else if (c.file->size != licenceBytes) c.refusal = licenceSize;
+        else if (!package) c.refusal = licenceAlone;
+        else if (!taken.insert(id).second) c.refusal = licenceTwice;
+        else c.name = std::string(id) + ".rap";
+    }
+}
+
 // The ending as it was before cleaning spoiled it, such as "bin" for "bin_".
 std::string unspoiled_ending(std::string_view name) {
     std::string ending = lower(ending_of(name));
@@ -236,6 +274,13 @@ bool supported(std::string_view slug, std::string& why) {
     return false;
 }
 
+bool is_licence(const Place& place) { return place.folder == licenceFolder && lower(ending_of(place.name)) == "rap"; }
+
+bool only_licences(const Placement& placed) {
+    return !placed.files.empty() &&
+           std::ranges::all_of(placed.files, [](const auto& file) { return is_licence(file.second); });
+}
+
 Placement place(const Rom& rom, const Folders& folders) {
     Placement result;
     std::string why;
@@ -254,17 +299,21 @@ Placement place(const Rom& rom, const Folders& folders) {
         std::string refusal;
         if (!row)
             refusal = rom.platformSlug == "psx" && lower(ending_of(name)) == "chd" && !extra(file) ? ps1Chd : badType;
-        else if (extra(file) && row->check != Check::Package)
+        else if (extra(file) && row->check != Check::Package && row->folder != licenceFolder)
             refusal = extraFile;
         else if (file.missing)
             refusal = "Missing on the server";
         candidates.push_back({&file, row, std::move(name), std::move(refusal)});
     }
+    check_licences(candidates);
     name_files(candidates);
     check_disc_set(rom.platformSlug, candidates);
     std::ranges::stable_partition(candidates, [](const Candidate& c) { return !c.is("cue"); });
+    // First, because it is tiny: a problem with it shows before gigabytes have arrived.
+    std::ranges::stable_partition(candidates, [](const Candidate& c) { return c.refusal.empty() && licence(c); });
 
     for (const Candidate& c : candidates) {
+        if (c.file->leftOut) continue;
         if (!c.refusal.empty()) {
             result.refused.emplace_back(*c.file, c.refusal);
             continue;
@@ -280,8 +329,11 @@ Placement place(const Rom& rom, const Folders& folders) {
     // In table order, each message once.
     for (const Row& row : rows)
         if (result.whenReady.find(row.ready) == std::string::npos &&
-            std::ranges::any_of(candidates, [&](const Candidate& c) { return c.refusal.empty() && c.row == &row; }))
+            std::ranges::any_of(candidates, [&](const Candidate& c) {
+                return c.refusal.empty() && !c.file->leftOut && c.row == &row;
+            }))
             result.whenReady += (result.whenReady.empty() ? "" : " ") + std::string(row.ready);
+    if (only_licences(result)) result.whenReady = licensed;
     return result;
 }
 

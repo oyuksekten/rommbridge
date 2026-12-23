@@ -308,4 +308,131 @@ TEST(removed_while_a_new_file_cannot_be_looked_at) {
     CHECK(!disc.world.has(roms + "a.bin.old") && !disc.world.has(roms + "a.bin.part"));
 }
 
+// ---- Licences
+
+namespace {
+
+struct Store {
+    World world;
+    Item item;
+    bool foreign = false;  // somebody else's licence has come
+    bool good = true;
+
+    // appearAt: the call before which it comes, if ours isn't there yet. 0: never.
+    explicit Store(int appearAt, bool licenceOnly = false) : item(store_game(world.http)) {
+        if (licenceOnly) item = only_licence(item);
+        world.files.before = [this, appearAt](std::string_view, const std::string&) {
+            if (world.files.calls + 1 == appearAt && !world.has(licencePath)) {
+                world.put(licencePath, foreignKey);
+                foreign = true;
+            }
+            look();
+        };
+    }
+    void look() {
+        const bool right = foreign ? world.content(licencePath) == foreignKey
+                                   : !world.has(licencePath) || world.content(licencePath) == licenceKey;
+        if (good && !right) std::printf("  the licence is wrong: %s\n", world.content(licencePath).c_str());
+        good = good && right;
+    }
+    void add() {
+        if (world->queue.items().empty()) world->queue.add({item});
+    }
+    void lose_power(int at, const Loss& loss) {
+        world.files.losePowerAt = at;
+        world.files.lastCallDone = loss.done;
+        world.files.unflushedKept = loss.kept;
+        world.files.newFilesVanish = loss.vanish;
+        world->run();
+        world.files.restart();
+        look();
+        world.start();
+    }
+    bool clean() const {
+        return std::ranges::none_of(world.files.files, [](const auto& file) {
+            return file.first.ends_with(".part") || file.first.ends_with(".old");
+        });
+    }
+    bool finished() {
+        look();
+        return good && clean() && world->all_ready() && world.has(licencePath) &&
+               (is_licence_only(item) || world.content("/dev_hdd0/packages/game1.pkg") == bytes(300, 1));
+    }
+};
+
+int calls_for_store(bool licenceOnly) {
+    Store store(0, licenceOnly);
+    store.add();
+    store.world->run();
+    CHECK(store.finished());
+    return store.world.files.calls;
+}
+
+}  // namespace
+
+TEST(licence_power_loss_everywhere) {
+    for (const bool licenceOnly : {false, true}) {
+        const int calls = calls_for_store(licenceOnly);
+        for (const Loss& loss : all_losses()) {
+            for (int at = 2; at <= calls; ++at) {
+                for (const bool remove : {false, true}) {
+                    Store store(0, licenceOnly);
+                    store.add();
+                    store.lose_power(at, loss);
+                    if (remove) store.world->queue.remove(store.item.id);
+                    else store.add();
+                    for (int i = 0; i < 3; ++i) store.world->run();
+                    if (remove ? store.good && store.clean() && store.world->queue.items().empty() : store.finished()) continue;
+                    std::printf("  call %d of %d, removed %d\n", at, calls, remove);
+                    CHECK(false);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+TEST(foreign_licence_and_a_power_loss) {
+    // It comes at each call, and the power goes soon after.
+    const int calls = calls_for_store(false);
+    for (const Loss& loss : {Loss{false, 0, true}, Loss{true, ~0ull, false}}) {
+        for (int appear = 2; appear <= calls; ++appear) {
+            for (int at = appear; at < appear + 14; ++at) {
+                for (const bool remove : {false, true}) {
+                    Store store(appear);
+                    store.add();
+                    store.lose_power(at, loss);
+                    if (remove) store.world->queue.remove("1");
+                    else store.add();
+                    for (int i = 0; i < 3; ++i) store.world->run();
+                    if (remove ? store.good && store.clean() && store.world->queue.items().empty() : store.finished()) continue;
+                    std::printf("  comes at %d of %d, power goes at %d, removed %d\n", appear, calls, at, remove);
+                    CHECK(false);
+                    return;
+                }
+            }
+        }
+    }
+}
+
+TEST(foreign_licence_and_a_failed_call) {
+    const int calls = calls_for_store(false);
+    for (int appear = 2; appear <= calls; ++appear) {
+        for (int at = appear; at < appear + 14; ++at) {
+            Store store(appear);
+            store.add();
+            store.world.files.failAt = at;
+            store.world->run();
+            for (int i = 0; i < 4; ++i) {
+                store.world->queue.resume("1");
+                store.world->run();
+            }
+            if (store.finished()) continue;
+            std::printf("  comes at %d of %d, call %d fails: %s\n", appear, calls, at, store.world->reason("1").c_str());
+            CHECK(false);
+            return;
+        }
+    }
+}
+
 TEST_MAIN

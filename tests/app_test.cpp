@@ -920,6 +920,156 @@ TEST(packages_of_a_queued_game_cannot_be_changed_on_its_page) {
     CHECK(row(ps3.view(), "extra.pkg").tick == rb::Tick::On && ps3.view().rows.at(0).detail == "4.9 KB");
 }
 
+// ---- Licences
+
+namespace {
+const std::string packageFile = "/dev_hdd0/packages/base.pkg";
+const std::string installIt = "This game is on this PS3. Install it from Package Manager on the home screen.";
+
+// Pack, a PS3 game with a package and its licence, opened on its page.
+Ps3& open_pack(Ps3& ps3) {
+    ps3.site.games = {{31, "Pack", "ps3", {{311, "base.pkg", 3000}, {312, licencePath.substr(licencePath.rfind('/') + 1), 16}}}};
+    ps3.serve();
+    return ps3.start().open_platform("PlayStation 3").press(Key::Ok);
+}
+void put(Ps3& ps3, const std::string& path, const std::string& content) {
+    ps3.files.files[path] = {content, content.size(), true};
+}
+}  // namespace
+
+TEST(a_licence_is_downloaded_with_its_package) {
+    Ps3 ps3;
+    open_pack(ps3);
+    CHECK(ps3.view().rows.size() == 3 && ps3.view().rows.at(0).text == "Download");
+    CHECK(row(ps3.view(), "base.pkg").tick == rb::Tick::On && row(ps3.view(), ".rap").tick == rb::Tick::On);
+    CHECK(row(ps3.view(), ".rap").detail == "16 B");
+    ps3.press({Key::Ok, Key::Ok}).download();
+    CHECK(ps3.files.files.contains(licencePath) && ps3.files.files.contains(packageFile));
+    CHECK(ps3.view().rows.size() == 1 && ps3.view().rows.at(0).text == "Pack");
+    ps3.press(Key::Back);
+    CHECK(ps3.view().message == installIt && ps3.view().rows.at(0).text == "Download again");
+    CHECK(ps3.start().open_platform("PlayStation 3").press(Key::Ok).view().rows.at(0).text == "Download again");
+}
+
+TEST(only_the_licence_of_a_game_that_is_here) {
+    Ps3 ps3;
+    open_pack(ps3).go_to(".rap").press(Key::Select).go_to("Download").press({Key::Ok, Key::Ok}).download();
+    CHECK(!ps3.files.files.contains(licencePath));
+    ps3.start().open_platform("PlayStation 3").press(Key::Ok);  // everything is ticked again
+    CHECK(ps3.view().message == installIt && ps3.view().cells.at(0).onThisPs3);
+    CHECK(ps3.view().rows.at(0).text == "Download the licence" && ps3.view().rows.at(0).detail == "16 B");
+    CHECK(ps3.view().rows.at(1).text == "Download again" && label(ps3.view(), Key::Ok) == "Download");
+
+    ps3.files.files.erase(data + "/reminded.txt");
+    const std::string package = ps3.files.files.at(packageFile).data;
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().title == "Downloads" && ps3.view().rows.size() == 2);  // nothing was asked
+    CHECK(ps3.view().rows.at(1).text == "Pack (licence)" && ps3.view().rows.at(1).detail == "Waiting, 16 B");
+    ps3.press(Key::Back);
+    CHECK(ps3.view().rows.at(0).text == "In your downloads" && row(ps3.view(), "base.pkg").detail == "Not in this download");
+    ps3.download();
+    CHECK(ps3.view().rows.at(0).text == "Download again" && ps3.view().message == installIt);
+    CHECK(ps3.files.files.contains(licencePath) && ps3.files.files.at(packageFile).data == package);
+    CHECK(ps3.downloads.fetches.size() == 2);
+    ps3.press(Key::Downloads);
+    CHECK(ps3.view().rows.at(0).text == "Pack" && ps3.view().bar == "2 ready");
+    CHECK(ps3.view().rows.at(1).detail == "Licence ready, 16 B");
+    CHECK(ps3.view().rows.at(1).note == "Once its package is installed, start the game from the home screen.");
+
+    // Deleted outside the app.
+    ps3.files.files.erase(licencePath);
+    ps3.press({Key::Back, Key::Back, Key::Back}).open_platform("PlayStation 3").press(Key::Ok);
+    CHECK(ps3.view().rows.at(0).text == "Download the licence");
+}
+
+TEST(only_the_licence_of_an_installed_game) {
+    Ps3 ps3;
+    open_pack(ps3).go_to("base.pkg").press(Key::Select);
+    CHECK(row(ps3.view(), "base.pkg").tick == rb::Tick::Off);
+    CHECK(ps3.view().rows.size() == 3 && ps3.view().rows.at(0).text == "Download the licence");
+    ps3.go_to(".rap").press(Key::Select);
+    CHECK(row(ps3.view(), ".rap").tick == rb::Tick::On && ps3.view().message == "At least one file has to stay.");
+    ps3.go_to("Download the licence").press(Key::Ok).download();
+    CHECK(ps3.view().title == "Downloads" && ps3.view().bar == "1 ready");
+    CHECK(ps3.files.files.contains(licencePath) && !ps3.files.files.contains(packageFile));
+    ps3.press(Key::Back);
+    CHECK(ps3.view().message == "Its licence is already on this PS3." && !ps3.view().cells.at(0).onThisPs3);
+    CHECK(ps3.view().rows.size() == 2);
+    ps3.go_to("base.pkg").press(Key::Select);
+    CHECK(ps3.view().rows.at(0).text == "Download" && ps3.view().message.empty());
+    CHECK(row(ps3.view(), "base.pkg").tick == rb::Tick::On);
+}
+
+TEST(one_of_two_packages_with_its_licence_left_out) {
+    Ps3 ps3;
+    const std::string first = "UP0001-ABCD12345_00-ABCDEFGHIJKLMNOP.rap", second = "UP0001-ABCD12345_00-0123456789ABCDEF.rap";
+    ps3.site.games = {{31, "Pack", "ps3",
+                       {{311, "base.pkg", 3000}, {312, "extra.pkg", 2000, "2026", "dlc"}, {313, first, 16}, {314, second, 16}}}};
+    ps3.serve();
+    ps3.start().open_platform("PlayStation 3").press(Key::Ok);
+    for (const std::string& name : {std::string("base.pkg"), std::string("extra.pkg"), first, second})
+        CHECK(row(ps3.view(), name).tick == rb::Tick::On);
+    ps3.go_to("extra.pkg").press(Key::Select).go_to(second).press(Key::Select);
+    CHECK(ps3.view().rows.at(0).detail == "2.9 KB");
+    ps3.go_to("Download").press({Key::Ok, Key::Ok}).download();
+    CHECK(ps3.view().bar == "1 ready" && ps3.downloads.fetches.size() == 2);
+    const auto here = [&](const std::string& path) { return ps3.files.files.contains(path); };
+    CHECK(here(packageFile) && here("/dev_hdd0/exdata/" + first));
+    CHECK(!here("/dev_hdd0/packages/extra.pkg") && !here("/dev_hdd0/exdata/" + second));
+
+    // The one left out isn't offered until it is ticked again, and then it comes alone.
+    ps3.press(Key::Back);
+    CHECK(ps3.view().rows.at(0).text == "Download again");
+    ps3.go_to(second).press(Key::Select);
+    CHECK(ps3.view().rows.at(0).text == "Download the licence" && ps3.view().rows.at(0).detail == "16 B");
+    ps3.go_to("Download the licence").press(Key::Ok).download();
+    CHECK(here("/dev_hdd0/exdata/" + second) && !here("/dev_hdd0/packages/extra.pkg") && ps3.downloads.fetches.size() == 3);
+}
+
+TEST(the_cursor_stays_when_the_licence_row_goes) {
+    Ps3 ps3;
+    put(ps3, packageFile, "old");
+    open_pack(ps3).go_to("base.pkg");
+    const auto on = [&] { return ps3.view().rows.at(static_cast<size_t>(ps3.view().cursor)).text; };
+    ps3.press(Key::Select);
+    CHECK(on() == "base.pkg" && ps3.view().rows.size() == 3);
+    ps3.press(Key::Select);
+    CHECK(on() == "base.pkg" && ps3.view().rows.size() == 4);
+}
+
+TEST(the_page_never_looks_at_the_drive_itself) {
+    Ps3 ps3;
+    put(ps3, packageFile, "old");
+    open_pack(ps3);
+    const int calls = ps3.files.calls;
+    ++ps3.clock;
+    ps3.app->tick();
+    for (const Key key : {Key::Down, Key::Down, Key::Select, Key::Select, Key::Left, Key::Ok}) ps3.app->key(key);
+    (void)ps3.view();
+    CHECK(ps3.files.calls == calls);
+}
+
+TEST(a_failed_licence_never_brings_its_package) {
+    Ps3 ps3;
+    put(ps3, packageFile, "old");
+    open_pack(ps3);
+    const std::string name = licencePath.substr(licencePath.rfind('/') + 1);
+    ps3.downloads.refuses[rb::file_address(origin, 31, 312, name)] = FetchEnd::Missing;
+    ps3.press(Key::Ok).download();
+    CHECK(ps3.view().rows.at(0).detail == "No longer on the server, 16 B");
+    // Once more, then without it on the server, then with a new number there.
+    const std::vector<GameFile> all = ps3.site.games.at(0).files;
+    ps3.press(Key::Ok).download();
+    ps3.site.games.at(0).files.pop_back();
+    ps3.press(Key::Ok).download();
+    CHECK(ps3.view().bar == "1 needs attention" && ps3.view().title == "Downloads");
+    ps3.site.games.at(0).files = {all[0], {399, name, 16}};
+    ps3.serve();
+    ps3.press(Key::Ok).download();
+    CHECK(ps3.view().rows.size() == 1 && ps3.view().rows.at(0).detail == "Licence ready, 16 B");
+    CHECK(ps3.files.files.contains(licencePath) && ps3.files.files.at(packageFile).data == "old");
+}
+
 // ---- Starting downloads
 
 TEST(the_first_batch_reminds_of_the_automatic_power_off) {

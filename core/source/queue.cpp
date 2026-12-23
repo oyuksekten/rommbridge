@@ -58,7 +58,8 @@ struct Change {
 }  // namespace
 
 // Which thread uses what:
-//   - Only run's thread uses files_, http_, lease_, `parts` and `stage` of the entries, and takes entries out of entries_.
+//   - Only run's thread uses files_, http_, lease_, `parts` and `stage` of the entries, and takes entries out of entries_
+//     and files out of an item.
 //   - lock_ guards entries_, the items and flags in them, changes_, allPaused_ and line_. It is never held during a file or
 //     network call. run's thread may read without it what no other thread changes.
 class Queue::Work {
@@ -148,6 +149,9 @@ private:
         if (change.kind == Change::Add) {
             if (entry && entry->item.state != State::Ready && entry->item.state != State::NeedsAttention) return;
             if (entry) entry->removed = true;
+            for (const auto& other : entries_)  // it can have the same licence
+                if (other->item.id == change.id + std::string(licenceOnly) && other->item.state == State::NeedsAttention)
+                    other->removed = true;
             auto added = std::make_unique<Entry>();
             added->item = change.item;
             added->parts.resize(change.item.place.files.size());
@@ -495,7 +499,8 @@ private:
 
     bool fetch_all(Entry& entry) {
         show(entry, State::Downloading);
-        if (entry.parts.empty()) return needs_attention(entry, nothingToDownload);
+        // A licence that was there already leaves nothing to do.
+        if (entry.parts.empty() && !is_licence_only(entry.item)) return needs_attention(entry, nothingToDownload);
         std::vector<bool> old;
         if (!names_free(entry, old)) return false;
         for (size_t i = 0; i < entry.parts.size(); ++i) {
@@ -518,13 +523,19 @@ private:
     }
 
     // Whether the files can get their names. old: for each file, whether an old one certainly goes to .old, and that name
-    // is certainly free.
+    // is certainly free. Drops the licences that are there already.
     bool names_free(Entry& entry, std::vector<bool>& old) {
-        for (const auto& [file, place] : entry.item.place.files) {
+        const auto& files = entry.item.place.files;
+        while (old.size() < files.size()) {
+            const Place& place = files[old.size()].second;
             uint64_t size = 0;
             const There final = look_at(final_path(place), size);
             if (final == There::Unknown) return needs_attention(entry, cannotRead);
             if (final == There::Folder) return needs_attention(entry, folderInTheWay);
+            if (final == There::File && is_licence(place)) {
+                if (drop(entry, old.size())) continue;
+                return needs_attention(entry, cannotWrite);
+            }
             old.push_back(final == There::File);
             if (final == There::No) continue;
             if (!entry.item.replace) return needs_attention(entry, alreadyThere);
@@ -533,6 +544,25 @@ private:
             if (before != There::No) return needs_attention(entry, oldInTheWay);
         }
         return true;
+    }
+
+    // Takes a licence out of the item because there is one on the PS3 already. That one is never touched. False when the
+    // .part file is still there or the record couldn't be saved.
+    bool drop(Entry& entry, size_t i) {
+        // Once the .part file is gone, the file with the final name would look like the item's own.
+        if (entry.stage == Stage::Placing && !entry.parts[i].hadOld) {
+            entry.parts[i].hadOld = true;
+            if (!save()) return false;
+        }
+        if (!remove(part_path(entry.item.place.files[i].second))) return false;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            const auto at = static_cast<std::ptrdiff_t>(i);
+            entry.item.place.files.erase(entry.item.place.files.begin() + at);
+            entry.parts.erase(entry.parts.begin() + at);
+            count(entry);
+        }
+        return save();
     }
 
     // Makes the .part file match its record, or starts it again. received: the bytes it holds.
@@ -662,12 +692,14 @@ private:
     bool record(Entry& entry, size_t i, const Sha1& received, bool& diskFailed) {
         Part& part = entry.parts[i];
         if (received.length() == part.position) return true;
-        if (!files_.flush(part_path(entry.item.place.files[i].second))) {
+        const Place& place = entry.item.place.files[i].second;
+        if (!files_.flush(part_path(place))) {
             diskFailed = true;
             return false;
         }
         part.position = received.length();
-        part.hash = received.save();
+        // It holds the last bytes themselves, and a licence is a key. Without it, a licence starts again after a stop.
+        part.hash = is_licence(place) ? "" : received.save();
         return save();
     }
 
@@ -705,6 +737,7 @@ private:
                 if (!broken_) remove(part_path(place));
                 return false;
             case Verdict::SizeOnly: {
+                if (is_licence(place)) break;  // the text about it is for the game
                 const std::lock_guard<Lock> guard(lock_);
                 entry.item.sizeOnly = true;
                 break;
@@ -748,12 +781,18 @@ private:
     Names look(const Entry& entry, size_t i) {
         const auto& [file, place] = entry.item.place.files[i];
         uint64_t other = 0, size = 0;
-        Names names{look_at(part_path(place), other), look_at(final_path(place), size), look_at(old_path(place), other),
-                    false, false};
+        Names names{look_at(part_path(place), other), look_at(final_path(place), size),
+                    is_licence(place) ? There::No : look_at(old_path(place), other), false, false};  // it has no .old
         names.known = names.part != There::Unknown && names.final != There::Unknown && names.old != There::Unknown;
         names.placed = names.known && names.part == There::No && names.final == There::File && size == file.size &&
                        (names.old == There::File || !entry.parts[i].hadOld);
         return names;
+    }
+
+    // Whether somebody else's licence has the final name, so that the item's own has to be dropped.
+    static bool already_there(const Entry& entry, size_t i, const Names& names) {
+        return is_licence(entry.item.place.files[i].second) &&
+               (entry.parts[i].hadOld || (names.part == There::File && names.final == There::File));
     }
 
     void place(Entry& entry) {
@@ -791,6 +830,10 @@ private:
             const Names names = look(entry, i);
             if (!names.known) return cannotRead;
             if (names.placed) continue;
+            if (already_there(entry, i, names)) {
+                if (!drop(entry, i)) return cannotWrite;
+                continue;
+            }
             if (names.part != There::File) return damaged;
             if (names.final == There::Folder) return folderInTheWay;
             const bool final = names.final == There::File, old = names.old != There::No;
@@ -803,10 +846,16 @@ private:
                 if (!save()) return cannotWrite;
             }
         }
-        for (size_t i = 0; i < files.size(); ++i) {
+        for (size_t i = 0; i < files.size();) {
             const Names names = look(entry, i);
             if (!names.known) return cannotRead;
-            if (!names.placed && !rename(part_path(files[i].second), final_path(files[i].second))) return cannotWrite;
+            if (names.placed || (!already_there(entry, i, names) &&
+                                 rename(part_path(files[i].second), final_path(files[i].second)))) {
+                ++i;
+                continue;
+            }
+            // A licence can have come there since the last look.
+            if (!already_there(entry, i, look(entry, i)) || !drop(entry, i)) return cannotWrite;
         }
         return nullptr;
     }

@@ -79,7 +79,7 @@ TEST(playstation_rows) {
     for (const char* slug : {"psx", "psp"})
         CHECK(placed(slug, {file("a.iso")}).whenReady == "Refresh webMAN's games, then start it from there.");
 
-    for (const char* name : {"a.zip", "a.7z", "a.chd", "a.rap", "pkg", "a"}) CHECK(refusal("ps3", file(name)) == badType);
+    for (const char* name : {"a.zip", "a.7z", "a.chd", "a.edat", "pkg", "a"}) CHECK(refusal("ps3", file(name)) == badType);
     CHECK(refusal("psx", file("a.zip")) == badType);
     CHECK(refusal("psp", file("a.cso")) == badType);
 }
@@ -387,6 +387,85 @@ TEST(retro_folders_from_settings) {
         CHECK(chosen(bad) == "/dev_hdd0/ROMS/snes");
     CHECK(only("nes", file("a.nes"), {{{"snes", "/x"}}}).folder == "/dev_hdd0/ROMS/nes");
     CHECK(only("ps3", file("a.pkg"), {{{"ps3", "/x"}}}).folder == "/dev_hdd0/packages");
+}
+
+// ---- Licences
+
+namespace {
+const std::string licenceName = "A licence file's name has to be the game's content ID";
+const std::string licenceAlone = "This game has a licence file but no package";
+const std::string install = "Install it from Package Manager on the home screen.";
+}  // namespace
+
+TEST(a_licence_comes_with_its_package) {
+    for (const char* ending : {".rap", ".RAP", ".Rap"}) {
+        const auto both = placed("ps3", {file("Game.pkg"), rap(contentId + ending)});
+        CHECK(saved(both) == (Names{contentId + ".rap", "Game.pkg"}) && both.refused.empty());
+        CHECK(both.files.size() == 2 && both.files[0].second.folder == "/dev_hdd0/exdata");
+        CHECK(both.files.size() == 2 && both.files[0].second.check == Check::RomHash);
+        CHECK(rb::is_licence(both.files.at(0).second) && !rb::is_licence(both.files.at(1).second));
+        CHECK(both.whenReady == install && !rb::only_licences(both));
+    }
+    RomFile noHash = rap(contentId + ".rap");
+    noHash.sha1 = noHash.md5 = "";
+    CHECK(placed("ps3", {file("a.pkg"), noHash}).files.at(0).second.check == Check::SizeOnly);
+    // RomM's words for the folders it knows.
+    RomFile dlc = rap(otherId + ".rap");
+    dlc.category = "dlc";
+    CHECK(placed("ps3", {file("a.pkg"), rap(contentId + ".rap"), dlc}).files.size() == 3);
+}
+
+TEST(a_licence_needs_a_content_id) {
+    Names bad = {"game", "", "UP001-ABCD12345_00-ABCDEFGHIJKLMNOP", contentId + "Q", contentId + " ", " " + contentId,
+                 contentId.substr(0, 35), contentId + ".x", "x" + contentId};
+    for (size_t i = 0; i < contentId.size(); ++i)
+        for (const char wrong : {'!', 'a', '_', '-', '\xff'})
+            if (contentId[i] != wrong) bad.push_back(std::string(contentId).replace(i, 1, 1, wrong));
+    for (const size_t digit : {2, 5, 11, 15, 17, 18}) bad.push_back(std::string(contentId).replace(digit, 1, "A"));
+    for (const size_t letter : {0, 1, 7, 10}) bad.push_back(std::string(contentId).replace(letter, 1, "0"));
+    // Cleaning makes a _ of the ?, which must not help.
+    bad.push_back(std::string(contentId).replace(16, 1, "?"));
+    for (const std::string& name : bad) {
+        const auto result = placed("ps3", {file("a.pkg"), rap(name + ".rap")});
+        if (saved(result) != Names{"a.pkg"} || result.refused.size() != 1 || result.refused[0].second != licenceName)
+            std::printf("  %s\n", name.c_str());
+        CHECK(saved(result) == Names{"a.pkg"} && result.refused.size() == 1);
+        CHECK(result.refused.size() == 1 && result.refused[0].second == licenceName);
+    }
+}
+
+TEST(licences_that_are_refused) {
+    for (const uint64_t size : {0, 15, 17, 1000}) {
+        RomFile odd = rap(contentId + ".rap");
+        odd.size = size;
+        const auto result = placed("ps3", {file("a.pkg"), odd});
+        CHECK(saved(result) == Names{"a.pkg"} && result.refused.size() == 1);
+        CHECK(result.refused.at(0).second == "A licence file has to be exactly 16 bytes");
+    }
+    CHECK(refusal("ps3", rap(contentId + ".rap")) == licenceAlone);
+    const auto iso = placed("ps3", {file("a.iso"), rap(contentId + ".rap")});
+    CHECK(saved(iso) == Names{"a.iso"} && iso.refused.at(0).second == licenceAlone);
+    CHECK(placed("ps3", {missing("a.pkg"), rap(contentId + ".rap")}).files.empty());
+
+    const auto twice = placed("ps3", {file("a.pkg"), rap(contentId + ".rap"), rap(contentId + ".RAP"), rap(otherId + ".rap")});
+    CHECK(saved(twice) == (Names{contentId + ".rap", otherId + ".rap", "a.pkg"}));
+    CHECK(twice.refused.size() == 1 && twice.refused.at(0).second == "This game has the same licence file twice");
+    for (const char* slug : {"psp", "psx", "snes"}) CHECK(refusal(slug, rap(contentId + ".rap")) == badType);
+}
+
+TEST(files_the_player_left_out) {
+    RomFile package = file("a.pkg"), licence = rap(contentId + ".rap");
+    licence.leftOut = true;
+    const auto without = placed("ps3", {package, licence});
+    CHECK(saved(without) == Names{"a.pkg"} && without.refused.empty() && without.whenReady == install);
+    // The second copy doesn't take its place.
+    CHECK(saved(placed("ps3", {package, licence, rap(contentId + ".rap")})) == Names{"a.pkg"});
+    licence.leftOut = false;
+    package.leftOut = true;
+    const auto only = placed("ps3", {package, licence});
+    CHECK(saved(only) == Names{contentId + ".rap"} && only.refused.empty() && rb::only_licences(only));
+    CHECK(only.whenReady == "Once its package is installed, start the game from the home screen.");
+    CHECK(!rb::only_licences({}));
 }
 
 TEST_MAIN
