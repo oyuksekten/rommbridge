@@ -385,6 +385,30 @@ TEST(a_game_and_its_licence_in_the_queue) {
     CHECK(look(store_game(2), files, {queued_licence(whole, State::Waiting)}).nameClash == Names{"Game 2"});
 }
 
+TEST(a_licence_and_the_same_id_on_another_server) {
+    MemoryFiles files;
+    const Rom whole = store_game(), only = licence_of(whole);
+    const auto ask = [&](const Rom& one, Item item, const std::string& from) {
+        item.origin = from;
+        return rb::plan_batch({one}, {}, files, {item}, false, "https://here:443");
+    };
+    const Rom other = rom(1, {file("b.pkg"), rap(otherId + ".rap")}, "ps3");  // what has the id 1 there
+    for (const State state : {State::Waiting, State::Paused, State::NeedsAttention}) {
+        const bool failed = state == State::NeedsAttention;
+        CHECK(ask(only, queued(other, state), "https://there:443").start.size() == 1);
+        CHECK(ask(only, queued(other, state), "https://here:443").queued.size() == 1);
+        // It would need the same .part file.
+        CHECK(ask(only, queued(whole, state), "https://there:443").nameClash.size() == 1);
+        // Two licences have one id in the queue, so only a failed one is replaced.
+        CHECK(ask(only, queued_licence(whole, state), "https://there:443").start.size() == (failed ? 1 : 0));
+        CHECK(ask(whole, queued_licence(other, state), "https://there:443").start.size() == 1);
+        CHECK(ask(whole, queued_licence(whole, state), "https://there:443").nameClash.size() == 1);
+        CHECK(ask(whole, queued_licence(whole, state), "https://here:443").start.size() == (failed ? 1 : 0));
+        // Whole games are told apart by their id alone.
+        CHECK(ask(whole, queued(other, state), "https://there:443").start.size() == (failed ? 1 : 0));
+    }
+}
+
 TEST(why_a_game_with_a_licence_cannot_be_downloaded) {
     RomFile gone = file("a.pkg");
     gone.missing = true;

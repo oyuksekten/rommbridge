@@ -1645,8 +1645,30 @@ TEST(damaged_licence_is_not_kept) {
     world.http.served[address(one, 0)].content[3] ^= 1;
     world->queue.add({one});
     world->run();
-    CHECK(world->state("1") == State::NeedsAttention && world->reason("1") == "The download was damaged");
+    CHECK(world->state("1") == State::NeedsAttention && world->reason("1") == "Licence: The download was damaged");
     CHECK(!world.has(licencePath) && !world.has(licencePath + ".part") && !world.has(packagePath));
+}
+
+TEST(a_problem_says_when_it_is_the_licence) {
+    const std::pair<FetchEnd, std::string> ends[] = {{FetchEnd::Missing, "No longer on the server"},
+                                                     {FetchEnd::Changed, "It changed on the server"},
+                                                     {FetchEnd::ServerBusy, "The server couldn't send this game"}};
+    for (const auto& [end, reason] : ends) {
+        for (const size_t file : {0, 1}) {
+            World world;
+            const Item one = store_game(world.http), other = game(world.http, 2);
+            world.http.refuses[address(one, file)] = end;
+            world->queue.add({one, other});
+            world->run();
+            CHECK(world->state("1") == State::NeedsAttention);
+            CHECK(world->reason("1") == (file == 0 ? "Licence: " : "") + reason);
+        }
+    }
+    World world;
+    world->queue.add({store_game(world.http)});
+    world.put(licencePath + "/inside", "x");
+    world->run();
+    CHECK(world->reason("1") == "Licence: A folder with this game's file name is in the way");
 }
 
 TEST(licence_that_is_there_stays) {
@@ -1781,6 +1803,24 @@ TEST(a_whole_game_takes_over_from_its_failed_licence) {
     CHECK(world->queue.items().size() == 1);
     world->run();
     CHECK(world->all_ready() && world.complete(one));
+}
+
+TEST(a_whole_game_leaves_the_failed_licence_of_another_server) {
+    World world;
+    const Item one = store_game(world.http);
+    Item theirs = only_licence(one);
+    theirs.origin = "http://other.example:80";
+    theirs.place.files[0].second.name = "EP9999-WXYZ00000_01-0123456789ABCDEF.rap";
+    world->account.origin = theirs.origin;
+    world->queue.add({theirs});
+    world.http.next = {FetchEnd::Missing};
+    world->run();
+    CHECK(world->state("1-licence") == State::NeedsAttention);
+    world->account.origin = server;
+    world->queue.add({one});
+    CHECK(world->queue.items().size() == 2);
+    world->run();
+    CHECK(world->state("1") == State::Ready && world->state("1-licence") == State::NeedsAttention);
 }
 
 TEST_MAIN

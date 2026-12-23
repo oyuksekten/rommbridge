@@ -29,6 +29,8 @@ std::string certificate_text(std::string_view origin);
 std::string problem_text(Api, std::string_view origin);
 
 bool unfinished(const Item&);
+// The game's name, with "(licence)" for a download of only that: it can stand beside the game itself.
+std::string item_name(const Item&);
 // "10 ready, 2 need attention" when all is finished.
 std::string queue_text(const std::vector<Item>&);
 // bytesPerSecond: 0 when it isn't known.

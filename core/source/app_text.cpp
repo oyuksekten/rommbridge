@@ -60,9 +60,6 @@ std::string progress_size(const Item& item) {
     return number_in(unit_of(item.total), item.done) + " of " + size_text(item.total);
 }
 
-// A game's licence can stand beside the game itself.
-std::string item_name(const Item& item) { return item.rom.name + (is_licence_only(item) ? " (licence)" : ""); }
-
 }  // namespace
 
 std::string size_text(uint64_t bytes) { return number_in(unit_of(bytes), bytes) + units[unit_of(bytes)]; }
@@ -109,6 +106,8 @@ std::string problem_text(Api api, std::string_view origin) {
 }
 
 bool unfinished(const Item& item) { return item.state != State::Ready && item.state != State::NeedsAttention; }
+
+std::string item_name(const Item& item) { return item.rom.name + (is_licence_only(item) ? " (licence)" : ""); }
 
 std::string queue_text(const std::vector<Item>& items) {
     size_t ready = 0, attention = 0, paused = 0, others = 0;

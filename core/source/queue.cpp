@@ -36,6 +36,11 @@ constexpr char badCue[] = "This disc's .cue file doesn't match its other files";
 constexpr char cannotRead[] = "The PS3's drive couldn't be read";
 constexpr char cannotWrite[] = "The PS3's drive couldn't save this game";
 
+// So that the player knows which file to leave out.
+std::string about(const Place& place, const char* reason) {
+    return (is_licence(place) ? "Licence: " : "") + std::string(reason);
+}
+
 std::string final_path(const Place& place) { return place.folder + "/" + place.name; }
 std::string part_path(const Place& place) { return final_path(place) + ".part"; }
 std::string old_path(const Place& place) { return final_path(place) + ".old"; }
@@ -150,7 +155,8 @@ private:
             if (entry && entry->item.state != State::Ready && entry->item.state != State::NeedsAttention) return;
             if (entry) entry->removed = true;
             for (const auto& other : entries_)  // it can have the same licence
-                if (other->item.id == change.id + std::string(licenceOnly) && other->item.state == State::NeedsAttention)
+                if (other->item.id == change.id + std::string(licenceOnly) && other->item.state == State::NeedsAttention &&
+                    other->item.origin == change.item.origin)
                     other->removed = true;
             auto added = std::make_unique<Entry>();
             added->item = change.item;
@@ -530,11 +536,11 @@ private:
             const Place& place = files[old.size()].second;
             uint64_t size = 0;
             const There final = look_at(final_path(place), size);
-            if (final == There::Unknown) return needs_attention(entry, cannotRead);
-            if (final == There::Folder) return needs_attention(entry, folderInTheWay);
+            if (final == There::Unknown) return needs_attention(entry, about(place, cannotRead));
+            if (final == There::Folder) return needs_attention(entry, about(place, folderInTheWay));
             if (final == There::File && is_licence(place)) {
                 if (drop(entry, old.size())) continue;
-                return needs_attention(entry, cannotWrite);
+                return needs_attention(entry, "Licence: " + std::string(cannotWrite));
             }
             old.push_back(final == There::File);
             if (final == There::No) continue;
@@ -572,21 +578,22 @@ private:
         Part& part = entry.parts[i];
         uint64_t size = 0;
         const FileResult found = files_.size(path, size);
-        if (found == FileResult::Failed) return needs_attention(entry, cannotRead);
+        if (found == FileResult::Failed) return needs_attention(entry, about(place, cannotRead));
 
         if (part.checked && size == file.size && found == FileResult::Ok) return true;
         const auto saved = Sha1::load(part.hash);
         if (!part.checked && part.position > 0 && found == FileResult::Ok && size >= part.position && saved &&
             saved->length() == part.position) {
             received = *saved;
-            if (size > part.position && !cut(path, part.position)) return needs_attention(entry, cannotWrite);
+            if (size > part.position && !cut(path, part.position))
+                return needs_attention(entry, about(place, cannotWrite));
         } else {
             const bool recorded = part.position > 0;
             part = {};
             recount(entry);
             // Before the file changes, or the old position could be believed for the new bytes.
             if (recorded && !save()) return false;
-            if (found == FileResult::Ok && !remove(path)) return needs_attention(entry, cannotWrite);
+            if (found == FileResult::Ok && !remove(path)) return needs_attention(entry, about(place, cannotWrite));
         }
 
         uint64_t free = 0;
@@ -597,8 +604,8 @@ private:
     }
 
     bool fetch(Entry& entry, size_t i, Sha1& received) {
-        const RomFile& file = entry.item.place.files[i].first;
-        const std::string path = part_path(entry.item.place.files[i].second);
+        const auto& [file, place] = entry.item.place.files[i];
+        const std::string path = part_path(place);
         Part& part = entry.parts[i];
         recount(entry);
         const uint64_t others = entry.item.done - part.position;
@@ -652,7 +659,7 @@ private:
             if (!diskFailed && !removed(entry)) record(entry, i, received, diskFailed);
             if (diskFailed) {
                 cut(path, part.position);
-                return needs_attention(entry, cannotWrite);
+                return needs_attention(entry, about(place, cannotWrite));
             }
             if (broken_) return false;
             if (end == FetchEnd::Complete) {
@@ -666,13 +673,13 @@ private:
                     refusedToken_ = account.token;
                     return false;
                 case FetchEnd::Missing:
-                    return needs_attention(entry, gone);
+                    return needs_attention(entry, about(place, gone));
                 case FetchEnd::Changed:
                     part = {};
-                    return needs_attention(entry, changed);
+                    return needs_attention(entry, about(place, changed));
                 case FetchEnd::ServerBusy:
                 case FetchEnd::Redirected:
-                    if (++entry.busy >= busyTries && !try_others_first(entry)) return false;
+                    if (++entry.busy >= busyTries && !try_others_first(entry, place)) return false;
                     wait_to_retry(entry, "");
                     break;
                 case FetchEnd::BadCertificate:
@@ -703,9 +710,9 @@ private:
         return save();
     }
 
-    // An item the server keeps refusing. False when it no longer comes first.
-    bool try_others_first(Entry& entry) {
-        if (entry.movedAt && downloads_ > *entry.movedAt) return needs_attention(entry, refused);
+    // An item whose file at `place` the server keeps refusing. False when it no longer comes first.
+    bool try_others_first(Entry& entry, const Place& place) {
+        if (entry.movedAt && downloads_ > *entry.movedAt) return needs_attention(entry, about(place, refused));
         if (!next(entry.item.origin, &entry)) return true;
         entry.busy = 0;
         if (!entry.movedAt) entry.movedAt = downloads_;
@@ -730,10 +737,10 @@ private:
             case Verdict::Stopped:
                 return false;
             case Verdict::Unreadable:
-                return needs_attention(entry, cannotRead);
+                return needs_attention(entry, about(place, cannotRead));
             case Verdict::Damaged:
                 part = {};
-                needs_attention(entry, damaged);
+                needs_attention(entry, about(place, damaged));
                 if (!broken_) remove(part_path(place));
                 return false;
             case Verdict::SizeOnly: {
@@ -803,9 +810,9 @@ private:
             entry.stage = Stage::Placing;
             if (!save()) return;
         }
-        const char* problem = move_all(entry);
+        const std::string problem = move_all(entry);
         if (broken_) return;
-        if (problem) {
+        if (!problem.empty()) {
             if (put_back(entry)) forget_lost_parts(entry);
             if (!broken_) needs_attention(entry, problem);
             return;
@@ -821,21 +828,21 @@ private:
         if (save()) (void)delete_old(entry);
     }
 
-    // Returns the problem, if any. The old files go first and the .cue leaves first and comes last, so a .cue never stands
-    // beside tracks of the other version.
-    const char* move_all(Entry& entry) {
+    // Returns the problem, or an empty text. The old files go first and the .cue leaves first and comes last, so a .cue
+    // never stands beside tracks of the other version.
+    std::string move_all(Entry& entry) {
         const auto& files = entry.item.place.files;
         for (size_t i = files.size(); i-- > 0;) {
             const Place& place = files[i].second;
             const Names names = look(entry, i);
-            if (!names.known) return cannotRead;
+            if (!names.known) return about(place, cannotRead);
             if (names.placed) continue;
             if (already_there(entry, i, names)) {
-                if (!drop(entry, i)) return cannotWrite;
+                if (!drop(entry, i)) return "Licence: " + std::string(cannotWrite);
                 continue;
             }
-            if (names.part != There::File) return damaged;
-            if (names.final == There::Folder) return folderInTheWay;
+            if (names.part != There::File) return about(place, damaged);
+            if (names.final == There::Folder) return about(place, folderInTheWay);
             const bool final = names.final == There::File, old = names.old != There::No;
             if (final && !entry.parts[i].hadOld) return alreadyThere;
             if (final && old) return oldInTheWay;
@@ -847,17 +854,17 @@ private:
             }
         }
         for (size_t i = 0; i < files.size();) {
+            const Place place = files[i].second;  // a copy: drop takes the original away
             const Names names = look(entry, i);
-            if (!names.known) return cannotRead;
-            if (names.placed || (!already_there(entry, i, names) &&
-                                 rename(part_path(files[i].second), final_path(files[i].second)))) {
+            if (!names.known) return about(place, cannotRead);
+            if (names.placed || (!already_there(entry, i, names) && rename(part_path(place), final_path(place)))) {
                 ++i;
                 continue;
             }
             // A licence can have come there since the last look.
-            if (!already_there(entry, i, look(entry, i)) || !drop(entry, i)) return cannotWrite;
+            if (!already_there(entry, i, look(entry, i)) || !drop(entry, i)) return about(place, cannotWrite);
         }
-        return nullptr;
+        return {};
     }
 
     // Undoes move_all. False when some file couldn't be put back; then the item stays in Placing and it is tried again.

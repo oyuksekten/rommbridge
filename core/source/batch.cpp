@@ -32,33 +32,36 @@ constexpr char licenceThere[] = "Its licence is already on this PS3";
 }  // namespace
 
 BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files& files, const std::vector<Item>& queued,
-                     bool replaceExisting) {
+                     bool replaceExisting, const std::string& origin) {
     BatchPlan plan;
     const bool spaceKnown = files.free_bytes("/dev_hdd0", plan.freeBytes) == FileResult::Ok;
     if (!spaceKnown) plan.freeBytes = 0;
     uint64_t space = plan.freeBytes, needed = spareBytes;
 
-    // Everywhere here an id is the game's, also of a download of only its licence, except in parts.
-    std::set<std::string> unfinished;          // ids of queued games that can't be chosen again
-    std::set<std::string> failed;              // ids of whole games that need attention
-    std::map<std::string, uint64_t> parts;     // id of a failed item -> bytes that Queue::add frees by deleting its part
-    std::map<std::string, std::string> taken;  // target -> id of the game that has it, empty when several do
+    // An item's key is its id, with elsewhere after it for only a licence from another server.
+    const std::string elsewhere = "@";
+    const auto from_here = [&](const Item& item) {
+        return origin.empty() || item.origin.empty() || item.origin == origin;
+    };
+    const auto key = [&](const Item& item) {
+        return item.id + (is_licence_only(item) && !from_here(item) ? elsewhere : "");
+    };
+    std::set<std::string> unfinished;                    // keys of queued items that can't be chosen again
+    std::set<std::string> gamesHere;                     // ids of whole games from this server that aren't Ready
+    std::map<std::string, uint64_t> parts;               // id of a failed item -> bytes that Queue::add frees with its part
+    std::map<std::string, std::set<std::string>> taken;  // target -> keys of the items that have it
     const auto take = [&](const Item& item) {
-        const std::string id = game_id(item);
-        for (const auto& [file, place] : item.place.files) {
-            const auto [entry, added] = taken.try_emplace(target(place), id);
-            if (!added && entry->second != id) entry->second.clear();
-        }
+        for (const auto& [file, place] : item.place.files) taken[target(place)].insert(key(item));
     };
     for (const Item& item : queued) {
         if (item.state == State::Ready) continue;
         take(item);
+        if (!is_licence_only(item) && from_here(item)) gamesHere.insert(item.id);
         if (item.state == State::NeedsAttention) {
             parts[item.id] = item.done;
-            if (!is_licence_only(item)) failed.insert(item.id);
             continue;
         }
-        unfinished.insert(game_id(item));
+        unfinished.insert(key(item));
         needed = sum(needed, less(item.total, item.done));
     }
 
@@ -74,14 +77,17 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
         return entry->second;
     };
     for (const Rom& rom : roms) {
-        const std::string id = std::to_string(rom.id);
         if (!seen.insert(rom.id).second) continue;
         Item item;
         item.rom = rom;
         item.place = place(rom, folders);
         const bool onlyLicence = only_licences(item.place);
         item.id = item_id(rom.id, onlyLicence);
-        if (unfinished.contains(id) || (onlyLicence && failed.contains(id))) {
+        // The items that stop this one, or that Queue::add replaces with it when they are NeedsAttention.
+        const std::string whole = item_id(rom.id, false), licence = item_id(rom.id, true);
+        const std::set<std::string> own = {licence, onlyLicence ? licence + elsewhere : whole};
+        if (std::ranges::any_of(own, [&](const std::string& one) { return unfinished.contains(one); }) ||
+            (onlyLicence && gamesHere.contains(whole))) {
             plan.queued.push_back(rom.name);
             continue;
         }
@@ -104,7 +110,7 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
         // Its own failed item is replaced by Queue::add, so that one's names are free for it.
         if (std::ranges::any_of(item.place.files, [&](const auto& file) {
                 const auto found = taken.find(target(file.second));
-                return found != taken.end() && found->second != id;
+                return found != taken.end() && !std::ranges::includes(own, found->second);
             })) {
             plan.nameClash.push_back(rom.name);
             continue;

@@ -96,15 +96,28 @@ bool same_files(const Placement& a, const Placement& b) {
     });
 }
 
-// Without what the player left out when the item was queued. When a queued file has a new number, that can't be told.
+// Without what the player left out when the item was queued. When none of its packages is found again, that can't be told.
 void keep_chosen_files(const Item& item, Rom& fresh) {
     std::set<int> chosen;
     for (const auto& [file, place] : item.place.files) chosen.insert(file.id);
     const auto wanted = [&](const RomFile& file) { return chosen.contains(file.id); };
     if (fresh.platformSlug != "ps3" || chosen.empty() ||
         static_cast<size_t>(std::ranges::count_if(fresh.files, wanted)) != chosen.size()) {
-        if (is_licence_only(item))  // never its packages
-            for (RomFile& file : fresh.files) file.leftOut = !lower(file.name).ends_with(".rap");
+        // Some have gone or have a new number. A package or licence that wasn't queued must not come along.
+        const auto ends = [](const RomFile& file, std::string_view ending) { return lower(file.name).ends_with(ending); };
+        const auto queued = [&](const RomFile& file) {
+            return wanted(file) || std::ranges::any_of(item.place.files, [&](const auto& was) {
+                       return was.first.name == file.name;
+                   });
+        };
+        const std::string_view main = is_licence_only(item) ? ".rap" : ".pkg";
+        const bool found = std::ranges::any_of(fresh.files, [&](const RomFile& file) {
+            return ends(file, main) && queued(file);
+        });
+        for (RomFile& file : fresh.files) {
+            const bool choice = ends(file, ".pkg") || ends(file, ".rap");
+            file.leftOut = found ? choice && !queued(file) : is_licence_only(item) && !ends(file, main);
+        }
         return;
     }
     for (RomFile& file : fresh.files) file.leftOut = !wanted(file);
@@ -381,8 +394,8 @@ private:
     Offer look(const std::vector<Rom>& roms, From from, const std::string& origin) {
         Offer offer{.from = from, .origin = origin};
         const std::vector<Item> queued = queue_.items();
-        offer.keep = plan_batch(roms, folders_, files_, queued, false);
-        if (!offer.keep.existing.empty()) offer.replace = plan_batch(roms, folders_, files_, queued, true);
+        offer.keep = plan_batch(roms, folders_, files_, queued, false, origin);
+        if (!offer.keep.existing.empty()) offer.replace = plan_batch(roms, folders_, files_, queued, true, origin);
         offer.queued = offer.keep.queued;
         offer.remind = from != From::Licence && from != From::Retry && !files_.exists(remindedPath);
         return offer;
@@ -397,15 +410,13 @@ private:
         return here;
     }
 
-    // A job for when downloads of these games have finished. It comes after the job that loads the games, if that is still
-    // on its way.
-    void look_for_licences(const std::set<std::string>& games) {
+    // For jobs. All games that are shown, because two can have the same licence. When a download has finished, this comes
+    // after the job that loads the games, if that is still on its way.
+    void look_for_licences() {
         std::map<int, Rom> roms;
         {
             const std::lock_guard<Lock> guard(lock_);
-            const auto add = [&](const Game& game) {
-                if (games.contains(std::to_string(game.rom.id))) roms.emplace(game.rom.id, game.rom);
-            };
+            const auto add = [&](const Game& game) { roms.emplace(game.rom.id, game.rom); };
             std::ranges::for_each(games_, add);
             add(game_);
         }
@@ -415,8 +426,9 @@ private:
             for (Game& game : games_)
                 if (game.rom.id == id) game.licencesHere = here;
             if (game_.rom.id == id) game_.licencesHere = here;
-            if (screen_ == Screen::Game) list_files();
         }
+        const std::lock_guard<Lock> guard(lock_);
+        if (screen_ == Screen::Game) list_files();
     }
 
     // ---- Screens
@@ -913,7 +925,7 @@ private:
                 gameNote_ = "This game is on this PS3." + (how.empty() ? "" : " " + how);
             }
             if (onlyLicence && licences == 0)
-                gameNote_ += std::string(gameNote_.empty() ? "" : " ") + "Its licence is already on this PS3.";
+                gameNote_ += std::string(gameNote_.empty() ? "" : " ") + licenceIsHere;
         } else {
             gameNote_ = "This game can't be downloaded.";
         }
@@ -1005,10 +1017,15 @@ private:
         later([this, visit, from, roms = std::move(roms), origin = account_now().origin] {
             if (!is_current(visit)) return;
             Offer offer = look(roms, from, origin);
+            if (from == From::Licence) look_for_licences();  // it can have come since the page was opened
             const std::lock_guard<Lock> guard(lock_);
             if (visit != visit_) return;
             go_to(screen_);
             freeBytes_ = offer.keep.freeBytes;
+            if (from == From::Licence && !offer.keep.unsupported.empty()) {
+                page(screen_).message = licenceIsHere;
+                return;
+            }
             if ((from == From::GamePage || from == From::Licence) && offer.clear() && !offer.remind) return start(offer);
             show_summary(std::move(offer));
         });
@@ -1093,17 +1110,17 @@ private:
 
         // Only what finished since the last time: a finished item stays in the list after its files were deleted.
         const std::string origin = account_now().origin;
-        std::set<std::string> finished;
+        bool lookAgain = false;
         for (const Item& item : items_) {
-            if (item.state != State::Ready || item.origin != origin) continue;
+            if (item.state != State::Ready) continue;
             if (std::ranges::none_of(before, [&](const Item& was) {
                     return was.id == item.id && was.state == State::Ready;
                 })) {
-                arrived_.insert(item.id);  // of only a licence, this is no game's id
-                if (item.rom.platformSlug == "ps3") finished.insert(game_id(item));
+                if (item.origin == origin) arrived_.insert(item.id);  // of only a licence, this is no game's id
+                lookAgain = lookAgain || item.rom.platformSlug == "ps3";
             }
         }
-        if (!finished.empty()) later([this, finished] { look_for_licences(finished); });
+        if (lookAgain) later([this] { look_for_licences(); });
         const auto mark = [&](Game& game) {
             if (arrived_.contains(std::to_string(game.rom.id))) game.onThisPs3 = true;
         };
@@ -1194,14 +1211,14 @@ private:
             refresh();
         };
         if (item.state == State::Ready) return now();  // the game itself stays
-        ask("Remove " + item.rom.name + "?", "What was downloaded of it so far is deleted.",
+        ask("Remove " + item_name(item) + "?", "What was downloaded of it so far is deleted.",
             {{"Keep it", nullptr}, {"Remove it", now}});
     }
 
     // The game may have changed on the server, so it is looked up again. When it is still the same, the queue goes on with
     // what it has.
     void retry(const Item& item) {
-        page(Screen::Downloads).message = "Asking the server about " + item.rom.name;
+        page(Screen::Downloads).message = "Asking the server about " + item_name(item);
         later([this, item] {
             // Another press can have started it again already.
             if (std::ranges::none_of(queue_.items(), [&](const Item& now) {
@@ -1319,6 +1336,7 @@ private:
     }
 
     static constexpr char codeExpired[] = "The code has expired. Get a new code to try again.";
+    static constexpr char licenceIsHere[] = "Its licence is already on this PS3.";
     static constexpr char notSupported[] = "Not supported on this PS3 yet";
 
     Files& files_;

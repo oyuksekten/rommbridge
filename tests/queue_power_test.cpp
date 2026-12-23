@@ -394,21 +394,27 @@ TEST(licence_power_loss_everywhere) {
 
 TEST(foreign_licence_and_a_power_loss) {
     // It comes at each call, and the power goes soon after.
-    const int calls = calls_for_store(false);
-    for (const Loss& loss : {Loss{false, 0, true}, Loss{true, ~0ull, false}}) {
-        for (int appear = 2; appear <= calls; ++appear) {
-            for (int at = appear; at < appear + 14; ++at) {
-                for (const bool remove : {false, true}) {
-                    Store store(appear);
-                    store.add();
-                    store.lose_power(at, loss);
-                    if (remove) store.world->queue.remove("1");
-                    else store.add();
-                    for (int i = 0; i < 3; ++i) store.world->run();
-                    if (remove ? store.good && store.clean() && store.world->queue.items().empty() : store.finished()) continue;
-                    std::printf("  comes at %d of %d, power goes at %d, removed %d\n", appear, calls, at, remove);
-                    CHECK(false);
-                    return;
+    const auto works = [](bool licenceOnly, int appear, int at, const Loss& loss, bool remove) {
+        Store store(appear, licenceOnly);
+        store.add();
+        store.lose_power(at, loss);
+        if (remove) store.world->queue.remove(store.item.id);
+        else store.add();
+        for (int i = 0; i < 3; ++i) store.world->run();
+        return remove ? store.good && store.clean() && store.world->queue.items().empty() : store.finished();
+    };
+    for (const bool licenceOnly : {false, true}) {
+        const int calls = calls_for_store(licenceOnly);
+        for (const Loss& loss : {Loss{false, 0, true}, Loss{true, ~0ull, false}}) {
+            for (int appear = 2; appear <= calls; ++appear) {
+                for (int at = appear; at < appear + 14; ++at) {
+                    for (const bool remove : {false, true}) {
+                        if (works(licenceOnly, appear, at, loss, remove)) continue;
+                        std::printf("  only the licence %d: comes at %d of %d, power goes at %d, removed %d\n", licenceOnly,
+                                    appear, calls, at, remove);
+                        CHECK(false);
+                        return;
+                    }
                 }
             }
         }

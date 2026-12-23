@@ -1026,6 +1026,98 @@ TEST(one_of_two_packages_with_its_licence_left_out) {
     CHECK(here("/dev_hdd0/exdata/" + second) && !here("/dev_hdd0/packages/extra.pkg") && ps3.downloads.fetches.size() == 3);
 }
 
+namespace {
+// What the version before licences wrote after downloading a game of one package and one of two, without its last line.
+const std::string oldQueue =
+    "RomMBridge queue\t1\n"
+    "paused\t0\t13275098041680500354\n"
+    "\n"
+    "item\t31\tPack\tps3\t/covers/31.png\tInstall it from Package Manager on the home screen.\t"
+    "https://romm.example.com:443\t\t31\tready\tplaced\t0\t1\t0\t0\t1\t15205766915562972713\n"
+    "file\tbase.pkg\troms/x\tgame\t2026-01-02\t\t\t/dev_hdd0/packages\tbase.pkg\t\t\t311\t3000\t3000\tpackage\t1\t0\n"
+    "\n"
+    "item\t32\tTwin\tps3\t/covers/32.png\tInstall it from Package Manager on the home screen.\t"
+    "https://romm.example.com:443\t\t32\tready\tplaced\t0\t1\t0\t0\t2\t4004032907793862139\n"
+    "file\tone.pkg\troms/x\tgame\t2026-01-02\t\t\t/dev_hdd0/packages\tone.pkg\t\t\t321\t2000\t2000\tpackage\t1\t0\n"
+    "file\ttwo.pkg\troms/x\tdlc\t2026\t\t\t/dev_hdd0/packages\ttwo.pkg\t\t\t322\t1000\t1000\tpackage\t1\t0\n";
+const std::string twinLicence = "UP0001-ABCD12345_00-0123456789ABCDEF.rap", thirdLicence = "UP0001-ABCD12345_00-ZZZZZZZZZZZZZZZZ.rap";
+}  // namespace
+
+TEST(licences_of_games_from_an_older_version) {
+    Ps3 ps3;
+    put(ps3, queueFile, oldQueue + "end\n");
+    for (const char* name : {"base", "one", "two"}) put(ps3, "/dev_hdd0/packages/" + std::string(name) + ".pkg", name);
+    ps3.site.games = {{31, "Pack", "ps3", {{311, "base.pkg", 3000}, {312, licencePath.substr(licencePath.rfind('/') + 1), 16}}},
+                      {32, "Twin", "ps3", {{321, "one.pkg", 2000}, {322, "two.pkg", 1000, "2026", "dlc"},
+                                           {323, twinLicence, 16}, {324, thirdLicence, 16}}}};
+    ps3.serve();
+    ps3.start().open_platform("PlayStation 3").press(Key::Ok);
+    CHECK(ps3.view().title == "Pack" && ps3.view().rows.at(0).text == "Download the licence");
+    ps3.press(Key::Ok).download().press({Key::Back, Key::Back, Key::Right, Key::Ok});
+    CHECK(ps3.view().title == "Twin" && ps3.view().rows.at(0).text == "Download the licence");
+    CHECK(ps3.view().rows.at(0).detail == "32 B");
+    ps3.press(Key::Ok).download();
+    CHECK(ps3.view().bar == "4 ready" && ps3.downloads.fetches.size() == 3);
+    for (const std::string& path : {licencePath, "/dev_hdd0/exdata/" + twinLicence, "/dev_hdd0/exdata/" + thirdLicence})
+        CHECK(ps3.files.files.contains(path));
+    for (const char* name : {"base", "one", "two"})
+        CHECK(ps3.files.files.at("/dev_hdd0/packages/" + std::string(name) + ".pkg").data == name);
+    CHECK(ps3.files.files.at(queueFile).data.starts_with(oldQueue));  // both are as they were
+}
+
+TEST(trying_again_never_adds_a_package_that_was_left_out) {
+    // The licence goes from the server, or comes back with a new number.
+    for (const bool back : {false, true}) {
+        Ps3 ps3;
+        const std::string name = licencePath.substr(licencePath.rfind('/') + 1);
+        ps3.site.games = {{31, "Pack", "ps3", {{311, "base.pkg", 3000}, {312, "extra.pkg", 2000, "2026", "dlc"}, {313, name, 16}}}};
+        ps3.serve();
+        ps3.downloads.refuses[rb::file_address(origin, 31, 313, name)] = FetchEnd::Missing;
+        ps3.start().open_platform("PlayStation 3").press(Key::Ok).go_to("extra.pkg").press(Key::Select);
+        ps3.go_to("Download").press({Key::Ok, Key::Ok}).download();
+        CHECK(ps3.view().rows.at(0).detail == "Licence: No longer on the server, 2.9 KB");
+        ps3.site.games.at(0).files.pop_back();
+        if (back) ps3.site.games.at(0).files.push_back({399, name, 16});
+        ps3.serve();
+        ps3.press(Key::Ok).download();
+        CHECK(ps3.view().bar == "1 ready" && ps3.files.files.contains(packageFile));
+        CHECK(!ps3.files.files.contains("/dev_hdd0/packages/extra.pkg"));
+        CHECK(ps3.files.files.contains(licencePath) == back);
+    }
+}
+
+TEST(a_licence_that_came_while_the_page_was_open) {
+    Ps3 ps3;
+    put(ps3, packageFile, "old");
+    open_pack(ps3);
+    CHECK(ps3.view().rows.at(0).text == "Download the licence");
+    put(ps3, licencePath, foreignKey);
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().title == "Pack" && ps3.view().message == "Its licence is already on this PS3.");
+    CHECK(ps3.view().rows.at(0).text == "Download again" && ps3.download().downloads.fetches.empty());
+    CHECK(ps3.files.files.at(licencePath).data == foreignKey);
+}
+
+TEST(two_games_with_the_same_licence) {
+    Ps3 ps3;
+    put(ps3, packageFile, "old");
+    put(ps3, "/dev_hdd0/packages/other.pkg", "old");
+    const std::string name = licencePath.substr(licencePath.rfind('/') + 1);
+    ps3.site.games = {{31, "Pack", "ps3", {{311, "base.pkg", 3000}, {312, name, 16}}},
+                      {32, "Pack two", "ps3", {{321, "other.pkg", 3000}, {322, name, 16}}}};
+    ps3.serve();
+    ps3.start().open_platform("PlayStation 3").press({Key::Ok, Key::Ok}).download();
+    ps3.press({Key::Back, Key::Back, Key::Right, Key::Ok});
+    CHECK(ps3.view().title == "Pack two" && ps3.view().rows.at(0).text == "Download again");
+}
+
+TEST(removing_a_licence_names_it) {
+    Ps3 ps3;
+    put(ps3, packageFile, "old");
+    open_pack(ps3).press({Key::Ok, Key::Search});
+    CHECK(ps3.view().title == "Remove Pack (licence)?");
+}
+
 TEST(the_cursor_stays_when_the_licence_row_goes) {
     Ps3 ps3;
     put(ps3, packageFile, "old");
@@ -1056,7 +1148,7 @@ TEST(a_failed_licence_never_brings_its_package) {
     const std::string name = licencePath.substr(licencePath.rfind('/') + 1);
     ps3.downloads.refuses[rb::file_address(origin, 31, 312, name)] = FetchEnd::Missing;
     ps3.press(Key::Ok).download();
-    CHECK(ps3.view().rows.at(0).detail == "No longer on the server, 16 B");
+    CHECK(ps3.view().rows.at(0).detail == "Licence: No longer on the server, 16 B");
     // Once more, then without it on the server, then with a new number there.
     const std::vector<GameFile> all = ps3.site.games.at(0).files;
     ps3.press(Key::Ok).download();

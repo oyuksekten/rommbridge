@@ -19,7 +19,7 @@ struct BatchPlan {
     std::vector<Rom> existing, noSpace;
     std::vector<std::pair<Rom, std::string>> unsupported;  // with the reason, to show the player
     // Names of the games left out because they are in the queue and neither Ready nor NeedsAttention. For only a licence,
-    // also because the whole game is NeedsAttention there.
+    // also because the whole game from the same server is NeedsAttention there.
     std::vector<std::string> queued;
     std::vector<std::string> nameClash;  // games that would use the file name of another one that is queued or starting
     uint64_t bytes = 0;  // of all in start
@@ -27,8 +27,9 @@ struct BatchPlan {
     uint64_t freeBytes = 0;
 };
 
-// Only looks at the files. existing stays empty with replaceExisting.
+// Only looks at the files. existing stays empty with replaceExisting. origin: the server of the games. It tells a queued
+// licence, or the game a licence belongs to, from one with the same id on another server; when empty, all are the same.
 BatchPlan plan_batch(const std::vector<Rom>&, const Folders&, Files&, const std::vector<Item>& queued,
-                     bool replaceExisting);
+                     bool replaceExisting, const std::string& origin = {});
 
 }  // namespace rb
