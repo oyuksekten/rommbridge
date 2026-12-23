@@ -329,6 +329,27 @@ TEST(no_account_opens_the_address_page) {
     CHECK(ps3.settle().site.asked.empty());
 }
 
+TEST(address_page_says_what_to_type) {
+    Ps3 ps3(false);
+    const std::string hint = "Type the address of your RomM server, for example romm.example.com";
+    CHECK(ps3.start().view().message == hint && !ps3.view().waiting);
+    ps3.pair_with("not an address");
+    CHECK(has(ps3.view().message, "isn't an address"));  // what went wrong comes first
+}
+
+// The PS3's keyboard can still be open when App has gone on, for example because the sign-in was refused.
+TEST(cancelling_the_keyboard_does_nothing_on_another_screen) {
+    Ps3 ps3(false);
+    ps3.start().press(Key::Ok);
+    ps3.app->cancel_text();
+    CHECK(!ps3.view().keyboard);
+    ps3.pair_with("romm.example.com");
+    const View before = ps3.view();
+    CHECK(!before.qr.empty());
+    ps3.app->cancel_text();
+    CHECK(ps3.view() == before);
+}
+
 TEST(https_first_and_a_question_before_http) {
     Ps3 ps3(false);
     ps3.site.nets["https://"] = rb::Net::Offline;

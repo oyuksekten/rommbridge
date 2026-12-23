@@ -19,7 +19,7 @@ Repository `savebridge-ps`, branch `open-source`, commit `e35c47ab2eb7870cb53f98
 | `ps3/source/probe.cpp` | `ps3/source/cellos/probe_main.cpp`, `system.cpp` | new program; the text drawing, screen and network start follow the original |
 | `shared/ps3/compat.hpp` | `ps3/source/compat.hpp` | shorter |
 | `shared/ps3/rsxutil.cpp`, `rsxutil.h` | `ps3/source/cellos/` | no; first from PSL1GHT's `samples/graphics/blitting` |
-| `shared/ps3/keyboard.hpp`, `keyboard.cpp` | `ps3/include/ps3/keyboard.hpp`, `ps3/source/cellos/keyboard.cpp` | the include path |
+| `shared/ps3/keyboard.hpp`, `keyboard.cpp` | `ps3/include/ps3/keyboard.hpp`, `ps3/source/cellos/keyboard.cpp` | the include path; `close` is new |
 | `shared/ui/ps/gfx.hpp`, `gfx_sdl.cpp` | `common/sdl/include/ps/gfx.hpp`, `common/sdl/gfx_sdl.cpp` | shorter: no logos, no pictures from files |
 | `shared/ui/ps/bar_glyph.hpp`, `bar_glyph.cpp`, `texture_pixels.hpp`, `texture_pixels.cpp`, `ui_size.hpp`, `keyboard_text.hpp`, `keyboard_text.cpp` | `common/include/ps/`, `common/source/` | no |
 | `shared/ui/sbui/widgets.hpp`, `widgets.cpp` | `common/sdl/sbui/` | only rounded boxes, button glyphs and the colour of a missing cover |

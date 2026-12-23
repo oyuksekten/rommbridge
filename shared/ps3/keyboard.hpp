@@ -24,6 +24,9 @@ namespace ps3
         /// unloaded without ever loading, or when a step took longer than 5 s (no LOADED after open, no UNLOADED after the input
         /// ended): the OSK is then aborted and the keyboard closed.
         ps::Typed poll();
+        /// Closes an open OSK whose text is no longer wanted. Call poll until it isn't open; the keyboard can open again then.
+        /// It waits for the OSK to have loaded, so call it each frame.
+        void close();
         /// Aborts an open OSK (the app is leaving) and marks the keyboard closed.
         void abort();
         const std::string &text() const { return m_text; }
@@ -41,6 +44,7 @@ namespace ps3
         bool m_open      = false;
         bool m_abandoned = false;
         bool m_loaded    = false;
+        bool m_closing   = false;
         bool m_unloading = false;
         bool m_unloaded  = false;
         std::chrono::steady_clock::time_point m_deadline{};

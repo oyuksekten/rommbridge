@@ -45,6 +45,35 @@ TEST(not_listening) {
     CHECK((buttons.press(PadCross | PadDown, 2020, true) == Keys{Key::Down, Key::Ok}));
 }
 
+// After the PS3's keyboard or menu, the pad may report the button that closed it only later.
+TEST(first_report_after_not_listening) {
+    Buttons buttons(false);
+    CHECK(buttons.press(0, 0, false, false).empty());
+    CHECK(buttons.press(0, 20, true, false).empty());
+    CHECK(buttons.press(PadCross, 40, true, true).empty());
+    CHECK(buttons.press(PadCross, 60, true, false).empty() && buttons.press(PadCross | PadDown, 80, true, true) == Keys{Key::Down});
+    CHECK(buttons.press(0, 100, true, true).empty());
+    CHECK(buttons.press(PadCross, 120, true, true) == Keys{Key::Ok});
+}
+
+// A pad that nobody touches reports nothing, so a press long after the menu closed is a real one.
+TEST(first_press_long_after_not_listening_counts) {
+    Buttons buttons(false);
+    buttons.press(0, 0, false, false);
+    buttons.press(0, 20, true, false);
+    CHECK(buttons.press(PadCross, 900, true, true) == Keys{Key::Ok});
+}
+
+TEST(keyboard_belongs_to_one_request) {
+    const std::optional<rb::Keyboard> search = rb::Keyboard{"Search", ""}, address = rb::Keyboard{"Address", ""};
+    KeyboardRequest request;
+    request.opened(*search);
+    CHECK(request.wanted(search) && request.wanted(search));
+    CHECK(!request.wanted(address) && !request.wanted(search));  // once it is over it stays over
+    request.opened(*search);
+    CHECK(request.wanted(search) && !request.wanted({}) && !request.wanted(search));
+}
+
 TEST(stick) {
     CHECK(stick_arrow(128, 128) == 0 && stick_arrow(90, 160) == 0);
     CHECK(stick_arrow(0, 100) == PadLeft && stick_arrow(255, 160) == PadRight);

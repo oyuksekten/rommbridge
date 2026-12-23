@@ -13,9 +13,17 @@ uint32_t stick_arrow(int x, int y) {
     return down > 0 ? PadDown : PadUp;
 }
 
-std::vector<rb::Key> Buttons::press(uint32_t held, int64_t milliseconds, bool listening) {
+std::vector<rb::Key> Buttons::press(uint32_t held, int64_t milliseconds, bool listening, bool reported) {
     constexpr uint32_t arrows = PadUp | PadDown | PadLeft | PadRight;
-    if (!listening) ignored_ |= held;
+    if (!listening) {
+        ignored_ |= held;
+        deaf_ = milliseconds;
+        awaitsReport_ = true;
+    } else if (awaitsReport_) {
+        constexpr int64_t soon = 500;
+        if (milliseconds - deaf_ <= soon) ignored_ |= held;
+        awaitsReport_ = !reported && milliseconds - deaf_ <= soon;
+    }
     ignored_ &= held;
     const uint32_t down = held & ~ignored_, fresh = down & ~before_;
 

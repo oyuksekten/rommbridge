@@ -194,6 +194,12 @@ public:
         }
     }
 
+    void cancel_text() {
+        if (!ready()) return;
+        const std::lock_guard<Lock> guard(lock_);
+        keyboard_.reset();
+    }
+
     void tick() {
         if (!ready()) return;
         const std::lock_guard<Lock> guard(lock_);
@@ -220,6 +226,8 @@ public:
         const Page& page = pages_[static_cast<size_t>(screen)];
         view.title = page.title;
         view.message = screen == Screen::Downloads ? downloads_message() : page.message;
+        if (screen == Screen::Address && view.message.empty())
+            view.message = "Type the address of your RomM server, for example romm.example.com";
         view.waiting = busy_ && screen == screen_;
         view.keyboard = keyboard_;
         view.total = static_cast<int>(page.rows.size());
@@ -1231,6 +1239,7 @@ App::App(Outside outside) : work_(std::make_unique<Work>(std::move(outside))) {}
 App::~App() = default;
 void App::key(Key key) { work_->key(key); }
 void App::text(std::string text) { work_->text(text); }
+void App::cancel_text() { work_->cancel_text(); }
 void App::tick() { work_->tick(); }
 View App::view() const { return work_->view(); }
 std::string App::cover(const std::string& cover) const { return work_->cover(cover); }

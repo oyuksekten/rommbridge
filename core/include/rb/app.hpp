@@ -57,7 +57,7 @@ struct View {
     std::string bar;           // the line at the bottom
     std::string qr;            // the text for a QR code; empty without one
     std::vector<std::pair<Key, std::string>> keys;  // what they do now, except the arrows
-    // While it is there, show the on-screen keyboard. Answer with App::text, or with Key::Back when the player cancelled.
+    // While it is there, show the on-screen keyboard. Answer with App::text or App::cancel_text.
     std::optional<Keyboard> keyboard;
     bool operator==(const View&) const = default;
 };
@@ -86,8 +86,9 @@ public:
     ~App();
 
     void key(Key);
-    // The answer to View::keyboard; ignored without one.
+    // The answers to View::keyboard. Without one they do nothing: App can have gone on to another screen meanwhile.
     void text(std::string);
+    void cancel_text();
     // Call it for each frame, or at least once a second.
     void tick();
     View view() const;

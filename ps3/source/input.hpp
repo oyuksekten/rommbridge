@@ -3,6 +3,8 @@
 #include "rb/app.hpp"
 
 #include <cstdint>
+#include <optional>
+#include <utility>
 #include <vector>
 
 enum Button : uint32_t {
@@ -26,13 +28,31 @@ public:
     explicit Buttons(bool circleIsOk) : circleIsOk_(circleIsOk) {}
 
     // `held`: the Buttons that are down now. An arrow that stays down repeats. While not listening, for example because the
-    // PS menu is open, all is ignored, and what is down then counts only after it was let go.
-    std::vector<rb::Key> press(uint32_t held, int64_t milliseconds, bool listening);
+    // PS menu is open, all is ignored, and what is down then counts only after it was let go. reported: a pad sent something
+    // new since the last call. The button that closed the menu can come with the first report after it, so that one is
+    // ignored too, when it comes soon.
+    std::vector<rb::Key> press(uint32_t held, int64_t milliseconds, bool listening, bool reported = true);
 
 private:
     const bool circleIsOk_;
     uint32_t before_ = 0, ignored_ = 0;
+    bool awaitsReport_ = false;
+    int64_t deaf_ = 0;  // when it was last not listening
     int64_t since_ = 0, last_ = 0;  // of the arrow that is down
+};
+
+// Whose text the PS3's keyboard is for. App can drop its request while the keyboard is still open.
+class KeyboardRequest {
+public:
+    void opened(rb::Keyboard request) { request_ = std::move(request); }
+    // `now` is View::keyboard. After false it stays false until the next opened.
+    bool wanted(const std::optional<rb::Keyboard>& now) {
+        if (now != request_) request_.reset();
+        return request_.has_value();
+    }
+
+private:
+    std::optional<rb::Keyboard> request_;
 };
 
 // Tells once when the network works again after it didn't.

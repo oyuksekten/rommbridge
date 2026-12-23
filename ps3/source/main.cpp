@@ -44,9 +44,14 @@ constexpr int64_t noticeMilliseconds = 6000;
 int64_t now() { return static_cast<int64_t>(disk::milliseconds()); }
 
 // Times and memory of this start, for finding out why something is slow. Never an address, a name, a code or a token.
-// The covers thread writes it, so that a busy disk doesn't hold up the screen.
+// The pictures thread writes it, so that a busy disk doesn't hold up the screen, and at the end the main thread.
 class Log {
 public:
+    // Only for texts without anything of the player's.
+    void add(const char* text) {
+        const char* number = std::strrchr(text, ' ');
+        if (number) add(std::string(text, number).c_str(), std::strtol(number, nullptr, 10));
+    }
     void add(const char* what, long long value) {
         if (!lock_.ready()) return;
         char line[120];
@@ -55,7 +60,8 @@ public:
         waiting_ += line;
     }
     void write() {
-        if (!lock_.ready()) return;
+        if (!lock_.ready() || !fileLock_.ready()) return;
+        const std::lock_guard<rb::Lock> writing(fileLock_);
         std::string text;
         {
             const std::lock_guard<rb::Lock> guard(lock_);
@@ -71,10 +77,11 @@ public:
 
 private:
     const int64_t start_ = now();
-    rb::Lock lock_;
-    std::string waiting_;
-    bool begun_ = false;
+    rb::Lock lock_, fileLock_;
+    std::string waiting_;  // under lock_
+    bool begun_ = false;   // under fileLock_, as the file
 };
+Log* keyboardLog = nullptr;  // ps3::Keyboard takes only a plain function
 
 long long free_kilobytes() {
     struct {
@@ -161,11 +168,15 @@ private:
 
 // ---- The pad
 
-uint32_t held_buttons() {
+struct PadState {
+    uint32_t held = 0;
+    bool reported = false;  // something new since the last call
+};
+PadState read_pads() {
     static uint32_t held[MAX_PORT_NUM];
     padInfo2 info = {};
     ioPadGetInfo2(&info);
-    uint32_t all = 0;
+    PadState all;
     for (size_t port = 0; port < MAX_PORT_NUM; ++port) {
         if (!(info.port_status[port] & 1)) {
             held[port] = 0;
@@ -174,13 +185,14 @@ uint32_t held_buttons() {
         padData data = {};
         // Without anything new since the last call the length is 0.
         if (ioPadGetData(static_cast<u32>(port), &data) == 0 && data.len > 0) {
+            all.reported = true;
             held[port] = (data.BTN_UP ? PadUp : 0u) | (data.BTN_DOWN ? PadDown : 0u) | (data.BTN_LEFT ? PadLeft : 0u) |
                          (data.BTN_RIGHT ? PadRight : 0u) | (data.BTN_CROSS ? PadCross : 0u) |
                          (data.BTN_CIRCLE ? PadCircle : 0u) | (data.BTN_SQUARE ? PadSquare : 0u) |
                          (data.BTN_TRIANGLE ? PadTriangle : 0u) | (data.BTN_START ? PadStart : 0u);
             if (data.len >= 8) held[port] |= stick_arrow(static_cast<int>(data.ANA_L_H), static_cast<int>(data.ANA_L_V));
         }
-        all |= held[port];
+        all.held |= held[port];
     }
     return all;
 }
@@ -238,6 +250,8 @@ std::string certificates_problem() {
 class Program {
 public:
     void run() {
+        keyboardLog = &log_;
+        ps3::Keyboard::set_log([](const char* line) { keyboardLog->add(line); });
         const bool screen = screen_.start();
         log_.add("free memory in KB:", free_kilobytes());
         if (screen) {
@@ -306,7 +320,8 @@ private:
         const int64_t time = now();
         sysUtilCheckCallback();
         const bool listening = !menuOpen && !systemDraws && !keyboard.is_open();
-        const std::vector<rb::Key> keys = buttons_.press(held_buttons(), time, listening);
+        const PadState pads = read_pads();
+        const std::vector<rb::Key> keys = buttons_.press(pads.held, time, listening, pads.reported);
 
         rb::View view;
         if (problem_.empty()) {
@@ -338,19 +353,26 @@ private:
     bool use_keyboard(const rb::View& view, int64_t time) {
         if (!keyboard.is_open()) {
             if (!view.keyboard) return false;
+            request_.opened(*view.keyboard);
             if (keyboard.open(view.keyboard->title, view.keyboard->text, longestText)) return false;
             return keyboard_failed(time);
         }
+        const bool wanted = request_.wanted(view.keyboard);
+        if (!wanted) keyboard.close();
         switch (keyboard.poll()) {
             case ps::Typed::Open: return false;
-            case ps::Typed::Entered: app_->text(keyboard.text()); return true;
-            case ps::Typed::Cancelled: app_->key(rb::Key::Back); return true;
+            case ps::Typed::Entered:
+                if (wanted) app_->text(keyboard.text());
+                return wanted;
+            case ps::Typed::Cancelled:
+                if (wanted) app_->cancel_text();
+                return wanted;
             case ps::Typed::Failed: break;
         }
-        return keyboard_failed(time);
+        return wanted && keyboard_failed(time);
     }
     bool keyboard_failed(int64_t time) {
-        app_->key(rb::Key::Back);
+        app_->cancel_text();
         notice_ = "The PS3's keyboard didn't open. Close RomMBridge and start it again.";
         noticeUntil_ = time + noticeMilliseconds;
         return true;
@@ -409,6 +431,7 @@ private:
     const bool circleIsOk_ = circle_is_ok();
     Shell shell_{decoder_, circleIsOk_};
     Buttons buttons_{circleIsOk_};
+    KeyboardRequest request_;
     NetworkWatch network_;
     std::array<std::function<void()>, 4> runs_;
     std::array<Thread, 4> threads_;

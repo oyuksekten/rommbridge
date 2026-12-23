@@ -46,6 +46,7 @@ namespace ps3
         m_text.clear();
         m_outcome   = Outcome::None;
         m_loaded    = false;
+        m_closing   = false;
         m_unloading = false;
         m_unloaded  = false;
 
@@ -112,6 +113,16 @@ namespace ps3
         m_open      = false;
         m_abandoned = true;
         // The OSK may still use the container: it is left in place (4 MiB lost for the rest of the run).
+    }
+
+    void Keyboard::close()
+    {
+        if (!m_open || !m_loaded || m_closing || m_unloading || m_unloaded) { return; }
+        m_closing = true;
+        m_outcome = Outcome::Cancelled;
+        wait_for(STEP_SECONDS);
+        // SYSUTIL_OSK_DONE follows, and then all goes on as after a cancel.
+        klog("closing", oskAbort());
     }
 
     void Keyboard::finish_container()
