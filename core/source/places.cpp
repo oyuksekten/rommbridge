@@ -253,7 +253,7 @@ Placement place(const Rom& rom, const Folders& folders) {
         const Row* row = row_for(rom.platformSlug, ending_of(name));
         std::string refusal;
         if (!row)
-            refusal = badType;
+            refusal = rom.platformSlug == "psx" && lower(ending_of(name)) == "chd" && !extra(file) ? ps1Chd : badType;
         else if (extra(file) && row->check != Check::Package)
             refusal = extraFile;
         else if (file.missing)

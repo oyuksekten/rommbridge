@@ -129,7 +129,7 @@ private:
     }
     rb::Reply page(const std::string& url) const {
         const std::string platform = query(url, "platform_ids"), search = query(url, "search_term");
-        const std::string slug = platform == "1" ? "ps3" : "snes";
+        const std::string slug = platform == "1" ? "ps3" : platform == "5" ? "psx" : "snes";
         const size_t offset = std::stoul(query(url, "offset")), limit = std::stoul(query(url, "limit"));
         std::vector<const Game*> found;
         for (const Game& game : games)
@@ -915,9 +915,10 @@ TEST(the_queue_never_waits_for_a_key) {
     ps3.download();  // one call and no key
     CHECK(ps3.view().bar == "10 ready, 2 need attention");
     CHECK(messages.contains("Waiting for the network"));
-    CHECK(row(ps3.view(), "Game 100").detail == "No longer on the server");
+    CHECK(row(ps3.view(), "Game 100").detail == "No longer on the server, 1000 B");
     CHECK(!row(ps3.view(), "Game 100").note.empty());
-    CHECK(row(ps3.view(), "Game 101").detail == "Size checked; RomM has no checksum for this game");
+    CHECK(row(ps3.view(), "Game 101").detail ==
+          "Size checked; RomM has no checksum for this game, 1000 B");
     CHECK(has(row(ps3.view(), "Game 101").note, "Open it from your emulator"));
     CHECK(ps3.view().message.empty());
 }
@@ -937,8 +938,68 @@ TEST(progress) {
     ps3.download();
     CHECK(rows.size() == 25);
     CHECK(rows.at(10).percent == 40);
-    CHECK(rows.at(10).detail == "40%, 40 B/s, less than a minute left");
+    CHECK(rows.at(10).detail == "400 of 1000 B, 40%, 40 B/s, less than a minute left");
     CHECK(ps3.view().rows.at(0).percent == -1);
+}
+
+TEST(every_download_shows_its_size) {
+    rb::Item item;
+    item.total = 29 * GB / 10;
+    const auto text = [&](rb::State state, uint64_t done, const std::string& reason = "", uint64_t speed = 0) {
+        item.state = state;
+        item.done = done;
+        item.reason = reason;
+        return rb::item_row(item, speed).detail;
+    };
+    using rb::State;
+    const uint64_t part = 11 * GB / 10;
+    CHECK(text(State::Downloading, part, "", 8600000) == "1.1 of 2.9 GB, 37%, 8.2 MB/s, 3 min left");
+    CHECK(text(State::Downloading, part) == "1.1 of 2.9 GB, 37%");
+    CHECK(text(State::Downloading, 5 << 20) == "0 of 2.9 GB, 0%");  // one unit, the total's
+    CHECK(text(State::Waiting, 0) == "Waiting, 2.9 GB");
+    CHECK(text(State::Waiting, part) == "Waiting, 1.1 of 2.9 GB");
+    CHECK(text(State::Waiting, part, "The server is busy") == "The server is busy, 1.1 of 2.9 GB");
+    item.origin = "https://192.0.2.7:443";  // that advice is two sentences
+    CHECK(has(text(State::Waiting, 0, rb::badCertificate), "IP addresses. 2.9 GB"));
+    CHECK(text(State::Paused, 0) == "Paused, 2.9 GB");
+    CHECK(text(State::Paused, part) == "Paused, 1.1 of 2.9 GB, 37%");
+    CHECK(text(State::Checking, item.total) == "Checking, 2.9 GB");
+    CHECK(text(State::Ready, item.total) == "Ready, 2.9 GB");
+    item.sizeOnly = true;
+    CHECK(text(State::Ready, item.total) == "Size checked; RomM has no checksum for this game, 2.9 GB");
+    CHECK(text(State::NeedsAttention, 0, "Not enough space") == "Not enough space, 2.9 GB");
+    CHECK(text(State::NeedsAttention, part, "Not enough space") == "Not enough space, 1.1 of 2.9 GB");
+
+    // An unknown size is left out.
+    item = {};
+    CHECK(text(State::Waiting, 0) == "Waiting");
+    CHECK(text(State::Paused, 0) == "Paused");
+    CHECK(text(State::Checking, 0) == "Checking");
+    CHECK(text(State::Ready, 0) == "Ready");
+    CHECK(text(State::Downloading, 0) == "0%");
+    CHECK(text(State::NeedsAttention, 0, "Not enough space") == "Not enough space");
+}
+
+TEST(a_game_of_several_files_shows_their_total) {
+    Ps3 ps3;
+    ps3.site.games = {{11, "Alpha", "snes", {{111, "a.sfc", GB}, {112, "b.sfc", GB / 2}}}};
+    ps3.serve();
+    start_all(ps3);
+    CHECK(ps3.view().rows.at(0).detail == "Waiting, 1.5 GB");
+}
+
+TEST(a_ps1_chd_game_says_why_it_cannot_be_downloaded) {
+    const std::string why = "The PS3 can't play CHD files. This game needs to be .bin and .cue.";
+    Ps3 ps3;
+    ps3.site.platforms = R"([{"id":5,"slug":"psx","name":"PlayStation","rom_count":1}])";
+    ps3.site.games = {{1, "Disc", "psx", {{10, "disc.chd", 1000}}}};
+    ps3.serve();
+    ps3.start().open_platform("PlayStation");
+    CHECK(ps3.view().cells.at(0).size == "Can't be downloaded");
+    ps3.press(Key::Ok);
+    CHECK(row(ps3.view(), "disc.chd").detail == why);
+    ps3.press({Key::Back, Key::Select, Key::Downloads});
+    CHECK(row(ps3.view(), "Disc").detail == why);
 }
 
 TEST(back_never_stops_a_download) {
@@ -1060,7 +1121,7 @@ TEST(retry_gets_fresh_details_when_the_game_changed) {
     ps3.site.games.at(0).files.at(0) = {111, "alpha.sfc", 1500, "2026-02-02"};
     ps3.serve();
     ps3.download();
-    CHECK(row(ps3.view(), "Alpha").detail == "It changed on the server");
+    CHECK(row(ps3.view(), "Alpha").detail == "It changed on the server, 1000 B");
     CHECK(label(ps3.view(), Key::Ok) == "Try again");
     ps3.press(Key::Ok).download();
     CHECK(ps3.view().bar == "1 ready");
@@ -1101,7 +1162,7 @@ TEST(retry_keeps_what_arrived_when_the_game_is_the_same) {
         if (ps3.downloads.fetches.size() == 2) ps3.downloads.next = {FetchEnd::Missing};
     };
     ps3.download();
-    CHECK(row(ps3.view(), "Alpha").detail == "No longer on the server");
+    CHECK(row(ps3.view(), "Alpha").detail == "No longer on the server, 400 of 1000 B");
     ps3.downloads.dropAfter = 0;
     ps3.press(Key::Ok).download();
     CHECK(ps3.view().bar == "1 ready");
@@ -1122,7 +1183,7 @@ TEST(retry_offers_to_replace_a_game_that_is_there) {
     start_all(ps3);
     ps3.files.files["/dev_hdd0/ROMS/snes/alpha.sfc"] = {"old", 3, true};
     ps3.download();
-    CHECK(row(ps3.view(), "Alpha").detail == "Already on this PS3");
+    CHECK(row(ps3.view(), "Alpha").detail == "Already on this PS3, 1000 B");
     ps3.press(Key::Ok).go_to("Replace").press(Key::Ok).go_to("Download 1 game").press(Key::Ok).download();
     CHECK(ps3.view().bar == "1 ready");
     CHECK(ps3.files.files["/dev_hdd0/ROMS/snes/alpha.sfc"].data.size() == 1000);

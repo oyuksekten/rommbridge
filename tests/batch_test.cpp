@@ -295,6 +295,8 @@ TEST(the_reason_shown_is_the_one_about_the_game) {
     CHECK(refusal(rom(1, {file("hack.sfc", "", "hack"), file("a.rar")})) == badType);
     CHECK(refusal(rom(1, {file("hack.sfc", "", "hack")})) == extra);
     CHECK(refusal(rom(1, {file("a.rar", "", "hack"), file("b.sfc", "", "hack")})) == badType);
+    CHECK(refusal(rom(1, {file("a.rar"), file("b.chd")}, "psx")) ==
+          "The PS3 can't play CHD files. This game needs to be .bin and .cue.");
 }
 
 TEST(thousands_of_games) {

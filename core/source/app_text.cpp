@@ -32,20 +32,37 @@ int percent(const Item& item) {
     return std::min(100, static_cast<int>(static_cast<double>(item.done) * 100 / static_cast<double>(item.total)));
 }
 
-}  // namespace
+constexpr const char* units[] = {" B", " KB", " MB", " GB"};
 
-std::string size_text(uint64_t bytes) {
-    double size = static_cast<double>(bytes);
-    const char* const units[] = {" B", " KB", " MB", " GB"};
+size_t unit_of(uint64_t bytes) {
     size_t unit = 0;
-    for (; unit < 3 && size >= 1024; ++unit) size /= 1024;
+    for (double size = static_cast<double>(bytes); unit < 3 && size >= 1024; ++unit) size /= 1024;
+    return unit;
+}
+
+// Without the unit's name.
+std::string number_in(size_t unit, uint64_t bytes) {
+    double size = static_cast<double>(bytes);
+    for (size_t i = 0; i < unit; ++i) size /= 1024;
     char text[32];
     // One decimal below 10, unless it is a zero.
     const double tenths = static_cast<double>(static_cast<uint64_t>(size * 10 + 0.5));
     const bool decimal = tenths < 100 && static_cast<uint64_t>(tenths) % 10 != 0;
-    std::snprintf(text, sizeof text, decimal ? "%.1f%s" : "%.0f%s", decimal ? tenths / 10 : size, units[unit]);
+    std::snprintf(text, sizeof text, decimal ? "%.1f" : "%.0f", decimal ? tenths / 10 : size);
     return text;
 }
+
+// "2.9 GB", or "1.1 of 2.9 GB" when a part is there or on its way. Empty when the total isn't known.
+std::string progress_size(const Item& item) {
+    if (item.total == 0) return "";
+    const bool part = item.state == State::Downloading || (item.done > 0 && item.done < item.total);
+    if (!part) return size_text(item.total);
+    return number_in(unit_of(item.total), item.done) + " of " + size_text(item.total);
+}
+
+}  // namespace
+
+std::string size_text(uint64_t bytes) { return number_in(unit_of(bytes), bytes) + units[unit_of(bytes)]; }
 
 std::string games_text(size_t count) { return count_text(count, "game", "games"); }
 
@@ -108,29 +125,38 @@ std::string queue_text(const std::vector<Item>& items) {
 Row item_row(const Item& item, uint64_t bytesPerSecond) {
     Row row{item.rom.name};
     const std::string done = std::to_string(percent(item)) + "%";
+    const std::string size = progress_size(item);
     if (unfinished(item) && item.done > 0) row.percent = percent(item);
+    // After the status. One of them ends with a full stop.
+    const auto with_size = [&](std::string status) {
+        if (!size.empty()) status += (status.ends_with('.') ? " " : ", ") + size;
+        return status;
+    };
     switch (item.state) {
         case State::Waiting:
-            row.detail = item.reason.empty()             ? "Waiting"
-                         : item.reason == badCertificate ? certificate_text(item.origin)
-                                                         : item.reason;
+            row.detail = with_size(item.reason.empty()             ? "Waiting"
+                                   : item.reason == badCertificate ? certificate_text(item.origin)
+                                                                   : item.reason);
             break;
         case State::Downloading:
             row.percent = percent(item);
-            row.detail = done;
+            row.detail = size.empty() ? done : size + ", " + done;
             if (bytesPerSecond > 0) {
                 const uint64_t left = item.total > item.done ? item.total - item.done : 0;
                 row.detail += ", " + size_text(bytesPerSecond) + "/s, " + time_left(left / bytesPerSecond);
             }
             break;
-        case State::Checking: row.detail = "Checking"; break;
-        case State::Paused: row.detail = item.done > 0 ? "Paused, " + done : "Paused"; break;
+        case State::Checking: row.detail = with_size("Checking"); break;
+        case State::Paused:
+            row.detail = with_size("Paused");
+            if (item.done > 0) row.detail += ", " + done;
+            break;
         case State::Ready:
-            row.detail = item.sizeOnly ? "Size checked; RomM has no checksum for this game" : "Ready";
+            row.detail = with_size(item.sizeOnly ? "Size checked; RomM has no checksum for this game" : "Ready");
             row.note = item.place.whenReady;
             break;
         case State::NeedsAttention:
-            row.detail = item.reason;
+            row.detail = with_size(item.reason);
             row.note = "Try again, or remove it from the list.";
             break;
     }

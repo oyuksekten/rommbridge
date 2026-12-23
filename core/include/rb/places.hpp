@@ -28,6 +28,8 @@ struct Folders {
 // Two of the reasons in refused. Every other one says more about the game.
 inline constexpr char badType[] = "This file type can't be downloaded";
 inline constexpr char extraFile[] = "Only the game itself can be downloaded, not extras";
+// A PS1 game in a format that only emulators read.
+inline constexpr char ps1Chd[] = "The PS3 can't play CHD files. This game needs to be .bin and .cue.";
 
 // why is the reason to show when the answer is false.
 bool supported(std::string_view slug, std::string& why);

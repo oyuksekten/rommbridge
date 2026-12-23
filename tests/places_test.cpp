@@ -84,6 +84,15 @@ TEST(playstation_rows) {
     CHECK(refusal("psp", file("a.cso")) == badType);
 }
 
+TEST(a_ps1_chd_says_why) {
+    const std::string why = "The PS3 can't play CHD files. This game needs to be .bin and .cue.";
+    CHECK(refusal("psx", file("a.chd")) == why);
+    CHECK(refusal("psx", file("Game.CHD")) == why);
+    CHECK(refusal("psx", file("a.chd", "", "hack")) == badType);  // an extra is not the game
+    CHECK(refusal("psp", file("a.chd")) == badType);
+    for (const char* slug : {"segacd", "turbografx-cd"}) CHECK(placed(slug, {file("a.chd")}).files.size() == 1);
+}
+
 TEST(a_ps3_game_with_both_kinds_says_both) {
     const auto both = placed("ps3", {file("a.iso"), file("b.pkg")});
     CHECK(both.files.size() == 2);
