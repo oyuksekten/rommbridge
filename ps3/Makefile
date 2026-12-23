@@ -31,7 +31,8 @@ WARNINGS := -Wall -Wextra -Werror
 CXXFLAGS := -O2 -std=gnu++23 -mcpu=cell $(MACHDEP) -D_GLIBCXX11_USE_C99_STDIO -DRB_APP_ID=\"$(APPID)\" $(SYSTEM) \
             -I$(REPO)/core/include -ffile-prefix-map=$(REPO)/= -include $(REPO)/shared/ps3/compat.hpp
 LDFLAGS  := $(MACHDEP) -Wl,--gc-sections -Wl,-Map,$(TARGET).map
-LIBPATHS := -L$(PORTLIBS)/lib $(LIBPSL1GHT_LIB)
+# MBEDTLS: the folder with the optimized mbedTLS that ps3/build.sh makes. It must come first. The helper check doesn't link.
+LIBPATHS := $(MBEDTLS:%=-L%) -L$(PORTLIBS)/lib $(LIBPSL1GHT_LIB)
 LIBS     := -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -ljson-c -lz -lnetctl -lnet -lrsx -lgcm_sys -lio -lsysutil -lsysfs \
             -lsysmodule -lrt -llv2 -lm
 LD       := $(CXX)
@@ -51,4 +52,9 @@ $(call objname,$(1)): $(1)
 endef
 $(foreach f,$(SRCS),$(eval $(call cxx_rule,$(f))))
 $(TARGET).elf: $(OFILES)
+ifneq ($(filter pkg,$(MAKECMDGOALS)),)
+ifeq ($(MBEDTLS),)
+$(error set MBEDTLS, as ps3/build.sh does)
+endif
+endif
 -include $(OFILES:.o=.d)

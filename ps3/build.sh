@@ -32,7 +32,12 @@ mkdir -p "$usrdir/assets" "$usrdir/licenses" /tmp/build
 cp /work/ps3/assets/roots.pem "$usrdir/assets/"
 cp /work/LICENSE /work/THIRD_PARTY_NOTICES.md "$usrdir/"
 cp /work/licenses/*.txt "$usrdir/licenses/"
+# The image has mbedTLS built without optimization, which made HTTPS and SHA-1 slow. Same source and flags, plus -O2.
+cp -r /build/ps3libraries/build/mbedtls-2.28.10 /tmp/mbedtls
+rm -f /tmp/mbedtls/library/*.o /tmp/mbedtls/library/*.a
+make -s -j4 -C /tmp/mbedtls/library CC=ppu-gcc AR=ppu-ar RANLIB=ppu-ranlib \
+    CFLAGS="-O2 -mcpu=cell -I../include -I$PS3DEV/ppu/powerpc64-ps3-elf/include -I$PSL1GHT/ppu/include -I$PS3DEV/portlibs/ppu/include" static
 cd /tmp/build
-make -j4 -f /work/ps3/Makefile APP="$WHAT" PKGFILES=/tmp/pkgfiles pkg
+make -j4 -f /work/ps3/Makefile APP="$WHAT" MBEDTLS=/tmp/mbedtls/library PKGFILES=/tmp/pkgfiles pkg
 cp "$NAME.pkg" "$NAME.elf" /out/
 ls -l "/out/$NAME.pkg"'

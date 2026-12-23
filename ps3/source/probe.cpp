@@ -5,6 +5,8 @@
 
 #include <io/pad.h>
 #include <malloc.h>
+#include <mbedtls/chachapoly.h>
+#include <mbedtls/gcm.h>
 #include <mbedtls/sha1.h>
 #include <mbedtls/x509_crt.h>
 #include <net/net.h>
@@ -477,7 +479,44 @@ private:
     size_t buffered_ = 0;
 };
 
+// How fast this console decrypts and hashes in memory, to tell a slow network from slow code.
+void note_crypto_speed(const Job& job) {
+    constexpr size_t record = 16 * 1024;  // the size of a TLS record
+    constexpr int rounds = 128;
+    std::vector<unsigned char> data(record);
+    const unsigned char key[32] = {}, nonce[12] = {};
+    unsigned char tag[16];
+    const auto measure = [&](auto work) {
+        const int64_t start = now();
+        for (int i = 0; i < rounds; ++i) work();
+        return speed(uint64_t{record} * rounds * 1000000 / static_cast<uint64_t>(std::max<int64_t>(1, now() - start)));
+    };
+
+    // Encrypting takes the same steps as decrypting.
+    mbedtls_chachapoly_context chacha;
+    mbedtls_chachapoly_init(&chacha);
+    mbedtls_chachapoly_setkey(&chacha, key);
+    const std::string chachaSpeed = measure([&] {
+        mbedtls_chachapoly_encrypt_and_tag(&chacha, record, nonce, nullptr, 0, data.data(), data.data(), tag);
+    });
+    mbedtls_chachapoly_free(&chacha);
+
+    mbedtls_gcm_context gcm;
+    mbedtls_gcm_init(&gcm);
+    mbedtls_gcm_setkey(&gcm, MBEDTLS_CIPHER_ID_AES, key, 256);
+    const std::string gcmSpeed = measure([&] {
+        mbedtls_gcm_crypt_and_tag(&gcm, MBEDTLS_GCM_ENCRYPT, record, nonce, sizeof nonce, nullptr, 0, data.data(),
+                                  data.data(), sizeof tag, tag);
+    });
+    mbedtls_gcm_free(&gcm);
+
+    Sha1 sha1;
+    const std::string sha1Speed = measure([&] { sha1.add(reinterpret_cast<const char*>(data.data()), record); });
+    job.note("in memory: ChaCha20-Poly1305 " + chachaSpeed + ", AES-256-GCM " + gcmSpeed + ", SHA-1 " + sha1Speed);
+}
+
 void run_download(Job& job, rb::Http& http) {
+    note_crypto_speed(job);
     Download download(job);
     if (download.receive(http)) download.check_file();
 }
