@@ -153,7 +153,7 @@ inline Item game(FakeHttp& http, int id, size_t size = 1000) {
 }
 
 struct Console {
-    MemoryFiles& files;
+    rb::Files& files;
     FakeHttp& http;
     uint64_t& clock;
     rb::Account account;
@@ -165,7 +165,7 @@ struct Console {
     rb::Lease lease;
     rb::Queue queue;
 
-    Console(MemoryFiles& theFiles, FakeHttp& theHttp, uint64_t& theClock, uint64_t saveEvery = 100,
+    Console(rb::Files& theFiles, FakeHttp& theHttp, uint64_t& theClock, uint64_t saveEvery = 100,
             const std::string& owner = "app")
         : files(theFiles), http(theHttp), clock(theClock), account(signed_in()),
           lease(files, owner, [this] { return clock; }),

@@ -38,8 +38,10 @@ server=$!
 
 export out
 export flags="-std=c++23 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread"
-compile() { g++ $flags -Icore/include -Ips3/source -Itests -c "$1" -o "$out/$(basename "$1" .cpp).o"; }
-link() { g++ $flags "$out/$1_test.o" "$out"/core.a -lcurl -ljson-c -o "$out/$1_test"; }
+# The SaveBridge and stb files are system headers: only our own code has to be free of warnings.
+export includes="-Icore/include -Ips3/source -Itests -isystem shared/ui -isystem shared/stb"
+compile() { g++ $flags $includes -c "$1" -o "$out/$(basename "$1" .cpp).o"; }
+link() { g++ $flags "$out/$1_test.o" "$out"/core.a -lcurl -ljson-c -lz -o "$out/$1_test"; }
 run() {
   local code=0
   timeout 60 "$out/$1_test" >"$out/$1.log" 2>&1 || code=$?
@@ -51,6 +53,10 @@ export -f compile link run
 in_parallel() { xargs -P "$(nproc)" -I{} bash -c "$1 {}"; }
 
 core=(core/source/*.cpp)
+# The parts of the PS3 app that use nothing of the console.
+for name in files_ps3 covers layout input; do
+  if [ -f "ps3/source/$name.cpp" ]; then core+=("ps3/source/$name.cpp"); fi
+done
 tests=("${names[@]/#/tests/}")
 printf '%s\n' "${core[@]}" "${tests[@]/%/_test.cpp}" | in_parallel compile
 for source in "${core[@]}"; do echo "$out/$(basename "$source" .cpp).o"; done | xargs ar rcs "$out/core.a"

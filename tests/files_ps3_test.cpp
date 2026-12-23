@@ -1,0 +1,349 @@
+// The PS3's Files on a real folder, alone and under the queue, with a power loss at every single call to the drive.
+#include "files_ps3.hpp"
+#include "queue_tools.hpp"
+#include "test_disk.hpp"
+
+#include <thread>
+
+using rb::FileResult;
+
+namespace {
+
+const std::string queuePath = data + "/queue.tsv";
+
+struct Ps3 {
+    TestDisk disk;
+    std::unique_ptr<Ps3Files> files = std::make_unique<Ps3Files>();
+
+    void restart() {
+        files = nullptr;
+        disk.restart();
+        files = std::make_unique<Ps3Files>();
+    }
+    std::string content(const std::string& path) {
+        std::string text(100'000, '\0');
+        size_t got = 0;
+        const FileResult result = files->read(path, 0, text.data(), text.size(), got);
+        if (result == FileResult::Missing) return "missing";
+        return result == FileResult::Ok ? text.substr(0, got) : "failed";
+    }
+};
+
+void lose_power(TestDisk& disk, int at, int variant) {
+    disk.losePowerAt = at;
+    disk.lastCallDone = variant & 1;
+    disk.newFilesVanish = variant & 2;
+    disk.unsyncedKept = variant & 4 ? 7 : 0;
+}
+
+}  // namespace
+
+TEST(reads_parts_and_the_end) {
+    Ps3 ps3;
+    ps3.disk.put("/dev_hdd0/d/a", "0123456789");
+    char buffer[4];
+    size_t got = 99;
+    CHECK(ps3.files->read("/dev_hdd0/d/a", 3, buffer, 4, got) == FileResult::Ok && std::string(buffer, got) == "3456");
+    CHECK(ps3.files->read("/dev_hdd0/d/a", 8, buffer, 4, got) == FileResult::Ok && std::string(buffer, got) == "89");
+    CHECK(ps3.files->read("/dev_hdd0/d/a", 10, buffer, 4, got) == FileResult::Ok && got == 0);
+    CHECK(ps3.files->read("/dev_hdd0/d/a", 5ull << 32, buffer, 4, got) == FileResult::Ok && got == 0);
+    CHECK(ps3.files->read("/dev_hdd0/d/b", 0, buffer, 4, got) == FileResult::Missing && got == 0);
+    CHECK(ps3.files->read("/dev_hdd0/d", 0, buffer, 4, got) == FileResult::Failed && got == 0);
+}
+
+TEST(sizes_folders_and_names) {
+    Ps3 ps3;
+    ps3.disk.put("/dev_hdd0/d/a", "abc");
+    ps3.disk.put("/dev_hdd0/d/e/b", "x");
+    uint64_t bytes = 9;
+    CHECK(ps3.files->size("/dev_hdd0/d/a", bytes) == FileResult::Ok && bytes == 3);
+    CHECK(ps3.files->size("/dev_hdd0/d/x", bytes) == FileResult::Missing && bytes == 0);
+    CHECK(ps3.files->size("/dev_hdd0/d", bytes) == FileResult::Failed && bytes == 0);
+    CHECK(ps3.files->exists("/dev_hdd0/d/a") && ps3.files->exists("/dev_hdd0/d") && !ps3.files->exists("/dev_hdd0/x/y"));
+    std::vector<std::string> names = {"old"};
+    CHECK(ps3.files->list("/dev_hdd0/d", names) == FileResult::Ok);
+    std::ranges::sort(names);
+    CHECK(names == std::vector<std::string>{"a", "e"});
+    CHECK(ps3.files->list("/dev_hdd0/x", names) == FileResult::Missing && names.empty());
+}
+
+TEST(a_file_over_4_gb) {
+    Ps3 ps3;
+    ps3.disk.put("/dev_hdd0/d/big", "");
+    constexpr uint64_t size = (5ull << 30) + 3;
+    std::filesystem::resize_file(ps3.disk.root + "/dev_hdd0/d/big", size);
+    CHECK(ps3.files->append("/dev_hdd0/d/big", "end") && ps3.files->flush("/dev_hdd0/d/big"));
+    uint64_t bytes = 0;
+    CHECK(ps3.files->size("/dev_hdd0/d/big", bytes) == FileResult::Ok && bytes == size + 3);
+    char buffer[8];
+    size_t got = 0;
+    CHECK(ps3.files->read("/dev_hdd0/d/big", size, buffer, 8, got) == FileResult::Ok && std::string(buffer, got) == "end");
+    CHECK(ps3.files->truncate("/dev_hdd0/d/big", size + 1));
+    CHECK(ps3.files->size("/dev_hdd0/d/big", bytes) == FileResult::Ok && bytes == size + 1);
+}
+
+TEST(a_drive_that_is_not_there) {
+    Ps3 ps3;
+    const std::string path = "/dev_usb000/d/a";
+    uint64_t bytes = 9;
+    size_t got = 9;
+    char buffer[4];
+    std::vector<std::string> names;
+    CHECK(ps3.files->size(path, bytes) == FileResult::Failed && bytes == 0);
+    CHECK(ps3.files->read(path, 0, buffer, 4, got) == FileResult::Failed && got == 0);
+    CHECK(ps3.files->free_bytes(path, bytes) == FileResult::Failed && bytes == 0);
+    CHECK(ps3.files->list("/dev_usb000/d", names) == FileResult::Failed);
+    CHECK(ps3.files->exists(path));  // nobody can say that it isn't
+    CHECK(!ps3.files->append(path, "x") && !ps3.files->write_atomic(path, "x") && !ps3.files->remove(path));
+}
+
+TEST(free_space_of_a_folder_to_come) {
+    Ps3 ps3;
+    ps3.disk.space = 6ull << 30;
+    uint64_t bytes = 0;
+    CHECK(ps3.files->free_bytes("/dev_hdd0/ROMS/snes/a.sfc", bytes) == FileResult::Ok && bytes == 6ull << 30);
+}
+
+TEST(appends_keep_the_file_open) {
+    Ps3 ps3;
+    const std::string path = "/dev_hdd0/ROMS/snes/a.part";
+    std::string whole;
+    for (int i = 0; i < 300; ++i) {
+        const std::string piece = bytes(16'000, i);
+        CHECK(ps3.files->append(path, piece));
+        whole += piece;
+        if (i % 100 == 50) CHECK(ps3.files->flush(path) && ps3.disk.content(path) == whole);
+    }
+    CHECK(ps3.disk.opened == 1);
+    CHECK(ps3.files->flush(path) && ps3.disk.content(path) == whole);
+
+    std::string found, buffer(65536, '\0');
+    for (size_t got = 1; got > 0; found.append(buffer, 0, got))
+        CHECK(ps3.files->read(path, found.size(), buffer.data(), buffer.size(), got) == FileResult::Ok);
+    CHECK(found == whole);
+    CHECK(ps3.disk.opened <= 3);
+}
+
+TEST(appended_data_is_seen_at_once) {
+    Ps3 ps3;
+    const std::string path = "/dev_hdd0/d/a";
+    uint64_t size = 0;
+    CHECK(ps3.files->append(path, "abc"));
+    CHECK(ps3.files->size(path, size) == FileResult::Ok && size == 3);
+    CHECK(ps3.files->append(path, "def"));
+    CHECK(ps3.content(path) == "abcdef");
+    CHECK(ps3.files->append(path, "") && ps3.files->append("/dev_hdd0/d/empty", ""));
+    CHECK(ps3.content("/dev_hdd0/d/empty").empty());
+    CHECK(ps3.files->append(path, "ghi") && ps3.files->rename(path, "/dev_hdd0/d/b"));
+    CHECK(ps3.content("/dev_hdd0/d/b") == "abcdefghi" && ps3.content(path) == "missing");
+    CHECK(ps3.files->append("/dev_hdd0/d/b", "jkl") && ps3.files->truncate("/dev_hdd0/d/b", 10));
+    CHECK(ps3.content("/dev_hdd0/d/b") == "abcdefghij");
+    CHECK(!ps3.files->truncate("/dev_hdd0/d/b", 11) && !ps3.files->truncate("/dev_hdd0/d/x", 0));
+    CHECK(ps3.files->append("/dev_hdd0/d/b", "k") && ps3.files->remove("/dev_hdd0/d/b"));
+    CHECK(ps3.content("/dev_hdd0/d/b") == "missing");
+}
+
+// Appended data can wait in memory, so a full drive may only be noticed later. A flush must then not say that all is well.
+TEST(flush_tells_when_appended_data_was_lost) {
+    for (const bool otherFile : {false, true}) {
+        Ps3 ps3;
+        ps3.disk.space = 4;
+        const std::string path = "/dev_hdd0/d/a";
+        ps3.files->append(path, "12345");
+        if (otherFile) ps3.files->append("/dev_hdd0/d/b", "x");
+        CHECK(!ps3.files->flush(path));
+        ps3.disk.space = 100;
+        CHECK(ps3.files->truncate(path, 0) && ps3.files->append(path, "12345") && ps3.files->flush(path));
+        CHECK(ps3.content(path) == "12345");
+    }
+    Ps3 ps3;
+    CHECK(!ps3.files->flush("/dev_hdd0/d/none"));
+}
+
+TEST(rename_and_remove) {
+    Ps3 ps3;
+    ps3.disk.put("/dev_hdd0/d/a", "a");
+    ps3.disk.put("/dev_hdd0/d/b", "b");
+    CHECK(!ps3.files->rename("/dev_hdd0/d/a", "/dev_hdd0/d/b"));
+    CHECK(!ps3.files->rename("/dev_hdd0/d/x", "/dev_hdd0/d/y"));
+    CHECK(ps3.content("/dev_hdd0/d/a") == "a" && ps3.content("/dev_hdd0/d/b") == "b");
+    CHECK(ps3.files->rename("/dev_hdd0/d/a", "/dev_hdd0/d/c") && ps3.content("/dev_hdd0/d/c") == "a");
+    CHECK(ps3.files->remove("/dev_hdd0/d/c") && ps3.files->remove("/dev_hdd0/d/c"));
+    CHECK(!ps3.files->remove("/dev_hdd0/d"));
+}
+
+TEST(write_atomic_replaces_and_leaves_nothing_else) {
+    Ps3 ps3;
+    CHECK(ps3.files->write_atomic(queuePath, "one") && ps3.content(queuePath) == "one");
+    CHECK(ps3.files->write_atomic(queuePath, "two") && ps3.content(queuePath) == "two");
+    CHECK(ps3.files->write_atomic(queuePath, "") && ps3.content(queuePath).empty());
+    std::vector<std::string> names;
+    CHECK(ps3.files->list(data, names) == FileResult::Ok && names == std::vector<std::string>{"queue.tsv"});
+    CHECK(!ps3.files->write_atomic(data, "x"));
+}
+
+// The next thing the app does with the file, after switching the PS3 on again.
+TEST(write_atomic_and_a_power_loss_at_each_call) {
+    const std::vector<std::string> texts = {"the old content", "the new content, a little longer"};
+    for (const bool hadOne : {false, true})
+        for (int variant = 0; variant < 8; ++variant)
+            for (int at = 1;; ++at) {
+                Ps3 ps3;
+                if (hadOne) CHECK(ps3.files->write_atomic(queuePath, texts[0]));
+                ps3.disk.calls = 0;
+                lose_power(ps3.disk, at, variant);
+                const bool done = ps3.files->write_atomic(queuePath, texts[1]);
+                const bool lost = ps3.disk.calls >= at;
+                ps3.restart();
+                const std::string before = hadOne ? texts[0] : "missing", now = ps3.content(queuePath);
+                CHECK(now == texts[1] || (!done && now == before));
+                switch (at % 4) {
+                    case 0: CHECK(ps3.files->remove(queuePath) && ps3.content(queuePath) == "missing"); break;
+                    case 1: CHECK(ps3.files->write_atomic(queuePath, "third") && ps3.content(queuePath) == "third"); break;
+                    case 2:
+                        if (now == "missing") break;
+                        CHECK(ps3.files->rename(queuePath, data + "/queue.bad") && ps3.content(queuePath) == "missing");
+                        CHECK(ps3.content(data + "/queue.bad") == now);
+                        break;
+                    default: CHECK(ps3.files->exists(queuePath) == (now != "missing"));
+                }
+                if (!lost) break;
+            }
+}
+
+// The same without reading the file in between, so that what was left behind meets the next change.
+TEST(changes_right_after_a_power_loss) {
+    for (int variant = 0; variant < 8; ++variant)
+        for (int at = 1;; ++at) {
+            bool lost = false;
+            for (const bool removes : {false, true}) {
+                Ps3 ps3;
+                CHECK(ps3.files->write_atomic(queuePath, "old"));
+                ps3.disk.calls = 0;
+                lose_power(ps3.disk, at, variant);
+                ps3.files->write_atomic(queuePath, "new");
+                lost = ps3.disk.calls >= at;
+                ps3.restart();
+                if (removes) CHECK(ps3.files->remove(queuePath));
+                else CHECK(ps3.files->write_atomic(queuePath, "third"));
+                ps3.restart();
+                CHECK(ps3.content(queuePath) == (removes ? "missing" : "third"));
+            }
+            if (!lost) break;
+        }
+}
+
+TEST(one_failed_call_never_looks_like_a_missing_file) {
+    for (int at = 1; at < 30; ++at) {
+        Ps3 ps3;
+        CHECK(ps3.files->write_atomic(queuePath, "old"));
+        ps3.disk.failAt = ps3.disk.calls + at;
+        const bool done = ps3.files->write_atomic(queuePath, "new");
+        const std::string now = ps3.content(queuePath);
+        CHECK(now == "new" || now == "failed" || (!done && now == "old"));
+        ps3.disk.failAt = 0;
+        CHECK(ps3.content(queuePath) == "new" || (!done && ps3.content(queuePath) == "old"));
+    }
+}
+
+TEST(threads_use_it_together) {
+    Ps3 ps3;
+    std::string whole;
+    std::thread other([&] {
+        for (int i = 0; i < 200; ++i) {
+            ps3.files->write_atomic(data + "/lease", std::to_string(i));
+            CHECK(ps3.content(data + "/lease") == std::to_string(i));
+        }
+    });
+    for (int i = 0; i < 400; ++i) {
+        const std::string piece = bytes(3000, i);
+        CHECK(ps3.files->append("/dev_hdd0/d/a", piece));
+        whole += piece;
+        if (i % 50 == 0) CHECK(ps3.files->flush("/dev_hdd0/d/a"));
+    }
+    other.join();
+    CHECK(ps3.files->flush("/dev_hdd0/d/a") && ps3.disk.content("/dev_hdd0/d/a") == whole);
+}
+
+namespace {
+
+const std::string cueText = "FILE \"a.bin\" BINARY\n  TRACK 01 MODE2/2352\n";
+
+// The queue on these files, as in queue_power_test.cpp.
+struct Download {
+    Ps3 ps3;
+    FakeHttp http;
+    uint64_t clock = 1000;
+    std::unique_ptr<Console> console;
+    const bool replace;
+    Item item;
+
+    explicit Download(bool replaces)
+        : replace(replaces), item(game(http, 1, {{"a.bin", bytes(330, 1)}, {"a.cue", cueText}})) {
+        item.replace = replace;
+        if (replace) {
+            ps3.disk.put(roms + "a.bin", "the old track");
+            ps3.disk.put(roms + "a.cue", "the old cue");
+        }
+        start();
+    }
+    void start() { console = std::make_unique<Console>(*ps3.files, http, clock); }
+    void restart() {
+        console = nullptr;
+        ps3.restart();
+        clock += 60;
+        start();
+    }
+    void run() {
+        if (console->queue.items().empty()) console->queue.add({item});
+        for (int i = 0; i < 4 && !console->all_ready(); ++i) console->run();
+        console->run();
+    }
+    // Never a wrong or half file under a game's name.
+    bool names_are_right() const {
+        const std::string bin = ps3.disk.content(roms + "a.bin"), cue = ps3.disk.content(roms + "a.cue");
+        const std::string oldBin = replace ? "the old track" : "nothing there";
+        const std::string oldCue = replace ? "the old cue" : "nothing there";
+        return (bin == bytes(330, 1) || bin == oldBin || bin == "nothing there") &&
+               (cue == cueText || cue == oldCue || cue == "nothing there") && (cue != cueText || bin == bytes(330, 1));
+    }
+    bool finished() const {
+        std::vector<std::string> names;
+        for (const auto& entry : std::filesystem::directory_iterator(ps3.disk.root + roms))
+            names.push_back(entry.path().filename());
+        std::ranges::sort(names);
+        return console->all_ready() && ps3.disk.content(roms + "a.bin") == bytes(330, 1) &&
+               ps3.disk.content(roms + "a.cue") == cueText && names == std::vector<std::string>{"a.bin", "a.cue"};
+    }
+};
+
+void download_with_a_power_loss_at_each_call(bool replace) {
+    int calls = 0;
+    {
+        Download whole(replace);
+        whole.run();
+        CHECK(whole.finished());
+        calls = whole.ps3.disk.calls;
+    }
+    CHECK(calls > 50);
+    int wrong = 0;
+    for (const int variant : {0, 3, 5, 6})  // each kind of loss with and without each other one
+        for (int at = 1; at <= calls; ++at) {
+            Download download(replace);
+            lose_power(download.ps3.disk, at, variant);
+            download.run();
+            const bool right = download.names_are_right();
+            download.restart();
+            download.run();
+            if (right && download.finished()) continue;
+            if (++wrong < 5) std::printf("  call %d, variant %d: %s\n", at, variant, download.console->reason("1").c_str());
+        }
+    CHECK(wrong == 0);
+}
+
+}  // namespace
+
+TEST(download_and_a_power_loss_at_each_call) { download_with_a_power_loss_at_each_call(false); }
+TEST(replacement_and_a_power_loss_at_each_call) { download_with_a_power_loss_at_each_call(true); }
+
+TEST_MAIN
