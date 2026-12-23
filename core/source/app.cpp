@@ -16,24 +16,41 @@
 #include <deque>
 #include <map>
 #include <set>
+#include <tuple>
 
 namespace rb {
 namespace {
 
 // Written when the player has seen the reminder about the automatic power-off.
 const std::string remindedPath = std::string(dataFolder) + "/reminded.txt";
+constexpr int listStep = 5;            // rows, for L1 and R1
 constexpr uint64_t speedSeconds = 10;  // the speed shown is the average of this time
 
 static_assert(gamesShown == GameList::shown);
 
-// The first five stay below the others: Downloads, Summary and Question open on top of them, in this order.
-enum class Screen { Address, Pairing, Platforms, Games, Game, Downloads, Summary, Question };
-constexpr size_t screenCount = 8;
+// The first five are what the menu's Home shows. Downloads and Settings take their place, and Summary and Question open
+// on top of all, in this order.
+enum class Screen { Address, Pairing, Home, Games, Game, Downloads, Settings, Summary, Question };
+constexpr size_t screenCount = 9;
+
+// The menu, in its order.
+enum class MenuPlace { Home, Downloads, Settings };
+constexpr struct {
+    MenuPlace place;
+    const char* text;
+} menuPlaces[] = {{MenuPlace::Home, "Home"}, {MenuPlace::Downloads, "Downloads"}, {MenuPlace::Settings, "Settings"}};
 
 struct Page {
     std::string title, message;
     std::vector<Row> rows;
-    size_t cursor = 0;  // in rows, or in the games
+    size_t cursor = 0, first = 0;  // in rows; first: of those in the View
+};
+
+struct Console {
+    Platform platform;
+    std::string why;  // why its games can't be downloaded; empty when they can
+    // For Tile::icon. Consoles for which the server is asked the same have the same one.
+    std::string icon() const { return platform.slug + "/" + platform.folder; }
 };
 
 struct Pairing {
@@ -128,7 +145,7 @@ struct WantedPart {
     std::string search = {};
 };
 
-struct CoverFile {
+struct PictureFile {
     std::string file;     // empty when there is none
     bool failed = false;  // it can be there after all, when the server is asked again
 };
@@ -189,12 +206,13 @@ public:
           installId_(install_id(files_, outside.random)), lastSecond_(seconds_()) {
         page(Screen::Address).title = "Your RomM server";
         page(Screen::Downloads).title = "Downloads";
+        page(Screen::Settings).title = "Settings";
         if (!ready()) return;
         const auto stored = load_account(files_);
         const std::lock_guard<Lock> guard(lock_);
         if (stored) {
             set_account(*stored);
-            show_platforms("");
+            show_home("");
         } else {
             show_address("");
         }
@@ -209,18 +227,26 @@ public:
             return;
         }
         const Screen screen = top();
-        if (key == Key::Up || key == Key::Down || key == Key::Left || key == Key::Right) {
+        if (screen == Screen::Home && !consoles_.empty()) page(Screen::Home).message.clear();  // a notice over the tiles
+        if (in_menu()) return key_in_menu(key);
+        const bool leftOrRight = key == Key::Left || key == Key::Right;
+        if (key == Key::Up || key == Key::Down || leftOrRight) {
             if (screen == Screen::Games) return move_in_games(key);
-            const int by = key == Key::Up || key == Key::Down ? 1 : rowsShown;
-            return move_in_list(page(screen), key == Key::Up || key == Key::Left ? -by : by);
+            if (screen == Screen::Home) return move_in_home(key);
+            if (key == Key::Left) return open_menu();
+            if (key != Key::Right) move_in_list(page(screen), key == Key::Up ? -1 : 1);
+            return;
         }
+        if ((key == Key::Previous || key == Key::Next) && screen != Screen::Games && screen != Screen::Home)
+            return move_in_list(page(screen), key == Key::Previous ? -listStep : listStep);
         switch (screen) {
             case Screen::Address: return key_on_address(key);
             case Screen::Pairing: return key_on_pairing(key);
-            case Screen::Platforms: return key_on_platforms(key);
+            case Screen::Home: return key_on_home(key);
             case Screen::Games: return key_on_games(key);
             case Screen::Game: return key_on_game(key);
             case Screen::Downloads: return key_on_downloads(key);
+            case Screen::Settings: return key_on_settings(key);
             case Screen::Summary: return key_on_summary(key);
             case Screen::Question: return key_on_question(key);
         }
@@ -233,6 +259,12 @@ public:
         keyboard_.reset();
         if (screen_ == Screen::Games) {
             search_ = trimmed(text);
+            if (search_.empty() && all_consoles()) return leave_games();
+            show_games();
+        } else if (screen_ == Screen::Home) {
+            if (trimmed(text).empty()) return;
+            search_ = trimmed(text);
+            platform_ = {.id = 0, .slug = "", .name = "All consoles", .romCount = 0};
             show_games();
         } else if (screen_ == Screen::Address) {
             use_address(trimmed(text));
@@ -269,6 +301,14 @@ public:
         const std::lock_guard<Lock> guard(lock_);
         const Screen screen = top();
         const Page& page = pages_[static_cast<size_t>(screen)];
+        view.kind = kind(screen);
+        if (has_menu()) {
+            for (const auto& [place, text] : menuPlaces)
+                view.menu.push_back({text, place == MenuPlace::Downloads ? static_cast<int>(to_go(items_)) : 0});
+            view.place = static_cast<int>(place_);
+            view.inMenu = in_menu();
+            view.who = shown_server(account_now().origin);
+        }
         view.title = page.title;
         view.message = screen == Screen::Downloads ? downloads_message() : page.message;
         if (screen == Screen::Game && view.message.empty()) view.message = gameNote_;
@@ -278,13 +318,14 @@ public:
         view.keyboard = keyboard_;
         view.total = static_cast<int>(page.rows.size());
         if (!page.rows.empty()) {
-            const size_t first = page.cursor / rowsShown * rowsShown;
-            const size_t end = std::min(first + rowsShown, page.rows.size());
-            view.rows.assign(page.rows.begin() + static_cast<std::ptrdiff_t>(first),
+            const size_t end = std::min(page.first + rowsShown, page.rows.size());
+            view.rows.assign(page.rows.begin() + static_cast<std::ptrdiff_t>(page.first),
                              page.rows.begin() + static_cast<std::ptrdiff_t>(end));
-            view.first = static_cast<int>(first);
-            view.cursor = static_cast<int>(page.cursor - first);
+            view.first = static_cast<int>(page.first);
+            view.cursor = static_cast<int>(page.cursor - page.first);
         }
+        if (screen == Screen::Home) add_tiles(view);
+        if (screen == Screen::Downloads) view.detail = queue_text(items_);
         if (screen == Screen::Games) {
             const int first = games_.first(), total = std::max(games_.total(), 0);
             for (int place = first; place < std::min(first + gamesShown, total); ++place) view.cells.push_back(cell_at(place));
@@ -315,6 +356,13 @@ public:
         return found == covers_.end() ? "" : found->second.file;
     }
 
+    std::string icon(const std::string& icon) const {
+        if (!ready()) return {};
+        const std::lock_guard<Lock> guard(lock_);
+        const auto found = icons_.find(icon);
+        return found == icons_.end() ? "" : found->second.file;
+    }
+
     bool work(Worker worker) {
         if (!ready()) return false;
         if (stop_) {
@@ -325,7 +373,7 @@ public:
             case Worker::Jobs: return next_job();
             case Worker::Covers:
                 try {
-                    return next_cover();
+                    return next_cover() || next_icon();
                 } catch (const std::exception&) {
                     return false;  // out of memory: the next call tries again
                 }
@@ -345,6 +393,7 @@ public:
         const std::lock_guard<Lock> guard(lock_);
         ++networkReturns_;
         try_failed_again();
+        try_icons_again();
     }
 
     void stop() { stop_ = true; }
@@ -379,6 +428,7 @@ private:
 
     bool next_job() {
         std::optional<WantedPart> part;
+        bool space = false;
         try {
             std::function<void()> job;
             {
@@ -387,10 +437,12 @@ private:
                     job = std::move(jobs_.front());
                     jobs_.pop_front();
                 } else if (part = wanted_part(); !part) {
-                    return false;
+                    space = std::exchange(spaceWanted_, false);
+                    if (!space) return false;
                 }
             }
             if (part) load(*part);
+            else if (space) look_at_space();
             else job();
         } catch (const std::exception&) {
             const std::lock_guard<Lock> guard(lock_);
@@ -398,10 +450,10 @@ private:
                 if (still_wanted(*part)) listProblem_ = outOfMemory;
                 return true;
             }
-            busy_ = false;
+            const bool waited = std::exchange(busy_, false);
             if (pairing_) pairing_->asking = false;
             page(Screen::Downloads).message.clear();
-            page(downloadsOpen_ ? Screen::Downloads : screen_).message = outOfMemory;
+            page(waited ? screen_ : open_screen()).message = outOfMemory;
         }
         return true;
     }
@@ -435,13 +487,78 @@ private:
         }
         // Without an answer the picture stays empty, and isn't asked for again while the cursor is near it, or until
         // try_failed_again.
-        CoverFile picture;
+        PictureFile picture;
         const Api api = Romm(*coversHttp_, account_now()).cover(rom, picture.file);
         picture.failed = api != Api::Ok && api != Api::BadReply;
         const std::lock_guard<Lock> guard(lock_);
         if (picture.failed && returns != networkReturns_) return true;
         if (std::ranges::contains(covers_near(), rom.cover)) covers_[rom.cover] = std::move(picture);
         return true;
+    }
+
+    bool next_icon() {
+        Platform platform{};
+        std::string name;
+        int tries = 0;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (screen_ != Screen::Home) return false;
+            const std::vector<const Console*> near = icons_near();
+            std::erase_if(icons_, [&](const auto& icon) { return !is_near(near, icon.first); });
+            const auto wanted = std::ranges::find_if(near, [&](const Console* console) {
+                return !icons_.contains(console->icon()) && !noIcon_.contains(console->icon());
+            });
+            if (wanted == near.end()) return false;
+            platform = (*wanted)->platform;
+            name = (*wanted)->icon();
+            tries = iconTries_;
+        }
+        PictureFile picture;
+        const Api api = Romm(*coversHttp_, account_now()).icon(platform, picture.file);
+        picture.failed = api != Api::Ok;
+        const std::lock_guard<Lock> guard(lock_);
+        if (api != Api::Ok && tries != iconTries_) return true;
+        if (api == Api::BadReply) noIcon_.insert(name);
+        else if (is_near(icons_near(), name)) icons_[name] = std::move(picture);
+        return true;
+    }
+
+    // The consoles whose icons to have here, the most urgent first: those on the screen, the row below and the row above.
+    std::vector<const Console*> icons_near() const {
+        constexpr size_t most = 16;
+        const int count = static_cast<int>(consoles_.size()), row = homeCursor_ / tileColumns;
+        std::vector<int> places;
+        for (int place = 0; place < count; ++place)
+            if (place >= homeFirst_ - tileColumns && place < homeFirst_ + tilesShown + tileColumns) places.push_back(place);
+        std::ranges::stable_sort(places, {}, [&](int place) {
+            const int side = place < homeFirst_ ? 2 : place >= homeFirst_ + tilesShown ? 1 : 0;
+            return std::tuple(place != homeCursor_, side, std::abs(place / tileColumns - row));
+        });
+        std::vector<const Console*> near;
+        for (const int place : places)
+            if (near.size() < most) near.push_back(&consoles_[static_cast<size_t>(place)]);
+        return near;
+    }
+    static bool is_near(const std::vector<const Console*>& near, const std::string& icon) {
+        return std::ranges::contains(near, icon, &Console::icon);
+    }
+
+    // Those that are missing for another reason than that there is none.
+    void try_icons_again() {
+        ++iconTries_;
+        std::erase_if(icons_, [](const auto& icon) { return icon.second.failed; });
+    }
+
+    // Looks at the drive, so only for the Jobs thread.
+    void look_at_space() {
+        uint64_t bytes = 0;
+        try {
+            if (files_.free_bytes("/dev_hdd0", bytes) != FileResult::Ok) bytes = 0;
+        } catch (const std::exception&) {
+            bytes = 0;
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        freeBytes_ = bytes;
     }
 
     // The covers to have here, the most urgent first: at most 24, and that of the open game.
@@ -519,7 +636,26 @@ private:
     Screen top() const {
         if (!answers_.empty()) return Screen::Question;
         if (offer_) return Screen::Summary;
-        return downloadsOpen_ ? Screen::Downloads : screen_;
+        return open_screen();
+    }
+    // Without a summary or a question on top of it.
+    Screen open_screen() const {
+        switch (place_) {
+            case MenuPlace::Downloads: return Screen::Downloads;
+            case MenuPlace::Settings: return Screen::Settings;
+            case MenuPlace::Home: break;
+        }
+        return screen_;
+    }
+    static Kind kind(Screen screen) {
+        switch (screen) {
+            case Screen::Pairing: return Kind::Pairing;
+            case Screen::Home: return Kind::Home;
+            case Screen::Games: return Kind::Library;
+            case Screen::Game: return Kind::Game;
+            case Screen::Downloads: return Kind::Downloads;
+            default: return Kind::Rows;
+        }
     }
 
     // Shows another screen, or the same one again. Results that are still on their way for the old one are dropped.
@@ -540,6 +676,15 @@ private:
         page.rows = std::move(rows);
         page.cursor = page.rows.empty() ? 0 : std::min(page.cursor, page.rows.size() - 1);
         if (page.cursor + 1 < page.rows.size() && page.rows[page.cursor].heading) ++page.cursor;
+        scroll(page);
+    }
+
+    // Moves the part of the list that the View has, no further than needed. A heading comes along with the row below it.
+    static void scroll(Page& page) {
+        const size_t top = page.cursor > 0 && page.rows[page.cursor - 1].heading ? page.cursor - 1 : page.cursor;
+        page.first = std::min(page.first, top);
+        if (page.cursor >= page.first + rowsShown) page.first = page.cursor + 1 - rowsShown;
+        page.first = std::min(page.first, page.rows.size() - std::min<size_t>(page.rows.size(), rowsShown));
     }
 
     static void move_in_list(Page& page, int by) {
@@ -547,16 +692,69 @@ private:
         for (int left = by * step; left > 0; --left) {
             int next = static_cast<int>(page.cursor) + step;
             while (next >= 0 && next < size && page.rows[static_cast<size_t>(next)].heading) next += step;
-            if (next < 0 || next >= size) return;
+            if (next < 0 || next >= size) break;
             page.cursor = static_cast<size_t>(next);
         }
+        if (size > 0) scroll(page);
     }
 
-    void open_downloads() {
-        downloadsOpen_ = true;
-        page(Screen::Downloads).message.clear();
-        refresh();
+    // ---- The menu
+
+    // Not while the player isn't signed in.
+    bool has_menu() const { return screen_ != Screen::Address && screen_ != Screen::Pairing; }
+    bool in_menu() const { return inMenu_ && has_menu() && top() == open_screen(); }
+    // Does nothing where the menu can't be entered.
+    void open_menu() { inMenu_ = has_menu() && top() == open_screen(); }
+
+    // Shows this page. The one that was open under Home stays as it is.
+    void open_place(MenuPlace place) {
+        place_ = place;
+        if (place == MenuPlace::Home) {
+            if (screen_ == Screen::Home) try_icons_again();
+            return;
+        }
+        page(open_screen()).message.clear();
+        spaceWanted_ = true;
+        if (place == MenuPlace::Downloads) refresh();
+        if (place == MenuPlace::Settings) list_settings();
     }
+    void open_downloads() {
+        inMenu_ = false;
+        open_place(MenuPlace::Downloads);
+    }
+    void close_downloads() {
+        inMenu_ = false;
+        open_place(MenuPlace::Home);
+    }
+
+    void key_in_menu(Key key) {
+        if (key == Key::Downloads) return place_ == MenuPlace::Downloads ? close_downloads() : open_downloads();
+        if (key == Key::Right || key == Key::Ok) inMenu_ = false;
+        if (key != Key::Up && key != Key::Down) return;
+        const int next = static_cast<int>(place_) + (key == Key::Up ? -1 : 1);
+        if (next >= 0 && next < static_cast<int>(std::size(menuPlaces))) open_place(menuPlaces[next].place);
+    }
+
+    // ---- Settings
+
+    void list_settings() {
+        set_rows(page(Screen::Settings), {{"RomM server", shown_server(account_now().origin)}, {"Version", appVersion}, {disconnectText}});
+    }
+    bool on_disconnect() const {
+        const Page& page = pages_[static_cast<size_t>(Screen::Settings)];
+        return page.cursor < page.rows.size() && page.rows[page.cursor].text == disconnectText;
+    }
+    void key_on_settings(Key key) {
+        if (key == Key::Downloads) return open_downloads();
+        if (key == Key::Back) return open_menu();
+        if (key != Key::Ok || !on_disconnect()) return;
+        ask("Disconnect from RomM?",
+            "This PS3 is signed out of " + shown_server(account_now().origin) +
+                ". Games on this PS3 stay, and unfinished downloads wait until you pair again.",
+            {{"Stay connected", nullptr}, {"Disconnect", [this] { disconnect(); }}});
+    }
+
+    // ---- Questions
 
     using Answers = std::vector<std::pair<std::string, std::function<void()>>>;
     // The first answer should be the safe one: the cursor starts there.
@@ -597,7 +795,7 @@ private:
             if (busy_) go_to(Screen::Address);  // the player wants another address than the one being tried
             keyboard_ = Keyboard{"The address of your RomM server, such as romm.example.com", typed_};
         }
-        if (key == Key::Back && !account_now().token.empty()) show_platforms("");
+        if (key == Key::Back && !account_now().token.empty()) show_home("");
     }
 
     void use_address(const std::string& address) {
@@ -675,7 +873,8 @@ private:
         const Account account = account_now();
         askedAgainFor_ = account.token;
         forget_library();
-        downloadsOpen_ = false;
+        place_ = MenuPlace::Home;
+        inMenu_ = false;
         offer_.reset();
         keyboard_.reset();
         typed_ = shown_address(account.origin);
@@ -707,7 +906,7 @@ private:
                     accountToDelete_ = false;
                     if (visit == visit_) {
                         set_account(account);
-                        show_platforms(
+                        show_home(
                             saved ? "" : "The PS3 couldn't save the sign-in. After closing the app you have to pair again.");
                         return;
                     }
@@ -733,6 +932,8 @@ private:
         set_account({});
         accountToDelete_ = true;
         forget_library();
+        place_ = MenuPlace::Home;
+        inMenu_ = false;
         typed_ = shown_address(old.origin);
         show_address("Disconnecting");
         later([this, visit = visit_, old] {
@@ -748,7 +949,7 @@ private:
         });
     }
 
-    // ---- Platforms and games
+    // ---- Home and the games of a console
 
     // For the screen that asked.
     void show_problem(Api api) {
@@ -757,65 +958,111 @@ private:
     }
 
     // The selection ends here too.
-    void forget_library() {
-        platforms_.clear();
+    void close_library() {
         close_list();
         selected_.clear();
         leftOut_.clear();
         covers_.clear();
         search_.clear();
     }
+    void forget_library() {
+        close_library();
+        consoles_.clear();
+        homeCursor_ = homeFirst_ = 0;
+        icons_.clear();
+        noIcon_.clear();
+        ++iconTries_;
+    }
 
-    // notice: shown when the list is there.
-    void show_platforms(const std::string& notice) {
+    // notice: shown over the consoles, until the next key.
+    void show_home(const std::string& notice) {
         pairing_.reset();
         forget_library();
-        page(Screen::Platforms) = {"Platforms", "", {}, 0};
-        const int visit = go_to(Screen::Platforms, "Loading the platforms");
+        page(Screen::Home) = {.title = "Your consoles", .message = "", .rows = {}};
+        spaceWanted_ = true;
+        const int visit = go_to(Screen::Home, "Loading the consoles");
         later([this, visit, notice] {
             if (!is_current(visit)) return;
             std::vector<Platform> found;
             const Api api = Romm(*jobsHttp_, account_now()).platforms(found);
             const std::lock_guard<Lock> guard(lock_);
             if (visit != visit_) return;
-            go_to(Screen::Platforms);
+            go_to(Screen::Home);
             if (api != Api::Ok) return show_problem(api);
-            list_platforms(std::move(found));
-            page(Screen::Platforms).message = platforms_.empty() ? "RomM shows this PS3 no platforms." : notice;
+            list_consoles(std::move(found));
+            page(Screen::Home).message = consoles_.empty() ? "RomM shows this PS3 no consoles with games." : notice;
         });
     }
 
-    void list_platforms(std::vector<Platform> found) {
-        std::string why;
-        const auto others = std::ranges::stable_partition(found, [&](const Platform& p) { return supported(p.slug, why); });
-        std::vector<Row> rows;
-        for (auto platform = found.begin(); platform != found.end(); ++platform) {
-            if (platform == others.begin()) {
-                rows.push_back({.text = notSupported, .heading = true});
-                platforms_.push_back({});
-            }
-            supported(platform->slug, why);
-            rows.push_back({platform->name, games_text(static_cast<size_t>(platform->romCount)), why == notSupported ? "" : why});
-            platforms_.push_back(*platform);
+    // In RomM's order, but first those whose games can be downloaded.
+    void list_consoles(std::vector<Platform> found) {
+        for (Platform& platform : found) {
+            if (platform.romCount == 0) continue;
+            Console& console = consoles_.emplace_back(Console{std::move(platform), ""});
+            supported(console.platform.slug, console.why);
         }
-        set_rows(page(Screen::Platforms), std::move(rows));
+        std::ranges::stable_partition(consoles_, [](const Console& console) { return console.why.empty(); });
     }
 
-    void key_on_platforms(Key key) {
+    const Console* console_at_cursor() const {
+        return consoles_.empty() ? nullptr : &consoles_[static_cast<size_t>(homeCursor_)];
+    }
+
+    void add_tiles(View& view) const {
+        const int count = static_cast<int>(consoles_.size());
+        view.total = count;
+        view.first = homeFirst_;
+        if (count == 0) return;
+        view.cursor = homeCursor_ - homeFirst_;
+        for (int place = homeFirst_; place < std::min(homeFirst_ + tilesShown, count); ++place) {
+            const Console& console = consoles_[static_cast<size_t>(place)];
+            const auto icon = icons_.find(console.icon());
+            const bool here = icon != icons_.end() && !icon->second.failed;
+            const bool none = noIcon_.contains(console.icon()) || (icon != icons_.end() && icon->second.failed);
+            view.tiles.push_back({.name = console.platform.name,
+                                  .detail = games_text(static_cast<size_t>(console.platform.romCount)),
+                                  .icon = none ? "" : console.icon(),
+                                  .iconReady = here,
+                                  .usable = console.why.empty()});
+        }
+        size_t games = 0;
+        for (const Console& console : consoles_) games += static_cast<size_t>(console.platform.romCount);
+        const std::string& why = console_at_cursor()->why;
+        view.detail = !why.empty() && !in_menu() ? why : consoles_text(consoles_.size()) + ", " + games_text(games);
+    }
+
+    void move_in_home(Key key) {
+        const int count = static_cast<int>(consoles_.size());
+        if (count == 0) {
+            if (key == Key::Left) open_menu();
+            return;
+        }
+        const sbui::Move move = key == Key::Up     ? sbui::Move::Up
+                                : key == Key::Down ? sbui::Move::Down
+                                : key == Key::Left ? sbui::Move::Left
+                                                   : sbui::Move::Right;
+        const int next = sbui::grid_move(homeCursor_, count, tileColumns, move);
+        if (next < 0) return open_menu();
+        homeCursor_ = next;
+        const int row = next - next % tileColumns;
+        homeFirst_ = std::clamp(homeFirst_, std::max(row - tilesShown + tileColumns, 0), row);
+    }
+
+    void key_on_home(Key key) {
         if (key == Key::Downloads) return open_downloads();
-        if (key == Key::Select)
-            return ask("Disconnect from RomM?",
-                       "This PS3 is signed out of " + shown_server(account_now().origin) +
-                           ". Games on this PS3 stay, and unfinished downloads wait until you pair again.",
-                       {{"Stay connected", nullptr}, {"Disconnect", [this] { disconnect(); }}});
-        if (key != Key::Ok || busy_) return;
-        if (platforms_.empty()) return show_platforms("");
-        std::string why;
-        const Platform& chosen = platforms_[page(Screen::Platforms).cursor];
-        if (!supported(chosen.slug, why)) return;
-        platform_ = chosen;
+        if (key == Key::Back) return open_menu();
+        if (busy_) return;
+        if (key == Key::Search && !consoles_.empty()) keyboard_ = Keyboard{searchAll, ""};
+        if (key != Key::Ok) return;
+        if (consoles_.empty()) return show_home("");
+        const Console& console = *console_at_cursor();
+        if (!console.why.empty()) return;
+        platform_ = console.platform;
         show_games();
     }
+
+    // Whether the games are what a search over all consoles found.
+    bool all_consoles() const { return platform_.id == 0; }
 
     // Whether games_ is in use, also when something else is on top of it.
     bool list_open() const { return screen_ == Screen::Games || screen_ == Screen::Game; }
@@ -846,7 +1093,7 @@ private:
         return !stop_ && part.visit == listVisit_ && games_.is_near(part.first);
     }
     // False when the player or the network has moved on meanwhile, so that its failure doesn't matter.
-    bool still_wanted(const WantedPart& part) const { 
+    bool still_wanted(const WantedPart& part) const {
         return part.visit == listVisit_ && part.networkReturns == networkReturns_ && games_.wanted() == part.first;
     }
 
@@ -894,7 +1141,7 @@ private:
     bool games_missing() const { return games_.total() != 0 && !games_.loaded(games_.cursor()); }
 
     std::string games_message() const {
-        if (games_.total() == 0) return search_.empty() ? "This platform has no games." : "No games found.";
+        if (games_.total() == 0) return search_.empty() ? "This console has no games." : "No games found.";
         if (!games_missing()) return "";
         return listProblem_.empty() ? "Loading the games" : listProblem_;
     }
@@ -904,7 +1151,9 @@ private:
         switch (key) {
             case Key::Up: games_.move(sbui::Move::Up); break;
             case Key::Down: games_.move(sbui::Move::Down); break;
-            case Key::Left: games_.move(sbui::Move::Left); break;
+            case Key::Left:
+                if (!games_.move(sbui::Move::Left)) return open_menu();
+                break;
             case Key::Right: games_.move(sbui::Move::Right); break;
             case Key::Previous:
             case Key::Next: games_.page(key == Key::Next); break;
@@ -918,12 +1167,12 @@ private:
 
     void key_on_games(Key key) {
         if (key == Key::Back) {
-            if (search_.empty()) return leave_games();
+            if (search_.empty() || all_consoles()) return leave_games();
             search_.clear();
             return show_games();
         }
         if (key == Key::Search) {
-            keyboard_ = Keyboard{"Search " + platform_.name, search_};
+            keyboard_ = Keyboard{all_consoles() ? searchAll : "Search " + platform_.name, search_};
             return;
         }
         if (key == Key::Downloads && selected_.empty()) return open_downloads();
@@ -948,12 +1197,11 @@ private:
         }
     }
 
-    // The list of platforms is still there.
+    // The consoles are still there.
     void leave_games() {
-        std::vector<Platform> platforms = std::move(platforms_);
-        forget_library();
-        platforms_ = std::move(platforms);
-        go_to(Screen::Platforms);
+        close_library();
+        go_to(Screen::Home);
+        try_icons_again();
     }
 
     // The game without what the player left out.
@@ -1181,6 +1429,7 @@ private:
                 offer_->replacing = !offer_->replacing;
                 list_summary();
                 at = static_cast<size_t>(std::ranges::find(choices_, Choice::Replace) - choices_.begin());
+                scroll(page(Screen::Summary));
         }
     }
 
@@ -1220,6 +1469,7 @@ private:
                     return was.id == item.id && was.state == State::Ready;
                 })) {
                 if (item.origin == origin) arrived_.insert(item.id);  // of only a licence, this is no game's id
+                spaceWanted_ = true;
                 lookAgain = lookAgain || item.rom.platformSlug == "ps3";
             }
         }
@@ -1267,7 +1517,8 @@ private:
 
     void key_on_downloads(Key key) {
         Page& shown = page(Screen::Downloads);
-        if (key == Key::Back) downloadsOpen_ = false;
+        if (key == Key::Downloads) return close_downloads();
+        if (key == Key::Back) return has_menu() ? open_menu() : close_downloads();
         if (key == Key::Select && any_unfinished()) pause_or_resume_all();
         if (items_.empty() || (key != Key::Ok && key != Key::Search)) return;
         const Item item = items_[shown.cursor];
@@ -1368,23 +1619,25 @@ private:
                 .cover = game.rom.cover,
                 .coverReady = cover != covers_.end() && !cover->second.file.empty(),
                 .onThisPs3 = game.onThisPs3,
-                .selected = std::ranges::any_of(selected_, [&](const Game& g) { return g.rom.id == game.rom.id; })};
+                .selected = std::ranges::any_of(selected_, [&](const Game& g) { return g.rom.id == game.rom.id; }),
+                .console = all_consoles() ? game.rom.console : ""};
     }
 
     std::string bar(Screen screen) const {
         const auto free = freeBytes_ > 0 ? std::optional(freeBytes_) : std::nullopt;
         switch (screen) {
-            case Screen::Platforms: return shown_server(account_now().origin);
             case Screen::Games: {
                 uint64_t bytes = 0;
                 for (const Game& game : selected_) bytes += game.bytes;
                 return selection_text(selected_.size(), bytes, free);
             }
+            case Screen::Home:
             case Screen::Game:
+            case Screen::Downloads:
+            case Screen::Settings:
             case Screen::Summary: return selection_text(0, 0, free);
             case Screen::Address:
             case Screen::Pairing: return any_unfinished() ? "Your downloads are kept and go on after pairing." : "";
-            case Screen::Downloads: return queue_text(items_);
             case Screen::Question: break;
         }
         return "";
@@ -1395,6 +1648,10 @@ private:
         const auto add = [&](Key key, const char* text) { keys.emplace_back(key, text); };
         const Page& page = pages_[static_cast<size_t>(screen)];
         const size_t at = page.cursor;
+        if (in_menu()) {
+            add(Key::Ok, "Open");
+            return keys;
+        }
         switch (screen) {
             case Screen::Address:
                 add(Key::Ok, "Type the address");
@@ -1404,10 +1661,17 @@ private:
                 if (!pairing_ && !busy_) add(Key::Ok, "New code");
                 add(Key::Back, "Another server");
                 break;
-            case Screen::Platforms:
-                if (!busy_) add(Key::Ok, platforms_.empty() ? "Try again" : "Open");
-                add(Key::Select, "Disconnect");
-                break;
+            // On the pages with the menu, that shows Downloads.
+            case Screen::Home:
+                if (!busy_ && consoles_.empty()) add(Key::Ok, "Try again");
+                if (console_at_cursor() && console_at_cursor()->why.empty()) add(Key::Ok, "Open");
+                if (!consoles_.empty()) add(Key::Search, "Search all");
+                add(Key::Back, "Menu");
+                return keys;
+            case Screen::Settings:
+                if (on_disconnect()) add(Key::Ok, "Choose");
+                add(Key::Back, "Menu");
+                return keys;
             case Screen::Games:
                 if (games_.at(games_.cursor())) {
                     add(Key::Ok, "Open");
@@ -1420,7 +1684,7 @@ private:
                 if (!games_.letters().empty()) add(Key::NextLetter, "Letter");
                 // Without a selection Start opens Downloads here too. The bar has no room to say so.
                 if (!selected_.empty()) add(Key::Downloads, "Download selected");
-                add(Key::Back, search_.empty() ? "Back" : "End the search");
+                add(Key::Back, search_.empty() || all_consoles() ? "Home" : "End the search");
                 return keys;
             case Screen::Game:
                 if (at_row()) {
@@ -1439,7 +1703,7 @@ private:
                     add(Key::Search, "Remove");
                 }
                 if (any_unfinished()) add(Key::Select, all_paused() ? "Resume all" : "Pause all");
-                add(Key::Back, "Back");
+                add(Key::Back, has_menu() ? "Menu" : "Back");
                 return keys;
             case Screen::Summary:
             case Screen::Question:
@@ -1453,7 +1717,8 @@ private:
 
     static constexpr char codeExpired[] = "The code has expired. Get a new code to try again.";
     static constexpr char licenceIsHere[] = "Its licence is already on this PS3.";
-    static constexpr char notSupported[] = "Not supported on this PS3 yet";
+    static constexpr char disconnectText[] = "Disconnect from RomM";
+    static inline const std::string searchAll = "Search all consoles";
 
     Files& files_;
     const std::function<uint64_t()> seconds_;
@@ -1474,7 +1739,8 @@ private:
     bool accountToDelete_ = false;  // a job is to disconnect, and hasn't deleted the account file yet
     int visit_ = 0;
     Screen screen_ = Screen::Address;  // one of the first five
-    bool downloadsOpen_ = false;
+    MenuPlace place_ = MenuPlace::Home;
+    bool inMenu_ = false;  // see in_menu
     bool busy_ = false;  // screen_ waits for a job
     std::array<Page, screenCount> pages_;
     std::optional<Keyboard> keyboard_;
@@ -1485,17 +1751,22 @@ private:
     std::string typed_, pairOrigin_, askedAgainFor_;
     std::optional<Pairing> pairing_;
 
-    std::vector<Platform> platforms_;  // one for each row; the heading's is empty
-    Platform platform_{};
+    std::vector<Console> consoles_;
+    int homeCursor_ = 0, homeFirst_ = 0;        // places in consoles_
+    std::map<std::string, PictureFile> icons_;  // by Console::icon, for icons_near only
+    std::set<std::string> noIcon_;              // those that the server doesn't have. Never written to the drive
+    int iconTries_ = 0;                         // another one each time that failed icons may be asked for again
+    Platform platform_{};  // whose games are listed. Its id is 0 in a search over all consoles
     std::string search_;
     GameList games_;
     int listVisit_ = 0;        // another one for each console or search that is opened
     std::string listProblem_;  // why the last part didn't come. Until it is empty again no other one is asked for
     int networkReturns_ = 0;   // how often network_back was called
-    std::map<std::string, CoverFile> covers_;  // by Rom::cover, for covers_near only
+    std::map<std::string, PictureFile> covers_;  // by Rom::cover, for covers_near only
     std::vector<Game> selected_;
     std::map<int, std::set<int>> leftOut_;  // game -> its packages and licences that the player doesn't want
     uint64_t freeBytes_ = 0;                // 0 when it isn't known
+    bool spaceWanted_ = false;              // the Jobs thread is to look it up, after all else
     Game game_{};
     std::vector<GameRow> gameRows_;  // one for each row of the game's page
     std::string gameNote_;           // the game page's message, when it has no other
@@ -1519,6 +1790,7 @@ void App::cancel_text() { work_->cancel_text(); }
 void App::tick() { work_->tick(); }
 View App::view() const { return work_->view(); }
 std::string App::cover(const std::string& cover) const { return work_->cover(cover); }
+std::string App::icon(const std::string& icon) const { return work_->icon(icon); }
 bool App::work(Worker worker) { return work_->work(worker); }
 void App::network_back() { work_->network_back(); }
 void App::stop() { work_->stop(); }

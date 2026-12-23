@@ -35,6 +35,7 @@ OFILES := $(foreach f,$(SRCS),$(call objname,$(f)))
 APPID     := RMBR00001
 CONTENTID := UP0001-$(APPID)_00-0000000000000000
 SFOXML    := $(ROOT)/sfo.xml
+ICON0     := $(ROOT)/pkgfiles/ICON0.PNG
 BUILDDIR  := $(CURDIR)
 include $(PSL1GHT)/ppu_rules
 

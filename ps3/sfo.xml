@@ -9,7 +9,7 @@
 	<value name="PS3_SYSTEM_VER" type="string">03.4000</value>
 	<value name="RESOLUTION" type="integer">63</value>
 	<value name="SOUND_FORMAT" type="integer">279</value>
-	<value name="TITLE" type="string">RomMBridge</value>
+	<value name="TITLE" type="string">Set by ps3/Makefile</value>
 	<value name="TITLE_ID" type="string">RMBR00001</value>
 	<value name="VERSION" type="string">00.01</value>
 </sfo>

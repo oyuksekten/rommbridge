@@ -70,6 +70,8 @@ std::string games_text(size_t count) {
     return text + (count == 1 ? " game" : " games");
 }
 
+std::string consoles_text(size_t count) { return count_text(count, "console", "consoles"); }
+
 std::string selection_text(size_t count, uint64_t bytes, std::optional<uint64_t> freeBytes) {
     std::string line;
     if (count > 0) line = games_text(count) + ", " + size_text(bytes);
@@ -112,20 +114,25 @@ std::string problem_text(Api api, std::string_view origin) {
 
 bool unfinished(const Item& item) { return item.state != State::Ready && item.state != State::NeedsAttention; }
 
+size_t to_go(const std::vector<Item>& items) {
+    return static_cast<size_t>(
+        std::ranges::count_if(items, [](const Item& item) { return unfinished(item) && item.state != State::Paused; }));
+}
+
 std::string item_name(const Item& item) { return item.rom.name + (is_licence_only(item) ? " (licence)" : ""); }
 
 std::string queue_text(const std::vector<Item>& items) {
-    size_t ready = 0, attention = 0, paused = 0, others = 0;
-    for (const Item& item : items)
-        ++(item.state == State::Ready            ? ready
-           : item.state == State::NeedsAttention ? attention
-           : item.state == State::Paused         ? paused
-                                                 : others);
+    size_t ready = 0, attention = 0, paused = 0;
+    for (const Item& item : items) {
+        ready += item.state == State::Ready;
+        attention += item.state == State::NeedsAttention;
+        paused += item.state == State::Paused;
+    }
     std::string line;
     if (ready > 0) add_part(line, std::to_string(ready) + " ready");
     if (attention > 0) add_part(line, count_text(attention, "needs attention", "need attention"));
     if (paused > 0) add_part(line, std::to_string(paused) + " paused");
-    if (others > 0) add_part(line, std::to_string(others) + " to go");
+    if (const size_t others = to_go(items); others > 0) add_part(line, std::to_string(others) + " to go");
     return line;
 }
 

@@ -8,6 +8,8 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 namespace {
@@ -22,14 +24,14 @@ std::string chunk(const std::string& name, const std::string& content) {
     const auto check = crc32(0, reinterpret_cast<const Bytef*>(checked.data()), static_cast<uInt>(checked.size()));
     return number(content.size()) + checked + number(check);
 }
-// rows: each starts with a 0, then three bytes for each pixel.
-std::string png(int width, int height, const std::string& rows) {
+// rows: each starts with a 0, then three bytes for each pixel, or four with transparency.
+std::string png(int width, int height, const std::string& rows, bool transparent = false) {
     uLongf size = compressBound(rows.size());
     std::string packed(size, '\0');
     compress(reinterpret_cast<Bytef*>(packed.data()), &size, reinterpret_cast<const Bytef*>(rows.data()), rows.size());
     packed.resize(size);
     return "\x89PNG\r\n\x1a\n" +
-           chunk("IHDR", number(static_cast<size_t>(width)) + number(static_cast<size_t>(height)) + std::string("\x08\x02\0\0\0", 5)) +
+           chunk("IHDR", number(static_cast<size_t>(width)) + number(static_cast<size_t>(height)) + "\x08" + (transparent ? "\x06" : "\x02") + std::string(3, '\0')) +
            chunk("IDAT", packed) + chunk("IEND", "");
 }
 
@@ -56,6 +58,57 @@ std::string cover(int game) {
     }
     return png(width, height, rows);
 }
+
+// A game pad that no console ever had, in one of a few colours. The first is nearly black.
+std::string pad(size_t kind) {
+    constexpr std::array<uint32_t, 5> bodies = {0x101114, 0xD8D8DC, 0x6A5ACD, 0x9A2F3A, 0x3E7A5A};
+    constexpr int side = 256;
+    const uint32_t body = bodies[kind % bodies.size()];
+    std::string rows;
+    for (int y = 0; y < side; ++y) {
+        rows += '\0';
+        for (int x = 0; x < side; ++x) {
+            const auto disc = [&](double cx, double cy, double radius) { return std::hypot(x - cx, y - cy) < radius; };
+            const bool inside = (x > 60 && x < 196 && y > 78 && y < 160) || disc(62, 128, 50) || disc(194, 128, 50);
+            const bool cross = (std::abs(x - 66) < 7 && std::abs(y - 120) < 22) || (std::abs(y - 120) < 7 && std::abs(x - 66) < 22);
+            const uint32_t color = cross               ? 0x5A5F68
+                                   : disc(180, 128, 9) ? 0xE0B040
+                                   : disc(204, 110, 9) ? 0x50B0E0
+                                                       : body;
+            for (const int shift : {16, 8, 0}) rows += static_cast<char>(color >> shift & 255);
+            rows += static_cast<char>(inside ? 255 : 0);
+        }
+    }
+    return png(side, side, rows, true);
+}
+rb::Reply pad_for(const std::string& url) {
+    const std::string name = url.substr(url.rfind('/') + 1);
+    if (name == "vsmile.ico" || name == "arcade.ico") return {404, ""};
+    static std::map<std::string, std::string> made;  // drawing takes long
+    std::string& icon = made[name];
+    if (icon.empty()) icon = an_ico(pad(name == "ps3.ico" ? 0 : std::hash<std::string>{}(name)));
+    return {200, icon};
+}
+
+struct Machine {
+    const char *slug, *name;
+    int games;
+};
+std::string platforms(const std::vector<Machine>& machines) {
+    std::string all;
+    int id = 1;
+    for (const auto& [slug, name, games] : machines) {
+        const std::string number = std::to_string(id++);  // the PS3's has to be 1, see app_tools.hpp
+        all += std::string(all.empty() ? "" : ",") + R"({"id":)" + number + R"(,"slug":")" + slug + R"(","name":")" + name +
+               R"(","rom_count":)" + std::to_string(games) + "}";
+    }
+    return "[" + all + "]";
+}
+const std::vector<Machine> machines = {
+    {"ps3", "PlayStation 3", 48}, {"snes", "Super Nintendo", 120}, {"psx", "PlayStation", 112}, {"psp", "PlayStation Portable", 36},
+    {"nes", "Nintendo Entertainment System", 131}, {"genesis", "Sega Mega Drive/Genesis", 97}, {"gba", "Game Boy Advance", 151},
+    {"gb", "Game Boy", 88}, {"sms", "Sega Master System/Mark III", 53}, {"gbc", "Game Boy Color", 64}, {"arcade", "Arcade", 260},
+    {"gamegear", "Sega Game Gear", 1}};
 
 const std::string longName = "The Extraordinarily Long Voyage of the Little Paper Boat: Complete Harbour Edition";
 
@@ -89,8 +142,9 @@ public:
         CHECK(ps::gfx::fonts_start("shared/fonts/IBMPlexSans-Regular.ttf", "shared/fonts/IBMPlexSans-SemiBold.ttf"));
     }
     void draw(const std::string& name, const Ps3& ps3, const std::string& notice = "") {
-        CoverDecoder decoder([&](const std::string& cover) { return ps3.app->cover(cover); });
+        CoverDecoder decoder([&](const Cover& cover) { return cover.icon ? ps3.app->icon(cover.name) : ps3.app->cover(cover.name); });
         Shell shell(decoder, false);
+        shell.set_logo(logo_);
         shell.update(ps3.view(), "", 900);
         while (decoder.work()) {}
         shell.update(ps3.view(), notice, 900);
@@ -104,6 +158,7 @@ public:
                 for (const int shift : {16, 8, 0}) rows += static_cast<char>(line[x] >> shift & 255);
         }
         const std::string content = png(1280, 720, rows), path = folder_ + "/" + name + ".png";
+        CHECK(!logo_.empty());
         std::FILE* file = std::fopen(path.c_str(), "wb");
         CHECK(file && std::fwrite(content.data(), 1, content.size(), file) == content.size());
         if (file) std::fclose(file);
@@ -111,7 +166,12 @@ public:
     }
 
 private:
-    const std::string folder_;
+    static std::string file(const char* path) {
+        std::ifstream stream(path, std::ios::binary);
+        return {std::istreambuf_iterator<char>(stream), {}};
+    }
+
+    const std::string folder_, logo_ = file("ps3/assets/logo.png");
     SDL_Surface* canvas_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
 };
@@ -119,6 +179,8 @@ private:
 void set_up(Ps3& ps3) {
     ps3.site.games = made_up_games();
     ps3.site.picture = [](const std::string& url) { return cover(std::atoi(url.c_str() + url.rfind('/') + 1)); };
+    ps3.site.platforms = platforms(machines);
+    ps3.site.icon = pad_for;
     ps3.site.replies["/covers/6.png"] = {404, ""};
     ps3.files.space = 118 * GB;
     for (const char* name : {"Brick Harbor", "Copper Bakery"})
@@ -140,8 +202,7 @@ void go_to_game(Ps3& ps3, const std::string& name) {
 void library(Preview& preview) {
     Ps3 ps3;
     set_up(ps3);
-    preview.draw("platforms", ps3);
-    ps3.go_to("Super Nintendo").app->key(Key::Ok);
+    ps3.go_to_tile("Super Nintendo").app->key(Key::Ok);
     preview.draw("library-opening", ps3);
     preview.draw("library-start", ps3.settle());
     times(ps3, Key::Down, 9);
@@ -160,6 +221,81 @@ void library(Preview& preview) {
     preview.draw("library-searching", ps3.press(Key::Down));
     ps3.press(Key::Search).type("nothing like it");
     preview.draw("library-nothing-found", ps3);
+}
+
+void home(Preview& preview) {
+    {
+        Ps3 ps3;
+        set_up(ps3);
+        preview.draw("home", ps3);  // the first icon is nearly black
+        preview.draw("home-menu", ps3.press(Key::Back));
+        ps3.press({Key::Down, Key::Down});
+        preview.draw("settings-menu", ps3);
+        ps3.press({Key::Right, Key::Next});
+        preview.draw("settings", ps3);
+        preview.draw("question", ps3.press(Key::Ok));
+        ps3.press({Key::Back, Key::Left, Key::Up});
+        preview.draw("downloads-empty", ps3);
+        ps3.press({Key::Up, Key::Right, Key::Search}).type("a");
+        ps3.press({Key::Right, Key::Select, Key::Right, Key::Right});
+        preview.draw("search-all", ps3);
+        preview.draw("search-all-menu", ps3.press({Key::Left, Key::Left, Key::Left, Key::Left}));
+    }
+    {
+        Ps3 ps3;
+        set_up(ps3);
+        std::vector<Machine> more = machines;
+        for (const Machine& machine : {Machine{"vsmile", "V.Smile", 7}, Machine{"ps2", "PlayStation 2", 61}, Machine{"n64", "Nintendo 64", 42},
+                                       Machine{"dc", "Dreamcast", 19}, Machine{"3ds", "Nintendo 3DS", 23}})
+            more.push_back(machine);
+        ps3.site.platforms = platforms(more);
+        ps3.start();
+        ps3.press({Key::Down, Key::Down, Key::Down, Key::Right});
+        preview.draw("home-scrolled-unsupported", ps3);
+        times(ps3, Key::Down, 2);
+        preview.draw("home-last-row", ps3);
+    }
+    {
+        Ps3 ps3;
+        set_up(ps3);
+        ps3.site.icon = [](const std::string&) { return rb::Reply{404, ""}; };
+        ps3.start();
+        preview.draw("home-without-icons", ps3);
+        ps3.site.platforms = "[]";
+        ps3.start();
+        preview.draw("home-no-consoles", ps3);
+        ps3.app->key(Key::Ok);
+        preview.draw("home-loading", ps3);
+        ps3.site.nets["https://"] = rb::Net::Offline;
+        preview.draw("home-failed", ps3.settle());
+    }
+}
+
+void pairing(Preview& preview) {
+    Ps3 ps3(false);
+    set_up(ps3);
+    preview.draw("address", ps3);
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    ps3.pair_with("romm.example.com");
+    preview.draw("question-http", ps3);
+    ps3.site.nets.clear();
+    ps3.press(Key::Back).pair_with("romm.example.com");
+    preview.draw("pairing", ps3);
+    ps3.site.polls = {"approved"};
+    ps3.files.before = [&](std::string_view name, const std::string& path) {
+        if (name == "write_atomic" && path == accountFile) ps3.files.failAt = ps3.files.calls + 1;
+    };
+    preview.draw("home-notice", ps3.pass(8));
+}
+
+void many_downloads(Preview& preview) {
+    Ps3 ps3;
+    set_up(ps3);
+    ps3.open_platform("Super Nintendo").select_games(20).press({Key::Downloads, Key::Ok});
+    CHECK(ps3.view().kind == Kind::Downloads);
+    times(ps3, Key::Down, 13);
+    preview.draw("downloads-scrolled", ps3);
+    preview.draw("downloads-menu", ps3.press(Key::Back));
 }
 
 void on_this_ps3(Preview& preview) {
@@ -208,10 +344,13 @@ int main(int count, char** arguments) {
     if (count != 2 || SDL_Init(0) != 0) return 2;
     try {
         Preview preview(arguments[1]);
+        home(preview);
+        pairing(preview);
         library(preview);
         on_this_ps3(preview);
         long_name(preview);
         waiting_and_failing(preview);
+        many_downloads(preview);
     } catch (const std::exception& error) {
         std::printf("threw: %s\n", error.what());
         return 1;

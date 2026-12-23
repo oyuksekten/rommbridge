@@ -115,9 +115,9 @@ bool CoverDecoder::work() {
     Picture picture;
     bool gone = false;
     try {
-        const std::string file = file_(cover.name);
+        const std::string file = file_(cover);
         gone = file.empty();
-        picture = decode_cover(file, cover.width, cover.height);
+        picture = (cover.icon ? decode_icon : decode_cover)(file, cover.width, cover.height);
     } catch (const std::exception&) {
         // Out of memory: the name has to do.
     }

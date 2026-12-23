@@ -2,33 +2,48 @@
 #include "covers.hpp"
 #include "rb/app.hpp"
 #include "sb/image.hpp"
+#include "sbui/nav.hpp"
 
 // Draws App's View with SaveBridge's drawing code. For the main thread, after ps::gfx has been started.
 class Shell {
 public:
     Shell(CoverDecoder& decoder, bool circleIsOk) : decoder_(decoder), circleIsOk_(circleIsOk) {}
 
-    // Takes over what is to be drawn and asks for the covers it needs. notice: a line above the bottom bar, or empty.
+    // The picture beside the app's name, a PNG file. Without it only the name stands there.
+    void set_logo(std::string_view file);
+    // Takes over what is to be drawn and asks for the pictures it needs. notice: a line above the bottom bar, or empty.
     // True when the screen has to be drawn again.
     bool update(rb::View view, const std::string& notice, int64_t milliseconds);
     // Draws all of it, without showing it yet.
     void draw();
     // Before the renderer goes.
-    void forget_covers() { covers_.clear(); }
+    void forget_pictures() {
+        covers_.clear();
+        icons_.clear();
+        logo_ = nullptr;
+    }
 
 private:
+    void draw_menu();
     void draw_pairing();
+    void draw_home();
+    void draw_tile(const rb::Tile& tile, const sbui::Rect& box, bool chosen);
     void draw_library();
     void draw_name();
     void draw_letters();
     void draw_scroll_bar(int x, int y, int height, int first, int shown, int total);
     void draw_list(int x, int y, int width);
+    void draw_message_in_the_middle(int x, int width);
+    void draw_notice(int x, const std::string& text);
     void draw_row(const rb::Row& row, int x, int y, int width, int height, bool focused);
     void draw_bar();
     void draw_cover(const rb::Cell& cell, int x, int y, int width, int height, int nameSize);
     // Returns the y below it.
     int draw_message(int x, int y, int width, int size, int line, size_t most);
     std::string dots() const;
+    int page_left() const;
+    // The View's cursor; -1 while the menu has it.
+    int page_cursor() const { return view_.inMenu ? -1 : view_.cursor; }
 
     struct Shown {
         sb::gfx::Image image;  // null: no picture that can be shown
@@ -37,7 +52,8 @@ private:
 
     CoverDecoder& decoder_;
     const bool circleIsOk_;
-    RecentCovers<Shown> covers_;
+    RecentCovers<Shown> covers_{coversKept}, icons_{iconsKept};
+    sb::gfx::Image logo_;
     rb::View view_;
     std::string notice_;
     int dotCount_ = 1;

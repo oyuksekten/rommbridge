@@ -31,6 +31,7 @@ usrdir=/tmp/pkgfiles/USRDIR
 mkdir -p "$usrdir/assets" "$usrdir/licenses" /tmp/build
 cp /work/ps3/assets/roots.pem "$usrdir/assets/"
 if [ "$WHAT" = app ]; then
+    cp /work/ps3/assets/logo.png "$usrdir/assets/"
     mkdir "$usrdir/fonts"
     cp /work/shared/fonts/*.ttf "$usrdir/fonts/"
 fi

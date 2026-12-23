@@ -36,24 +36,36 @@ RowText lay_out(const Measure&, const rb::Row&, int width);
 
 // The first row to draw, so that the cursor's row can be seen and the list moves as little as possible. `before`: the last result.
 int first_row(const std::vector<rb::Row>& rows, const std::vector<int>& heights, int cursor, int before, int area);
+// firstRow, which counts from the first row of the View, when that is another one of the whole list than before.
+int row_after_sliding(int firstRow, int before, int now);
 // How many rows fit from `first` on.
 int rows_that_fit(const std::vector<int>& heights, int first, int area);
 
-// The library, beside the strip at the left. nameY: the line below the covers.
-inline constexpr int sideWidth = 272, mainLeft = 304, mainWidth = 916, nameY = 596;
+// The menu at the left, and the page beside it. whoY: the line below the menu.
+inline constexpr int sideWidth = 272, mainLeft = 304, mainWidth = 916, whoY = 598;
+inline constexpr Rect logo = {48, 31, 40, 40};
+Rect menu_item(int index);
+
+// Home.
+Rect tile(int index);
+Rect tile_icon(const Rect& tile);
+
+// The library. nameY: the line below the covers.
+inline constexpr int nameY = 596;
 inline constexpr int coverColumns = 5, coverBoxWidth = 154, coverBoxHeight = 208;
 Rect cover_cell(int index);
 inline constexpr Rect gridArea = {300, 88, 850, 496};  // nothing of a cover is drawn outside
 Rect letter_box(int index);                            // 0 is '#', 26 is 'Z'
-// The places of `count` cells, the nearest to the cursor first.
-std::vector<int> nearest_cells(int cursor, int count);
+// The places of `count` cells or tiles, the nearest to the cursor first.
+std::vector<int> nearest_cells(int cursor, int count, int columns = coverColumns);
 
 // View::keys without the hints that have no room: first the letters go, then the pages. Never another one.
 using Hints = decltype(rb::View::keys);
 Hints hints_that_fit(Hints, const std::function<int(const Hints::value_type&)>& width, int room);
 
-// The cover on the game's own page.
-inline constexpr Rect bigCover = {left, contentTop, 320, 450};
+// The game's own page: its cover, and the list beside it.
+inline constexpr Rect bigCover = {mainLeft, contentTop, 330, 446};
+inline constexpr int gameTextLeft = 670, gameTextWidth = right - gameTextLeft;
 // A picture of this size in the middle of a box.
 Rect centred(const Rect& box, int width, int height);
 

@@ -13,13 +13,14 @@ Repository `savebridge-ps`, branch `open-source`, commit `e35c47ab2eb7870cb53f98
 | `docker/ps3-sdl.Dockerfile` | same path | no |
 | `ps3/toolchain/build-jsonc.sh` | same path | no |
 | `ps3/toolchain/ppu-toolchain.cmake` | same path | no |
-| `ps3/sfo.xml` | same path | title, id, version and licence text |
+| `ps3/sfo.xml` | same path | id, version and licence text; the title comes from `ps3/Makefile` |
 | `ps3/Makefile` | same path | rewritten: other sources, warnings are errors |
 | `ps3/build.sh` | same path | rewritten: no keys, secrets, engine or updates; doesn't build the images |
 | `ps3/source/probe.cpp` | `ps3/source/cellos/probe_main.cpp`, `system.cpp` | new program; the text drawing, screen and network start follow the original |
 | `shared/ps3/compat.hpp` | `ps3/source/compat.hpp` | shorter |
 | `shared/ps3/rsxutil.cpp`, `rsxutil.h` | `ps3/source/cellos/` | no; first from PSL1GHT's `samples/graphics/blitting` |
 | `shared/ps3/keyboard.hpp`, `keyboard.cpp` | `ps3/include/ps3/keyboard.hpp`, `ps3/source/cellos/keyboard.cpp` | the include path; `close` is new |
+| `shared/logo.svg`, `ps3/pkgfiles/ICON0.PNG`, `ps3/assets/logo.png` | `ps3/pkgfiles/ICON0.PNG` | redrawn: only the frame and the bridge are SaveBridge's, the arrow and the tray are new. Both pictures are made from the SVG |
 | `shared/ui/ps/gfx.hpp`, `gfx_sdl.cpp` | `common/sdl/include/ps/gfx.hpp`, `common/sdl/gfx_sdl.cpp` | shorter: no logos, no pictures from files |
 | `shared/ui/ps/bar_glyph.hpp`, `bar_glyph.cpp`, `texture_pixels.hpp`, `texture_pixels.cpp`, `ui_size.hpp`, `keyboard_text.hpp`, `keyboard_text.cpp` | `common/include/ps/`, `common/source/` | no |
 | `shared/ui/sbui/widgets.hpp`, `widgets.cpp` | `common/sdl/sbui/` | only rounded boxes, button glyphs and the colour of a missing cover; the boxes `L1 R1` and `L2 R2` follow its `R3` |

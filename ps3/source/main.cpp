@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 
 SYS_PROCESS_PARAM(1001, 0x100000);
@@ -36,6 +37,7 @@ namespace {
 using rb::appName;
 const std::string appFolder = "/dev_hdd0/game/" RB_APP_ID "/USRDIR";
 const std::string rootsPath = appFolder + "/assets/roots.pem";
+const std::string logoPath = appFolder + "/assets/logo.png";
 const std::string logPath = std::string(rb::dataFolder) + "/app.log";
 
 constexpr size_t MiB = 1024 * 1024;
@@ -252,6 +254,16 @@ std::string certificates_problem() {
                       "Install " + appName + " again.";
 }
 
+// Of at most 64 KB. Empty when it can't be read.
+std::string small_file(const std::string& path) {
+    std::FILE* file = std::fopen(path.c_str(), "rb");
+    if (!file) return {};
+    std::string content(64 * 1024, '\0');
+    content.resize(std::fread(content.data(), 1, content.size(), file));
+    std::fclose(file);
+    return content;
+}
+
 class Program {
 public:
     void run() {
@@ -263,6 +275,7 @@ public:
             sysModuleLoad(SYSMODULE_FS);
             const int net = netInitialize(), control = netCtlInit();
             log_.add("network start:", net != 0 ? net : control);
+            shell_.set_logo(small_file(logoPath));
             start_app();
             log_.add("started, free memory in KB:", free_kilobytes());
             while (!exitAsked) frame();
@@ -422,7 +435,7 @@ private:
             sysProcessExit(0);
         }
         for (Thread& thread : threads_) thread.join();
-        shell_.forget_covers();
+        shell_.forget_pictures();
         app_.reset();
     }
 
@@ -432,7 +445,7 @@ private:
     std::atomic<bool> stopping_{false};
     std::unique_ptr<rb::App> app_;
     std::string problem_;
-    CoverDecoder decoder_{[this](const std::string& name) { return app_->cover(name); }};
+    CoverDecoder decoder_{[this](const Cover& cover) { return cover.icon ? app_->icon(cover.name) : app_->cover(cover.name); }};
     const bool circleIsOk_ = circle_is_ok();
     Shell shell_{decoder_, circleIsOk_};
     Buttons buttons_{circleIsOk_};

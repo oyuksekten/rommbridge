@@ -18,9 +18,11 @@ namespace rb {
 inline constexpr int gamesShown = 15;
 // The most rows of a list in one View.
 inline constexpr int rowsShown = 12;
+// The consoles of the first page: tiles in this many columns, and the most of them in one View.
+inline constexpr int tileColumns = 4, tilesShown = 12;
 
-// Select is Square, Search is Triangle, Downloads is Start, Previous and Next (a page) are L1 and R1, PreviousLetter and
-// NextLetter are L2 and R2. View::keys says what each one does now.
+// Select is Square, Search is Triangle, Downloads is Start, Previous and Next (a page, or 5 rows of a list) are L1 and R1,
+// PreviousLetter and NextLetter are L2 and R2. View::keys says what each one does now.
 enum class Key { Up, Down, Left, Right, Ok, Back, Select, Search, Downloads, Previous, Next, PreviousLetter, NextLetter };
 
 enum class Tick { None, Off, On };
@@ -43,19 +45,39 @@ struct Cell {
     bool loaded = true;        // false: the game isn't known yet, and all else here is empty
     bool operator==(const Cell&) const = default;
 };
+struct Tile {
+    std::string name, detail;  // detail: such as "2 games"
+    std::string icon = {};     // for App::icon; empty when there is none to wait for
+    bool iconReady = false;    // App::icon has it now
+    bool usable = true;        // false: the app can't download for this console
+    bool operator==(const Tile&) const = default;
+};
+struct MenuItem {
+    std::string text;
+    int badge = 0;  // no badge for 0
+    bool operator==(const MenuItem&) const = default;
+};
 struct Keyboard {
     std::string title, text;  // text: what is already filled in
     bool operator==(const Keyboard&) const = default;
 };
+// How the page is laid out.
+enum class Kind { Rows, Pairing, Home, Library, Game, Downloads };
 // All there is to draw. It holds only what fits on the screen, and never the token or the device code.
 struct View {
+    Kind kind = Kind::Rows;
+    std::vector<MenuItem> menu;  // empty: no menu, and the page has the whole width
+    int place = -1;              // the menu's current item
+    bool inMenu = false;         // the arrows move in the menu, so draw no cursor in the page
+    std::string who;             // below the menu
     std::string title;
     std::string detail;  // at the right end of the title's line, such as "48 games"
-    // A list, a grid of games, or both on a game's own page, where the only cell is that game.
+    // A list, a grid of games or consoles, or on a game's own page a list and one cell, that game.
     std::vector<Row> rows;
     std::vector<Cell> cells;
-    int cursor = -1;           // index in rows, or in cells when there are no rows; -1 without either
-    int first = 0, total = 0;  // the place of rows[0] or cells[0] in the whole list, and the length of that
+    std::vector<Tile> tiles;
+    int cursor = -1;           // index in rows, or without rows in cells or tiles; -1 without any
+    int first = 0, total = 0;  // the place of rows[0], cells[0] or tiles[0] in the whole list, and the length of that
     std::string letters;       // those that have games, such as "#ABDZ"; empty: draw none
     char letter = 0;           // the cursor's
     std::string message;       // may be long
@@ -102,6 +124,8 @@ public:
 
     // The picture file for Cell::cover, a PNG or WebP; empty when it isn't here now. For any thread.
     std::string cover(const std::string& cover) const;
+    // The same for Tile::icon. Always a PNG.
+    std::string icon(const std::string& icon) const;
 
     // Call it once each time the PS3's network works again: a download waiting to reach the server goes on at once.
     void network_back();

@@ -13,8 +13,8 @@
 // The largest picture file that is opened, in bytes and in pixels.
 inline constexpr size_t coverBytes = 1 << 20;
 inline constexpr int coverWidth = 1000, coverHeight = 1500;
-// How many covers stay in memory.
-inline constexpr size_t coversKept = 24;
+// How many of them stay in memory, decoded.
+inline constexpr size_t coversKept = 24, iconsKept = 16;
 
 struct Picture {
     int width = 0, height = 0;
@@ -28,16 +28,17 @@ Picture decode_cover(std::string_view file, int boxWidth, int boxHeight);
 Picture decode_icon(std::string_view file, int boxWidth, int boxHeight);
 
 struct Cover {
-    std::string name;  // App's Cell::cover
+    std::string name;  // App's Cell::cover, or Tile::icon
     int width = 0, height = 0;  // the box it has to fit in
+    bool icon = false;          // keeps its transparency
     bool operator==(const Cover&) const = default;
 };
 
-// Decodes covers on a thread of its own, because a large one takes a third of a second.
+// Decodes covers and icons on a thread of its own, because a large one takes a third of a second.
 class CoverDecoder {
 public:
     // file gives the picture file, on the decoder's thread. When it is empty, the cover can be asked for again.
-    explicit CoverDecoder(std::function<std::string(const std::string& name)> file) : file_(std::move(file)) {}
+    explicit CoverDecoder(std::function<std::string(const Cover&)> file) : file_(std::move(file)) {}
 
     bool ready() const { return lock_.ready(); }
     // What is on the screen and not decoded yet. Replaces what was wanted before.
@@ -48,7 +49,7 @@ public:
     bool work();
 
 private:
-    const std::function<std::string(const std::string&)> file_;
+    const std::function<std::string(const Cover&)> file_;
     rb::Lock lock_;
     std::vector<Cover> wanted_;
     std::optional<Cover> current_;
@@ -59,6 +60,8 @@ private:
 template <typename Value>
 class RecentCovers {
 public:
+    explicit RecentCovers(size_t kept) : kept_(kept) {}
+
     Value* find(const Cover& cover) {
         for (auto at = values_.begin(); at != values_.end(); ++at) {
             if (at->first != cover) continue;
@@ -70,11 +73,12 @@ public:
     void put(Cover cover, Value value) {
         values_.remove_if([&](const auto& entry) { return entry.first == cover; });
         values_.emplace_front(std::move(cover), std::move(value));
-        if (values_.size() > coversKept) values_.pop_back();
+        if (values_.size() > kept_) values_.pop_back();
     }
     size_t size() const { return values_.size(); }
     void clear() { values_.clear(); }
 
 private:
+    const size_t kept_;
     std::list<std::pair<Cover, Value>> values_;  // the last used one first
 };

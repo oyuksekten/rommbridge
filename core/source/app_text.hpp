@@ -15,7 +15,8 @@ namespace rb {
 
 // "4.7 GB". A GB is 1024 MB, as in the PS3's own menu.
 std::string size_text(uint64_t bytes);
-std::string games_text(size_t count);  // "1 game", "1,241 games"
+std::string games_text(size_t count);     // "1 game", "1,241 games"
+std::string consoles_text(size_t count);  // "1 console"
 // "12 games, 38 GB, 120 GB free", without the parts that aren't there.
 std::string selection_text(size_t count, uint64_t bytes, std::optional<uint64_t> freeBytes);
 
@@ -30,6 +31,7 @@ std::string certificate_text(std::string_view origin);
 std::string problem_text(Api, std::string_view origin);
 
 bool unfinished(const Item&);
+size_t to_go(const std::vector<Item>&);  // those that are waiting or on their way, so without the paused ones
 // The game's name, with "(licence)" for a download of only that: it can stand beside the game itself.
 std::string item_name(const Item&);
 // "10 ready, 2 need attention" when all is finished.

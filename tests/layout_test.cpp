@@ -91,6 +91,35 @@ TEST(covers_in_the_library) {
     CHECK(inner.x == 35 && inner.y == 70 && inner.w == 50 && inner.h == 100);
 }
 
+TEST(tiles_of_consoles) {
+    CHECK(same(tile(0), {304, 92, 217, 168}) && same(tile(5), {537, 276, 217, 168}));
+    const Rect last = tile(rb::tilesShown - 1);
+    CHECK(last.x + last.w == right && last.y + last.h == 628 && last.y + last.h < barY);
+    for (int i = 0; i < rb::tilesShown; ++i) {
+        const Rect box = tile(i), icon = tile_icon(box);
+        CHECK(icon.w == 92 && icon.h == 92 && icon.y == box.y + 10);
+        CHECK(icon.x - box.x == box.x + box.w - icon.x - icon.w || icon.x - box.x + 1 == box.x + box.w - icon.x - icon.w);
+        for (int j = 0; j < i; ++j) CHECK(apart(box, tile(j)));
+    }
+}
+
+TEST(menu_at_the_left) {
+    CHECK(same(menu_item(1), {34, 126, 230, 42}) && menu_item(0).y >= logo.y + logo.h);
+    CHECK(same(logo, {48, 31, 40, 40}));
+    CHECK(menu_item(0).x + menu_item(0).w < sideWidth && apart(menu_item(0), menu_item(1)));
+    CHECK(menu_item(9).y + menu_item(9).h < whoY);  // there is room for more
+}
+
+TEST(page_of_a_game) {
+    CHECK(same(bigCover, {304, 92, 330, 446}) && gameTextLeft == 670 && gameTextWidth == 550);
+}
+
+TEST(a_list_that_slides_keeps_its_place) {
+    // The View's window went from row 3 to row 5 of the list, and the screen begins at row 7 as before.
+    CHECK(row_after_sliding(4, 3, 5) == 2 && row_after_sliding(2, 5, 3) == 4);
+    CHECK(row_after_sliding(1, 3, 9) == 0);
+}
+
 TEST(letters_beside_the_covers) {
     CHECK(same(letter_box(0), {1194, 92, 26, 19}));
     CHECK(letter_box(26).y + letter_box(26).h == 605);
@@ -100,6 +129,7 @@ TEST(letters_beside_the_covers) {
 TEST(covers_nearest_to_the_cursor) {
     CHECK((nearest_cells(6, 12) == std::vector{6, 5, 7, 8, 9, 1, 11, 0, 2, 10, 3, 4}));
     CHECK((nearest_cells(0, 3) == std::vector{0, 1, 2}) && nearest_cells(-1, 2).size() == 2 && nearest_cells(-1, 0).empty());
+    CHECK((nearest_cells(5, 8, rb::tileColumns) == std::vector{5, 4, 6, 7, 1, 0, 2, 3}));
 }
 
 TEST(bar_leaves_out_hints) {

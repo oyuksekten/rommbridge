@@ -1,4 +1,5 @@
 # LF in the repository and in every checkout: the scripts run in Linux containers.
 * text=auto eol=lf
 *.png binary
+*.PNG binary
 *.ttf binary

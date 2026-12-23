@@ -126,9 +126,9 @@ TEST(only_png) {
 
 TEST(decoder_does_what_is_on_the_screen) {
     std::vector<std::string> read;
-    CoverDecoder decoder([&](const std::string& name) {
-        read.push_back(name);
-        return name == "webp" ? "RIFF" : png(20, 30);
+    CoverDecoder decoder([&](const Cover& cover) {
+        read.push_back(cover.name);
+        return cover.name == "webp" ? "RIFF" : png(20, 30);
     });
     CHECK(decoder.ready() && !decoder.work());
     decoder.want({{"a", 134, 150}, {"webp", 134, 150}, {"c", 134, 150}});
@@ -145,7 +145,7 @@ TEST(decoder_does_what_is_on_the_screen) {
 TEST(decoder_never_does_one_twice) {
     int times = 0;
     CoverDecoder* used = nullptr;
-    CoverDecoder decoder([&](const std::string&) {
+    CoverDecoder decoder([&](const Cover&) {
         ++times;
         used->want({{"a", 134, 150}});  // the screen is drawn again meanwhile
         return png(20, 30);
@@ -160,7 +160,7 @@ TEST(decoder_never_does_one_twice) {
 // App has the file for as long as its page is shown. When the player comes back to the page it is there again.
 TEST(a_file_that_is_gone_can_be_asked_for_again) {
     std::string file;
-    CoverDecoder decoder([&](const std::string&) { return file; });
+    CoverDecoder decoder([&](const Cover&) { return file; });
     decoder.want({{"a", 134, 150}});
     CHECK(decoder.work() && decoder.take().empty());
     file = png(20, 30);
@@ -169,7 +169,7 @@ TEST(a_file_that_is_gone_can_be_asked_for_again) {
 }
 
 TEST(decoder_with_two_threads) {
-    CoverDecoder decoder([](const std::string&) { return png(20, 30); });
+    CoverDecoder decoder([](const Cover&) { return png(20, 30); });
     std::atomic<bool> stop = false;
     std::thread thread([&] {
         while (!stop) decoder.work();
@@ -183,8 +183,29 @@ TEST(decoder_with_two_threads) {
     thread.join();
 }
 
+TEST(decoder_keeps_the_transparency_of_icons) {
+    const std::string clear("\0\xff\0\0", 4), file = png(2, 2, '\0' + clear + clear + '\0' + clear + clear, rgba);
+    std::vector<Cover> read;
+    CoverDecoder decoder([&](const Cover& cover) {
+        read.push_back(cover);
+        return file;
+    });
+    const Cover icon = {"a", 2, 2, true}, cover = {"a", 2, 2};
+    decoder.want({icon, cover});
+    CHECK(decoder.work() && decoder.work() && read == (std::vector{icon, cover}));
+    const auto done = decoder.take();
+    CHECK(done.size() == 2 && done[0].first == icon && done[0].second.pixels.at(0) >> 24 == 0);
+    CHECK(done[1].first == cover && done[1].second.pixels.at(0) >> 24 == 0xff);
+}
+
+TEST(the_16_last_used_icons_stay) {
+    RecentCovers<int> kept(iconsKept);
+    for (int i = 0; i < 20; ++i) kept.put({std::to_string(i), 1, 1, true}, i);
+    CHECK(kept.size() == 16 && !kept.find({"3", 1, 1, true}) && kept.find({"4", 1, 1, true}) && !kept.find({"4", 1, 1}));
+}
+
 TEST(the_24_last_used_stay) {
-    RecentCovers<int> kept;
+    RecentCovers<int> kept(coversKept);
     for (int i = 0; i < 24; ++i) kept.put({std::to_string(i), 1, 1}, i);
     CHECK(kept.find({"0", 1, 1}) && !kept.find({"0", 2, 2}));
     kept.put({"new", 1, 1}, 99);

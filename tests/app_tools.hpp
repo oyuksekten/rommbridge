@@ -15,7 +15,9 @@
 using rb::App;
 using rb::Cell;
 using rb::Key;
+using rb::Kind;
 using rb::Row;
+using rb::Tile;
 using rb::View;
 using rb::Worker;
 
@@ -39,6 +41,14 @@ struct Game {
     bool cover = true;
 };
 
+// An icon file that holds only this PNG.
+inline std::string an_ico(const std::string& png) {
+    std::string size;
+    for (const int shift : {0, 8, 16, 24}) size += static_cast<char>(png.size() >> shift & 255);
+    return std::string("\0\0\1\0\1\0\0\0\0\0\1\0\x20\0", 14) + size + std::string("\x16\0\0\0", 4) + png;
+}
+inline const std::string smallPng = std::string("\x89PNG\r\n\x1a\n", 8) + "a picture";
+
 // A RomM server in memory, for all threads.
 struct Site {
     std::mutex mutex;
@@ -56,6 +66,7 @@ struct Site {
     int monster = 0;          // a game that is too large by itself
     bool charIndex = true;    // false: a RomM that doesn't know with_char_index
     std::function<std::string(const std::string& url)> picture = [](const std::string& url) { return "picture " + url; };
+    std::function<rb::Reply(const std::string& url)> icon = [](const std::string&) { return rb::Reply{404, ""}; };
     std::string noMemoryFor;  // requests with this in their address throw bad_alloc, unless it is empty
     std::function<void()> afterPage;  // after each page of games, for changes in the library
     bool hold = false;        // requests wait until it is false again
@@ -103,6 +114,8 @@ struct Site {
             const int id = std::atoi(request.url.c_str() + request.url.rfind('/') + 1);
             for (const Game& game : games)
                 if (game.id == id) reply = {200, json(game)};
+        } else if (has(request.url, "/assets/platforms/")) {
+            reply = icon(request.url);
         } else {
             reply.body = picture(request.url);
         }
@@ -131,7 +144,10 @@ private:
                      R"(","file_path":")" + f.folder + R"(","category":")" + f.category + R"(","file_size_bytes":)" +
                      std::to_string(f.size) + R"(,"updated_at":")" + f.updated + R"(","missing_from_fs":false})";
         const std::string id = std::to_string(game.id);
-        const std::string console = game.slug == "ps3" ? "PlayStation 3" : game.slug == "psx" ? "PlayStation" : "Super Nintendo";
+        const std::string console = game.slug == "ps3"   ? "PlayStation 3"
+                                    : game.slug == "ps2" ? "PlayStation 2"
+                                    : game.slug == "psx" ? "PlayStation"
+                                                         : "Super Nintendo";
         return R"({"id":)" + id + R"(,"name":")" + game.name + R"(","fs_name":"x","platform_slug":")" + game.slug +
                R"(","platform_display_name":")" + console +
                R"(","full_path":"roms/x/)" + id + R"(","path_cover_small":)" +
@@ -263,7 +279,8 @@ struct Ps3 {
 
     // Puts the cursor on the first row that holds the text.
     Ps3& go_to(const std::string& text) {
-        press({Key::Left, Key::Left, Key::Left});
+        for (View now = view(); now.first + now.cursor > 0; now = view())
+            if (press(Key::Up).view().cursor == now.cursor && view().first == now.first) break;  // below a heading
         for (int i = 0; i < 100; ++i) {
             const View now = view();
             if (now.cursor >= 0 && has(now.rows.at(static_cast<size_t>(now.cursor)).text, text)) return *this;
@@ -273,12 +290,39 @@ struct Ps3 {
         CHECK(false);
         return *this;
     }
-    Ps3& open_platform(const std::string& name) { return go_to(name).press(Key::Ok); }
+    // Puts the cursor on the console's tile, from anywhere on Home.
+    Ps3& go_to_tile(const std::string& name) {
+        const auto place = [&] { return view().first + view().cursor; };
+        CHECK(view().kind == Kind::Home && !view().inMenu);
+        for (int i = 0; i < 100 && place() > 0; ++i) press(place() >= rb::tileColumns ? Key::Up : Key::Left);
+        for (int i = 0; i < 100 && !view().tiles.empty(); ++i) {
+            const View now = view();
+            if (now.tiles.at(static_cast<size_t>(now.cursor)).name == name) return *this;
+            if (now.cursor % rb::tileColumns < rb::tileColumns - 1 && place() + 1 < now.total) {
+                press(Key::Right);
+                continue;
+            }
+            press(Key::Down);
+            while (place() % rb::tileColumns > 0) press(Key::Left);
+        }
+        std::printf("  no tile: %s\n", name.c_str());
+        CHECK(false);
+        return *this;
+    }
+    Ps3& open_platform(const std::string& name) { return go_to_tile(name).press(Key::Ok); }
+    // From the first column of a page with a menu.
+    Ps3& open_settings() {
+        press(Key::Left);
+        for (int i = 0; i < 10 && view().title != "Settings"; ++i) press(Key::Down);
+        CHECK(view().inMenu && view().title == "Settings");
+        return press(Key::Right);
+    }
+    Ps3& ask_to_disconnect() { return open_settings().go_to("Disconnect").press(Key::Ok); }
     // Square on the first games, row by row. The cursor starts on the first one and ends on the last.
     Ps3& select_games(int count) {
         for (int i = 0; i < count; ++i) {
-            if (i > 0 && i % 5 == 0) press({Key::Down, Key::Left, Key::Left, Key::Left, Key::Left});
-            else if (i > 0) press(Key::Right);
+            if (i > 0) press(i % 5 == 0 ? Key::Down : Key::Right);
+            while (i % 5 == 0 && view().cursor % 5 > 0) press(Key::Left);
             press(Key::Select);
         }
         return *this;
@@ -313,7 +357,10 @@ private:
 inline std::string all_text(const View& view) {
     std::string text = view.title + "\n" + view.detail + "\n" + view.message + "\n" + view.bar + "\n" + view.qr + "\n";
     for (const Row& row : view.rows) text += row.text + "|" + row.detail + "|" + row.note + "\n";
-    for (const Cell& cell : view.cells) text += cell.name + "|" + cell.size + "|" + cell.cover + "\n";
+    for (const Cell& cell : view.cells) text += cell.name + "|" + cell.size + "|" + cell.cover + "|" + cell.console + "\n";
+    for (const Tile& tile : view.tiles) text += tile.name + "|" + tile.detail + "|" + tile.icon + "\n";
+    for (const rb::MenuItem& item : view.menu) text += item.text + "\n";
+    text += view.who + "\n";
     for (const auto& [key, label] : view.keys) text += label + "\n";
     if (view.keyboard) text += view.keyboard->title + "|" + view.keyboard->text + "\n";
     return text;

@@ -103,6 +103,8 @@ int first_row(const std::vector<rb::Row>& rows, const std::vector<int>& heights,
     return first;
 }
 
+int row_after_sliding(int firstRow, int before, int now) { return std::max(firstRow + before - now, 0); }
+
 int rows_that_fit(const std::vector<int>& heights, int first, int area) {
     int count = 0;
     for (size_t i = static_cast<size_t>(first); i < heights.size(); ++i) {
@@ -113,6 +115,17 @@ int rows_that_fit(const std::vector<int>& heights, int first, int area) {
     return count;
 }
 
+Rect menu_item(int index) { return {34, 84 + index * 42, 230, 42}; }
+
+Rect tile(int index) {
+    constexpr int width = 217, height = 168, gap = 16;
+    return {mainLeft + index % rb::tileColumns * (width + gap), contentTop + index / rb::tileColumns * (height + gap), width, height};
+}
+Rect tile_icon(const Rect& tile) {
+    constexpr int side = 92;
+    return {tile.x + (tile.w - side) / 2, tile.y + 10, side, side};
+}
+
 Rect cover_cell(int index) {
     constexpr int gap = 18;
     return {mainLeft + index % coverColumns * (coverBoxWidth + gap), contentTop + index / coverColumns * (coverBoxHeight + gap),
@@ -121,12 +134,12 @@ Rect cover_cell(int index) {
 
 Rect letter_box(int index) { return {1194, contentTop + index * 19, 26, 19}; }
 
-std::vector<int> nearest_cells(int cursor, int count) {
+std::vector<int> nearest_cells(int cursor, int count, int columns) {
     std::vector<int> cells(static_cast<size_t>(std::max(count, 0)));
     std::iota(cells.begin(), cells.end(), 0);
     cursor = std::max(cursor, 0);
     std::ranges::stable_sort(cells, {}, [&](int cell) {
-        return std::pair(std::abs(cell / coverColumns - cursor / coverColumns), std::abs(cell % coverColumns - cursor % coverColumns));
+        return std::pair(std::abs(cell / columns - cursor / columns), std::abs(cell % columns - cursor % columns));
     });
     return cells;
 }
