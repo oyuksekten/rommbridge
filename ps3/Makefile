@@ -6,6 +6,7 @@ endif
 ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 REPO := $(abspath $(ROOT)/..)
 APP  ?= app
+APPID := RMBR00001
 # The name that players see has one place, also for the package.
 NAME := $(shell sed -n 's/^inline constexpr char appName\[\] = "\(.*\)";$$/\1/p' $(REPO)/core/include/rb/name.hpp)
 ifeq ($(strip $(NAME)),)
@@ -16,7 +17,7 @@ ifeq ($(APP),probe)
 SRCS := $(REPO)/core/source/http.cpp $(REPO)/core/source/url.cpp $(ROOT)/source/probe.cpp $(REPO)/shared/ps3/rsxutil.cpp
 TARGET := RomMBridgeProbe
 TITLE  := $(NAME) Probe
-else ifeq ($(APP),app)
+else ifneq ($(filter $(APP),app test),)
 SRCS := $(wildcard $(REPO)/core/source/*.cpp) \
         $(addprefix $(ROOT)/source/,covers.cpp disk_ps3.cpp files_ps3.cpp input.cpp layout.cpp main.cpp shell.cpp) \
         $(addprefix $(REPO)/shared/,ps3/rsxutil.cpp ps3/keyboard.cpp ui/ps/bar_glyph.cpp ui/ps/gfx_sdl.cpp \
@@ -25,14 +26,20 @@ SRCS := $(wildcard $(REPO)/core/source/*.cpp) \
 TARGET := RomMBridge
 TITLE  := $(NAME)
 UILIBS := -lSDL2 -laudio
-else
-$(error "APP must be app or probe")
+ifeq ($(APP),test)
+# The same app with an id of its own, so it can be installed next to the other and has its own data folder.
+APPID  := RMBR00002
+TARGET := RomMBridgeTest
+TITLE  := $(NAME) Test
 endif
-objname = $(subst /,__,$(patsubst $(REPO)/%,%.o,$(basename $(1))))
+else
+$(error "APP must be app, test or probe")
+endif
+# With the APP, because the id is compiled in.
+objname = $(APP)__$(subst /,__,$(patsubst $(REPO)/%,%.o,$(basename $(1))))
 OFILES := $(foreach f,$(SRCS),$(call objname,$(f)))
 
 # Before the rules, which read these.
-APPID     := RMBR00001
 CONTENTID := UP0001-$(APPID)_00-0000000000000000
 SFOXML    := $(ROOT)/sfo.xml
 ICON0     := $(ROOT)/pkgfiles/ICON0.PNG
