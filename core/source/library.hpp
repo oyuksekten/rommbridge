@@ -34,7 +34,11 @@ struct GameShape {
     int columns = 5, shown = 15, fullRows = 2;  // of covers: two full rows and the top of the third
     int page() const { return columns * fullRows; }
 };
+#ifdef RB_PSP
+inline constexpr GameShape coverShape = {1, 7, 7}, listShape = {1, 7, 7};  // the covers are a list here too
+#else
 inline constexpr GameShape coverShape = {}, listShape = {1, 8, 8};
+#endif
 
 // A long list of which only some parts are here. Without lock, network or drive.
 class GameList {

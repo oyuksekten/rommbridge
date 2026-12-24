@@ -1,5 +1,6 @@
 #pragma once
 #include "rb/account.hpp"
+#include "rb/console.hpp"
 #include "rb/files.hpp"
 #include "rb/http.hpp"
 #include "rb/places.hpp"
@@ -16,12 +17,9 @@
 
 namespace rb {
 
-// Kept free on the drive.
-inline constexpr uint64_t spareBytes = 1ull << 30;
-
 enum class State { Waiting, Downloading, Checking, Unpacking, Ready, Paused, NeedsAttention };
 // One of the texts in Item::reason. The app adds advice to it.
-inline constexpr char badCertificate[] = "Check the PS3's date and time, then the server's certificate";
+inline constexpr char badCertificate[] = "Check the " RB_DEVICE "'s date and time, then the server's certificate";
 struct Item {
     std::string id;  // see item_id
     Rom rom;
@@ -91,6 +89,7 @@ private:
     Files& files_;
     std::string owner_;
     std::function<uint64_t()> seconds_;
+    const std::string leasePath_, askPath_;
     bool held_ = false, asking_ = false;
     uint64_t renewed_ = 0, count_ = 0;
     Watch lease_, ask_;

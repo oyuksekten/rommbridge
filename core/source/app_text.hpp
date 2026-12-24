@@ -25,7 +25,7 @@ std::string shown_address(std::string_view url);
 // The same without its "https://", to name a server.
 std::string shown_server(std::string_view origin);
 
-inline constexpr char outOfMemory[] = "The PS3 ran out of memory. Try again.";
+inline constexpr char outOfMemory[] = "The " RB_DEVICE " ran out of memory. Try again.";
 std::string certificate_text(std::string_view origin);
 // What to tell the player when the server at `origin` didn't give what was asked. Not for Ok, SignedOut and TooOld.
 std::string problem_text(Api, std::string_view origin);

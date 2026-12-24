@@ -17,7 +17,7 @@ uint64_t sum(uint64_t a, uint64_t b) { return a > most - b ? most : a + b; }
 uint64_t less(uint64_t a, uint64_t b) { return a > b ? a - b : 0; }
 std::string target(const Place& place) { return place.folder + "/" + place.name; }
 
-constexpr char licenceThere[] = "Its licence is already on this PS3";
+constexpr char licenceThere[] = "Its licence is already on this " RB_DEVICE;
 
 }  // namespace
 
@@ -34,7 +34,7 @@ std::string why_not(const Rom& rom, const Placement& placed) {
 BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files& files, const std::vector<Item>& queued,
                      bool replaceExisting, const std::string& origin, bool keepZips) {
     BatchPlan plan;
-    const bool spaceKnown = files.free_bytes("/dev_hdd0", plan.freeBytes) == FileResult::Ok;
+    const bool spaceKnown = files.free_bytes(games_drive(), plan.freeBytes) == FileResult::Ok;
     if (!spaceKnown) plan.freeBytes = 0;
     uint64_t space = plan.freeBytes, needed = spareBytes;
 

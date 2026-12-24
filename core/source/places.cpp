@@ -1,5 +1,6 @@
 #include "rb/places.hpp"
 
+#include "rb/console.hpp"
 #include "text.hpp"
 
 #include <algorithm>
@@ -27,7 +28,11 @@ struct Row {
 
 constexpr std::string_view install = "Install it from Package Manager on the home screen.";
 constexpr std::string_view licensed = "Once its package is installed, start the game from the home screen.";
+#ifdef RB_PSP
+constexpr std::string_view refresh = "Start it from Game > Memory Stick.";
+#else
 constexpr std::string_view refresh = "Refresh webMAN's games, then start it from there.";
+#endif
 constexpr std::string_view open = "Open it from your emulator.";
 constexpr std::string_view unpackFirst = "Unpack it on a PC first, then open it from your emulator.";
 constexpr char unpackOnPc[] = "A .7z file has to be unpacked on a PC first";
@@ -91,8 +96,10 @@ std::string_view ending_of(std::string_view name) {
 
 const Row* row_for(std::string_view slug, std::string_view ending) {
     const std::string wanted = lower(ending);
-    for (const Row& row : rows)
+    for (const Row& row : rows) {
+        if (!hasLicences && row.folder == licenceFolder) continue;  // only a PS3 takes them
         if (has_word(row.slugs, slug) && (has_word(row.endings, wanted) || has_word(row.archives, wanted))) return &row;
+    }
     return nullptr;
 }
 
@@ -237,7 +244,7 @@ bool is_content_id(std::string_view text) {
     });
 }
 
-constexpr char keepsNoNames[] = "This game's disc file names can't be kept on the PS3";
+constexpr char keepsNoNames[] = "This game's disc file names can't be kept on the " RB_DEVICE;
 
 bool licence(const Candidate& c) { return c.row && c.row->folder == licenceFolder; }
 
@@ -384,7 +391,11 @@ bool supported(std::string_view slug, std::string& why) {
     why.clear();
     for (const Row& row : rows)
         if (has_word(row.slugs, slug)) return true;
+#ifdef RB_PSP
+    why = "Not supported on the PSP yet";
+#else
     why = slug == "ps2" ? "PS2 discs don't start on PS3s with HEN" : "Not supported on this PS3 yet";
+#endif
     return false;
 }
 

@@ -7,12 +7,6 @@
 
 namespace rb {
 
-// The app's own files: account, settings and queue. ps3/Makefile gives the id, because the test copy has its own.
-#ifndef RB_APP_ID
-#define RB_APP_ID "RMBR00001"
-#endif
-inline constexpr std::string_view dataFolder = "/dev_hdd0/game/" RB_APP_ID "/USRDIR/data";
-
 // Failed: something may be there, but it could not be read.
 enum class FileResult { Ok, Missing, Failed };
 

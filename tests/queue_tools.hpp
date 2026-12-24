@@ -20,7 +20,7 @@ using rb::Item;
 using rb::Line;
 using rb::State;
 
-inline const std::string data(rb::dataFolder);
+inline const std::string data(rb::data_folder());
 inline const std::string queueFile = data + "/queue.tsv", leaseFile = data + "/queue.lease";
 inline const std::string server = "http://romm.example:80", token = "made-up-token";
 inline const std::string roms = "/dev_hdd0/ROMS/snes/";

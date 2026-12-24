@@ -1,5 +1,6 @@
 #include "rb/account.hpp"
 
+#include "rb/console.hpp"
 #include "rb/url.hpp"
 
 #include <algorithm>
@@ -8,9 +9,11 @@
 namespace rb {
 namespace {
 
-const std::string accountPath = std::string(dataFolder) + "/account.txt";
-const std::string installIdPath = std::string(dataFolder) + "/install-id.txt";
 constexpr size_t maxBytes = 64 << 10;
+
+// Built when used: the PSP's data folder is only known once the app runs.
+std::string account_path() { return std::string(data_folder()) + "/account.txt"; }
+std::string install_id_path() { return std::string(data_folder()) + "/install-id.txt"; }
 
 FileResult read_text(Files& files, const std::string& path, std::string& text) {
     text.assign(maxBytes, '\0');
@@ -60,20 +63,20 @@ bool save_account(Files& files, const Account& account) {
     Account normal = account;
     normal.origin = origin_of(account.origin);
     const std::string text = to_text(normal);
-    return text.size() <= maxBytes && from_text(text) == normal && files.write_atomic(accountPath, text);
+    return text.size() <= maxBytes && from_text(text) == normal && files.write_atomic(account_path(), text);
 }
 
 std::optional<Account> load_account(Files& files) {
     std::string text;
-    if (read_text(files, accountPath, text) != FileResult::Ok) return {};
+    if (read_text(files, account_path(), text) != FileResult::Ok) return {};
     return from_text(text);
 }
 
-bool delete_account(Files& files) { return files.remove(accountPath); }
+bool delete_account(Files& files) { return files.remove(account_path()); }
 
 std::string install_id(Files& files, const std::array<uint8_t, 16>& random) {
     std::string id;
-    const FileResult stored = read_text(files, installIdPath, id);
+    const FileResult stored = read_text(files, install_id_path(), id);
     if (stored == FileResult::Ok && valid_install_id(id)) return id;
 
     id.clear();
@@ -81,7 +84,7 @@ std::string install_id(Files& files, const std::array<uint8_t, 16>& random) {
         id += "0123456789abcdef"[byte >> 4];
         id += "0123456789abcdef"[byte & 15];
     }
-    if (stored != FileResult::Failed) files.write_atomic(installIdPath, id);
+    if (stored != FileResult::Failed) files.write_atomic(install_id_path(), id);
     return id;
 }
 

@@ -1,12 +1,13 @@
 #include "check.hpp"
 #include "memory_files.hpp"
 #include "rb/account.hpp"
+#include "rb/console.hpp"
 
 using rb::Account;
 
 namespace {
 const Account sample{"https://romm.example.com:443", "rmm_made-up", "device-7", "0123456789abcdef0123456789abcdef", 41};
-const std::string accountPath = std::string(rb::dataFolder) + "/account.txt";
+const std::string accountPath = std::string(rb::data_folder()) + "/account.txt";
 constexpr std::array<uint8_t, 16> randomA{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 255}, randomB{9};
 const std::string idA = "000102030405060708090a0b0c0d0eff";
 }  // namespace

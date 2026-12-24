@@ -1,4 +1,5 @@
 #pragma once
+#include "rb/console.hpp"
 #include "rb/files.hpp"
 #include "rb/http.hpp"
 
@@ -13,13 +14,6 @@
 #include <vector>
 
 namespace rb {
-
-// The most games in one View: two full rows and the top of the third.
-inline constexpr int gamesShown = 15;
-// The most rows of a list in one View.
-inline constexpr int rowsShown = 12;
-// The consoles of the first page: tiles in this many columns, and the most of them in one View.
-inline constexpr int tileColumns = 4, tilesShown = 12;
 
 // Select is Square, Search is Triangle, Downloads is Start, Previous and Next (a page, or 5 rows of a list) are L1 and R1,
 // PreviousLetter and NextLetter are L2 and R2, ChangeView is the Select button. View::keys says what each one does now.

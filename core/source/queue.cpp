@@ -17,7 +17,6 @@
 namespace rb {
 namespace {
 
-const std::string queuePath = std::string(dataFolder) + "/queue.tsv";
 constexpr uint64_t maxQueueBytes = 16 << 20;
 constexpr size_t maxCueBytes = 64 << 10;
 constexpr int busyTries = 5;
@@ -28,12 +27,12 @@ constexpr char gone[] = "No longer on the server";
 constexpr char changed[] = "It changed on the server";
 constexpr char damaged[] = "The download was damaged";
 constexpr char noSpace[] = "Not enough space";
-constexpr char alreadyThere[] = "Already on this PS3";
+constexpr char alreadyThere[] = "Already on this " RB_DEVICE;
 constexpr char refused[] = "The server couldn't send this game";
 constexpr char otherServer[] = "This game is on another RomM server";
 constexpr char sameFile[] = "Another game in the queue has the same file name";
 constexpr char folderInTheWay[] = "A folder with this game's file name is in the way";
-constexpr char notUsable[] = "This game's files can't be saved on this PS3";
+constexpr char notUsable[] = "This game's files can't be saved on this " RB_DEVICE;
 constexpr char blocked[] = "Waiting until an earlier game's files can be deleted";
 constexpr char oldInTheWay[] = "An older file with .old after its name is in the way";
 constexpr char nothingToDownload[] = "This game has no file to download";
@@ -44,9 +43,9 @@ constexpr char lockedZip[] = "This zip has a password. Unpack it on a PC.";
 constexpr char otherZip[] = "This zip is packed in a way that this app can't read. Unpack it on a PC.";
 constexpr char largeZip[] = "This zip holds more than 4 GB. Unpack it on a PC.";
 constexpr char sameInZips[] = "Two files in this game's zips have the same name. Unpack them on a PC.";
-constexpr char foreignTrack[] = "Another game on this PS3 has a file with the name of one of this disc's tracks";
-constexpr char cannotRead[] = "The PS3's drive couldn't be read";
-constexpr char cannotWrite[] = "The PS3's drive couldn't save this game";
+constexpr char foreignTrack[] = "Another game on this " RB_DEVICE " has a file with the name of one of this disc's tracks";
+constexpr char cannotRead[] = "The " RB_STORAGE " couldn't be read";
+constexpr char cannotWrite[] = "The " RB_STORAGE " couldn't save this game";
 
 // So that the player knows which file to leave out.
 std::string about(const Place& place, const char* reason) {
@@ -356,13 +355,13 @@ private:
     enum class Read { Ok, SomeLost, Damaged, Failed };
     Read read_queue(Entries& entries, bool& allPaused, std::string& text) {
         uint64_t size = 0;
-        const FileResult found = files_.size(queuePath, size);
+        const FileResult found = files_.size(queuePath_, size);
         if (found == FileResult::Missing) return Read::Ok;
         if (found == FileResult::Failed) return Read::Failed;
         if (size > maxQueueBytes) return Read::Damaged;
         text.assign(size, '\0');
         size_t got = 0;
-        if (files_.read(queuePath, 0, text.data(), text.size(), got) != FileResult::Ok) return Read::Failed;
+        if (files_.read(queuePath_, 0, text.data(), text.size(), got) != FileResult::Ok) return Read::Failed;
         const Loaded loaded = got == size ? from_text(text, entries, allPaused) : Loaded::None;
         if (loaded == Loaded::None) return Read::Damaged;
         for (const auto& entry : entries) count(*entry);
@@ -403,11 +402,11 @@ private:
 
     static constexpr int maxBadFiles = 1000;
     static std::string bad_path(int number) {
-        return std::string(dataFolder) + "/queue.bad" + (number > 1 ? std::to_string(number) : "") + ".tsv";
+        return std::string(data_folder()) + "/queue.bad" + (number > 1 ? std::to_string(number) : "") + ".tsv";
     }
     bool set_aside() {
         for (int number = 1; number < maxBadFiles; ++number)
-            if (!files_.exists(bad_path(number))) return rename(queuePath, bad_path(number));
+            if (!files_.exists(bad_path(number))) return rename(queuePath_, bad_path(number));
         return false;
     }
     // One copy is enough, also when queue.tsv can't be saved and is read again and again.
@@ -437,7 +436,7 @@ private:
             saved = changes_.size();
         }
         if (!still_ours()) return false;
-        if (!files_.write_atomic(queuePath, text)) {
+        if (!files_.write_atomic(queuePath_, text)) {
             broken_ = true;
             return false;
         }
@@ -1475,6 +1474,7 @@ private:
     const std::function<void(int)> wait_;
     const uint64_t saveEvery_;
     const Unpacking unpacking_;
+    const std::string queuePath_ = std::string(data_folder()) + "/queue.tsv";
     std::atomic<bool> networkBack_ = false;  // since the last attempt began
     std::atomic<int> silent_ = 0;            // as Item::silent
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Builds and runs the PC tests. "run.sh http" runs only http_test.cpp.
+# Builds and runs the PC tests. "run.sh http" runs only http_test.cpp, "run.sh psp/console" only psp/console_test.cpp.
+# The tests in psp/ are built as the PSP's: with RB_PSP, their own core and nothing of the PS3 app.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
@@ -7,9 +8,9 @@ if [ $# -gt 0 ]; then
   names=("$1")
 else
   names=()
-  for file in tests/*_test.cpp; do
-    name=$(basename "$file" _test.cpp)
-    names+=("$name")
+  for file in tests/*_test.cpp tests/psp/*_test.cpp; do
+    name=${file#tests/}
+    names+=("${name%_test.cpp}")
   done
 fi
 for name in "${names[@]}"; do
@@ -32,16 +33,27 @@ trap clean_up EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-mkdir "$out/server"
+mkdir "$out/server" "$out/ps3" "$out/psp"
 PYTHONDONTWRITEBYTECODE=1 python3 tests/fake_romm.py "$out/server" &
 server=$!
 
 export out
 export flags="-std=c++23 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread"
 # The SaveBridge and stb files are system headers: only our own code has to be free of warnings.
-export includes="-Icore/include -Ips3/source -Ipsp/source -Itests -isystem shared/ui -isystem shared/stb"
-compile() { g++ $flags $includes -c "$1" -o "$out/$(basename "$1" .cpp).o"; }
-link() { g++ $flags "$out/$1_test.o" "$out"/core.a -lcurl -ljson-c -lz -o "$out/$1_test"; }
+export includes="-Icore/include -Ipsp/source -Itests -isystem shared/ui -isystem shared/stb"
+# The console that a test is of. A name is also the test's place below $out, so two consoles can use the same one.
+console_of() { if [[ $1 == psp/* ]]; then echo psp; else echo ps3; fi; }
+# compile <console> <source>: the object goes into the console's folder.
+compile() {
+  local own=-Ips3/source
+  if [ "$1" = psp ]; then own=-DRB_PSP; fi
+  g++ $flags $includes $own -c "$2" -o "$out/$1/$(basename "$2" .cpp).o"
+}
+link() {
+  local console
+  console=$(console_of "$1")
+  g++ $flags "$out/$console/$(basename "$1")_test.o" "$out/$console/core.a" -lcurl -ljson-c -lz -o "$out/$1_test"
+}
 run() {
   local code=0
   timeout 60 "$out/$1_test" >"$out/$1.log" 2>&1 || code=$?
@@ -49,15 +61,24 @@ run() {
   cat "$out/$1.log"
   return $code
 }
-export -f compile link run
+export -f console_of compile link run
 in_parallel() { xargs -P "$(nproc)" -I{} bash -c "$1 {}"; }
 
-core=(core/source/*.cpp)
-# The parts of the PS3 app that use nothing of the console.
-core+=(ps3/source/{covers,files_ps3,input,layout}.cpp shared/ui/sbui/nav.cpp)
-tests=("${names[@]/#/tests/}")
-printf '%s\n' "${core[@]}" "${tests[@]/%/_test.cpp}" | in_parallel compile
-for source in "${core[@]}"; do echo "$out/$(basename "$source" .cpp).o"; done | xargs ar rcs "$out/core.a"
+# Builds the console's core, only when one of its tests is asked for, and those tests.
+build() {
+  local console=$1 name source core tests=()
+  for name in "${names[@]}"; do
+    if [ "$(console_of "$name")" = "$console" ]; then tests+=("tests/${name}_test.cpp"); fi
+  done
+  if [ ${#tests[@]} -eq 0 ]; then return 0; fi
+  core=(core/source/*.cpp shared/ui/sbui/nav.cpp)
+  # The parts of the PS3 app that use nothing of the console.
+  if [ "$console" = ps3 ]; then core+=(ps3/source/{covers,files_ps3,input,layout}.cpp); fi
+  printf '%s\n' "${core[@]}" "${tests[@]}" | in_parallel "compile $console"
+  for source in "${core[@]}"; do echo "$out/$console/$(basename "$source" .cpp).o"; done | xargs ar rcs "$out/$console/core.a"
+}
+build ps3
+build psp
 printf '%s\n' "${names[@]}" | in_parallel link
 
 give_up=$((SECONDS + 20))

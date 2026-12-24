@@ -38,7 +38,7 @@ using rb::appName;
 const std::string appFolder = "/dev_hdd0/game/" RB_APP_ID "/USRDIR";
 const std::string rootsPath = appFolder + "/assets/roots.pem";
 const std::string logoPath = appFolder + "/assets/logo.png";
-const std::string logPath = std::string(rb::dataFolder) + "/app.log";
+const std::string logPath = std::string(rb::data_folder()) + "/app.log";
 
 constexpr size_t MiB = 1024 * 1024;
 constexpr int longestText = 200;           // of an address or a search
@@ -511,7 +511,7 @@ private:
 int main() {
     sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, system_event, nullptr);
     ioPadInit(7);
-    disk::make_folder(std::string(rb::dataFolder));
+    disk::make_folder(std::string(rb::data_folder()));
     Program().run();
     return 0;
 }

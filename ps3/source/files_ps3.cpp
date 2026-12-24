@@ -1,5 +1,7 @@
 #include "files_ps3.hpp"
 
+#include "rb/console.hpp"
+
 #include <algorithm>
 #include <cstring>
 #include <mutex>
@@ -20,7 +22,7 @@ bool disk_there(const std::string& path) {
     return disk::info(root_of(path), info) == Error::None && info.folder;
 }
 // write_atomic is only for the app's own files, and only those can have a .new beside them.
-bool own(const std::string& path) { return path.starts_with(rb::dataFolder) && path.substr(rb::dataFolder.size(), 1) == "/"; }
+bool own(const std::string& path) { return path.starts_with(rb::data_folder()) && path.substr(rb::data_folder().size(), 1) == "/"; }
 
 bool gone(const std::string& path) {
     const Error error = disk::remove_file(path);

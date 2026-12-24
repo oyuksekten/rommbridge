@@ -1,0 +1,71 @@
+// What differs between the consoles. RB_PSP means the PSP; without it this is the PS3.
+#pragma once
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#ifdef RB_PSP
+
+#define RB_DEVICE "PSP"            // the console's name, to be joined with texts
+#define RB_STORAGE "memory stick"  // where its games are, to be joined with texts
+
+namespace rb {
+
+inline std::string& data_folder_value() {
+    static std::string folder = "ms0:/PSP/GAME/ROMMBRIDGE/data";
+    return folder;
+}
+// The app's own files: account, settings and queue.
+inline const std::string& data_folder() { return data_folder_value(); }
+// A PSP Go can run the app from ef0:. Call it once, before App is made.
+inline void set_data_folder(std::string folder) { data_folder_value() = std::move(folder); }
+// The drive of the games, the one the app is on: "ms0:" or "ef0:".
+inline std::string games_drive() { return data_folder().substr(0, data_folder().find(':') + 1); }
+
+inline constexpr char pairPlatform[] = "psp";  // what RomM is told at pairing
+inline constexpr uint64_t spareBytes = 64ull << 20;  // kept free on the drive
+inline constexpr uint64_t largestFile = 0xFFFFFFFF;  // FAT32
+
+// The most games in one View, and the most rows of a list.
+inline constexpr int gamesShown = 7, rowsShown = 7;
+// The consoles of the first page: tiles in this many columns, and the most of them in one View.
+inline constexpr int tileColumns = 4, tilesShown = 8;
+
+inline constexpr bool sideMenu = false, smallFirst = true, canMakeRoom = true, asksWhoFailed = true;
+inline constexpr bool remindsPowerOff = false;  // the player has to turn off the automatic power-off
+inline constexpr bool hasLicences = false, hasPs3gba = false;
+
+}  // namespace rb
+
+#else
+
+#define RB_DEVICE "PS3"
+#define RB_STORAGE "PS3's drive"
+
+// ps3/Makefile gives the id, because the test copy has its own.
+#ifndef RB_APP_ID
+#define RB_APP_ID "RMBR00001"
+#endif
+
+namespace rb {
+
+inline constexpr std::string_view data_folder() { return "/dev_hdd0/game/" RB_APP_ID "/USRDIR/data"; }
+inline std::string games_drive() { return "/dev_hdd0"; }
+
+inline constexpr char pairPlatform[] = "ps3";
+inline constexpr uint64_t spareBytes = 1ull << 30;  // kept free on the drive
+inline constexpr uint64_t largestFile = UINT64_MAX;
+
+// The most games in one View: two full rows and the top of the third.
+inline constexpr int gamesShown = 15, rowsShown = 12;  // and the most rows of a list
+// The consoles of the first page: tiles in this many columns, and the most of them in one View.
+inline constexpr int tileColumns = 4, tilesShown = 12;
+
+inline constexpr bool sideMenu = true, smallFirst = false, canMakeRoom = false, asksWhoFailed = false;
+inline constexpr bool remindsPowerOff = true;
+inline constexpr bool hasLicences = true, hasPs3gba = true;
+
+}  // namespace rb
+
+#endif

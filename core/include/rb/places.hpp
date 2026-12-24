@@ -35,7 +35,11 @@ bool same_file(const Place&, const Place&);
 inline constexpr char badType[] = "This file type can't be downloaded";
 inline constexpr char extraFile[] = "Only the game itself can be downloaded, not extras";
 // A PS1 game in a format that only emulators read.
+#ifdef RB_PSP
+inline constexpr char ps1Chd[] = "PS1 games need to be EBOOT.PBP on a PSP. Converting comes later.";
+#else
 inline constexpr char ps1Chd[] = "The PS3 can't play CHD files. This game needs to be .bin and .cue.";
+#endif
 
 // A PS3 package from the store only starts with its licence, <content ID>.rap, in this folder. What such a file holds is a
 // key: never show, log or record it. One that is already there is never replaced.

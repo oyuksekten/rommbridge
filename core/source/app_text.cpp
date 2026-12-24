@@ -108,7 +108,7 @@ std::string shown_server(std::string_view origin) {
 std::string certificate_text(std::string_view origin) {
     std::string text(badCertificate);
     if (is_ip_address(origin))
-        text += ". Also use the server's name instead of its number: the PS3 can't check certificates for IP addresses.";
+        text += ". Also use the server's name instead of its number: the " RB_DEVICE " can't check certificates for IP addresses.";
     return text;
 }
 
@@ -266,7 +266,7 @@ std::vector<Row> summary_rows(const BatchPlan& plan, const std::vector<std::stri
     const auto heading = [&](const char* text, bool any) {
         if (any) rows.push_back({.text = text, .kind = RowKind::Heading});
     };
-    heading("Already on this PS3, will be skipped", !plan.existing.empty());
+    heading("Already on this " RB_DEVICE ", will be skipped", !plan.existing.empty());
     for (const Rom& rom : plan.existing) rows.push_back({rom.name});
     heading("Not enough space", !plan.noSpace.empty());
     for (const Rom& rom : plan.noSpace) rows.push_back({rom.name});
@@ -278,7 +278,7 @@ std::vector<Row> summary_rows(const BatchPlan& plan, const std::vector<std::stri
     for (const std::string& name : queued) rows.push_back({name});
     heading(plan.noSpace.empty() ? "Will be downloaded" : "These fit", !plan.start.empty());
     for (const Item& item : plan.start)
-        rows.push_back({item_name(item), item.replace ? "Replaces the one on this PS3" : size_text(item.total)});
+        rows.push_back({item_name(item), item.replace ? "Replaces the one on this " RB_DEVICE : size_text(item.total)});
     return rows;
 }
 

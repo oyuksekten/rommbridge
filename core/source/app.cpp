@@ -21,8 +21,6 @@
 namespace rb {
 namespace {
 
-// Written when the player has seen the reminder about the automatic power-off.
-const std::string remindedPath = std::string(dataFolder) + "/reminded.txt";
 // A choice of the player with its own small file, which holds one of two lines. Anything else there, or no file, means no.
 struct Remembered {
     const std::string path;
@@ -38,7 +36,7 @@ constexpr uint64_t speedSeconds = 10;   // the speed shown is the average of thi
 constexpr uint64_t checkSeconds = 3;    // so long the speed of a check says too little
 constexpr int stallSeconds = 10;        // without a byte
 
-static_assert(gamesShown == coverShape.shown && listShape.shown < gamesShown);
+static_assert(gamesShown == coverShape.shown && listShape.shown <= gamesShown);
 
 // The first five are what the menu's Home shows. Downloads and Settings take their place, and Summary and Question open
 // on top of all, in this order.
@@ -286,7 +284,7 @@ public:
         View view;
         if (!ready()) {
             view.title = appName;
-            view.message = std::string("The PS3 has no room left to run ") + appName + ". Close " + appName + " and start it again.";
+            view.message = std::string("The " RB_DEVICE " has no room left to run ") + appName + ". Close " + appName + " and start it again.";
             return view;
         }
         const std::lock_guard<Lock> guard(lock_);
@@ -305,7 +303,7 @@ public:
         view.message = screen == Screen::Downloads ? downloads_message() : page.message;
         if (screen == Screen::Game && view.message.empty()) view.message = gameNote_;
         if (screen == Screen::Home && view.message.empty() && !busy_ && !consoles_.empty() && shown_consoles() == 0)
-            view.message = "Your RomM server has no games for this PS3.\nSettings can show all consoles.";
+            view.message = "Your RomM server has no games for this " RB_DEVICE ".\nSettings can show all consoles.";
         if (screen == Screen::Address && view.message.empty())
             view.message = "Type the address of your RomM server, for example romm.example.com";
         view.waiting = busy_ && screen == screen_;
@@ -615,7 +613,7 @@ private:
     // A failure is told to nobody. That game's next try is at the next start, but when the server can't be asked at all, it
     // waits for the network, a sign-in or the next finished download. The same when this throws.
     bool next_ps3gba_cover() {
-        if (!smallCover_) return false;
+        if (!hasPs3gba || !smallCover_) return false;
         Account account;
         bool look = false;
         {
@@ -737,7 +735,7 @@ private:
     void look_at_space() {
         uint64_t bytes = 0;
         try {
-            if (files_.free_bytes("/dev_hdd0", bytes) != FileResult::Ok) bytes = 0;
+            if (files_.free_bytes(games_drive(), bytes) != FileResult::Ok) bytes = 0;
         } catch (const std::exception&) {
             bytes = 0;
         }
@@ -789,7 +787,7 @@ private:
         offer.keep = plan_batch(roms, folders_, files_, queued, false, origin, keepZips);
         if (!offer.keep.existing.empty()) offer.replace = plan_batch(roms, folders_, files_, queued, true, origin, keepZips);
         offer.queued = offer.keep.queued;
-        offer.remind = from != From::Licence && from != From::Retry && !files_.exists(remindedPath);
+        offer.remind = remindsPowerOff && from != From::Licence && from != From::Retry && !files_.exists(remindedPath_);
         return offer;
     }
 
@@ -1051,8 +1049,8 @@ private:
         if (key == Key::Ok && on_setting(deleteZipsText)) return change(keepZips_, &Work::keep_zips);
         if (key != Key::Ok || !on_setting(disconnectText)) return;
         ask("Disconnect from RomM?",
-            "This PS3 is signed out of " + shown_server(account_now().origin) +
-                ". Games on this PS3 stay, and unfinished downloads wait until you pair again.",
+            "This " RB_DEVICE " is signed out of " + shown_server(account_now().origin) +
+                ". Games on this " RB_DEVICE " stay, and unfinished downloads wait until you pair again.",
             {{"Stay connected", nullptr}, {"Disconnect", [this] { disconnect(); }}});
     }
 
@@ -1114,13 +1112,13 @@ private:
         typed_ = address;
         const bool schemeGiven = address.find("://") != address.npos;
         const std::string origin = origin_of(schemeGiven ? address : "https://" + address);
-        show_address(origin.empty() ? "This isn't an address the PS3 can use: " + address : "");
+        show_address(origin.empty() ? "This isn't an address the " RB_DEVICE " can use: " + address : "");
         if (!origin.empty()) connect(screen_, origin, schemeGiven ? "" : origin_of("http://" + address));
     }
 
     void ask_for_http(const std::string& origin, const std::string& httpOrigin) {
         ask("Use HTTP?",
-            shown_server(origin) + " doesn't answer over HTTPS. With HTTP, anyone on your network can read what the PS3 " +
+            shown_server(origin) + " doesn't answer over HTTPS. With HTTP, anyone on your network can read what the " RB_DEVICE " " +
                 "sends, including its sign-in to RomM. Use it only on a network you trust.",
             {{"Go back", nullptr}, {"Use HTTP", [this, httpOrigin] { connect(screen_, httpOrigin, ""); }}});
     }
@@ -1220,7 +1218,7 @@ private:
                         set_account(account);
                         ps3gbaLook_ = ps3gbaGo_ = true;
                         show_home(
-                            saved ? "" : "The PS3 couldn't save the sign-in. After closing the app you have to pair again.");
+                            saved ? "" : "The " RB_DEVICE " couldn't save the sign-in. After closing the app you have to pair again.");
                         return;
                     }
                 }
@@ -1252,8 +1250,8 @@ private:
             accountToDelete_ = false;
             if (visit == visit_) busy_ = false;
             if (deleted && visit != visit_) return;
-            const std::string byHand = " Delete this PS3's sign-in in RomM's settings.";
-            page(Screen::Address).message = !deleted           ? "The sign-in couldn't be deleted from this PS3." + byHand
+            const std::string byHand = " Delete this " RB_DEVICE "'s sign-in in RomM's settings.";
+            page(Screen::Address).message = !deleted           ? "The sign-in couldn't be deleted from this " RB_DEVICE "." + byHand
                                             : told != Api::Ok ? "Disconnected, but the server couldn't be told." + byHand
                                                               : "Disconnected";
         });
@@ -1305,7 +1303,7 @@ private:
             go_to(Screen::Home);
             if (api != Api::Ok) return show_problem(api);
             list_consoles(std::move(found));
-            page(Screen::Home).message = consoles_.empty() ? "RomM shows this PS3 no consoles with games." : notice;
+            page(Screen::Home).message = consoles_.empty() ? "RomM shows this " RB_DEVICE " no consoles with games." : notice;
         });
         page(Screen::Home).title = std::move(title);
         pairing_.reset();
@@ -1448,7 +1446,7 @@ private:
         if (api != Api::Ok) {
             const std::lock_guard<Lock> guard(lock_);
             if (!still_wanted(part)) return;
-            listProblem_ = api == Api::SignedOut ? "The server refused this PS3's sign-in."
+            listProblem_ = api == Api::SignedOut ? "The server refused this " RB_DEVICE "'s sign-in."
                                                  : problem_text(api, account_now().origin);
             if (api == Api::SignedOut) after_question([this] { sign_in_again(); });
             return;
@@ -1636,7 +1634,7 @@ private:
             }
             if (game_.onThisPs3) {
                 const std::string& how = (onlyLicence ? placed : wanted).whenReady;
-                note = "This game is on this PS3." + (how.empty() ? "" : " " + how);
+                note = "This game is on this " RB_DEVICE "." + (how.empty() ? "" : " " + how);
                 howIsSaid = true;
             }
             if (onlyLicence && licences == 0)
@@ -1761,7 +1759,7 @@ private:
     // ---- Starting downloads
 
     void choose(std::vector<Rom> roms, From from) {
-        wait_for(screen_, "Looking at the PS3's drive",
+        wait_for(screen_, "Looking at the " RB_STORAGE,
                  [this, from, roms = std::move(roms), origin = account_now().origin](int visit) {
             if (!is_current(visit)) return;
             Offer offer = look(roms, from, origin);
@@ -1813,7 +1811,7 @@ private:
             choices.push_back(Choice::Start);
         }
         if (!offer.keep.existing.empty()) {
-            rows.push_back({.text = "Replace the games that are already on this PS3",
+            rows.push_back({.text = "Replace the games that are already on this " RB_DEVICE,
                             .tick = offer.replacing ? Tick::On : Tick::Off});
             choices.push_back(Choice::Replace);
         }
@@ -1870,7 +1868,7 @@ private:
         }
     }
     void started(const Offer& offer) {
-        if (offer.remind) later([this] { files_.write_atomic(remindedPath, "1\n"); });
+        if (offer.remind) later([this] { files_.write_atomic(remindedPath_, "1\n"); });
         if (offer.from == From::Selection) selected_.clear();
         if (offer.from != From::Retry && top() == screen_ && !in_menu()) open_downloads();
         refresh();
@@ -2100,7 +2098,7 @@ private:
             result.state = item_state(*item);
             result.inDownloads = true;
         } else if (game->onThisPs3) {
-            result.state = "On this PS3";
+            result.state = "On this " RB_DEVICE;
         } else if (!game->downloadable) {
             result.state = "Can't be downloaded";
         }
@@ -2228,13 +2226,15 @@ private:
 
     static constexpr char codeExpired[] = "The code has expired. Get a new code to try again.";
     static constexpr char licenceButton[] = "Download the licence";
-    static constexpr char licenceIsHere[] = "Its licence is already on this PS3.";
+    static constexpr char licenceIsHere[] = "Its licence is already on this " RB_DEVICE ".";
     static constexpr char showAllText[] = "Show all consoles";
     static constexpr char deleteZipsText[] = "Delete zips after unpacking";
     static constexpr char disconnectText[] = "Disconnect from RomM";
     static inline const std::string searchAll = "Search all consoles";
 
     Files& files_;
+    // Written when the player has seen the reminder about the automatic power-off.
+    const std::string remindedPath_ = std::string(data_folder()) + "/reminded.txt";
     const std::function<uint64_t()> seconds_;
     const std::unique_ptr<Http> jobsHttp_, coversHttp_, queueHttp_;
     const Folders folders_;
@@ -2268,8 +2268,8 @@ private:
     std::optional<Pairing> pairing_;
 
     std::vector<Console> consoles_;  // all with games, first those that the PS3 can play
-    Remembered showAll_{std::string(dataFolder) + "/consoles.txt", "all\n", "playable\n"};
-    Remembered keepZips_{std::string(dataFolder) + "/keep-zips.txt", "keep\n", "delete\n"};
+    Remembered showAll_{std::string(data_folder()) + "/consoles.txt", "all\n", "playable\n"};
+    Remembered keepZips_{std::string(data_folder()) + "/keep-zips.txt", "keep\n", "delete\n"};
     int homeCursor_ = 0, homeFirst_ = 0;        // places in consoles_
     std::map<std::string, PictureFile> icons_;  // by Console::icon, at most iconsKept
     std::set<std::string> noIcon_;              // those that the server doesn't have. Never written to the drive
@@ -2278,7 +2278,7 @@ private:
     std::vector<int> platformsAsked_;  // the same for the server, chosen when the list was opened: empty for all consoles
     std::string search_;
     GameList games_;
-    Remembered asList_{std::string(dataFolder) + "/view.txt", "list\n", "covers\n"};  // the games of all consoles
+    Remembered asList_{std::string(data_folder()) + "/view.txt", "list\n", "covers\n"};  // the games of all consoles
     int listVisit_ = 0;        // another one for each console or search that is opened
     std::string listProblem_;  // why the last part didn't come. Until it is empty again no other one is asked for
     int networkReturns_ = 0;   // how often network_back was called

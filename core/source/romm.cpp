@@ -1,6 +1,7 @@
 #include "rb/romm.hpp"
 
 #include "ico.hpp"
+#include "rb/console.hpp"
 #include "rb/name.hpp"
 #include "rb/url.hpp"
 #include "text.hpp"
@@ -302,9 +303,9 @@ Api Romm::pair_start(PairCode& code) {
             json_object_object_add(body.get(), name, json_object_new_string_len(value.data(), static_cast<int>(value.size())));
         };
         add("client_device_identifier", account_.installId);
-        add("name", std::string(appName) + " on PS3");
+        add("name", std::string(appName) + " on " RB_DEVICE);
         add("client", "rommbridge");
-        add("platform", "ps3");
+        add("platform", pairPlatform);
         add("client_version", appVersion);
         json_object* scopes = json_object_new_array();
         json_object_array_add(scopes, json_object_new_string("platforms.read"));
