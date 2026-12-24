@@ -70,16 +70,22 @@ struct RoomRow {
     OnServer server;
     bool ticked;
 };
+struct Deletion;
 // The page where the player ticks the games that may go.
 struct RoomPlan {
     uint64_t needed, free;  // bytes. needed: for the downloads, with what always stays free
     std::vector<RoomRow> rows;
+    std::vector<size_t> order = {};  // the ticked rows, in the order of their ticks. Only tick changes it
+    void tick(size_t row, bool on);
     uint64_t chosen() const;  // the bytes of those that are ticked
     bool enough() const;
+    std::vector<Deletion> deletions() const;  // the ticked games in their order, for Queue::add
 };
 // games: from Stick::games, and in their order. downloads: those in the queue and those to be added. A game of one that isn't
 // finished isn't listed. The space for those that need attention isn't in needed, as in plan_batch.
-RoomPlan plan_room(const std::vector<Installed>& games, const ServerGames&, const std::vector<Item>& downloads, uint64_t free);
+// ticked: from Queue::deletions. Those games are ticked again, in their order, so that the player sees all that may go.
+RoomPlan plan_room(const std::vector<Installed>& games, const ServerGames&, const std::vector<Item>& downloads,
+                   const std::vector<Deletion>& ticked, uint64_t free);
 
 // A game that the player ticked, for Queue::add. It is deleted only when a download needs the space, and only when the same
 // game is still there: with the same path, size and id, and the same title of an Eboot.
@@ -90,6 +96,7 @@ struct Deletion {
     bool started = false;  // only the queue sets it: some of the game's files can be gone
     GameKey key = {};
     std::string title = {};
+    bool revoked = false;  // only the queue sets it: started, but the player doesn't have it ticked any more
     bool operator==(const Deletion&) const = default;
 };
 Deletion deletion_of(const Installed&);

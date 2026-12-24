@@ -54,9 +54,21 @@ uint64_t RoomPlan::chosen() const {
         if (row.ticked) bytes += row.game.bytes;
     return bytes;
 }
+void RoomPlan::tick(size_t row, bool on) {
+    if (rows[row].ticked == on) return;
+    if (on) order.push_back(row);
+    else std::erase(order, row);
+    rows[row].ticked = on;
+}
+std::vector<Deletion> RoomPlan::deletions() const {
+    std::vector<Deletion> result;
+    for (const size_t row : order) result.push_back(deletion_of(rows[row].game));
+    return result;
+}
 bool RoomPlan::enough() const { return free + chosen() >= needed; }
 
-RoomPlan plan_room(const std::vector<Installed>& games, const ServerGames& server, const std::vector<Item>& downloads, uint64_t free) {
+RoomPlan plan_room(const std::vector<Installed>& games, const ServerGames& server, const std::vector<Item>& downloads,
+                   const std::vector<Deletion>& ticked, uint64_t free) {
     RoomPlan plan{spareBytes, free, {}};
     for (const Item& item : downloads) {
         if (item.state == State::Ready || item.state == State::NeedsAttention) continue;
@@ -67,6 +79,10 @@ RoomPlan plan_room(const std::vector<Installed>& games, const ServerGames& serve
         const bool queued = std::ranges::any_of(
             downloads, [&](const Item& item) { return item.state != State::Ready && in_download(item, game.path, game.key); });
         if (!queued) plan.rows.push_back({game, server.look(game), false});
+    }
+    for (const Deletion& one : ticked) {
+        const auto row = std::ranges::find_if(plan.rows, [&](const RoomRow& other) { return same_as_ticked(other.game, one); });
+        if (row != plan.rows.end()) plan.tick(static_cast<size_t>(row - plan.rows.begin()), true);
     }
     return plan;
 }

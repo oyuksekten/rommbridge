@@ -50,7 +50,7 @@ Item download(const rb::Rom& rom, State state = State::Waiting, uint64_t done = 
 }
 Strings listed(const std::vector<Installed>& games, const std::vector<Item>& downloads) {
     Strings paths;
-    for (const rb::RoomRow& row : rb::plan_room(games, {}, downloads, 0).rows) paths.push_back(row.game.path);
+    for (const rb::RoomRow& row : rb::plan_room(games, {}, downloads, {}, 0).rows) paths.push_back(row.game.path);
     return paths;
 }
 
@@ -58,34 +58,34 @@ Strings listed(const std::vector<Installed>& games, const std::vector<Item>& dow
 
 TEST(needed_counts_what_stays_free) {
     const rb::Rom psp = a_rom("psp", "Alpha.iso"), gba = a_rom("gba", "Beta.gba"), zip = a_rom("gba", "Gamma.zip");
-    const auto needed = [](const std::vector<Item>& downloads) { return rb::plan_room({}, {}, downloads, 0).needed - rb::spareBytes; };
+    const auto needed = [](const std::vector<Item>& downloads) { return rb::plan_room({}, {}, downloads, {}, 0).needed - rb::spareBytes; };
     CHECK(needed({}) == 0 && needed({download(psp)}) == 1000 && needed({download(psp), download(gba)}) == 2000);
     CHECK(needed({download(psp, State::Downloading, 400)}) == 600 && needed({download(psp, State::Paused, 400)}) == 600);
     CHECK(needed({download(psp, State::Ready, 1000), download(gba, State::NeedsAttention)}) == 0);
     CHECK(needed({download(zip)}) == 3000);
     Item endless = download(psp);
     endless.total = ~0ull;
-    CHECK(rb::plan_room({}, {}, {endless, endless}, 0).needed == ~0ull);
+    CHECK(rb::plan_room({}, {}, {endless, endless}, {}, 0).needed == ~0ull);
 }
 
 TEST(enough_exactly_when_free_and_chosen_reach_it) {
     const std::vector<Installed> games = {disc("a.iso", 600), disc("b.iso", 400), disc("c.iso", 1)};
     for (const auto& [missing, wanted] : std::vector<std::pair<uint64_t, bool>>{{999, true}, {1000, true}, {1001, false}}) {
-        rb::RoomPlan plan = rb::plan_room(games, {}, {download(a_rom("psp", "Alpha.iso"))}, rb::spareBytes + 1000 - missing);
+        rb::RoomPlan plan = rb::plan_room(games, {}, {download(a_rom("psp", "Alpha.iso"))}, {}, rb::spareBytes + 1000 - missing);
         CHECK(plan.free == rb::spareBytes + 1000 - missing && plan.rows.size() == 3 && plan.chosen() == 0 && !plan.enough());
-        plan.rows[0].ticked = true;
+        plan.tick(0, true);
         CHECK(plan.chosen() == 600 && !plan.enough());
-        plan.rows[1].ticked = true;
+        plan.tick(1, true);
         CHECK(plan.chosen() == 1000 && plan.enough() == wanted);
     }
-    CHECK(rb::plan_room({}, {}, {}, rb::spareBytes).enough() && !rb::plan_room({}, {}, {}, rb::spareBytes - 1).enough());
+    CHECK(rb::plan_room({}, {}, {}, {}, rb::spareBytes).enough() && !rb::plan_room({}, {}, {}, {}, rb::spareBytes - 1).enough());
 }
 
 TEST(rows_keep_their_order_and_say_what_the_server_has) {
     rb::ServerGames server;
     server.add({a_rom("psp", "b.iso")});
     server.complete();
-    const rb::RoomPlan plan = rb::plan_room({disc("a.iso", 9), disc("b.iso", 5)}, server, {}, 0);
+    const rb::RoomPlan plan = rb::plan_room({disc("a.iso", 9), disc("b.iso", 5)}, server, {}, {}, 0);
     CHECK(plan.rows.size() == 2 && plan.rows[0].game.path == "ms0:/ISO/a.iso" && plan.rows[0].server == OnServer::No &&
           plan.rows[1].server == OnServer::Yes && !plan.rows[0].ticked && !plan.rows[1].ticked);
 }
@@ -150,6 +150,21 @@ TEST(a_game_that_is_in_the_queue_is_not_listed) {
     old.rom.fsName.clear();
     old.place.files[0].first.discId.clear();
     CHECK(left_out(old) == Strings{"ms0:/PSP/GAME/SLUS00001"});
+}
+
+TEST(what_was_ticked_before_is_shown_ticked) {
+    const std::vector<Installed> games = {disc("a.iso", 9), disc("b.iso", 7), disc("c.iso", 5), eboot("SLUS00001", "SLUS00001", 3)};
+    Installed other = games[2];
+    other.key.id = "ULUS10511";
+    const std::vector<rb::Deletion> before = {rb::deletion_of(games[3]), rb::deletion_of(games[0]), rb::deletion_of(other), rb::deletion_of(disc("gone.iso"))};
+    rb::RoomPlan plan = rb::plan_room(games, {}, {}, before, 0);
+    // Another game is at the path of the third one now.
+    CHECK(plan.rows.size() == 4 && plan.rows[0].ticked && !plan.rows[1].ticked && !plan.rows[2].ticked && plan.rows[3].ticked);
+    CHECK(plan.chosen() == 12 && plan.deletions() == (std::vector<rb::Deletion>{before[0], before[1]}));
+    plan.tick(1, true);
+    plan.tick(1, true);
+    plan.tick(3, false);
+    CHECK(plan.chosen() == 16 && plan.deletions() == (std::vector<rb::Deletion>{before[1], rb::deletion_of(games[1])}));
 }
 
 TEST(a_deletion_knows_all_about_the_game) {

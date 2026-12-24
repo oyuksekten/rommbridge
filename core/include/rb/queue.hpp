@@ -140,11 +140,18 @@ public:
     // from each download of only a licence that is NeedsAttention and is its own or has the same file.
     // With smallFirst, one under smallBytes goes before the larger ones that haven't started and aren't there by to_top.
     //
-    // The second list, with canMakeRoom: games that the player ticked to make room, in this order. One is deleted when a
-    // download would otherwise not have enough space, and only when all that are left can make enough. It then has to be the
-    // same game still, on the drive of the download and not of any unfinished one. They stay in the list for later downloads,
-    // until all are finished or removed.
-    void add(std::vector<Item>, std::vector<Deletion> = {});
+    // Without a second list, the ticked games stay as they are.
+    void add(std::vector<Item>);
+    // With canMakeRoom, also what the player ticked on the page for making room, in this order. It replaces all that was
+    // ticked before, also when it or the first list is empty; only a deletion that is started goes on. Show the player
+    // deletions() on that page. Without canMakeRoom it is the same as add(items).
+    //
+    // One game is deleted when a download would otherwise not have enough space: only after the server has begun to send that
+    // file, and only when all games that are left can make enough. It then has to be the same game still, on the drive of
+    // the download and not of any unfinished one. They stay in the list for later downloads, until all are finished or removed.
+    void add(std::vector<Item>, std::vector<Deletion>);
+    // The games that are still ticked, in their order, as far as they aren't being deleted.
+    std::vector<Deletion> deletions() const;
     void pause(std::string_view id);
     // Until resume_all, nothing starts and unfinished items are shown as Paused. Items paused singly stay paused after it.
     void pause_all();

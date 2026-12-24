@@ -21,14 +21,6 @@ uint64_t sum(uint64_t a, uint64_t b) { return a > most - b ? most : a + b; }
 uint64_t less(uint64_t a, uint64_t b) { return a > b ? a - b : 0; }
 std::string target(const Place& place) { return place.folder + "/" + place.name; }
 
-// What the games in the item's zips are taken to need, besides the zips.
-uint64_t unpacked_bytes(const Item& item) {
-    uint64_t bytes = 0;
-    for (const auto& [file, place] : item.place.files)
-        if (is_unpacked(place)) bytes = sum(bytes, file.size * unpackedZips);
-    return bytes;
-}
-
 constexpr char licenceThere[] = "Its licence is already on this " RB_DEVICE;
 
 #ifdef RB_PSP
@@ -82,6 +74,13 @@ private:
 #endif
 
 }  // namespace
+
+uint64_t unpacked_bytes(const Item& item) {
+    uint64_t bytes = 0;
+    for (const auto& [file, place] : item.place.files)
+        if (is_unpacked(place)) bytes = sum(bytes, file.size * unpackedZips);
+    return bytes;
+}
 
 uint64_t bytes_needed(const Item& item) { return sum(less(item.total, item.done), unpacked_bytes(item)); }
 

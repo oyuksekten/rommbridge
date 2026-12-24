@@ -4,6 +4,7 @@
 #include "games.hpp"
 #include "queue_tools.hpp"
 #include "rb/room.hpp"
+#include "short_memory.hpp"
 #include "zips.hpp"
 
 #include <thread>
@@ -72,6 +73,15 @@ struct Stick {
         return item;
     }
     void add(std::vector<Item> items) { world->queue.add(std::move(items), std::exchange(ticked, {})); }
+    // This call for this path fails, once.
+    void fail_once(const std::string& name, const std::string& wanted) {
+        world.files.before = [this, name, wanted, done = false](std::string_view call, const std::string& path) mutable {
+            note(call, path);
+            if (done || call != name || path != wanted) return;
+            done = true;
+            world.files.failAt = world.files.calls + 1;
+        };
+    }
 
     // Everything but the app's own files.
     Drive drive() const {
@@ -118,8 +128,9 @@ TEST(one_at_a_time_and_only_when_it_is_needed) {
     const Item first = stick.game(1, 45000), second = stick.game(2, 45000);
     const Drive before = stick.drive();
     stick.world.http.onFetch = [&] {
-        const bool one = stick.world.http.fetches.size() == 1;
-        CHECK(!stick.world.has(a) && stick.world.has(b) == one);
+        // Each download asks for its file first, and gets it after the deletion.
+        const size_t asked = stick.world.http.fetches.size();
+        CHECK(stick.world.has(a) == (asked < 2) && stick.world.has(b) == (asked < 4));
     };
     stick.world.files.before = [&](std::string_view call, const std::string& path) {
         stick.note(call, path);
@@ -297,16 +308,17 @@ TEST(a_power_loss_at_every_call) {
         if (losePowerAt == 0) calls = stick.world.files.calls - first;
         stick.world.files.restart();
 
-        // Only what was started can be missing, and it is finished also without the server.
+        // Only what was started can be missing. Its rest goes also without the server, but a whole game stays.
         std::vector<Deletion> started = stick.saved();
         std::erase_if(started, [](const Deletion& one) { return !one.started; });
         CHECK(started.size() <= 1);
+        const bool whole = !started.empty() && (stick.world.has(started[0].path) || stick.world.has(started[0].path + "/EBOOT.PBP"));
         stick.world.http.fetches.clear();
         stick.world.start();
         stick->account = {};
         ++stick.world.clock;
         stick->run();
-        for (const Deletion& one : started) CHECK(stick.after(stick.drive(), {one.path}, {}) == stick.drive());
+        for (const Deletion& one : started) CHECK((stick.after(stick.drive(), {one.path}, {}) != stick.drive()) == whole);
         const std::vector<Deletion> left = stick.saved();
         CHECK(std::ranges::none_of(left, &Deletion::started) && stick.world.http.fetches.empty());
         for (const Deletion& one : left) CHECK(stick.after(stick.drive(), {one.path}, {}) != stick.drive());
@@ -363,7 +375,27 @@ TEST(the_rest_of_a_started_game_goes_only_when_it_is_only_that) {
     }
 }
 
-TEST(a_started_disc_goes_only_when_it_is_still_the_same) {
+TEST(a_whole_game_whose_deletion_was_started_waits_until_it_is_needed) {
+    for (const bool cancelled : {true, false})
+        for (const bool disc : {true, false}) {
+            Stick stick(10000);
+            if (disc) stick.disc(a, 50000, "ULUS-00001");
+            else stick.eboot(e, 50000, "SLUS00001");
+            const Item game = stick.game(1, 45000);
+            const Drive before = stick.drive();
+            stick.add({game});
+            lose_power_at(stick, disc ? a : e + "/EBOOT.PBP");
+            if (cancelled) stick->queue.remove("1");
+            stick->run();
+            CHECK(stick.drive() == before && stick.removed.empty());
+            CHECK(cancelled ? stick.saved().empty() : stick.saved().size() == 1 && !stick.saved()[0].started);
+            stick->account = Console::signed_in();
+            stick->run();
+            CHECK(stick.drive() == (cancelled ? before : stick.after(before, {disc ? a : e}, {game})) && stick.saved().empty());
+        }
+}
+
+TEST(a_whole_game_that_changed_after_a_power_loss_stays) {
     for (const bool same : {true, false}) {
         Stick stick(10000);
         stick.disc(a, 50000, "ULUS-00001");
@@ -371,9 +403,39 @@ TEST(a_started_disc_goes_only_when_it_is_still_the_same) {
         lose_power_at(stick, a);
         if (!same) stick.world.put(a, an_iso("ULUS-00007", 50000));
         const Drive before = stick.drive();
+        stick->account = Console::signed_in();
         stick->run();
-        CHECK(stick.drive() == (same ? stick.after(before, {a}, {}) : before) && stick.saved().empty());
+        CHECK(stick->state("1") == (same ? State::Ready : State::NeedsAttention) && stick.world.has(a) == !same);
+        CHECK(stick.saved().empty() && (same || stick.drive() == before));
     }
+}
+
+TEST(a_game_that_could_not_be_deleted_is_as_before) {
+    // Its first file stays, so the player can still take everything back.
+    for (const bool disc : {true, false})
+        for (const int then : {0, 1, 2}) {
+            Stick stick(10000);
+            if (disc) stick.disc(a, 50000, "ULUS-00001");
+            else stick.eboot(e, 50000, "SLUS00001");
+            const std::string first = disc ? a : e, file = disc ? a : e + "/EBOOT.PBP";
+            if (then == 1) stick.disc(b, 60000, "ULUS-00002");
+            const Item game = stick.game(1, 45000);
+            const Drive before = stick.drive();
+            stick.add({game});
+            stick.fail_once("remove", file);
+            stick->run();
+            if (then == 1) {  // the next ticked game made enough space
+                CHECK(stick->all_ready() && stick.drive() == stick.after(before, {b}, {game}) && stick.saved().empty());
+            } else {
+                CHECK(stick->reason("1") == noSpace && stick.saved().size() == 1 && !stick.saved()[0].started);
+                if (then == 0) stick->queue.remove("1");
+                else stick->queue.resume("1");
+            }
+            const Drive now = stick.drive();
+            if (then == 1) stick.world.start();
+            for (int i = 0; i < 100; ++i) stick->run();
+            CHECK(stick.drive() == (then == 2 ? stick.after(before, {first}, {game}) : now) && stick.saved().empty());
+        }
 }
 
 TEST(a_started_game_that_is_downloaded_again_stays) {
@@ -384,7 +446,9 @@ TEST(a_started_game_that_is_downloaded_again_stays) {
     const Drive before = stick.drive();
     stick->queue.add({stick.psp(2, "a.iso", an_iso("ULUS-00001", 50000), true)});
     stick->run();
-    CHECK(stick.drive() == before && stick.saved().empty());
+    stick->account = Console::signed_in();
+    stick->run();
+    CHECK(stick.world.content(a) == before.at(a) && stick->reason("1") == noSpace && stick->reason("2") == noSpace);
 }
 
 TEST(a_game_that_cannot_be_deleted_is_tried_again_later) {
@@ -459,6 +523,149 @@ TEST(games_without_a_download_are_never_deleted) {
     CHECK(stick->reason("1") == noSpace && stick.removed.empty());
 }
 
+TEST(the_last_page_counts) {
+    const std::string d = iso + "d.iso";
+    for (const int how : {0, 1, 2, 3}) {
+        Stick stick(10000);
+        stick.disc(a, 50000, "ULUS-00001");
+        stick.add({stick.game(1, 200000)});
+        if (how % 2) stick->run();
+        CHECK(stick->queue.deletions().size() == 1 && stick->queue.deletions()[0].path == a);
+        // Without a page the list stays.
+        stick->queue.add({stick.game(2, 300000)});
+        CHECK(stick->queue.deletions().size() == 1);
+        if (how < 2) {
+            stick.disc(d, 60000, "ULUS-00004");
+            stick.add({stick.game(3, 45000)});
+        } else {
+            stick->queue.add({}, {});
+            stick->queue.add({stick.game(3, 45000)});
+        }
+        CHECK(stick->queue.deletions().size() == (how < 2 ? 1 : 0));
+        stick->run();
+        CHECK(stick.world.has(a) && stick.removed == (how < 2 ? Strings{d} : Strings{}));
+        CHECK(stick->state("3") == (how < 2 ? State::Ready : State::NeedsAttention) && stick.saved().empty());
+    }
+}
+
+TEST(a_page_without_new_downloads) {
+    Stick stick(10000);
+    const Item game = stick.game(1, 45000);
+    stick->queue.add({game});
+    stick->run();
+    CHECK(stick->reason("1") == noSpace);
+    stick.disc(a, 50000, "ULUS-00001");
+    stick.add({});
+    CHECK(stick->queue.deletions().size() == 1);
+    stick->queue.resume("1");
+    stick->run();
+    CHECK(stick->all_ready() && stick.removed == Strings{a} && stick->queue.deletions().empty());
+}
+
+TEST(a_new_page_while_a_game_is_deleted) {
+    // When its first file is gone, the rest goes too. A game that is whole is not on the player's list any more, also after
+    // a power loss.
+    for (const std::string file : {"/EBOOT.PBP", "/KEYS.BIN"})
+        for (const bool power : {true, false}) {
+            Stick stick(10000);
+            stick.eboot(e, 50000, "SLUS00001");
+            const Item game = stick.game(1, 45000);
+            stick.add({game});
+            bool done = false;
+            stick.world.files.before = [&](std::string_view call, const std::string& path) {
+                if (done || call != "remove" || path != e + file) return;
+                done = true;
+                stick->queue.add({}, {});
+                CHECK(stick->queue.deletions().empty());
+                stick->queue.add({stick.game(2, 60000)});
+                (power ? stick.world.files.losePowerAt : stick.world.files.failAt) = stick.world.files.calls + 1;
+                if (!power) return;
+                // As if the changes had been saved right before.
+                rb::Entries entries;
+                std::vector<Deletion> all;
+                bool paused = false;
+                rb::from_text(stick.world.content(queueFile), entries, paused, &all);
+                CHECK(all.size() == 1 && all[0].started);
+                all[0].revoked = true;
+                stick.world.put(queueFile, rb::to_text(entries, paused, all));
+            };
+            stick->run();
+            stick.world.files.restart();
+            stick.watch();
+            stick.world.start();
+            for (int i = 0; i < 100; ++i) stick->run();
+            CHECK(done && stick.world.has(e + "/EBOOT.PBP") == (file == "/EBOOT.PBP") && stick.world.has(e + "/KEYS.BIN") == (file == "/EBOOT.PBP"));
+            CHECK(stick.saved().empty() && stick->state("1") == (file == "/EBOOT.PBP" ? State::NeedsAttention : State::Ready));
+        }
+}
+
+TEST(short_memory_for_a_page_never_keeps_the_old_ticks) {
+    int kept = 0;
+    for (int good = 0, done = false; !done; ++good) {
+        Stick stick(10000);
+        stick.disc(a, 50000, "ULUS-00001");
+        stick.add({stick.game(1, 200000)});
+        stick.disc(b, 60000, "ULUS-00002");
+        std::vector<Item> items = {stick.game(2, 45000)};
+        std::vector<Deletion> ticked = std::exchange(stick.ticked, {});
+        try {
+            const ShortMemory memory(good);
+            stick->queue.add(std::move(items), std::move(ticked));
+        } catch (const std::bad_alloc&) {
+        }
+        done = !ShortMemory::failed();
+        const bool added = stick->queue.items().size() == 2, old = std::ranges::contains(stick->queue.deletions(), a, &Deletion::path);
+        CHECK(!(added && old) && (!done || (added && stick->queue.deletions().size() == 1)));
+        kept += added && !done;
+        stick->run();
+        CHECK(!added || stick.world.has(a));
+    }
+    CHECK(kept > 0);
+}
+
+TEST(short_memory_anywhere_while_a_game_goes) {
+    // At each call to the stick in turn.
+    int at = 0;
+    for (bool thrown = true; thrown && !check::failed; ++at) {
+        Stick stick(10000);
+        stick.eboot(e, 50000, "SLUS00001");
+        stick.disc(a, 50000, "ULUS-00001");
+        stick.world.http.chunk = 20000;
+        const Item game = stick.game(1, 45000);
+        const Drive before = stick.drive();
+        stick.add({game});
+        int calls = 0;
+        thrown = false;
+        stick.world.files.before = [&](std::string_view call, const std::string&) {
+            if (calls++ != at || call == "drop") return;
+            thrown = true;
+            throw std::bad_alloc();
+        };
+        stick->run();
+        thrown = thrown || calls > at;  // a drop that was left out
+        for (int i = 0; i < 5; ++i) stick->run();
+        CHECK(stick->all_ready() && stick.drive() == stick.after(before, {e}, {game}) && stick.saved().empty());
+        if (check::failed) std::printf("  call %d\n", at);
+    }
+    CHECK(at > 50);
+}
+
+TEST(a_list_that_changes_before_the_first_deletion_is_added_up_again) {
+    Stick stick(10000);
+    stick.disc(a, 50000, "ULUS-00001");
+    stick.disc(b, 60000, "ULUS-00002");
+    const std::vector<Deletion> only = {stick.ticked[0]};
+    const Drive before = stick.drive();
+    int reads = 0;
+    stick.world.files.before = [&](std::string_view call, const std::string& path) {
+        stick.note(call, path);
+        if (call == "read" && path == a && ++reads == 3) stick->queue.add({}, only);
+    };
+    stick.add({stick.game(1, 100000)});
+    stick->run();
+    CHECK(reads >= 3 && stick->reason("1") == noSpace && stick.removed.empty() && stick.drive() == before);
+}
+
 TEST(ticked_twice_it_is_in_the_list_once_as_it_is_now) {
     Stick stick(10000);
     stick.disc(a, 50000, "ULUS-00001");
@@ -480,8 +687,8 @@ TEST(cancelled_at_the_last_moment_the_game_stays) {
         int reads = 0;
         stick.world.files.before = [&](std::string_view call, const std::string& path) {
             stick.note(call, path);
-            // The second time is right before it would be deleted.
-            if (call != "read" || path != a || ++reads != 2) return;
+            // The third time is right before it would be deleted.
+            if (call != "read" || path != a || ++reads != 3) return;
             if (what == 0) stick->queue.remove("1");
             if (what == 1) stick->queue.pause("1");
             if (what == 2) stick->queue.pause_all();
@@ -489,7 +696,7 @@ TEST(cancelled_at_the_last_moment_the_game_stays) {
         };
         stick.add({stick.game(1, 45000)});
         stick->run();
-        CHECK(reads >= 2 && stick.removed.empty() && stick.world.content(a) == before.at(a));
+        CHECK(reads >= 3 && stick.removed.empty() && stick.world.content(a) == before.at(a));
     }
 }
 
@@ -520,6 +727,82 @@ TEST(the_player_changes_the_list_while_it_is_used) {
     // Of what was there only ticked games are gone.
     for (const auto& [path, content] : before)
         CHECK(stick.world.content(path) == content || std::ranges::contains(games, path, &Deletion::path));
+}
+
+// ---- The server
+
+TEST(nothing_goes_before_the_server_sends_the_file) {
+    const std::vector<std::pair<const char*, FetchEnd>> table = {
+        {"offline", FetchEnd::Offline}, {"certificate", FetchEnd::BadCertificate}, {"busy", FetchEnd::ServerBusy},
+        {"redirected", FetchEnd::Redirected}, {"missing", FetchEnd::Missing}, {"signed out", FetchEnd::Unauthorized}, {"changed", FetchEnd::Changed}};
+    for (const auto& [what, end] : table) {
+        Stick stick(10000);
+        stick.disc(a, 50000, "ULUS-00001");
+        const Item game = stick.game(1, 45000);
+        const Drive before = stick.drive();
+        stick.world.http.refuses[address(game)] = end;
+        stick.add({game});
+        int asked = 0;
+        // The player gives up after a while.
+        stick->onWait = [&] {
+            if (++asked == 100) stick->queue.remove("1");
+        };
+        stick->run();
+        const bool waits = end != FetchEnd::Missing && end != FetchEnd::Unauthorized && end != FetchEnd::Changed;
+        bool good = stick.removed.empty() && stick.drive() == before && !stick.world.http.fetches.empty();
+        if (waits) good = good && asked > 0;
+        if (end == FetchEnd::Missing) good = good && stick->reason("1") == "No longer on the server";
+        if (end == FetchEnd::Changed) good = good && stick->reason("1") == "It changed on the server";
+        if (end == FetchEnd::Unauthorized) good = good && stick->queue.line() == Line::SignedOut && stick.saved().size() == 1;
+        if (!good) std::printf("  %s\n", what);
+        CHECK(good);
+    }
+}
+
+TEST(offline_at_the_start_the_game_goes_once_the_server_is_back) {
+    Stick stick(10000);
+    stick.disc(a, 50000, "ULUS-00001");
+    const Item game = stick.game(1, 45000);
+    const Drive before = stick.drive();
+    stick.world.http.next = {FetchEnd::Offline, FetchEnd::Offline, FetchEnd::Offline, FetchEnd::Offline};
+    int rejoins = 0;
+    stick->queue.on_rejoin([&] { ++rejoins; });
+    stick->onWait = [&] { CHECK(stick.removed.empty()); };
+    stick.add({game});
+    stick->run();
+    CHECK(rejoins == 1 && stick->all_ready() && stick.drive() == stick.after(before, {a}, {game}));
+}
+
+TEST(the_server_is_asked_once_for_several_games) {
+    Stick stick(10000);
+    stick.disc(a, 50000, "ULUS-00001");
+    stick.disc(b, 60000, "ULUS-00002");
+    const Item game = stick.game(1, 100000);
+    stick.add({game});
+    stick->run();
+    const auto& fetches = stick.world.http.fetches;
+    CHECK(stick->all_ready() && stick.removed == (Strings{a, b}) && fetches.size() == 2);
+    if (fetches.size() != 2) return;
+    CHECK(fetches[0].url == fetches[1].url && fetches[0].bearer == token && fetches[0].offset == 0 && fetches[1].offset == 0);
+}
+
+TEST(a_download_that_was_begun_goes_on_after_the_deletion) {
+    Stick stick(60000);
+    stick.world.http.chunk = 10000;
+    const Item game = stick.game(1, 90000);
+    stick.disc(a, 50000, "ULUS-00001");
+    stick.world.files.space += 50000;
+    stick.world.http.onChunk = [&](size_t sent) {
+        if (sent == 40000) stick->stop = true;
+    };
+    stick.add({game});
+    stick->run();
+    stick.world.http.onChunk = {};
+    stick.world.files.space = rb::spareBytes + 10000;
+    stick->stop = false;
+    stick->run();
+    CHECK(stick->all_ready() && stick.world.complete(game) && stick.removed == Strings{a});
+    CHECK(stick.world.http.fetches.size() == 3 && stick.world.http.fetches[2].offset == 40000);
 }
 
 // ---- Games of downloads
@@ -649,6 +932,46 @@ TEST(space_for_the_game_in_a_zip) {
     }
 }
 
+TEST(a_zip_whose_game_cannot_fit_costs_no_game) {
+    // The zip takes 30 KB, and its game is taken to need 60 KB more.
+    for (const bool enough : {false, true}) {
+        Stick stick(10000);
+        stick.disc(a, 52000, "ULUS-00001");
+        if (enough) stick.disc(b, 40000, "ULUS-00002");
+        const std::string rom = bytes(30000, 7), zip = zip_of({{"x.sfc", rom, 0}});
+        Item item = game(stick.world.http, 1, {{"Game.zip", zip}}, retro);
+        item.place.files[0].second.check = rb::Check::SizeOnly;
+        item.place.files[0].second.gameFolder = "ms0:/ROMs/snes";
+        Drive before = stick.drive();
+        stick.add({item});
+        stick->run();
+        if (enough) {
+            before = stick.after(before, {a}, {});
+            before[retro + "Game.sfc"] = rom;
+            CHECK(stick->all_ready() && stick.removed == Strings{a});
+        } else {
+            CHECK(stick->reason("1") == noSpace && stick.removed.empty() && stick.world.http.fetches.empty());
+        }
+        CHECK(stick.drive() == before);
+    }
+}
+
+TEST(a_zip_and_its_game_each_need_a_game_to_go) {
+    Stick stick(10000);
+    stick.disc(a, 40000, "ULUS-00001");
+    stick.disc(b, 60000, "ULUS-00002");
+    const std::string rom = bytes(33000, 7), zip = zip_of({{"x.sfc", rom, 0}});
+    Item item = game(stick.world.http, 1, {{"Game.zip", zip}}, retro);
+    item.place.files[0].second.check = rb::Check::SizeOnly;
+    item.place.files[0].second.gameFolder = "ms0:/ROMs/snes";
+    Drive before = stick.after(stick.drive(), {a, b}, {});
+    before[retro + "Game.sfc"] = rom;
+    stick.world.http.onFetch = [&] { CHECK(stick.world.has(b)); };
+    stick.add({item});
+    stick->run();
+    CHECK(stick->all_ready() && stick.removed == (Strings{a, b}) && stick.drive() == before);
+}
+
 // ---- queue.tsv
 
 namespace {
@@ -724,21 +1047,22 @@ TEST(deletions_in_the_file) {
     entries[0]->item = game(world.http, 1);
     entries[0]->item.place.files[0].second.folder = "ms0:/ROMs/snes";
     entries[0]->parts.resize(1);
-    const std::vector<Deletion> two = {{OnStick::Disc, iso + "tab\there.iso", 1ull << 31, false, {"ULUS00001", "tab\there"}, "tab here"},
-                                       {OnStick::Eboot, "ef0:/PSP/GAME/Cat/x", 5, true, {}, ""}};
-    std::vector<Deletion> found = two;
+    const std::vector<Deletion> all = {{OnStick::Disc, iso + "tab\there.iso", 1ull << 31, false, {"ULUS00001", "tab\there"}, "tab here"},
+                                       {OnStick::Eboot, "ef0:/PSP/GAME/Cat/x", 5, true, {}, ""},
+                                       {OnStick::Disc, "ms0:/ISO/y.cso", 6, true, {}, "y", true}};
+    std::vector<Deletion> found = all;
     bool paused = false;
     // Without them the file is as it was before there were any.
-    const std::string old = rb::to_text(entries, false), text = rb::to_text(entries, false, two);
+    const std::string old = rb::to_text(entries, false), text = rb::to_text(entries, false, all);
     CHECK(old.find("delete") == old.npos && rb::from_text(old, read, paused, &found) == rb::Loaded::All && read.size() == 1 && found.empty());
-    CHECK(rb::from_text(text, read, paused, &found) == rb::Loaded::All && read.size() == 1 && found == two);
+    CHECK(rb::from_text(text, read, paused, &found) == rb::Loaded::All && read.size() == 1 && found == all);
     // No changed byte gives another deletion.
     for (size_t at = text.find("delete"); at < text.size(); ++at) {
         std::string damaged = text;
         damaged[at] ^= 1;
         (void)rb::from_text(damaged, read, paused, &found);
-        CHECK(found.size() < 2 || found == two);
-        for (const Deletion& one : found) CHECK(std::ranges::contains(two, one));
+        CHECK(found.size() < all.size() || found == all);
+        for (const Deletion& one : found) CHECK(std::ranges::contains(all, one));
         CHECK(read.size() == 1);
     }
 }

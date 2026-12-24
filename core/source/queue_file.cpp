@@ -18,6 +18,7 @@ constexpr std::array<std::string_view, 3> stages = {"fetching", "placing", "plac
 constexpr std::array<std::string_view, 4> checks = {"package", "hash", "size", "zip"};
 constexpr size_t zipCheck = 3;
 constexpr std::array<std::string_view, 2> kinds = {"disc", "eboot"};  // of a deletion
+constexpr std::array<std::string_view, 3> progress = {"ticked", "started", "revoked"};
 
 // An item that is being downloaded or checked is waiting again after a restart.
 size_t state_index(State state) {
@@ -247,7 +248,7 @@ void write_deletion(std::string& text, const Deletion& deletion) {
     out.add(kinds[static_cast<size_t>(deletion.kind)]);
     for (const std::string* field : {&deletion.path, &deletion.key.id, &deletion.key.stem, &deletion.title}) out.add(*field);
     out.add(deletion.bytes);
-    out.add(deletion.started ? "1" : "0");
+    out.add(progress[deletion.revoked ? 2 : deletion.started ? 1 : 0]);
     text += '\n' + line + '\t' + check_number(line, {}) + '\n';
 }
 
@@ -256,7 +257,9 @@ bool read_deletion(Reader& in, std::vector<Deletion>& deletions) {
     Deletion deletion{static_cast<OnStick>(in.choice(kinds)), {}, 0};
     for (std::string* text : {&deletion.path, &deletion.key.id, &deletion.key.stem, &deletion.title}) *text = in.text();
     deletion.bytes = in.number<uint64_t>();
-    deletion.started = in.flag();
+    const size_t at = in.choice(progress);
+    deletion.started = at > 0;
+    deletion.revoked = at == 2;
     if (!in.ok() || !in.all_done() || !may_be_deleted(deletion.kind, deletion.path)) return false;
     deletions.push_back(std::move(deletion));
     return true;

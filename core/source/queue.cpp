@@ -6,6 +6,7 @@
 #include "md5.hpp"
 #include "place_names.hpp"
 #include "queue_file.hpp"
+#include "rb/batch.hpp"
 #include "rb/check.hpp"
 #include "rb/sha1.hpp"
 #include "rb/url.hpp"
@@ -172,9 +173,13 @@ public:
         cleared_.swap(cleared);
     }
 
-    void add(std::vector<Item> items, std::vector<Deletion> deletions) {
-        if (!canMakeRoom) deletions.clear();
+    // ticked: what the player confirmed with it, if there was a page for that.
+    void add(std::vector<Item> items, std::optional<std::vector<Deletion>> ticked) {
+        if (!canMakeRoom) ticked.reset();
         std::vector<Change> together;
+        // In one step, so that no download starts without what may go for it. The old list ends first: when the memory is
+        // short after that, no game goes that the player no longer has ticked.
+        if (ticked) together.push_back({Change::Tick, {}, {}});
         for (Item& item : items) {
             if (item.id.empty()) continue;
             const bool ownOrigin = !item.origin.empty();
@@ -193,14 +198,20 @@ public:
             }
             std::string id = item.id;
             Change added{Change::Add, std::move(id), std::move(item)};
-            if (deletions.empty()) change(std::move(added));
+            if (!ticked) change(std::move(added));
             else together.push_back(std::move(added));
         }
-        if (together.empty()) return;
-        // In one step, so that no download starts without what may go for it. When the last change fails, only that is lost.
-        together.push_back({.kind = Change::Tick, .id = {}, .item = {}, .deletions = std::move(deletions)});
+        if (!ticked) return;
+        together.push_back({.kind = Change::Tick, .id = {}, .item = {}, .deletions = std::move(*ticked)});
         const std::lock_guard<Lock> guard(lock_);
         for (Change& change : together) change_locked(std::move(change));
+    }
+
+    std::vector<Deletion> deletions() const {
+        const std::lock_guard<Lock> guard(lock_);
+        std::vector<Deletion> result;
+        std::ranges::copy_if(deletions_, std::back_inserter(result), [](const Deletion& one) { return !one.started; });
+        return result;
     }
 
     std::vector<Item> items() const {
@@ -401,28 +412,35 @@ private:
         }
     }
 
-    // Needs lock_ held. All or nothing, also when it throws.
+    // Only these stay ticked. Needs lock_ held. All or nothing, also when it throws.
     void tick(const std::vector<Deletion>& chosen) {
         std::vector<Deletion> all = deletions_;
+        untick(all);
         for (const Deletion& one : chosen) {
             if constexpr (canMakeRoom)
                 if (!may_be_deleted(one.kind, one.path)) continue;
-            Deletion ticked = one;
-            ticked.started = false;
             const auto before = std::ranges::find_if(all, [&](const Deletion& other) { return same_name(other.path, one.path); });
-            // What the player saw last counts.
-            if (before == all.end()) all.push_back(std::move(ticked));
-            else if (!before->started) *before = std::move(ticked);
+            if (before != all.end()) {
+                before->revoked = false;
+                continue;
+            }
+            all.push_back(one);
+            all.back().started = all.back().revoked = false;
         }
         deletions_.swap(all);
         end_deletions();
     }
-    // Once no download is left that could still need space, nothing more may be deleted for one that comes later. What was
-    // started stays until it is finished. Needs lock_ held, and no memory.
+    // What is started stays, because some of the game can be gone. Needs no memory.
+    static void untick(std::vector<Deletion>& deletions) {
+        std::erase_if(deletions, [](const Deletion& one) { return !one.started; });
+        for (Deletion& one : deletions) one.revoked = true;
+    }
+    // Once no download is left that could still need space, nothing more may be deleted for one that comes later. Needs lock_
+    // held, and no memory.
     void end_deletions() {
         const bool left = std::ranges::any_of(
             entries_, [](const auto& entry) { return !entry->removed && entry->item.state != State::Ready; });
-        if (!left) std::erase_if(deletions_, [](const Deletion& one) { return !one.started; });
+        if (!left) untick(deletions_);
     }
 
     // The next four need lock_ held, and no memory.
@@ -561,7 +579,7 @@ private:
             const std::lock_guard<Lock> guard(lock_);
             // As end_deletions, but the record of the last download already says that it is finished.
             if (std::ranges::none_of(entries_, [](const auto& entry) { return !entry->removed && entry->stage != Stage::Placed; }))
-                std::erase_if(deletions_, [](const Deletion& one) { return !one.started; });
+                untick(deletions_);
             text = to_text(entries_, allPaused_, deletions_);
             saved = changes_.size();
         }
@@ -840,10 +858,11 @@ private:
         if (!names_free(entry, entry.item.place.files, old, keep_zips())) return false;
         for (size_t i = 0; i < entry.parts.size(); ++i) {
             Sha1 received;
-            if (!prepare(entry, i, received)) return false;
+            bool full = false;
+            if (!prepare(entry, i, received, full)) return false;
             if (entry.parts[i].checked) continue;
             on_file(entry, static_cast<int>(i));
-            if (!fetch(entry, i, received) || !check(entry, i, received)) return false;
+            if (!fetch(entry, i, received, full) || !check(entry, i, received)) return false;
         }
         on_file(entry, -1);
         return check_cues(entry);
@@ -905,8 +924,9 @@ private:
         return save();
     }
 
-    // Makes the .part file match its record, or starts it again. received: the bytes it holds.
-    bool prepare(Entry& entry, size_t i, Sha1& received) {
+    // Makes the .part file match its record, or starts it again. received: the bytes it holds. full: ticked games have to go
+    // before the rest is written.
+    bool prepare(Entry& entry, size_t i, Sha1& received, bool& full) {
         const auto& [file, place] = entry.item.place.files[i];
         const std::string path = part_path(place);
         Part& part = entry.parts[i];
@@ -930,32 +950,42 @@ private:
             if (found == FileResult::Ok && !remove(path)) return needs_attention(entry, about(place, cannotWrite));
         }
 
-        const uint64_t missing = file.size - part.position;
-        if (missing == 0) return true;
-        uint64_t all = 0;
-        for (size_t other = i; other < entry.parts.size(); ++other) {
-            const uint64_t more = entry.item.place.files[other].first.size - entry.parts[other].position;
-            all = all > UINT64_MAX - more ? UINT64_MAX : all + more;
-        }
-        return make_room(entry, path, missing, all);
+        return part.position == file.size || room_for(entry, i, &full);
+    }
+    // For the rest of this file. later: as in make_room.
+    bool room_for(Entry& entry, size_t i, bool* later) {
+        const auto rest = [&](size_t at) { return entry.item.place.files[at].first.size - entry.parts[at].position; };
+        uint64_t all = unpacked_bytes(entry.item);
+        for (size_t at = i; at < entry.parts.size(); ++at) all = all > UINT64_MAX - rest(at) ? UINT64_MAX : all + rest(at);
+        return make_room(entry, part_path(entry.item.place.files[i].second), rest(i), all, later);
     }
 
     // ---- Making room. Only here games of the player are deleted that no download replaces: those that they ticked.
 
     // Whether `needed` bytes can be written at this path now. When not, ticked games go, one at a time, but none when even all
     // of them can't make enough for `all` that the item still takes. False when the item can't go on now, and has said why.
-    bool make_room(Entry& entry, const std::string& path, uint64_t needed, [[maybe_unused]] uint64_t all) {
+    // later: nothing goes yet, and it is set when that would be enough.
+    bool make_room(Entry& entry, const std::string& path, uint64_t needed, [[maybe_unused]] uint64_t all,
+                   [[maybe_unused]] bool* later = nullptr) {
         uint64_t free = 0;
         if (files_.free_bytes(path, free) != FileResult::Ok) return needs_attention(entry, cannotRead);
         if (has_room(free, needed)) return true;
         if constexpr (canMakeRoom) {
             std::vector<Deletion> games;
             if (!find_deletable(drive_of(path), games)) return false;
-            for (auto game = games.begin(); game != games.end(); ++game) {
+            for (;;) {
                 uint64_t most = free;
-                for (auto left = game; left != games.end(); ++left) most += left->bytes;
-                if (!has_room(most, all)) break;
-                if (!going() || !delete_game(entry, *game)) return false;
+                for (const Deletion& game : games) most += game.bytes;
+                if (games.empty() || !has_room(most, all)) break;
+                if (later) return *later = true;
+                if (!going()) return false;
+                const Went went = delete_first(entry, games);
+                if (went == Went::Stop) return false;
+                if (went == Went::ListChanged) {
+                    if (!find_deletable(drive_of(path), games)) return false;
+                } else {
+                    games.erase(games.begin());
+                }
                 if (files_.free_bytes(path, free) != FileResult::Ok) return needs_attention(entry, cannotRead);
                 if (has_room(free, needed)) return true;
             }
@@ -965,6 +995,7 @@ private:
 
     // The ticked games on this drive that could go now, in their order. False when run has to leave the item.
     bool find_deletable(std::string_view drive, std::vector<Deletion>& games) {
+        games.clear();
         std::vector<Deletion> ticked;
         {
             const std::lock_guard<Lock> guard(lock_);
@@ -989,35 +1020,53 @@ private:
         });
     }
 
-    // Looks at the game once more, records that its deletion is started, and only then deletes it. False when the item has to
-    // stop. True says nothing about the space.
-    bool delete_game(const Entry& entry, const Deletion& game) {
+    // Next: go on with the next game. It says nothing about the space.
+    enum class Went { Next, ListChanged, Stop };
+    // Looks at the first game once more, records that its deletion is started, and only then deletes it. The others are those
+    // that the space was added up with.
+    Went delete_first(const Entry& entry, const std::vector<Deletion>& games) {
+        const Deletion& game = games.front();
         std::vector<std::string> files;
         const Look look = look_again(files_, game, files);
         if (look == Look::Other) forget(game.path);
-        if (look != Look::Same) return true;
+        if (look != Look::Same) return Went::Next;
         {
             // The player can have changed something during the look.
             const std::lock_guard<Lock> guard(lock_);
-            if (entry.removed || allPaused_ || entry.item.state == State::Paused) return false;
-            const auto ticked = std::ranges::find(deletions_, game);
-            if (ticked == deletions_.end() || downloaded(game)) return true;
-            ticked->started = true;
+            if (entry.removed || allPaused_ || entry.item.state == State::Paused) return Went::Stop;
+            for (const Deletion& one : games)
+                if (!std::ranges::contains(deletions_, one) || downloaded(one)) return Went::ListChanged;
+            std::ranges::find(deletions_, game)->started = true;
         }
-        if (!save()) return false;
+        if (!save()) return Went::Stop;
         delete_files_of(game, files);
-        return !broken_;
+        return broken_ ? Went::Stop : Went::Next;
     }
-    // When one can't be deleted, the rest stays for the next run.
+    // When the first file can't be deleted, nothing has happened. When a later one can't, the rest stays for the next run.
     void delete_files_of(const Deletion& game, const std::vector<std::string>& files) {
-        for (const std::string& file : files)
-            if (!remove(file)) return;
+        for (const std::string& file : files) {
+            if (remove(file)) continue;
+            uint64_t size = 0;
+            if (still_ours() && still_whole(game, files) && file == files.front() && files_.size(file, size) == FileResult::Ok) take_back(game);
+            return;
+        }
         if (game.kind == OnStick::Eboot && !(still_ours() && files_.remove_folder(game.path))) return;
         forget(game.path);
         save();
     }
 
-    // Goes on with what a power loss or an error interrupted, because the player had confirmed it.
+    // The game is still whole, so it is only ticked again, unless the player changed that meanwhile.
+    void take_back(const Deletion& game) {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            std::erase_if(deletions_, [&](const Deletion& one) { return one.revoked && same_name(one.path, game.path); });
+            for (Deletion& one : deletions_)
+                if (same_name(one.path, game.path)) one.started = false;
+        }
+        save();
+    }
+
+    // Deletes the rest of a game when a power loss or an error came in between, because the player had confirmed it.
     void finish_deletions() {
         std::vector<Deletion> started;
         {
@@ -1028,15 +1077,17 @@ private:
             std::vector<std::string> files;
             const Look look = look_again(files_, game, files);
             if (look == Look::Unread) continue;
+            const bool whole = look == Look::Same && still_whole(game, files);
+            // What is left can also be from a download that is putting its files there.
             const bool wanted = [&] {
                 const std::lock_guard<Lock> guard(lock_);
-                if (still_whole(game, files)) return downloaded(game);
-                // What is left of it is in the way of a download that puts its files there, unless they are there already.
                 return std::ranges::any_of(entries_, [&](const auto& entry) {
                     return entry->stage == Stage::Placing && in_download(entry->item, game.path, game.key);
                 });
             }();
-            if (look == Look::Same && !wanted) {
+            if (whole) {
+                take_back(game);
+            } else if (look == Look::Same && !wanted) {
                 delete_files_of(game, files);
             } else {
                 forget(game.path);
@@ -1058,33 +1109,43 @@ private:
         });
     }
 
-    bool fetch(Entry& entry, size_t i, Sha1& received) {
+    // full: ticked games have to go first. They go only once the server has begun to send this file, because until then it
+    // isn't sure that the space is of any use. So the first request ends at its first bytes, and a second one gets them all.
+    bool fetch(Entry& entry, size_t i, Sha1& received, bool full) {
         const auto& [file, place] = entry.item.place.files[i];
         const std::string path = part_path(place);
         Part& part = entry.parts[i];
         recount(entry);
         const uint64_t others = entry.item.done - part.position;
-        bool diskFailed = false, arrived = false, left = false;
+        bool diskFailed = false, arrived = false, left = false, sends = false;
         // An empty file is never given to the sink.
         if (file.size == 0 && !(still_ours() && files_.append(path, "") && files_.flush(path)))
             return needs_attention(entry, cannotWrite);
 
-        const auto write = [&](const char* data, size_t size) {
-            // Asked again because saving a change can block.
-            left = !going() || !still_ours();
-            if (left) return false;
-            if (!files_.append(path, {data, size})) {
-                diskFailed = true;
-                return false;
-            }
-            received.add(data, size);
-            arrived = true;
+        const auto bytes_came = [&] {
             entry.busy = entry.turns = 0;
             server_answered();
             entry.movedAt.reset();
             if (failures_ > 0) show(entry, State::Downloading);
             failures_ = 0;
             early_ = false;
+        };
+        const auto write = [&](const char* data, size_t size) {
+            // Asked again because saving a change can block.
+            left = !going() || !still_ours();
+            if (left) return false;
+            if (full) {
+                bytes_came();
+                left = sends = true;
+                return false;
+            }
+            if (!files_.append(path, {data, size})) {
+                diskFailed = true;
+                return false;
+            }
+            received.add(data, size);
+            arrived = true;
+            bytes_came();
             {
                 const std::lock_guard<Lock> guard(lock_);
                 entry.item.done = others + received.length();
@@ -1147,6 +1208,11 @@ private:
                 if (!going()) return false;
                 wait_to_retry(entry, "", true);
                 if (!going()) return false;
+                continue;
+            }
+            if (std::exchange(sends, false)) {
+                full = false;
+                if (!room_for(entry, i, nullptr)) return false;
                 continue;
             }
             if (end == FetchEnd::Complete) {
@@ -1503,7 +1569,7 @@ private:
         if (!own_tracks(entry, games, sources) || !names_free(entry, games, old)) return false;
         uint64_t needed = 0;
         for (const Source& source : sources) needed += source.entry.size;
-        return make_room(entry, part_path(games.front().second), needed, needed);
+        return make_room(entry, part_path(games.front().second), needed, needed);  // the zip is here, so the server isn't asked
     }
 
     // The names of a disc's tracks weren't known when the items were added. Needs lock_ held, and no memory.
@@ -1842,6 +1908,10 @@ Queue::Queue(Files& files, Http& http, Lease& lease, std::function<Account()> ac
 Queue::~Queue() = default;
 
 bool Queue::ready() const { return work_->ready(); }
+void Queue::add(std::vector<Item> items) {
+    if (ready()) work_->add(std::move(items), {});
+}
+std::vector<Deletion> Queue::deletions() const { return ready() ? work_->deletions() : std::vector<Deletion>(); }
 void Queue::add(std::vector<Item> items, std::vector<Deletion> deletions) {
     if (ready()) work_->add(std::move(items), std::move(deletions));
 }
