@@ -16,10 +16,12 @@ constexpr uint64_t staleSeconds = 10;
 // The clock can jump between two looks, so one look counts for at most maxStep seconds, and a time written in the file is
 // believed only once the owner has also been silent for longer than one such step.
 constexpr uint64_t maxStep = 3, silentSeconds = 6;
-// How often the owner renews. Others then see the same content for less than that, and with a jump in between it counts for
-// less than renewSeconds + maxStep. After the jump the owner renews at once.
+// How often the owner renews. Others then see the same content for less than that, and with a jump forward in between it
+// counts for less than renewSeconds + maxStep. After that jump the owner renews at once, and also after one back to before its
+// last renewal. A smaller one back can make the renewal late by less than renewSeconds, but then the time in the file isn't
+// old, so others wait for staleSeconds.
 constexpr uint64_t renewSeconds = 3;
-static_assert(renewSeconds + maxStep <= silentSeconds);
+static_assert(renewSeconds + maxStep <= silentSeconds, "a jump forward could cost a living owner its lease");
 // How long the owner goes on when it can't renew. Shorter than staleSeconds, so nobody else has it yet.
 constexpr uint64_t unsureSeconds = 8;
 
@@ -97,7 +99,7 @@ bool Lease::take() {
 
 bool Lease::keep() {
     const uint64_t time = now();
-    if (!held_ || time == tried_ || distance(time, renewed_) < renewSeconds) return held_;
+    if (!held_ || time == tried_ || (time >= renewed_ && time - renewed_ < renewSeconds)) return held_;
     tried_ = time;
     return renew();
 }

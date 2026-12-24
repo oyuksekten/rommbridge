@@ -84,6 +84,26 @@ TEST(kept_every_few_seconds_it_is_never_lost) {
     }
 }
 
+TEST(kept_after_a_small_jump_back) {
+    // And one call to the drive blocks for a second, at any time around the jump.
+    for (int64_t jump = -1; jump >= -12; --jump) {
+        for (const bool looksFirst : {true, false}) {
+            for (int at = 10; at < 16; ++at) {
+                for (int blocked = at - 2; blocked < at + 8; ++blocked) {
+                    Two two;
+                    CHECK(two.helper.take());
+                    int second = 0;
+                    CHECK(two.seconds_until_taken(two.app, [&] {
+                        if (++second == at) two.clock += static_cast<uint64_t>(jump);
+                        if (looksFirst) CHECK(!two.app.take());
+                        if (second != blocked) CHECK(two.helper.keep());
+                    }, 30) == 0);
+                }
+            }
+        }
+    }
+}
+
 TEST(kept_with_a_slow_drive) {
     // Each write of the lease takes 4 seconds and other calls up to 2, or one of those writes fails and other calls take up to 4.
     for (int failing = 0; failing < 6; ++failing) {
