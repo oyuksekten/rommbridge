@@ -39,6 +39,9 @@ BatchPlan plan_batch(const std::vector<Rom>&, const Folders&, Files&, const std:
                      bool replaceExisting, const std::string& origin = {}, bool keepZips = false,
                      const Stick* stick = nullptr);
 
+// What the download still takes on the drive, with the games that are in its zips.
+uint64_t bytes_needed(const Item&);
+
 // Why nothing of the game can be downloaded: the first reason among those that say the most. placed: what place gave for it.
 std::string why_not(const Rom&, const Placement& placed);
 

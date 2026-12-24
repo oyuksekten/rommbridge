@@ -1,6 +1,6 @@
 // Finds the games on the memory stick. Only the PSP has this.
 #ifdef RB_PSP
-#include "rb/room.hpp"
+#include "making_room.hpp"
 
 #include "place_names.hpp"
 #include "rb/sha1.hpp"
@@ -25,6 +25,14 @@ bool of_a_program(std::string_view name, bool folder) { return program_in(name, 
 // The folder itself, the one above it, and what a Mac adds for each file. A game's own name can start with a dot too.
 bool no_name(std::string_view name) { return name == "." || name == ".." || name.starts_with("._"); }
 
+// By the names alone: a file that can be a disc, a folder that can hold discs, and one that can be an EBOOT game's or hold
+// such folders. The last two aren't true for the folders of programs.
+bool can_be_disc(std::string_view name) {
+    return !no_name(name) && !of_a_program(name, false) && has_word(discEndings, lower(ending_of(name)));
+}
+bool can_hold_discs(std::string_view name) { return !no_name(name) && !same_name(name, "VIDEO") && !of_a_program(name, true); }
+bool can_hold_eboots(std::string_view name) { return !no_name(name) && !of_a_program(name, true); }
+
 struct Found {
     OnStick kind;
     std::string folder, name;  // of an Eboot: name is its own folder's
@@ -36,7 +44,8 @@ struct Found {
 // One pass over the games of a drive.
 class Walk {
 public:
-    Walk(Files& files, const std::atomic<bool>& stop) : files_(files), stop_(stop) {}
+    // only: when it isn't empty, nothing is looked at but the game with this path.
+    Walk(Files& files, const std::atomic<bool>& stop, std::string only = {}) : files_(files), stop_(stop), only_(std::move(only)) {}
 
     std::vector<Found> found;
     bool whole = true;  // false: stopped, or something couldn't be read
@@ -47,6 +56,12 @@ public:
     }
 
 private:
+    // Whether it is the one that is looked for, or a folder on the way to it.
+    bool on_the_way(const std::string& path) const {
+        return only_.empty() || same_name(path, only_) ||
+               (only_.size() > path.size() && only_[path.size()] == '/' && same_name(std::string_view(only_).substr(0, path.size()), path));
+    }
+
     bool stopped() {
         if (stop_) whole = false;
         return stop_;
@@ -69,28 +84,28 @@ private:
     // top: also the folders in it.
     void discs(const std::string& folder, bool top) {
         std::vector<std::string> names;
-        if (stopped() || !list(folder, names)) return;
+        if (stopped() || !on_the_way(folder) || !list(folder, names)) return;
         for (const std::string& name : names) {
             if (stopped()) return;
-            if (no_name(name) || of_a_program(name, false)) continue;
             const std::string path = folder + "/" + name;
+            if (!on_the_way(path)) continue;
             uint64_t bytes = 0;
-            const bool disc = has_word(discEndings, lower(ending_of(name)));
+            const bool disc = can_be_disc(name);
             const FileResult size = disc ? files_.size(path, bytes) : FileResult::Failed;
             if (size == FileResult::Ok) found.push_back({OnStick::Disc, folder, name, bytes});
             if (size != FileResult::Failed) continue;
             if (disc) not_read(path);
-            if (top && !same_name(name, "VIDEO") && !of_a_program(name, true)) discs(path, false);
+            if (top && can_hold_discs(name)) discs(path, false);
         }
     }
 
     void eboots(const std::string& folder, bool top) {
         std::vector<std::string> names, inside;
-        if (stopped() || !list(folder, names)) return;
+        if (stopped() || !on_the_way(folder) || !list(folder, names)) return;
         for (const std::string& name : names) {
             if (stopped()) return;
             const std::string path = folder + "/" + name;
-            if (no_name(name) || of_a_program(name, true) || !list(path, inside)) continue;
+            if (!can_hold_eboots(name) || !on_the_way(path) || !list(path, inside)) continue;
             const auto eboot = std::ranges::find_if(inside, [](const std::string& one) { return same_name(one, "EBOOT.PBP"); });
             if (eboot != inside.end()) add_eboot(folder, name, inside, *eboot);
             else if (top) eboots(path, false);
@@ -120,6 +135,7 @@ private:
 
     Files& files_;
     const std::atomic<bool>& stop_;
+    const std::string only_;
     std::string start_;
 };
 
@@ -185,7 +201,47 @@ std::optional<std::string> id_of_iso(Files& files, const std::string& path) {
     return is_disc_id(id) ? id : "";
 }
 
+// Without the id that only a disc itself has.
+Installed installed(const Found& one) {
+    Installed game{one.kind, one.path(), one.bytes, key_of_name(one.name), one.sfo.title};
+    if (one.kind == OnStick::Disc) game.title = clean(stem_of(one.name));
+    if (is_disc_id(one.sfo.discId)) game.key.id = one.sfo.discId;
+    return game;
+}
+bool has_own_id(const Found& one) { return one.kind == OnStick::Disc && same_text(ending_of(one.name), "iso"); }
+
 }  // namespace
+
+bool may_be_deleted(OnStick kind, std::string_view path) {
+    const bool disc = kind == OnStick::Disc;
+    for (const std::string_view drive : gameDrives) {
+        const std::string root = std::string(drive) + (disc ? "/ISO/" : "/PSP/GAME/");
+        if (path.size() < root.size() || !same_name(path.substr(0, root.size()), root)) continue;
+        const auto [first, second] = split(path.substr(root.size()), '/');
+        const std::string_view name = second.value_or(first);
+        if (first.empty() || name.empty() || name.contains('/')) return false;
+        if (second && !(disc ? can_hold_discs(first) : can_hold_eboots(first))) return false;
+        return disc ? can_be_disc(name) : can_hold_eboots(name);
+    }
+    return false;
+}
+
+std::optional<Installed> find_game(Files& files, const std::string& path, bool& whole) {
+    whole = true;
+    const std::atomic<bool> never = false;
+    Walk walk(files, never, path);
+    walk.drive(std::string(drive_of(path)));
+    std::erase_if(walk.found, [&](const Found& one) { return !same_name(one.path(), path); });
+    whole = walk.whole;
+    if (walk.found.size() != 1) return {};
+    Installed game = installed(walk.found[0]);
+    if (!has_own_id(walk.found[0])) return game;
+    // Never from the index: that can be about another disc of the same size.
+    const std::optional<std::string> id = id_of_iso(files, game.path);
+    whole = whole && id;
+    if (id && !id->empty()) game.key.id = *id;
+    return game;
+}
 
 bool Stick::scan(const Folders& folders, const std::atomic<bool>& stop) {
     games_.clear();
@@ -196,10 +252,9 @@ bool Stick::scan(const Folders& folders, const std::atomic<bool>& stop) {
     std::map<std::string, Index::Disc> known;
     std::vector<Installed> games;
     for (const Found& one : walk.found) {
-        Installed game{one.kind, one.path(), one.bytes, key_of_name(one.name), one.sfo.title};
-        std::string id = one.sfo.discId;
-        if (one.kind == OnStick::Disc) game.title = clean(stem_of(one.name));
-        if (one.kind == OnStick::Disc && same_text(ending_of(one.name), "iso")) {
+        Installed game = installed(one);
+        std::string id;
+        if (has_own_id(one)) {
             const std::string key = name_key(game.path);
             const auto before = index.discs.find(key);
             if (before != index.discs.end() && before->second.bytes == one.bytes) {

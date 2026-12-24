@@ -83,6 +83,8 @@ private:
 
 }  // namespace
 
+uint64_t bytes_needed(const Item& item) { return sum(less(item.total, item.done), unpacked_bytes(item)); }
+
 std::string why_not(const Rom& rom, const Placement& placed) {
     std::string why;
     if (!supported(rom.platformSlug, why)) return why;
@@ -136,7 +138,7 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
             continue;
         }
         unfinished.insert(key(item));
-        needed = sum(needed, sum(less(item.total, item.done), unpacked_bytes(item)));
+        needed = sum(needed, bytes_needed(item));
     }
 
     std::set<int> seen;

@@ -1,4 +1,5 @@
-// The games that are on a PSP's memory stick or a PSP Go's own storage. Only for the PSP.
+// The games that are on a PSP's memory stick or a PSP Go's own storage, and which of them make room for downloads. Only for
+// the PSP.
 #pragma once
 #include "rb/files.hpp"
 #include "rb/identity.hpp"
@@ -11,6 +12,8 @@
 #include <vector>
 
 namespace rb {
+
+struct Item;
 
 enum class OnStick { Disc, Eboot };
 struct Installed {
@@ -41,5 +44,54 @@ private:
 // For each kind of game the folder on this drive that has the most of them, else the usual one. drive: "ms0:" or "ef0:".
 // Once stop is set, only what was found until then counts.
 Folders find_folders(Files&, std::string_view drive, const std::atomic<bool>* stop = nullptr);
+
+// Whether a game can be downloaded again. OtherFormat: it is there only as a file the PSP can't use. Unknown: not all of the
+// server's games were looked at.
+enum class OnServer { Unknown, Yes, OtherFormat, No };
+
+// What the server has now of the consoles whose games are listed. For one thread.
+class ServerGames {
+public:
+    void add(const std::vector<Rom>&);  // of any console, also in several parts
+    void complete() { complete_ = true; }  // all of them were added
+    OnServer look(const Installed&) const;
+
+private:
+    struct Game {
+        GameKey key;
+        bool usable, psp;
+    };
+    std::vector<Game> games_;
+    bool complete_ = false;
+};
+
+struct RoomRow {
+    Installed game;
+    OnServer server;
+    bool ticked;
+};
+// The page where the player ticks the games that may go.
+struct RoomPlan {
+    uint64_t needed, free;  // bytes. needed: for the downloads, with what always stays free
+    std::vector<RoomRow> rows;
+    uint64_t chosen() const;  // the bytes of those that are ticked
+    bool enough() const;
+};
+// games: from Stick::games, and in their order. downloads: those in the queue and those to be added. A game of one that isn't
+// finished isn't listed. The space for those that need attention isn't in needed, as in plan_batch.
+RoomPlan plan_room(const std::vector<Installed>& games, const ServerGames&, const std::vector<Item>& downloads, uint64_t free);
+
+// A game that the player ticked, for Queue::add. It is deleted only when a download needs the space, and only when the same
+// game is still there: with the same path, size and id, and the same title of an Eboot.
+struct Deletion {
+    OnStick kind;
+    std::string path;
+    uint64_t bytes;
+    bool started = false;  // only the queue sets it: some of the game's files can be gone
+    GameKey key = {};
+    std::string title = {};
+    bool operator==(const Deletion&) const = default;
+};
+Deletion deletion_of(const Installed&);
 
 }  // namespace rb

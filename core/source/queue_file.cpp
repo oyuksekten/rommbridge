@@ -1,5 +1,6 @@
 #include "queue_file.hpp"
 
+#include "making_room.hpp"
 #include "rb/console.hpp"
 #include "text.hpp"
 
@@ -16,6 +17,7 @@ constexpr std::array<std::string_view, 3> stages = {"fetching", "placing", "plac
 // The last one is a zip to unpack, whose size is checked. It has two fields more.
 constexpr std::array<std::string_view, 4> checks = {"package", "hash", "size", "zip"};
 constexpr size_t zipCheck = 3;
+constexpr std::array<std::string_view, 2> kinds = {"disc", "eboot"};  // of a deletion
 
 // An item that is being downloaded or checked is waiting again after a restart.
 size_t state_index(State state) {
@@ -237,6 +239,29 @@ void read_entry(Reader& in, Entry& entry) {
         in.require(entry.parts[i].checked || (entry.stage == Stage::Placed && is_unpacked(item.place.files[i].second)));
 }
 
+// Written like an item without files.
+void write_deletion(std::string& text, const Deletion& deletion) {
+    std::string line;
+    Writer out(line);
+    out.add("delete");
+    out.add(kinds[static_cast<size_t>(deletion.kind)]);
+    for (const std::string* field : {&deletion.path, &deletion.key.id, &deletion.key.stem, &deletion.title}) out.add(*field);
+    out.add(deletion.bytes);
+    out.add(deletion.started ? "1" : "0");
+    text += '\n' + line + '\t' + check_number(line, {}) + '\n';
+}
+
+// False when it is damaged, or when no game that may be deleted can be at its path.
+bool read_deletion(Reader& in, std::vector<Deletion>& deletions) {
+    Deletion deletion{static_cast<OnStick>(in.choice(kinds)), {}, 0};
+    for (std::string* text : {&deletion.path, &deletion.key.id, &deletion.key.stem, &deletion.title}) *text = in.text();
+    deletion.bytes = in.number<uint64_t>();
+    deletion.started = in.flag();
+    if (!in.ok() || !in.all_done() || !may_be_deleted(deletion.kind, deletion.path)) return false;
+    deletions.push_back(std::move(deletion));
+    return true;
+}
+
 // The first line and all lines after it that belong to files.
 size_t record_size(std::string_view text) {
     size_t at = 0;
@@ -272,15 +297,17 @@ bool usable(const Item& item) {
     return true;
 }
 
-std::string to_text(const Entries& entries, bool allPaused) {
+std::string to_text(const Entries& entries, bool allPaused, const std::vector<Deletion>& deletions) {
     std::string text(firstLine);
     text += pause_line(allPaused);
     for (const auto& entry : entries) write_entry(text, *entry);
+    for (const Deletion& deletion : deletions) write_deletion(text, deletion);
     return text + "end\n";  // shows that nothing was cut off
 }
 
-Loaded from_text(std::string_view text, Entries& entries, bool& allPaused) {
+Loaded from_text(std::string_view text, Entries& entries, bool& allPaused, [[maybe_unused]] std::vector<Deletion>* deletions) {
     entries.clear();
+    if (deletions) deletions->clear();
     allPaused = false;
     if (!text.starts_with(firstLine)) return Loaded::None;
     text.remove_prefix(firstLine.size());
@@ -302,7 +329,15 @@ Loaded from_text(std::string_view text, Entries& entries, bool& allPaused) {
         text.remove_prefix(size);
         Reader in(record);
         in.next_line();
-        in.require(in.text() == "item");
+        const std::string what = in.text();
+        if constexpr (canMakeRoom) {
+            if (what == "delete") {
+                std::vector<Deletion> unused;
+                lost = !read_deletion(in, deletions ? *deletions : unused) || lost;
+                continue;
+            }
+        }
+        in.require(what == "item");
         auto entry = std::make_unique<Entry>();
         read_entry(in, *entry);
         in.require(in.all_done() && (entry->removed || std::ranges::none_of(entries, [&](const auto& other) {

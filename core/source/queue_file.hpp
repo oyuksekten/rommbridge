@@ -58,10 +58,11 @@ using Entries = std::vector<std::unique_ptr<Entry>>;
 // Whether from_text would accept the item again: it has an id, no negative numbers, and safe and different file names.
 bool usable(const Item&);
 
-std::string to_text(const Entries&, bool allPaused);
+std::string to_text(const Entries&, bool allPaused, const std::vector<Deletion>& = {});
 // SomeLost: damaged records were left out, each with the rest of its item, or it isn't known whether all was paused, and
 // then allPaused is true. None: the first line is damaged or of a newer version.
 enum class Loaded { All, SomeLost, None };
-Loaded from_text(std::string_view text, Entries&, bool& allPaused);
+// deletions: with canMakeRoom, those whose path can be a game's.
+Loaded from_text(std::string_view text, Entries&, bool& allPaused, std::vector<Deletion>* deletions = nullptr);
 
 }  // namespace rb

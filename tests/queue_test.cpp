@@ -2571,4 +2571,15 @@ TEST(a_leftover_is_tried_again_less_and_less) {
     }
 }
 
+TEST(a_ps3_never_deletes_games_to_make_room) {
+    World world;
+    world.files.space = rb::spareBytes + 500;
+    const std::string path = "/dev_hdd0/ISO/a.iso";
+    world.put(path, bytes(5000, 1));
+    world->queue.add({game(world.http, 1)}, {{rb::OnStick::Disc, path, 5000}});
+    world->run();
+    CHECK(world->reason("1") == "Not enough space" && world.has(path));
+    CHECK(world.content(queueFile).find("delete") == std::string::npos);
+}
+
 TEST_MAIN

@@ -4,6 +4,7 @@
 #include "rb/files.hpp"
 #include "rb/http.hpp"
 #include "rb/places.hpp"
+#include "rb/room.hpp"
 
 #include <atomic>
 #include <cstdint>
@@ -138,7 +139,12 @@ public:
     // item is Ready or NeedsAttention: then the new one takes over, at the end of the queue. A whole game also takes over
     // from each download of only a licence that is NeedsAttention and is its own or has the same file.
     // With smallFirst, one under smallBytes goes before the larger ones that haven't started and aren't there by to_top.
-    void add(std::vector<Item>);
+    //
+    // The second list, with canMakeRoom: games that the player ticked to make room, in this order. One is deleted when a
+    // download would otherwise not have enough space, and only when all that are left can make enough. It then has to be the
+    // same game still, on the drive of the download and not of any unfinished one. They stay in the list for later downloads,
+    // until all are finished or removed.
+    void add(std::vector<Item>, std::vector<Deletion> = {});
     void pause(std::string_view id);
     // Until resume_all, nothing starts and unfinished items are shown as Paused. Items paused singly stay paused after it.
     void pause_all();
