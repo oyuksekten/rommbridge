@@ -163,6 +163,10 @@ Rect notice_box(int x, bool asList) {
 }
 
 Rect letter_box(int index) { return {1194, contentTop + index * 19, 26, 19}; }
+char letter_in(int index, bool fromZ) {
+    if (fromZ) index = 26 - index;
+    return index == 0 ? '#' : static_cast<char>('A' + index - 1);
+}
 
 std::vector<int> nearest_cells(int cursor, int count, int columns) {
     std::vector<int> cells(static_cast<size_t>(std::max(count, 0)));

@@ -211,6 +211,15 @@ TEST(letters_beside_the_covers) {
     for (int i = 0; i < 27; ++i) CHECK(apart(letter_box(i), gridArea) && letter_box(i).x + letter_box(i).w <= right);
 }
 
+TEST(letters_run_the_way_of_the_list) {
+    std::string down, up;
+    for (int i = 0; i < 27; ++i) {
+        down += letter_in(i, false);
+        up += letter_in(i, true);
+    }
+    CHECK(down == "#ABCDEFGHIJKLMNOPQRSTUVWXYZ" && up == "ZYXWVUTSRQPONMLKJIHGFEDCBA#");
+}
+
 TEST(rows_of_games) {
     CHECK(listRows == rb::listShape.shown && listRows == rb::listShape.page());
     for (int i = 0; i < listRows; ++i) {

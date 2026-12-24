@@ -417,6 +417,7 @@ void sorting(Preview& preview) {
     ps3.press({Key::ChangeView, Key::Down, Key::Sort});
     preview.draw("sort-card-list", ps3);
     ps3.press({Key::Up, Key::Up, Key::Ok});
+    times(ps3, Key::Down, 4);
     preview.draw("sort-from-z", ps3);
 }
 

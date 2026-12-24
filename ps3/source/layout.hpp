@@ -63,7 +63,8 @@ inline constexpr int nameY = 596;
 inline constexpr int coverColumns = 5, coverBoxWidth = 154, coverBoxHeight = 208;
 Rect cover_cell(int index);
 inline constexpr Rect gridArea = {300, 88, 850, 496};  // nothing of a cover is drawn outside
-Rect letter_box(int index);                            // 0 is '#', 26 is 'Z'
+Rect letter_box(int index);                            // from 0 to 26
+char letter_in(int index, bool fromZ);                 // the letter in that box: from '#' to 'Z', or the other way
 // The places of `count` cells or tiles, the nearest to the cursor first.
 std::vector<int> nearest_cells(int cursor, int count, int columns = coverColumns);
 

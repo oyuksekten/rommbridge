@@ -4103,6 +4103,36 @@ TEST(sort_card) {
     CHECK(ps3.view().cursor == 0 && ps3.view().first == 0 && requests(ps3) > before);
 }
 
+TEST(sort_inside_a_search_over_all_consoles) {
+    Ps3 ps3;
+    ps3.site.games = {{11, "Alpha", "snes", {{111, "alpha.sfc", 1000}}},
+                      {12, "Alpha Two", "ps3", {{121, "alpha.pkg", 3000}}},
+                      {13, "Beta", "snes", {{131, "beta.sfc", 9000}}},
+                      {14, "Alpha Three", "snes", {{141, "three.sfc", 2000}}}};
+    ps3.start().show_all_consoles().press(Key::Search).type("Alpha");
+    const std::string title = ps3.view().title;
+    CHECK(title == "All consoles, search: Alpha" && names(ps3.view()).size() == 3);
+    sort_by(ps3, "Largest first");
+    CHECK(ps3.view().title == title && label(ps3.view(), Key::Back) == "Home");
+    CHECK((names(ps3.view()) == std::vector<std::string>{"Alpha Two", "Alpha Three", "Alpha"}));
+    CHECK(ps3.view().cells.at(0).console == "PlayStation 3");
+    CHECK(has(last_list(ps3), "&search_term=Alpha") && !has(last_list(ps3), "platform_ids"));
+    CHECK(ps3.press(Key::Back).view().kind == Kind::Home);
+}
+
+TEST(a_selected_game_keeps_its_tick_in_another_order) {
+    Ps3 ps3;
+    ps3.site.games.at(1).files.at(0).size = 5000;
+    ps3.serve();
+    ps3.start().open_platform("Super Nintendo").press(Key::Select);
+    CHECK(cell_of(ps3.view(), "Alpha").selected && !cell_of(ps3.view(), "Beta").selected);
+    for (const char* order : {"Largest first", "Name Z-A", "Name A-Z"}) {
+        sort_by(ps3, order);
+        CHECK(ps3.view().cells.at(0).name == (order == std::string("Name A-Z") ? "Alpha" : "Beta"));
+        CHECK(cell_of(ps3.view(), "Alpha").selected && !cell_of(ps3.view(), "Beta").selected);
+    }
+}
+
 TEST(sorting_only_in_a_list_of_games) {
     Ps3 ps3;
     ps3.start();
@@ -4180,7 +4210,7 @@ TEST(a_sort_that_cannot_be_written_is_used_until_the_app_closes) {
 TEST(letters_only_by_name) {
     Ps3 ps3;
     open_games(ps3, smaller_and_smaller());
-    CHECK(ps3.view().letters == "AB");
+    CHECK(ps3.view().letters == "AB" && !ps3.view().fromZ);
     sort_by(ps3, "Largest first");
     CHECK(ps3.view().letters.empty() && ps3.view().letter == 0 && label(ps3.view(), Key::NextLetter).empty());
     CHECK(has(last_list(ps3), "with_char_index=false"));
@@ -4189,7 +4219,7 @@ TEST(letters_only_by_name) {
     CHECK(ps3.press({Key::NextLetter, Key::PreviousLetter}).view() == before);
 
     sort_by(ps3, "Name Z-A");
-    CHECK(ps3.view().letters == "BA" && ps3.view().letter == 'B' && label(ps3.view(), Key::NextLetter) == "Letter");
+    CHECK(ps3.view().letters == "BA" && ps3.view().fromZ && ps3.view().letter == 'B' && label(ps3.view(), Key::NextLetter) == "Letter");
     CHECK(at_cursor(ps3.view()).name == "B159" && at_cursor(ps3.press(Key::NextLetter).view()).name == "A129");
     CHECK(ps3.view().letter == 'A' && at_cursor(ps3.press(Key::PreviousLetter).view()).name == "B159");
 }

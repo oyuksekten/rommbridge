@@ -386,7 +386,7 @@ void Shell::draw_name() {
 
 void Shell::draw_letters() {
     for (int i = 0; i < 27; ++i) {
-        const char letter = i == 0 ? '#' : static_cast<char>('A' + i - 1);
+        const char letter = layout::letter_in(i, view_.fromZ);
         const bool current = letter == view_.letter, any = view_.letters.contains(letter);
         const int size = current ? 22 : 16;
         gfx::Color color = current ? look::accent : theme::QUIET;

@@ -97,6 +97,7 @@ struct View {
     int first = 0, total = 0;  // the place of rows[0], cells[0] or tiles[0] in the whole list, and the length of that
     std::string letters;       // those that have games, such as "#ABDZ"; empty: draw none
     char letter = 0;           // the cursor's
+    bool fromZ = false;        // the games go from Z to A, and so do all letters beside them
     std::string message;       // may be long
     bool waiting = false;      // the message says what this screen is waiting for, so show that it goes on
     std::string bar;           // the line at the bottom

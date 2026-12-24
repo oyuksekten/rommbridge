@@ -2133,6 +2133,7 @@ private:
             }
             for (const Letter& letter : games_.letters()) view.letters += letter.name;
             view.letter = games_.letter();
+            view.fromZ = sort_.value == Sort::NameDown;
             if (view.message.empty()) {
                 view.message = games_message();
                 view.waiting = games_missing() && listProblem_.empty();
