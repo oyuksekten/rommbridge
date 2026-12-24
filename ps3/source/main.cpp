@@ -4,6 +4,8 @@
 #include "files_ps3.hpp"
 #include "input.hpp"
 #include "keyboard.hpp"
+#include "lookup.hpp"
+#include "old_log.hpp"
 #include "ps/gfx.hpp"
 #include "rb/app.hpp"
 #include "rb/name.hpp"
@@ -40,6 +42,7 @@ const std::string appFolder = "/dev_hdd0/game/" RB_APP_ID "/USRDIR";
 const std::string rootsPath = appFolder + "/assets/roots.pem";
 const std::string logoPath = appFolder + "/assets/logo.png";
 const std::string logPath = std::string(rb::dataFolder) + "/app.log";
+const std::string oldLogPath = std::string(rb::dataFolder) + "/app.old.log";  // of the run before
 
 constexpr size_t MiB = 1024 * 1024;
 constexpr int longestText = 200;           // of an address or a search
@@ -88,6 +91,8 @@ public:
             std::swap(flush, flush_);
         }
         if (text.empty()) return;
+        if (!keptOld_) keep_old_log(logPath, oldLogPath);
+        keptOld_ = true;
         int file = -1;
         if (disk::open(logPath, begun_ ? disk::Mode::Append : disk::Mode::Replace, file) != disk::Error::None) return;
         begun_ = true;
@@ -102,6 +107,7 @@ private:
     std::string waiting_;  // under lock_
     bool flush_ = false;   // under lock_: whether waiting_ has an event
     bool begun_ = false;   // under fileLock_, as the file
+    bool keptOld_ = false;  // under fileLock_
 };
 Log* theLog = nullptr;  // for what takes only a plain function
 
@@ -493,6 +499,7 @@ private:
         const int64_t start = now();
         keyboard.abort();
         stopping_ = true;
+        stopLookups = true;
         if (app_) app_->stop();
         const auto all_ended = [this] { return std::ranges::all_of(threads_, &Thread::ended); };
         while (!all_ended() && now() - start < quitMilliseconds) {
@@ -502,22 +509,22 @@ private:
         }
         const bool ended = all_ended();
         look_at_requests(now());
-        for (size_t i = 0; i < threads_.size(); ++i) {
-            if (threads_[i].ended()) continue;
-            char what[80];
-            const bool requests = i < activities_.size();
-            std::snprintf(what, sizeof what, "%s has not ended%s%s, after ms:", requests ? RequestLog::threads[i] : "pictures",
-                          requests ? ", " : "", requests ? step_name(activities_[i]) : "");
-            log_.event(what, now() - start);
+        // Only when no thread can hang in the drive: this one would wait for it too, and quitting wouldn't end. So the
+        // log can miss its last lines, and never says that the pictures thread hasn't ended.
+        const std::array<bool, 3> workersEnded = {threads_[0].ended(), threads_[1].ended(), threads_[2].ended()};
+        if (threads_.back().ended() && only_the_network_holds(activities_, workersEnded)) {
+            for (size_t i = 0; i < activities_.size(); ++i) {
+                if (workersEnded[i]) continue;
+                char what[80];
+                std::snprintf(what, sizeof what, "%s has not ended, %s, after ms:", RequestLog::threads[i], step_name(activities_[i]));
+                log_.event(what, now() - start);
+            }
+            if (!ended) log_.write();  // before the rest, in case that hangs after all
+            // The disconnect that Jobs would have finished, had it ended in time or had there been memory for its thread.
+            if (app_) app_->work(rb::Worker::Jobs);
+            log_.add(ended ? "quit after ms:" : "quit without all threads after ms:", now() - start);
+            log_.write();
         }
-        // Before the rest, which could hang too. Not while the pictures thread hangs in the same file: this would wait for it.
-        const bool canWrite = threads_.back().ended();
-        if (!ended && canWrite) log_.write();
-        // A thread can hang in a DNS lookup, or the memory was short. The disconnect that Jobs would have finished is done here
-        // then.
-        if (app_) app_->work(rb::Worker::Jobs);
-        log_.add(ended ? "quit after ms:" : "quit without all threads after ms:", now() - start);
-        if (canWrite) log_.write();
         if (!ended) {
             screen_.stop();
             sysProcessExit(0);

@@ -31,7 +31,7 @@ struct Fetch {
     // so a file that changed on the server gives Changed. Empty when the server sent nothing usable.
     std::string* validator = nullptr;
     // Optional. Asked at least every 100 ms until fetch returns, also while connecting or while the server is silent,
-    // but on PS3 not during a DNS lookup. False ends the fetch as Stopped. It must not throw or call this Http.
+    // but on PS3 not during a DNS lookup (see ps3/source/lookup.hpp). False ends the fetch as Stopped. It must not throw or call this Http.
     std::function<bool()> keepGoing = nullptr;
 };
 enum class FetchEnd {

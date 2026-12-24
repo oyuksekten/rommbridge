@@ -13,6 +13,16 @@ inline const char* step_name(rb::Step step) {
 }
 inline const char* step_name(const rb::Activity& activity) { return step_name(activity.now().step); }
 
+// Whether each thread that hasn't ended is waiting for the network. Then the drive is free, and no thread has it.
+inline bool only_the_network_holds(const std::array<rb::Activity, 3>& activities, const std::array<bool, 3>& ended) {
+    for (size_t i = 0; i < activities.size(); ++i) {
+        const rb::Step step = activities[i].now().step;
+        // In the body the thread also writes to the drive.
+        if (!ended[i] && (step == rb::Step::None || step == rb::Step::Body)) return false;
+    }
+    return true;
+}
+
 // Tells about the last request of each thread, when it takes longer than 5 seconds: each step it is in from then on, and how
 // it ended. The main thread looks, so a thread that hangs is told about too.
 class RequestLog {

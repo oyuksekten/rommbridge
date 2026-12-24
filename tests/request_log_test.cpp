@@ -100,4 +100,23 @@ TEST(what_a_thread_is_in) {
     CHECK(std::string(step_name(told.activities[1])) == "handshake");
 }
 
+TEST(what_quitting_may_still_do) {
+    Told told;
+    const std::array<bool, 3> all = {true, true, true}, noDownloads = {true, true, false}, noJobs = {false, true, false};
+    CHECK(only_the_network_holds(told.activities, all));
+    // Between two requests, or giving the drive what came in: the drive may hang.
+    CHECK(!only_the_network_holds(told.activities, noDownloads));
+    told.activities[2].begin();
+    for (const rb::Step step : {rb::Step::Lookup, rb::Step::Connect, rb::Step::Handshake, rb::Step::FirstByte}) {
+        told.activities[2].reach(step);
+        CHECK(only_the_network_holds(told.activities, noDownloads));
+    }
+    CHECK(!only_the_network_holds(told.activities, noJobs));
+    told.activities[0].begin();
+    CHECK(only_the_network_holds(told.activities, noJobs));
+    told.activities[2].reach(rb::Step::Body);
+    CHECK(!only_the_network_holds(told.activities, noJobs));
+    CHECK(only_the_network_holds(told.activities, all));
+}
+
 TEST_MAIN

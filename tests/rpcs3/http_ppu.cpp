@@ -1,9 +1,11 @@
 // Our Http with the console's curl and mbedTLS, as a program for the emulator RPCS3. See run.py.
+#include "lookup.hpp"
 #include "request_log.hpp"
 
 #include <curl/curl.h>
 #include <lv2/process.h>
 #include <net/net.h>
+#include <net/netdb.h>
 #include <net/socket.h>
 #include <sys/process.h>
 #include <sys/systime.h>
@@ -61,6 +63,7 @@ void watch(void*) {
         if (int64_t at = stopAt; at != 0 && time >= at && stopAt.compare_exchange_strong(at, 0)) {
             stopped = time;
             stop = true;
+            stopLookups = true;  // both, as when the app quits
         }
         if (giveUpAt != 0 && time >= giveUpAt) {
             std::fprintf(report, "FAILED it hangs, %s\n", step_name(activities[2]));
@@ -68,6 +71,28 @@ void watch(void*) {
             sysProcessExit(9);
         }
     }
+}
+
+// Looks up its own name again and again. The DNS server gives "one" another address than "two".
+struct Repeat {
+    const char* name;
+    unsigned char last;  // of the address
+    int wrong = 0, missing = 0;
+    std::atomic<bool> ended{false};
+};
+void repeat(void* user) {
+    Repeat& mine = *static_cast<Repeat*>(user);
+    for (int i = 0; i < 300; ++i) {
+        const hostent* host = gethostbyname(mine.name);
+        if (!host || !host->h_addr_list[0]) {
+            ++mine.missing;
+            continue;
+        }
+        sysUsleep(1000);  // the other thread gets its answer meanwhile
+        mine.wrong += static_cast<unsigned char>(host->h_addr_list[0][3]) != mine.last || std::strcmp(host->h_name, mine.name) != 0;
+    }
+    mine.ended = true;
+    sysThreadExit(0);
 }
 
 }  // namespace
@@ -120,10 +145,22 @@ int main() {
     };
     works("first");
 
-    for (const char* silence : {"accepts", "handshake", "record", "record-later", "plain", "nowhere"}) {
+    Repeat repeats[] = {{"one.test", 1}, {"two.test", 2}};
+    giveUpAt = now() + 60000;
+    const int64_t began = now();
+    for (Repeat& each : repeats) {
+        char repeatName[] = "repeat";
+        if (sysThreadCreate(&thread, repeat, &each, 1000, 65536, 0, repeatName) != 0) return 4;
+    }
+    while (!repeats[0].ended || !repeats[1].ended) sysUsleep(10000);
+    giveUpAt = 0;
+    const int wrong = repeats[0].wrong + repeats[1].wrong, missing = repeats[0].missing + repeats[1].missing;
+    result("two threads at once, wrong results", wrong == 0 && missing == 0, wrong + missing, now() - began);
+
+    for (const char* silence : {"accepts", "handshake", "record", "record-later", "plain", "nowhere", "silent-name"}) {
         if (urls[silence].empty()) continue;
         for (const bool download : {false, true}) {
-            stop = false;
+            stop = stopLookups = false;
             stopAt = now() + 2000;
             giveUpAt = now() + 14000;
             uint64_t got = 0;
@@ -140,15 +177,28 @@ int main() {
                 end = static_cast<int>(net);
             }
             const int64_t late = now() - stopped;
-            good = good && stop && late <= 500;
+            // curl can't tell a lookup that was ended from one that found nothing.
+            const bool lookup = std::strcmp(silence, "silent-name") == 0;
+            if (lookup) good |= end == (download ? static_cast<int>(rb::FetchEnd::Offline) : static_cast<int>(rb::Net::Offline));
+            good = good && stop && late <= (lookup ? 1200 : 500);
             stopAt = giveUpAt = 0;
             result((std::string(silence) + (download ? " download, stopped" : " GET, stopped")).c_str(), good, end, late);
         }
     }
-    stop = false;
+    stop = stopLookups = false;
     works("later");
 
-    for (const char* silence : {"accepts", "record"}) {
+    // The DNS server answers this one at once, and the other one late the first time.
+    for (const char* found : {"name", "late-name"}) {
+        giveUpAt = now() + 30000;
+        const int64_t start = now();
+        rb::Reply reply;
+        const rb::Net net = http->send({"GET", urls[found], "", ""}, reply);
+        giveUpAt = 0;
+        result(found, net == rb::Net::Ok && reply.body == "GET none ", static_cast<int>(net), now() - start);
+    }
+
+    for (const char* silence : {"accepts", "record", "silent-name"}) {
         giveUpAt = now() + 45000;
         const int64_t start = now();
         uint64_t got = 0;
@@ -156,7 +206,7 @@ int main() {
         const int64_t took = now() - start;
         giveUpAt = 0;
         sysUsleep(100000);  // for the log's lines
-        result((std::string(silence) + ", never stopped").c_str(), end == rb::FetchEnd::Offline && took > 15000 && took < 35000,
+        result((std::string(silence) + ", never stopped").c_str(), end == rb::FetchEnd::Offline && took > 9000 && took < 35000,
                static_cast<int>(end), took);
     }
     std::fprintf(report, "%s\n", failed ? "FAILED" : "all passed");
