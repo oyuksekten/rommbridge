@@ -13,6 +13,7 @@
 // The largest picture file that is opened, in bytes and in pixels.
 inline constexpr size_t coverBytes = 1 << 20;
 inline constexpr int coverWidth = 1000, coverHeight = 1500;
+inline constexpr int smallCoverSide = 256;  // the longest side of small_cover, as large as ps3gba draws it
 // How many of them stay in memory, decoded.
 inline constexpr size_t coversKept = 24, iconsKept = 16;
 
@@ -26,6 +27,11 @@ struct Picture {
 Picture decode_cover(std::string_view file, int boxWidth, int boxHeight);
 // Like decode_cover, but keeps transparency.
 Picture decode_icon(std::string_view file, int boxWidth, int boxHeight);
+// A cover once more, for a smaller box. Empty when there is no memory for it.
+Picture smaller(const Picture&, int boxWidth, int boxHeight);
+
+// The cover as a PNG with at most smallCoverSide on each side, and never larger than it was. Empty like decode_cover.
+std::string small_cover(std::string_view file);
 
 struct Cover {
     std::string name;  // App's Cell::cover, or Tile::icon
@@ -40,16 +46,19 @@ public:
     // file gives the picture file, on the decoder's thread. When it is empty, the cover can be asked for again.
     explicit CoverDecoder(std::function<std::string(const Cover&)> file) : file_(std::move(file)) {}
 
-    bool ready() const { return lock_.ready(); }
+    bool ready() const { return lock_.ready() && decoding_.ready(); }
     // What is on the screen and not decoded yet. Replaces what was wanted before.
     void want(std::vector<Cover> covers);
     // What is finished since the last call. A picture can be empty: then the game's name has to do.
     std::vector<std::pair<Cover, Picture>> take();
     // For the decoder's thread: decodes one. False when there is nothing to do.
     bool work();
+    // small_cover for another thread, while this one decodes nothing: two large pictures at once need too much memory.
+    std::string small_cover(std::string_view file);
 
 private:
     const std::function<std::string(const Cover&)> file_;
+    rb::Lock decoding_;  // held while a picture is decoded, and never together with lock_
     rb::Lock lock_;
     std::vector<Cover> wanted_;
     std::optional<Cover> current_;

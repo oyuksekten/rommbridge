@@ -57,7 +57,7 @@ BatchPlan plan(const std::vector<Rom>& roms, MemoryFiles& files, const std::vect
                bool replace = false) {
     std::set<std::string> looked;
     files.before = [&](std::string_view call, const std::string& path) {
-        CHECK(call == "size" || call == "exists" || call == "free_bytes");
+        CHECK(call == "size" || call == "exists" || call == "list" || call == "free_bytes");
         CHECK(looked.insert(path).second);
     };
     const BatchPlan result = rb::plan_batch(roms, {}, files, queue, replace);
@@ -306,6 +306,62 @@ TEST(thousands_of_games) {
     for (int i = 0; i < 4000; ++i) chosen.push_back(game(i));
     for (int i = 0; i < 4000; i += 2) queue.push_back(queued(game(i), State::Waiting));
     CHECK(plan(chosen, files, queue).start.size() == 2000);
+}
+
+// ---- Zips that are unpacked
+
+TEST(a_zipped_game_is_there_when_its_game_is) {
+    const Rom one = rom(1, {file("G.zip")}, "gbc");
+    const std::string games = "/dev_hdd0/ps3gba/roms/", zip = "/dev_hdd0/ROMS/gbc/G.zip";
+    for (const char* name : {"G.gbc", "G.gb"}) {
+        MemoryFiles files;
+        put(files, games + name);
+        CHECK(plan({one}, files).existing.size() == 1);
+        const BatchPlan replaced = plan({one}, files, {}, true);
+        CHECK(replaced.start.size() == 1 && replaced.start.at(0).replace);
+    }
+    MemoryFiles files;
+    put(files, games + "G.gba");
+    put(files, games + "G.zip");
+    put(files, zip);
+    CHECK(plan({one}, files).start.size() == 1 && !plan({one}, files).start.at(0).replace);
+    // A zip that is to stay needs its own name too.
+    CHECK(rb::plan_batch({one}, {}, files, {}, false, "", true).existing.size() == 1);
+    CHECK(rb::plan_batch({one}, {}, files, {}, true, "", true).start.at(0).replace);
+}
+
+TEST(a_zipped_game_is_there_with_any_case_of_its_ending) {
+    const std::string games = "/dev_hdd0/ps3gba/roms/";
+    for (const char* name : {"G.GBC", "G.Gb"}) {
+        MemoryFiles files;
+        put(files, games + name);
+        CHECK(plan({rom(1, {file("G.zip")}, "gbc")}, files).existing.size() == 1);
+        CHECK(plan({rom(1, {file("g.zip")}, "gbc")}, files).existing.empty());  // the rest of the name counts as it is
+    }
+    // One look at the folder for all games. When that fails, each is looked for.
+    std::vector<Rom> many;
+    for (int i = 0; i < 50; ++i) many.push_back(rom(i + 1, {file("G" + std::to_string(i) + ".zip")}, "gb"));
+    MemoryFiles files;
+    put(files, games + "G7.GB");
+    put(files, games + "G8.gb");
+    int calls = files.calls;
+    CHECK(plan(many, files).existing.size() == 2 && files.calls - calls <= 3);
+    files.before = [&](std::string_view call, const std::string&) {
+        if (call == "list") files.failAt = files.calls + 1;
+    };
+    CHECK(rb::plan_batch(many, {}, files, {}, false).existing.size() == 1);
+}
+
+TEST(zipped_games_of_two_consoles_with_one_name) {
+    MemoryFiles files;
+    const Rom gb = rom(1, {file("G.zip")}, "gb"), gbc = rom(2, {file("G.zip")}, "gbc"), gba = rom(3, {file("G.gba")}, "gba"),
+              plain = rom(4, {file("G (2).gb")}, "gb"), snes = rom(5, {file("G.zip")});
+    CHECK(names(plan({gb, gbc, gba, plain, snes}, files).start) == (Names{"Game 1", "Game 4", "Game 5"}));
+    CHECK(plan({gb, gbc, gba}, files).nameClash == (Names{"Game 2", "Game 3"}));
+    CHECK(plan({gbc, gba, plain}, files, {queued(gb, State::Waiting)}).nameClash == (Names{"Game 2", "Game 3"}));
+    CHECK(plan({gb}, files, {queued(gba, State::NeedsAttention)}).nameClash == Names{"Game 1"});
+    CHECK(plan({gb}, files, {queued(gb, State::NeedsAttention)}).start.size() == 1);
+    CHECK(plan({gb}, files, {queued(gba, State::Ready)}).start.size() == 1);
 }
 
 // ---- Licences

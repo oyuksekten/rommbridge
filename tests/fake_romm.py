@@ -366,10 +366,10 @@ def pair_token(answer, sent):
         send_json(answer, {"detail": "authorization_pending" if state == "pending" else "expired_token"}, 400)
 
 
-def rom_list(answer, query):
+def rom_list(answer, query, platforms):
     def on(name):
         return query.get(name, "true") == "true"
-    found = [rom for rom in ROMS if str(rom["platform_id"]) == query.get("platform_ids", str(rom["platform_id"]))
+    found = [rom for rom in ROMS if (not platforms or str(rom["platform_id"]) in platforms)
              and query.get("search_term", "").lower() in (rom["name"] or rom["fs_name"]).lower()]
     found.sort(key=lambda rom: rom["name_sort_key"] or "")
     letters = {}
@@ -416,7 +416,7 @@ def api(answer, *parts):
         case "GET", ("platforms",):
             send_json(answer, PLATFORMS)
         case "GET", ("roms",):
-            rom_list(answer, query)
+            rom_list(answer, query, parse_qs(address.query).get("platform_ids"))
         case "GET", ("roms", rom_id):
             found = [rom for rom in ROMS if str(rom["id"]) == rom_id]
             send_json(answer, found[0] if found else {"detail": f"Rom {rom_id} not found"}, 200 if found else 404)

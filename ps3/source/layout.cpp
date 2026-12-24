@@ -88,7 +88,7 @@ RowText lay_out(const Measure& measure, const rb::Row& row, int width) {
     result.note = wrap(measure, smallSize, width, 3, row.note);
     const size_t small = (result.beside ? 0 : result.detail.size()) + result.note.size();
     result.height = 2 * rowPadding + static_cast<int>(std::max<size_t>(result.text.size(), 1)) * textLine +
-                    static_cast<int>(small) * smallLine + (row.percent >= 0 ? progressHeight : 0);
+                    static_cast<int>(small) * smallLine;
     return result;
 }
 
@@ -96,7 +96,8 @@ int first_row(const std::vector<rb::Row>& rows, const std::vector<int>& heights,
     const int count = static_cast<int>(std::min(rows.size(), heights.size()));
     if (count == 0 || cursor < 0 || cursor >= count) return 0;
     const auto height = [&](int from, int to) { return std::accumulate(heights.begin() + from, heights.begin() + to, 0); };
-    const int top = cursor > 0 && rows[static_cast<size_t>(cursor - 1)].heading ? cursor - 1 : cursor;
+    int top = cursor;
+    while (top > 0 && !rb::takes_cursor(rows[static_cast<size_t>(top - 1)])) --top;
     int first = std::clamp(before, 0, top);
     while (first < cursor && height(first, cursor + 1) > area) ++first;
     while (first > 0 && height(first - 1, count) <= area) --first;
@@ -121,8 +122,18 @@ Rect tile(int index) {
     constexpr int width = 217, height = 168, gap = 16;
     return {mainLeft + index % rb::tileColumns * (width + gap), contentTop + index / rb::tileColumns * (height + gap), width, height};
 }
-Rect tile_icon(const Rect& tile) {
-    constexpr int side = 92;
+TileName tile_name(const Measure& measure, std::string_view name, bool withIcon) {
+    constexpr int width = 201, size = 21, step = 27, countLine = 23;
+    if (!withIcon) {
+        std::vector<std::string> lines = wrap(measure, size, width, 3, name);
+        const int height = static_cast<int>(lines.size()) * step + countLine;
+        return {std::move(lines), size, step, (tile(0).h - height) / 2};
+    }
+    if (measure(size, name) <= width) return {{std::string(name)}, size, step, 109};
+    return {wrap(measure, 18, width, 2, name), 18, 21, 90};
+}
+Rect tile_icon(const Rect& tile, size_t nameLines) {
+    const int side = nameLines > 1 ? 76 : 92;
     return {tile.x + (tile.w - side) / 2, tile.y + 10, side, side};
 }
 
@@ -130,6 +141,25 @@ Rect cover_cell(int index) {
     constexpr int gap = 18;
     return {mainLeft + index % coverColumns * (coverBoxWidth + gap), contentTop + index / coverColumns * (coverBoxHeight + gap),
             coverBoxWidth, coverBoxHeight};
+}
+
+Rect list_row(int index) { return {mainLeft, contentTop + index * 62, 842, 56}; }
+GameLine game_line(const Rect& row) {
+    return {.cover = {row.x + 7, row.y + 4, 36, 48},
+            .tick = {row.x + 800, row.y + 14, 28, 28},
+            .name = row.x + 58,
+            .stateEnd = row.x + 672,
+            .sizeEnd = row.x + 782};
+}
+int game_name_width(bool withState) {
+    const GameLine line = game_line(list_row(0));
+    return line.stateEnd - line.name - (withState ? widestState + 24 : 0);
+}
+
+Rect notice_box(int x, bool asList) {
+    constexpr int height = 48;
+    const Rect last = tile(rb::tilesShown - 1);
+    return {x, asList ? barY - 4 - height : last.y + last.h - height, asList ? list_row(0).w : right - x, height};
 }
 
 Rect letter_box(int index) { return {1194, contentTop + index * 19, 26, 19}; }
@@ -145,13 +175,47 @@ std::vector<int> nearest_cells(int cursor, int count, int columns) {
 }
 
 Hints hints_that_fit(Hints hints, const std::function<int(const Hints::value_type&)>& width, int room) {
-    for (const rb::Key least : {rb::Key::NextLetter, rb::Key::Next}) {
+    for (const rb::Key least : {rb::Key::NextLetter, rb::Key::Next, rb::Key::ChangeView}) {
         int used = 0;
         for (const auto& hint : hints) used += width(hint);
         if (used <= room) break;
         std::erase_if(hints, [&](const auto& hint) { return hint.first == least; });
     }
     return hints;
+}
+
+FactText lay_out_fact(const Measure& measure, const rb::Row& row, int width) {
+    constexpr int padding = 4;
+    FactText text;
+    text.value = wrap(measure, factSize, width - factName, 2, row.detail);
+    text.note = wrap(measure, smallSize, width - factName, 3, row.note);
+    text.height = 2 * padding + static_cast<int>(std::max<size_t>(text.value.size(), 1)) * textLine +
+                  static_cast<int>(text.note.size()) * smallLine;
+    return text;
+}
+
+DownloadRow download_row(int y, int height) {
+    constexpr int padding = 10;
+    return {{300, y, 920, height}, {316, y + padding, 54, 72}, {392, y + padding, downloadWidth, height - 2 * padding}};
+}
+
+DownloadText lay_out_download(const Measure& measure, const rb::Row& row, int width) {
+    constexpr int padding = 10, bar = 15;
+    DownloadText text;
+    text.name = fit(measure, downloadNameSize, width, row.text);
+    if (!row.before.empty()) {
+        const std::string end = ": " + row.detail, name = fit(measure, smallSize, width - measure(smallSize, end), row.before);
+        text.status = {name.empty() ? fit(measure, smallSize, width, row.detail) : name + end};
+    } else if (row.steady) {
+        text.status = {fit(measure, smallSize, width, row.detail)};
+    } else {
+        text.status = wrap(measure, smallSize, width, 3, row.detail);
+    }
+    text.note = wrap(measure, smallSize, width, 2, row.note);
+    text.height = std::max(92, 2 * padding + textLine + static_cast<int>(text.status.size() + text.note.size()) * smallLine +
+                                   (row.percent >= 0 ? bar : 0) +
+                                   (row.files.empty() ? 0 : filesGap + static_cast<int>(row.files.size()) * fileLine));
+    return text;
 }
 
 Rect centred(const Rect& box, int width, int height) {

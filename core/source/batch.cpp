@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 
 namespace rb {
@@ -16,7 +17,10 @@ uint64_t sum(uint64_t a, uint64_t b) { return a > most - b ? most : a + b; }
 uint64_t less(uint64_t a, uint64_t b) { return a > b ? a - b : 0; }
 std::string target(const Place& place) { return place.folder + "/" + place.name; }
 
-// Why nothing of the game can be downloaded: the first reason among those that say the most.
+constexpr char licenceThere[] = "Its licence is already on this PS3";
+
+}  // namespace
+
 std::string why_not(const Rom& rom, const Placement& placed) {
     std::string why;
     if (!supported(rom.platformSlug, why)) return why;
@@ -27,12 +31,8 @@ std::string why_not(const Rom& rom, const Placement& placed) {
            })->second;
 }
 
-constexpr char licenceThere[] = "Its licence is already on this PS3";
-
-}  // namespace
-
 BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files& files, const std::vector<Item>& queued,
-                     bool replaceExisting, const std::string& origin) {
+                     bool replaceExisting, const std::string& origin, bool keepZips) {
     BatchPlan plan;
     const bool spaceKnown = files.free_bytes("/dev_hdd0", plan.freeBytes) == FileResult::Ok;
     if (!spaceKnown) plan.freeBytes = 0;
@@ -49,12 +49,21 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
     std::set<std::string> unfinished;                    // keys of queued items that can't be chosen again
     std::set<std::string> gamesHere;                     // ids of whole games from this server that aren't Ready
     std::map<std::string, uint64_t> parts;               // id of a failed item -> bytes that Queue::add frees with its part
-    using Owners = std::map<std::string, std::set<std::string>>;  // target -> keys of the items that have it
+    // Folder and name without ending -> the files there and the keys of the items that have them. A zip's game can be in
+    // another folder than the zip.
+    using Owners = std::map<std::string, std::vector<std::pair<Place, std::string>>>;
+    const auto stems = [](const Place& place) {
+        const std::string stem = "/" + place.name.substr(0, place.name.rfind('.'));
+        std::set<std::string> all = {place.folder + stem};
+        if (is_unpacked(place)) all.insert(place.gameFolder + stem);
+        return all;
+    };
     // failedLicences: of downloads of only a licence that are NeedsAttention. Queue::add replaces them with a whole game.
     Owners taken, failedLicences;
     const auto take = [&](const Item& item) {
         Owners& owners = is_licence_only(item) && item.state == State::NeedsAttention ? failedLicences : taken;
-        for (const auto& [file, place] : item.place.files) owners[target(place)].insert(key(item));
+        for (const auto& [file, place] : item.place.files)
+            for (const std::string& stem : stems(place)) owners[stem].emplace_back(place, key(item));
     };
     for (const Item& item : queued) {
         if (item.state == State::Ready) continue;
@@ -71,13 +80,32 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
     std::set<int> seen;
     // target -> whether something may be there, or for a licence, whether a file certainly is
     std::map<std::string, bool> looked;
-    const auto there = [&](const auto& file) {
-        const auto [entry, added] = looked.try_emplace(target(file.second));
+    const auto path_there = [&](const auto& file, const std::string& path) {
+        const auto [entry, added] = looked.try_emplace(path);
         uint64_t size = 0;
         if (added)
             entry->second = is_licence(file.second) ? files.size(entry->first, size) == FileResult::Ok
                                                     : files.exists(entry->first);
         return entry->second;
+    };
+    // Folder of unpacked games -> the paths in it, with small endings. None when it can't be listed.
+    std::map<std::string, std::optional<std::set<std::string>>> listed;
+    const auto games_in = [&](const std::string& folder) -> const std::optional<std::set<std::string>>& {
+        const auto [entry, added] = listed.try_emplace(folder);
+        std::vector<std::string> names;
+        if (added && files.list(folder, names) != FileResult::Failed) {
+            entry->second.emplace();
+            for (const std::string& name : names) entry->second->insert(folder + "/" + with_small_ending(name));
+        }
+        return entry->second;
+    };
+    const auto there = [&](const Rom& rom, const auto& file) {
+        const auto& [made, place] = file;
+        if (!is_unpacked(place)) return path_there(file, target(place));
+        const auto& games = games_in(place.gameFolder);
+        return std::ranges::any_of(game_paths(rom.platformSlug, place),
+                                   [&](const std::string& path) { return games ? games->contains(path) : path_there(file, path); }) ||
+               (keepZips && path_there(file, target(place)));
     };
     for (const Rom& rom : roms) {
         if (!seen.insert(rom.id).second) continue;
@@ -99,21 +127,25 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
             continue;
         }
         item.replace = std::ranges::any_of(item.place.files, [&](const auto& file) {
-            return !is_licence(file.second) && there(file);
+            return !is_licence(file.second) && there(rom, file);
         });
         if (item.replace && !replaceExisting) {
             plan.existing.push_back(rom);
             continue;
         }
-        std::erase_if(item.place.files, [&](const auto& file) { return is_licence(file.second) && there(file); });
+        std::erase_if(item.place.files, [&](const auto& file) { return is_licence(file.second) && there(rom, file); });
         if (item.place.files.empty()) {
             plan.unsupported.emplace_back(rom, licenceThere);
             continue;
         }
         // Its own failed item is replaced by Queue::add, so that one's names are free for it.
         const auto others_have = [&](const Owners& owners, const Place& place) {
-            const auto found = owners.find(target(place));
-            return found != owners.end() && !std::ranges::includes(own, found->second);
+            return std::ranges::any_of(stems(place), [&](const std::string& stem) {
+                const auto found = owners.find(stem);
+                return found != owners.end() && std::ranges::any_of(found->second, [&](const auto& other) {
+                           return same_file(place, other.first) && !own.contains(other.second);
+                       });
+            });
         };
         if (std::ranges::any_of(item.place.files, [&](const auto& file) {
                 return others_have(taken, file.second) || (onlyLicence && others_have(failedLicences, file.second));

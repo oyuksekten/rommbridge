@@ -7,13 +7,16 @@
 
 namespace rb {
 
-// The app's own files: account, settings and queue.
-inline constexpr std::string_view dataFolder = "/dev_hdd0/game/RMBR00001/USRDIR/data";
+// The app's own files: account, settings and queue. ps3/Makefile gives the id, because the test copy has its own.
+#ifndef RB_APP_ID
+#define RB_APP_ID "RMBR00001"
+#endif
+inline constexpr std::string_view dataFolder = "/dev_hdd0/game/" RB_APP_ID "/USRDIR/data";
 
 // Failed: something may be there, but it could not be read.
 enum class FileResult { Ok, Missing, Failed };
 
-// Paths are absolute and nothing throws. Calls that create a file also create its missing folders.
+// Paths are absolute. When the memory is short a call may throw std::bad_alloc; otherwise nothing throws. Calls that create a file also create its missing folders.
 // A write_atomic, truncate, rename or remove that returned true survives a power loss.
 class Files {
 public:
@@ -32,6 +35,9 @@ public:
     // True once everything appended so far is on the disk. Until then a power loss may take it back,
     // and with it the whole file if that is new.
     virtual bool flush(const std::string& path) = 0;
+    // Before another program may use the files: forgets what was appended and not flushed, and holds no file open. Then no
+    // later call writes any of it. How much of it is in the file already isn't known. Never throws.
+    virtual void drop() = 0;
     // Only shortens: false when the file is smaller than `bytes`.
     virtual bool truncate(const std::string& path, uint64_t bytes) = 0;
     // All or nothing, within one drive. Never replaces: false when something is at `to`. Doesn't flush, so a power

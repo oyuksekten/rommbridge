@@ -29,10 +29,17 @@ struct GamePart {
     std::optional<std::vector<Letter>> letters;
 };
 
+// How many games the screen has. A page is all of its full rows.
+struct GameShape {
+    int columns = 5, shown = 15, fullRows = 2;  // of covers: two full rows and the top of the third
+    int page() const { return columns * fullRows; }
+};
+inline constexpr GameShape coverShape = {}, listShape = {1, 8, 8};
+
 // A long list of which only some parts are here. Without lock, network or drive.
 class GameList {
 public:
-    static constexpr int columns = 5, onePage = 2 * columns, shown = 15, perLoad = 25;  // shown: two full rows and the top of the third
+    static constexpr int perLoad = 25;
     static constexpr int mostGames = 1000000;  // a larger total counts as this
 
     explicit GameList(bool withLetters = false);
@@ -46,22 +53,30 @@ public:
     bool is_near(int first) const;      // whether put would take the part that begins there
     std::optional<int> wanted() const;  // the first place of the part to load next
     bool letters_wanted() const { return lettersWanted_; }  // ask for them with the next part
+    // The chosen game, what is loaded and the letters stay.
+    void shape(GameShape);
     // Ignores a part that is no longer near. Another total means that the library changed: only this part stays.
     // An empty list stays empty: to look again, make a new one.
     void put(int first, GamePart);
 
     bool move(sbui::Move);    // false: Left from the first column or in an empty list, so go to the menu
-    void page(bool forward);  // two full rows; the cursor keeps its spot on the screen, or goes to the end that is near
+    void page(bool forward);  // the full rows; the cursor keeps its spot on the screen, or goes to the end that is near
     void jump(bool forward);  // to the next or previous letter
     const std::vector<Letter>& letters() const { return letters_; }
     char letter() const;                // the cursor's, 0 without letters
-    std::vector<int> pictures() const;  // up to 24 places with a game, the most urgent first; some may have no cover
+    // Up to 24 places with a game, the most urgent first; some may have no cover. As a list these are fewer, and all among
+    // those that the covers want, so that changing the shape asks for nothing new.
+    std::vector<int> pictures() const;
     void each(const std::function<void(Game&)>&);
 
 private:
     std::vector<int> near() const;
+    std::vector<int> kept(std::optional<int> arriving) const;
+    void forget_far_parts();
+    int row_of(int place) const { return place - place % shape_.columns; }
     void go_to(int place, bool toTop = false);
 
+    GameShape shape_;
     int total_ = -1, cursor_ = 0, first_ = 0;
     bool forward_ = true;  // the last move that changed the row
     bool withLetters_;

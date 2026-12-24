@@ -23,20 +23,27 @@ void* limited_realloc(void* old, size_t size) { return size > mostBytes ? nullpt
 #define STBI_REALLOC(old, size) limited_realloc(old, size)
 #define STBI_FREE(data) std::free(data)
 #include <stb_image.h>
+#include <zlib.h>
 
 namespace {
 
-// A PNG starts with its mark and the IHDR chunk, which holds the size.
-bool size_is_fine(std::string_view file) {
-    constexpr std::string_view start("\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR", 16);
-    if (file.size() > coverBytes || file.size() < start.size() + 8 || !file.starts_with(start)) return false;
+constexpr std::string_view pngMark("\x89PNG\r\n\x1a\n", 8);
+
+struct Size {
+    int width = 0, height = 0;
+};
+// A PNG starts with its mark and the IHDR chunk, which holds the size. No value when the app doesn't open such a file.
+std::optional<Size> size_of(std::string_view file) {
+    constexpr std::string_view chunk("\0\0\0\x0dIHDR", 8);
+    if (file.size() > coverBytes || file.size() < 24 || !file.starts_with(pngMark) || file.substr(8, 8) != chunk) return {};
     const auto number = [&](size_t at) {
         uint32_t value = 0;
         for (size_t i = 0; i < 4; ++i) value = value << 8 | static_cast<uint8_t>(file[at + i]);
         return value;
     };
     const uint32_t width = number(16), height = number(20);
-    return width >= 1 && width <= coverWidth && height >= 1 && height <= coverHeight;
+    if (width < 1 || width > coverWidth || height < 1 || height > coverHeight) return {};
+    return Size{static_cast<int>(width), static_cast<int>(height)};
 }
 
 // Averages the pixels that fall together. With an alpha channel each colour counts by its alpha, so what is clear leaves
@@ -76,7 +83,7 @@ Picture scaled(const unsigned char* source, int width, int height, int boxWidth,
 
 template <int channels>
 Picture decode(std::string_view file, int boxWidth, int boxHeight) {
-    if (!size_is_fine(file)) return {};
+    if (!size_of(file)) return {};
     int width = 0, height = 0, channelsInFile = 0;
     const std::unique_ptr<unsigned char, void (*)(void*)> pixels(
         stbi_load_from_memory(reinterpret_cast<const unsigned char*>(file.data()), static_cast<int>(file.size()), &width,
@@ -85,10 +92,70 @@ Picture decode(std::string_view file, int boxWidth, int boxHeight) {
     return pixels ? scaled<channels>(pixels.get(), width, height, boxWidth, boxHeight) : Picture{};
 }
 
+void add_number(std::string& text, uint32_t value) {
+    for (const int shift : {24, 16, 8, 0}) text += static_cast<char>(value >> shift & 255);
+}
+void add_chunk(std::string& png, std::string_view name, std::string_view data) {
+    add_number(png, static_cast<uint32_t>(data.size()));
+    const size_t start = png.size();
+    png += name;
+    png += data;
+    add_number(png, static_cast<uint32_t>(crc32(0, reinterpret_cast<const Bytef*>(png.data() + start),
+                                                static_cast<uInt>(png.size() - start))));
+}
+
 }  // namespace
 
 Picture decode_cover(std::string_view file, int boxWidth, int boxHeight) { return decode<3>(file, boxWidth, boxHeight); }
 Picture decode_icon(std::string_view file, int boxWidth, int boxHeight) { return decode<4>(file, boxWidth, boxHeight); }
+
+Picture smaller(const Picture& picture, int boxWidth, int boxHeight) {
+    if (!picture) return {};
+    try {
+        std::vector<unsigned char> colours;
+        colours.reserve(picture.pixels.size() * 3);
+        for (const uint32_t pixel : picture.pixels)
+            for (const int shift : {16, 8, 0}) colours.push_back(static_cast<unsigned char>(pixel >> shift & 255));
+        return scaled<3>(colours.data(), picture.width, picture.height, boxWidth, boxHeight);
+    } catch (const std::exception&) {
+        return {};
+    }
+}
+
+std::string small_cover(std::string_view file) {
+    const std::optional<Size> size = size_of(file);
+    if (!size) return {};
+    const int box = std::min(smallCoverSide, std::max(size->width, size->height));
+    const Picture picture = decode_cover(file, box, box);
+    if (!picture) return {};
+    std::string rows;
+    rows.reserve(picture.pixels.size() * 3 + static_cast<size_t>(picture.height));
+    for (size_t i = 0; i < picture.pixels.size(); ++i) {
+        if (i % static_cast<size_t>(picture.width) == 0) rows += '\0';  // this row has no filter
+        for (const int shift : {16, 8, 0}) rows += static_cast<char>(picture.pixels[i] >> shift & 255);
+    }
+    uLongf length = compressBound(static_cast<uLong>(rows.size()));
+    std::string packed(length, '\0');
+    if (compress(reinterpret_cast<Bytef*>(packed.data()), &length, reinterpret_cast<const Bytef*>(rows.data()),
+                 static_cast<uLong>(rows.size())) != Z_OK)
+        return {};
+    packed.resize(length);
+
+    std::string header;
+    add_number(header, static_cast<uint32_t>(picture.width));
+    add_number(header, static_cast<uint32_t>(picture.height));
+    header += std::string_view("\x08\x02\0\0\0", 5);  // 8 bits for each of red, green and blue
+    std::string png(pngMark);
+    add_chunk(png, "IHDR", header);
+    add_chunk(png, "IDAT", packed);
+    add_chunk(png, "IEND", {});
+    return png;
+}
+
+std::string CoverDecoder::small_cover(std::string_view file) {
+    const std::lock_guard<rb::Lock> decoding(decoding_);
+    return ::small_cover(file);
+}
 
 void CoverDecoder::want(std::vector<Cover> covers) {
     const std::lock_guard<rb::Lock> guard(lock_);
@@ -117,6 +184,7 @@ bool CoverDecoder::work() {
     try {
         const std::string file = file_(cover);
         gone = file.empty();
+        const std::lock_guard<rb::Lock> decoding(decoding_);
         picture = (cover.icon ? decode_icon : decode_cover)(file, cover.width, cover.height);
     } catch (const std::exception&) {
         // Out of memory: the name has to do.

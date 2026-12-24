@@ -1,15 +1,17 @@
 #!/bin/sh
-# Builds a PS3 package in Docker. From Git Bash:  bash ps3/build.sh [app|probe]
+# Builds a PS3 package in Docker. From Git Bash:  bash ps3/build.sh [app|test|probe]
 #   app    out/RomMBridge.pkg
 #   probe  out/RomMBridgeProbe.pkg, the download test (docs/ps3-download-test.md)
-# Both have the id RMBR00001, so installing one replaces the other.
+#   test   out/RomMBridgeTest.pkg, the app again as "RomMBridge Test", to try it next to the installed one
+# app and probe have the id RMBR00001, so installing one replaces the other. test has RMBR00002 and its own data folder.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 what=${1:-app}
 case "$what" in
     probe) name=RomMBridgeProbe ;;
     app) name=RomMBridge ;;
-    *) echo "usage: ps3/build.sh [app|probe]" >&2; exit 2 ;;
+    test) name=RomMBridgeTest ;;
+    *) echo "usage: ps3/build.sh [app|test|probe]" >&2; exit 2 ;;
 esac
 
 image=sb-ps3dev-sdl
@@ -30,7 +32,7 @@ MSYS_NO_PATHCONV=1 docker run --rm --network none -e WHAT="$what" -e NAME="$name
 usrdir=/tmp/pkgfiles/USRDIR
 mkdir -p "$usrdir/assets" "$usrdir/licenses" /tmp/build
 cp /work/ps3/assets/roots.pem "$usrdir/assets/"
-if [ "$WHAT" = app ]; then
+if [ "$WHAT" != probe ]; then
     cp /work/ps3/assets/logo.png "$usrdir/assets/"
     mkdir "$usrdir/fonts"
     cp /work/shared/fonts/*.ttf "$usrdir/fonts/"

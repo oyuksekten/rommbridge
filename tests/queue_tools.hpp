@@ -70,6 +70,11 @@ public:
 
     std::vector<rb::Fetch> fetches;  // without their pointers and functions
 
+    // What the real one does all the time while nothing arrives. Only during a fetch.
+    void idle() {
+        if (asked_ && asked_->keepGoing) (void)asked_->keepGoing();
+    }
+
     rb::Net send(const rb::Request&, rb::Reply&) override { return rb::Net::Offline; }
 
     FetchEnd fetch(const rb::Fetch& request, const rb::Sink& sink) override {
@@ -80,6 +85,7 @@ public:
         noted.expectedSize = request.expectedSize;
         fetches.push_back(noted);
         if (request.offset == request.expectedSize) return FetchEnd::Complete;
+        const Asking asking(asked_, request);
         if (onFetch) onFetch();
         if (stopped(request)) return FetchEnd::Stopped;
         if (!next.empty()) {
@@ -102,12 +108,23 @@ public:
             if (stopped(request)) return FetchEnd::Stopped;
             const std::string_view part = std::string_view(file.content).substr(at, chunk);
             if (beforeSink) beforeSink(sent);
-            if (!sink(part.data(), part.size())) return FetchEnd::SinkFailed;
+            try {
+                if (!sink(part.data(), part.size())) return FetchEnd::SinkFailed;
+            } catch (const std::exception&) {
+                return FetchEnd::SinkFailed;  // as the real one: nothing may throw through curl
+            }
         }
         return FetchEnd::Complete;
     }
 
 private:
+    struct Asking {
+        const rb::Fetch*& asked;
+        Asking(const rb::Fetch*& a, const rb::Fetch& request) : asked(a) { asked = &request; }
+        ~Asking() { asked = nullptr; }
+    };
+    const rb::Fetch* asked_ = nullptr;
+
     static bool stopped(const rb::Fetch& request) {
         return (request.stop && *request.stop) || (request.keepGoing && !request.keepGoing());
     }
@@ -184,10 +201,11 @@ struct Console {
     rb::Queue queue;
 
     Console(rb::Files& theFiles, FakeHttp& theHttp, uint64_t& theClock, uint64_t saveEvery = 100,
-            const std::string& owner = "app")
+            const std::string& owner = "app", rb::Unpacking unpacking = {})
         : files(theFiles), http(theHttp), clock(theClock), account(signed_in()),
           lease(files, owner, [this] { return clock; }),
-          queue(files, http, lease, [this] { return account; }, [this](int seconds) { wait(seconds); }, saveEvery) {}
+          queue(files, http, lease, [this] { return account; }, [this](int seconds) { wait(seconds); }, saveEvery,
+                std::move(unpacking)) {}
 
     static rb::Account signed_in() {
         rb::Account account;
@@ -198,7 +216,7 @@ struct Console {
     void wait(int seconds) {
         CHECK(seconds == 1);
         clock += static_cast<uint64_t>(seconds);
-        if (seen != http.fetches.size()) waits.push_back(0);
+        if (waits.empty() || seen != http.fetches.size()) waits.push_back(0);
         seen = http.fetches.size();
         waits.back() += seconds;
         ++waited;

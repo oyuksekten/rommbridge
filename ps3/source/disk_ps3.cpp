@@ -87,8 +87,13 @@ Error list(const std::string& folder, std::vector<std::string>& names) {
     sysFSDirent entry = {};
     u64 got = 0;
     s32 result = 0;
-    while ((result = sysLv2FsReadDir(handle, &entry, &got)) == 0 && got > 0)
-        if (const std::string name = entry.d_name; name != "." && name != "..") names.push_back(name);
+    try {
+        while ((result = sysLv2FsReadDir(handle, &entry, &got)) == 0 && got > 0)
+            if (const std::string name = entry.d_name; name != "." && name != "..") names.push_back(name);
+    } catch (...) {
+        sysLv2FsCloseDir(handle);
+        throw;
+    }
     sysLv2FsCloseDir(handle);
     return error_of(result);
 }

@@ -22,18 +22,31 @@ inline constexpr int rowsShown = 12;
 inline constexpr int tileColumns = 4, tilesShown = 12;
 
 // Select is Square, Search is Triangle, Downloads is Start, Previous and Next (a page, or 5 rows of a list) are L1 and R1,
-// PreviousLetter and NextLetter are L2 and R2. View::keys says what each one does now.
-enum class Key { Up, Down, Left, Right, Ok, Back, Select, Search, Downloads, Previous, Next, PreviousLetter, NextLetter };
+// PreviousLetter and NextLetter are L2 and R2, ChangeView is the Select button. View::keys says what each one does now.
+enum class Key { Up, Down, Left, Right, Ok, Back, Select, Search, Downloads, Previous, Next, PreviousLetter, NextLetter,
+                 ChangeView };
 
 enum class Tick { None, Off, On };
+enum class RowKind { Plain, Heading, Fact, Button };  // the cursor is never on a Heading or Fact
+// One file of a download, such as "Main.pkg" and "7.8 GB, checking, 45%".
+struct FileLine {
+    std::string name, detail;
+    bool operator==(const FileLine&) const = default;
+};
 struct Row {
     std::string text, detail = {};  // detail: such as a size, or "43%, 7.5 MB/s, 12 min left"
+    std::string before = {};        // goes in front of the detail; only this is shortened when they don't fit on one line
+    bool steady = false;            // the detail changes all the time, so it always has one line
     std::string note = {};          // a second line, such as how to start a finished game
-    bool heading = false;           // the cursor is never on one
-    Tick tick = Tick::None;         // a box in front of it
-    int percent = -1;               // for a progress bar; -1 without one
+    RowKind kind = RowKind::Plain;
+    Tick tick = Tick::None;  // a box in front of it
+    int percent = -1;        // for a progress bar; -1 without one
+    std::string cover = {};  // as in Cell; only in Downloads
+    bool coverReady = false;
+    std::vector<FileLine> files = {};  // only of the chosen download, when it has several
     bool operator==(const Row&) const = default;
 };
+inline bool takes_cursor(const Row& row) { return row.kind == RowKind::Plain || row.kind == RowKind::Button; }
 struct Cell {
     int id = 0;  // the game's id in RomM
     std::string name = {}, size = {};
@@ -42,6 +55,8 @@ struct Cell {
     bool onThisPs3 = false;
     bool selected = false;  // chosen for the next batch
     std::string console = {};  // only in a search over all consoles
+    std::string state = {};    // only in a list: item_state of its download, "On this PS3", or that it can't be downloaded
+    bool inDownloads = false;  // state is that of its download
     bool loaded = true;        // false: the game isn't known yet, and all else here is empty
     bool operator==(const Cell&) const = default;
 };
@@ -76,6 +91,7 @@ struct View {
     std::vector<Row> rows;
     std::vector<Cell> cells;
     std::vector<Tile> tiles;
+    bool asList = false;       // the games are to be drawn as a list
     int cursor = -1;           // index in rows, or without rows in cells or tiles; -1 without any
     int first = 0, total = 0;  // the place of rows[0], cells[0] or tiles[0] in the whole list, and the length of that
     std::string letters;       // those that have games, such as "#ABDZ"; empty: draw none
@@ -93,14 +109,20 @@ struct View {
 
 // What App needs from the console.
 struct Outside {
-    Files& files;  // used by the Jobs and Downloads threads at the same time
+    Files& files;  // used by all three threads at the same time
     std::function<std::unique_ptr<Http>()> http;  // called three times by the constructor: one for each thread
     std::function<uint64_t()> seconds;            // the system time, called by the main and the Downloads thread
     std::function<void(int seconds)> wait;        // sleeps; called by the Downloads thread, always with 1
     std::array<uint8_t, 16> random;               // from the system's random number source, see install_id
+    // For the log, called by the Downloads thread; see Unpacking in queue.hpp. It may be empty.
+    std::function<void(const char* what, long long value)> log = {};
+    // Makes a small PNG of a cover for ps3gba, called by the Covers thread. Empty when the file can't be read. Without it
+    // ps3gba gets no covers.
+    std::function<std::string(std::string_view file)> smallCover = {};
 };
 
-// Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures. Downloads runs the queue.
+// Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures, and saves those
+// for ps3gba. Downloads runs the queue.
 enum class Worker { Jobs, Covers, Downloads };
 
 // The app without drawing: keys go in and a View comes out.
@@ -135,7 +157,8 @@ public:
     bool work(Worker);
     // Ends the download in progress within 0.1 seconds, keeping what has arrived. A request to the server that Jobs or
     // Covers is waiting for ends by itself, at the latest after Http's own time limit.
-    // The next work(Worker::Jobs) finishes a disconnect on this PS3, without telling the server, so it must still be called.
+    // The next work(Worker::Jobs) finishes a disconnect on this PS3, without telling the server, and writes a changed view
+    // (Key::ChangeView) or setting, so it must still be called.
     void stop();
 
 private:

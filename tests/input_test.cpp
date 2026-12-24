@@ -26,6 +26,38 @@ TEST(pages_repeat_and_letters_do_not) {
     CHECK(pages == 1 + 7);
 }
 
+TEST(the_select_button_changes_the_view_once) {
+    Buttons buttons(false);
+    CHECK(buttons.press(PadSelect, 0, true) == Keys{Key::ChangeView});
+    for (int ms = 10; ms <= 1500; ms += 10) CHECK(buttons.press(PadSelect, ms, true).empty());
+    CHECK(PadSelect > PadR2 && (PadSelect & (PadR2 | PadL2 | PadStart | PadSquare)) == 0);
+}
+
+TEST(skipped_frames_are_told_once_a_minute) {
+    SkippedFrames skipped;
+    std::vector<int> told;
+    bool room = true;
+    const auto tell = [&](int count) {
+        if (room) told.push_back(count);
+        return room;
+    };
+    skipped.tell(1000, tell);
+    CHECK(told.empty());
+    for (int ms = 1000; ms < 61'000; ms += 1000) {
+        skipped.add();
+        skipped.tell(ms, tell);
+    }
+    CHECK(told == std::vector{1});
+    // The log had no memory for it either: the next time then.
+    room = false;
+    skipped.tell(61'000, tell);
+    room = true;
+    skipped.tell(61'020, tell);
+    CHECK((told == std::vector{1, 59}));
+    skipped.tell(200'000, tell);
+    CHECK(told.size() == 2);
+}
+
 TEST(circle_can_mean_ok) {
     Buttons buttons(true);
     CHECK(buttons.press(PadCircle, 0, true) == Keys{Key::Ok});

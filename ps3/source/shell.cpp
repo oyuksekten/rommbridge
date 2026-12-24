@@ -1,6 +1,5 @@
 #include "shell.hpp"
 
-#include "layout.hpp"
 #include "look.hpp"
 #include "ps/gfx.hpp"
 #include "rb/name.hpp"
@@ -9,6 +8,8 @@
 #include "sbui/widgets.hpp"
 
 #include <algorithm>
+#include <utility>
+#include <variant>
 
 namespace gfx = sb::gfx;
 namespace theme = sbui::theme;
@@ -49,13 +50,25 @@ gfx::Image image_of(const Picture& picture, bool transparent) {
     return ps::gfx::texture(texture, picture.width, picture.height);
 }
 
-// The box that a cell's cover is scaled for.
-Cover wanted_cover(const rb::View& view, const rb::Cell& cell) {
-    if (view.kind != rb::Kind::Game) return {cell.cover, layout::coverBoxWidth, layout::coverBoxHeight};
-    return {cell.cover, layout::bigCover.w, layout::bigCover.h};
+// With the box that this page's covers are scaled for.
+Cover wanted_cover(const rb::View& view, const std::string& cover) {
+    const Rect small = layout::download_row(0, 0).cover;
+    if (view.kind == rb::Kind::Downloads) return {cover, small.w, small.h};
+    if (view.kind == rb::Kind::Game) return {cover, layout::bigCover.w, layout::bigCover.h};
+    return {cover, layout::coverBoxWidth, layout::coverBoxHeight};
+}
+// The first row of a game's own page, when that game is in the download list. It looks like its row there.
+bool is_download(const rb::View& view, size_t row) {
+    return view.kind == rb::Kind::Downloads ||
+           (view.kind == rb::Kind::Game && view.first + static_cast<int>(row) == 0 && view.rows[row].kind == rb::RowKind::Plain);
+}
+std::string first_character(const std::string& text) {
+    size_t end = std::min<size_t>(1, text.size());
+    while (end < text.size() && (text[end] & 0xC0) == 0x80) ++end;
+    return text.substr(0, end);
 }
 Cover wanted_icon(const rb::Tile& tile) {
-    const Rect box = layout::tile_icon({});
+    const Rect box = layout::tile_icon({}, layout::tile_name(measure, tile.name, true).lines.size());
     return {tile.icon, box.w, box.h, true};
 }
 
@@ -81,13 +94,26 @@ bool Shell::update(rb::View view, const std::string& notice, int64_t millisecond
     dotCount_ = count;
 
     for (auto& [cover, picture] : decoder_.take()) {
-        (cover.icon ? icons_ : covers_).put(cover, {image_of(picture, cover.icon), picture.width, picture.height});
+        Shown shown{image_of(picture, cover.icon), picture.width, picture.height, nullptr};
+        // Once here, because drawing the large one smaller in every frame takes long. Before the list is opened, too.
+        if (!cover.icon && cover.width == layout::coverBoxWidth) {
+            const Rect box = layout::game_line({}).cover;
+            const Picture small = smaller(picture, box.w, box.h);
+            shown.small = image_of(small, false);
+            shown.smallWidth = small.width;
+            shown.smallHeight = small.height;
+        }
+        (cover.icon ? icons_ : covers_).put(cover, std::move(shown));
         changed = true;
     }
     std::vector<Cover> wanted;
-    for (const int i : layout::nearest_cells(view_.cursor, static_cast<int>(view_.cells.size()))) {
+    for (const int i : layout::nearest_cells(view_.cursor, static_cast<int>(view_.cells.size()), view_.asList ? 1 : layout::coverColumns)) {
         const rb::Cell& cell = view_.cells[static_cast<size_t>(i)];
-        if (cell.coverReady && !covers_.find(wanted_cover(view_, cell))) wanted.push_back(wanted_cover(view_, cell));
+        if (cell.coverReady && !covers_.find(wanted_cover(view_, cell.cover))) wanted.push_back(wanted_cover(view_, cell.cover));
+    }
+    for (const int i : layout::nearest_cells(view_.cursor, static_cast<int>(view_.rows.size()), 1)) {
+        const rb::Row& row = view_.rows[static_cast<size_t>(i)];
+        if (row.coverReady && !covers_.find(wanted_cover(view_, row.cover))) wanted.push_back(wanted_cover(view_, row.cover));
     }
     for (const int i : layout::nearest_cells(view_.cursor, static_cast<int>(view_.tiles.size()), rb::tileColumns)) {
         const rb::Tile& tile = view_.tiles[static_cast<size_t>(i)];
@@ -101,6 +127,7 @@ bool Shell::update(rb::View view, const std::string& notice, int64_t millisecond
 int Shell::page_left() const { return view_.menu.empty() ? layout::left : layout::mainLeft; }
 
 void Shell::draw() {
+    SDL_RenderSetClipRect(ps::gfx::renderer(), nullptr);  // the last one may have ended halfway, for want of memory
     gfx::fill(0, 0, gfx::SCREEN_W, gfx::SCREEN_H, theme::GROUND);
     if (!view_.menu.empty()) draw_menu();
     const int left = page_left(), width = layout::right - left, detail = measure(layout::smallSize, view_.detail);
@@ -114,7 +141,7 @@ void Shell::draw() {
     } else if (view_.kind == rb::Kind::Game && !view_.cells.empty()) {
         const Rect& cover = layout::bigCover;
         const rb::Cell& cell = view_.cells.front();
-        draw_cover(cell, cover.x, cover.y, cover.w, cover.h, 28);
+        draw_cover(cell.cover, cell.name, cover, 28);
         if (cell.onThisPs3) line(cover.x, cover.y + cover.h + 14, layout::textSize, look::accent, "On this PS3");
         draw_list(layout::gameTextLeft, layout::contentTop, layout::gameTextWidth);
     } else if (!view_.cells.empty()) {
@@ -128,8 +155,7 @@ void Shell::draw() {
 }
 
 void Shell::draw_notice(int x, const std::string& text) {
-    const Rect last = layout::tile(rb::tilesShown - 1);
-    const Rect box = {x, last.y + last.h - 48, layout::right - x, 48};
+    const Rect box = layout::notice_box(x, view_.asList);
     frame(box, 2, 10, theme::INFO, theme::BANNER_INFO);
     line(box.x + 20, text_y(box.y, box.h, bodySize), bodySize, theme::TEXT, layout::fit(measure, bodySize, box.w - 40, text));
 }
@@ -183,8 +209,9 @@ void Shell::draw_tile(const rb::Tile& tile, const Rect& box, bool chosen) {
 
     const Shown* shown = tile.icon.empty() ? nullptr : icons_.find(wanted_icon(tile));
     const bool picture = !tile.icon.empty() && (!shown || shown->image);  // also one that is on its way
+    const layout::TileName name = layout::tile_name(measure, tile.name, picture);
     if (shown && shown->image) {
-        const Rect at = layout::centred(layout::tile_icon(box), shown->width, shown->height);
+        const Rect at = layout::centred(layout::tile_icon(box, name.lines.size()), shown->width, shown->height);
         shown->image->draw(at.x, at.y, at.w, at.h);
     }
     if (!tile.usable) {
@@ -197,16 +224,10 @@ void Shell::draw_tile(const rb::Tile& tile, const Rect& box, bool chosen) {
     gfx::Color detailColor = chosen ? theme::TEXT : theme::QUIET;
     if (!tile.usable && !chosen) detailColor.rgba = (detailColor.rgba & 0xFFFFFF00) | 0xC0;
 
-    const int room = box.w - 16;
-    int size = 22, step = 27;
-    if (picture && measure(size, tile.name) > room) size = 20;
-    if (picture && measure(size, tile.name) > room) size = 18, step = 21;
-    const std::vector<std::string> name = layout::wrap(measure, size, room, picture ? 2 : 3, tile.name);
-    const int lines = static_cast<int>(name.size());
-    int y = box.y + (picture ? (lines > 1 ? 101 : 109) : (box.h - lines * step - 24) / 2);
-    for (const std::string& text : name) {
-        centred_line(box, y, size, nameColor, text);
-        y += step;
+    int y = box.y + name.y;
+    for (const std::string& text : name.lines) {
+        centred_line(box, y, name.size, nameColor, text);
+        y += name.step;
     }
     centred_line(box, y, countSize, detailColor, tile.detail);
 }
@@ -242,27 +263,68 @@ void Shell::draw_pairing() {
     draw_message(x, y, width, bodySize, bodyLine, 5);
 }
 
-void Shell::draw_cover(const rb::Cell& cell, int x, int y, int width, int height, int nameSize) {
-    const Rect box = {x, y, width, height};
+void Shell::draw_cover(const std::string& cover, const std::string& name, const Rect& box, int nameSize, bool small) {
     // Also when App has dropped the file since.
-    const Shown* shown = cell.cover.empty() ? nullptr : covers_.find(wanted_cover(view_, cell));
-    if (shown && shown->image) {
-        gfx::fill(x, y, width, height, theme::PANEL);
-        const Rect at = layout::centred(box, shown->width, shown->height);
-        shown->image->draw(at.x, at.y, at.w, at.h);
+    const Shown* shown = cover.empty() ? nullptr : covers_.find(wanted_cover(view_, cover));
+    if (const gfx::Image image = !shown ? nullptr : small ? shown->small : shown->image) {
+        gfx::fill(box.x, box.y, box.w, box.h, theme::PANEL);
+        const Rect at = layout::centred(box, small ? shown->smallWidth : shown->width, small ? shown->smallHeight : shown->height);
+        image->draw(at.x, at.y, at.w, at.h);
         return;
     }
-    gfx::fill(x, y, width, height, sbui::cover_color(cell.name));
+    gfx::fill(box.x, box.y, box.w, box.h, sbui::cover_color(name));
+    if (nameSize == 0) {
+        const int size = small ? 22 : 28;
+        return centred_line(box, text_y(box.y, box.h, size), size, theme::TEXT, first_character(name));
+    }
     const int step = nameSize * 5 / 4, edge = nameSize / 2;
-    const auto name = layout::wrap(measure, nameSize, width - 2 * edge, 5, cell.name);
-    int at = y + edge;
-    for (const std::string& text : name) {
-        line(x + edge, at, nameSize, theme::TEXT, text);
+    int at = box.y + edge;
+    for (const std::string& text : layout::wrap(measure, nameSize, box.w - 2 * edge, 5, name)) {
+        line(box.x + edge, at, nameSize, theme::TEXT, text);
         at += step;
     }
 }
 
 void Shell::draw_library() {
+    if (view_.asList) draw_game_list();
+    else draw_covers();
+    draw_name();
+    if (!view_.letters.empty()) return draw_letters();
+    const int columns = view_.asList ? 1 : layout::coverColumns, fullRows = view_.asList ? layout::listRows : 2;
+    if (view_.total > (view_.asList ? layout::listRows : rb::gamesShown))
+        draw_scroll_bar(layout::right - 16, layout::contentTop, layout::gridArea.y + layout::gridArea.h - layout::contentTop,
+                        view_.first / columns, fullRows, (view_.total + columns - 1) / columns);
+}
+
+void Shell::draw_game_list() {
+    const int count = std::min(static_cast<int>(view_.cells.size()), layout::listRows);
+    for (int i = 0; i < count; ++i) draw_game_row(view_.cells[static_cast<size_t>(i)], layout::list_row(i), i == page_cursor());
+}
+
+void Shell::draw_game_row(const rb::Cell& cell, const Rect& row, bool chosen) {
+    constexpr int radius = 6, border = layout::listFrame, nameSize = 22, consoleSize = 18;
+    if (chosen) sbui::fill_round({row.x - border, row.y - border, row.w + 2 * border, row.h + 2 * border}, radius + border, look::accent);
+    sbui::fill_round(row, radius, chosen ? look::raised : theme::PANEL);
+    const layout::GameLine at = layout::game_line(row);
+    if (!cell.loaded) return gfx::fill(at.cover.x, at.cover.y, at.cover.w, at.cover.h, chosen ? theme::PANEL : look::raised);
+    draw_cover(cell.cover, cell.name, at.cover, 0, true);
+
+    const int width = layout::game_name_width(!cell.state.empty());
+    const std::string name = layout::fit(measure, nameSize, width, cell.name);
+    if (cell.console.empty()) {
+        line(at.name, text_y(row.y, row.h, nameSize), nameSize, theme::TEXT, name);
+    } else {
+        line(at.name, row.y + 4, nameSize, theme::TEXT, name);
+        line(at.name, row.y + 31, consoleSize, theme::QUIET, layout::fit(measure, consoleSize, width, cell.console));
+    }
+    const int y = text_y(row.y, row.h, layout::smallSize);
+    const gfx::Color color = cell.inDownloads ? theme::INFO : cell.onThisPs3 ? look::accent : theme::QUIET;
+    line(at.stateEnd - measure(layout::smallSize, cell.state), y, layout::smallSize, color, cell.state);
+    line(at.sizeEnd - measure(layout::smallSize, cell.size), y, layout::smallSize, theme::QUIET, cell.size);
+    if (cell.selected) tick(at.tick, true);
+}
+
+void Shell::draw_covers() {
     const Rect& area = layout::gridArea;
     const SDL_Rect clip = {area.x, area.y, area.w, area.h};
     SDL_RenderSetClipRect(ps::gfx::renderer(), &clip);
@@ -275,7 +337,7 @@ void Shell::draw_library() {
             gfx::fill(box.x, box.y, box.w, box.h, theme::PANEL);
             continue;
         }
-        draw_cover(cell, box.x, box.y, box.w, box.h, 20);
+        draw_cover(cell.cover, cell.name, box, 20);
         // Strips at the bottom of the cover, the lowest first.
         int below = box.y + box.h;
         const auto strip = [&](int size, gfx::Color color, std::string_view text) {
@@ -293,15 +355,9 @@ void Shell::draw_library() {
         }
     }
     SDL_RenderSetClipRect(ps::gfx::renderer(), nullptr);
-
-    draw_name();
-    if (!view_.letters.empty()) return draw_letters();
-    const int rows = (view_.total + layout::coverColumns - 1) / layout::coverColumns;
-    if (view_.total > rb::gamesShown) draw_scroll_bar(layout::right - 16, layout::contentTop, area.y + area.h - layout::contentTop,
-                                                      view_.first / layout::coverColumns, 2, rows);
 }
 
-// The chosen game, or what there is to say in its place.
+// The line below the games: the chosen one, which a list doesn't need, or what there is to say in its place.
 void Shell::draw_name() {
     constexpr int width = 842, nameSize = 24;
     if (!view_.message.empty()) {
@@ -312,7 +368,7 @@ void Shell::draw_name() {
         }
         return;
     }
-    if (view_.cursor < 0 || view_.cursor >= static_cast<int>(view_.cells.size())) return;
+    if (view_.asList || view_.cursor < 0 || view_.cursor >= static_cast<int>(view_.cells.size())) return;
     const rb::Cell& cell = view_.cells[static_cast<size_t>(view_.cursor)];
     const int size = measure(bodySize, cell.size);
     line(layout::mainLeft, layout::nameY, nameSize, theme::TEXT, layout::fit(measure, nameSize, width - size - 30, cell.name));
@@ -339,10 +395,8 @@ void Shell::draw_scroll_bar(int x, int y, int height, int first, int shown, int 
     sbui::fill_round({x, y + thumb.y, 6, thumb.height}, 3, theme::QUIET);
 }
 
-void Shell::draw_row(const rb::Row& row, int x, int y, int width, int height, bool focused) {
-    const layout::RowText text = layout::lay_out(measure, row, width);
-    const int below = y + height;
-    if (focused) frame({x - 16, y, width + 32, height}, 3, 10, look::accent, look::raised);
+void Shell::draw_row(const rb::Row& row, const layout::RowText& text, int x, int y, int width, bool focused) {
+    if (focused) frame({x - 16, y, width + 32, text.height}, 3, 10, look::accent, look::raised);
     y += layout::rowPadding;
     if (row.tick != rb::Tick::None) {
         tick({x, y, 28, 28}, row.tick == rb::Tick::On);
@@ -353,7 +407,7 @@ void Shell::draw_row(const rb::Row& row, int x, int y, int width, int height, bo
         line(x + width - measure(layout::smallSize, text.detail[0]), text_y(y, layout::textLine, layout::smallSize),
              layout::smallSize, focused ? theme::TEXT : theme::QUIET, text.detail[0]);
     for (const std::string& part : text.text) {
-        line(x, text_y(y, layout::textLine, layout::textSize), layout::textSize, row.heading ? look::accent : theme::TEXT, part);
+        line(x, text_y(y, layout::textLine, layout::textSize), layout::textSize, row.kind == rb::RowKind::Heading ? look::accent : theme::TEXT, part);
         y += layout::textLine;
     }
     const auto small = [&](const std::vector<std::string>& lines) {
@@ -364,10 +418,59 @@ void Shell::draw_row(const rb::Row& row, int x, int y, int width, int height, bo
     };
     if (!text.beside) small(text.detail);
     small(text.note);
-    if (row.percent < 0) return;
-    const Rect track = {x, below - layout::rowPadding - 9, width, 8};
-    sbui::fill_round(track, 4, theme::EDGE);
-    if (row.percent > 0) sbui::fill_round({track.x, track.y, std::max(8, width * std::min(row.percent, 100) / 100), 8}, 4, look::accent);
+}
+
+void Shell::draw_progress(const Rect& track, int percent) {
+    sbui::fill_round(track, track.h / 2, theme::EDGE);
+    if (percent > 0)
+        sbui::fill_round({track.x, track.y, std::max(track.h, track.w * std::min(percent, 100) / 100), track.h}, track.h / 2, look::accent);
+}
+
+void Shell::draw_download(const rb::Row& row, const layout::DownloadText& text, const Rect& box, const Rect& area, bool focused) {
+    if (focused) frame({box.x - 3, box.y - 3, box.w + 6, box.h + 6}, 3, 11, look::accent, look::raised);
+    const gfx::Color quiet = focused ? theme::DETAIL : theme::QUIET;
+    int y = area.y;
+    line(area.x, text_y(y, layout::textLine, layout::downloadNameSize), layout::downloadNameSize, theme::TEXT, text.name);
+    y += layout::textLine;
+    for (const auto* lines : {&text.status, &text.note})
+        for (const std::string& part : *lines) {
+            line(area.x, text_y(y, layout::smallLine, layout::smallSize), layout::smallSize, quiet, part);
+            y += layout::smallLine;
+        }
+    if (row.percent >= 0) {
+        draw_progress({area.x, y + 5, area.w, 8}, row.percent);
+        y += 15;
+    }
+    y += layout::filesGap;
+    for (const rb::FileLine& file : row.files) {
+        const int detail = measure(layout::smallSize, file.detail), at = text_y(y, layout::fileLine, layout::smallSize);
+        line(area.x, at, layout::smallSize, quiet, layout::fit(measure, layout::smallSize, area.w - detail - 24, file.name));
+        line(area.x + area.w - detail, at, layout::smallSize, quiet, file.detail);
+        y += layout::fileLine;
+    }
+}
+
+void Shell::draw_button(const rb::Row& row, int x, int y, bool focused) {
+    const std::string text = row.text + (row.detail.empty() ? "" : ", " + row.detail);
+    const Rect box = {x, y + layout::buttonFrame, measure(layout::buttonSize, text) + 52, layout::buttonHeight};
+    constexpr int radius = 8;
+    if (focused) frame({box.x - 6, box.y - 6, box.w + 12, box.h + 12}, 3, radius + 6, theme::TEXT, theme::GROUND);
+    sbui::fill_round(box, radius, look::accent);
+    centred_line(box, text_y(box.y, box.h, layout::buttonSize), layout::buttonSize, look::onAccent, text);
+}
+
+void Shell::draw_fact(const rb::Row& row, const layout::FactText& text, int x, int y) {
+    y += 4;
+    line(x, text_y(y, layout::textLine, layout::factSize), layout::factSize, theme::QUIET, row.text);
+    x += layout::factName;
+    for (const std::string& part : text.value) {
+        line(x, text_y(y, layout::textLine, layout::factSize), layout::factSize, theme::TEXT, part);
+        y += layout::textLine;
+    }
+    for (const std::string& part : text.note) {
+        line(x, text_y(y, layout::smallLine, layout::smallSize), layout::smallSize, theme::QUIET, part);
+        y += layout::smallLine;
+    }
 }
 
 void Shell::draw_message_in_the_middle(int x, int width) {
@@ -386,15 +489,53 @@ void Shell::draw_list(int x, int y, int width) {
     if (view_.rows.empty()) return draw_message_in_the_middle(x, width);
     if (!view_.message.empty()) y = draw_message(x, y, width, bodySize, bodyLine, 6) + 14;
     const int area = layout::contentBottom - y;
+    const bool downloads = view_.kind == rb::Kind::Downloads;
+    // Nothing for a button.
+    std::vector<std::variant<std::monostate, layout::RowText, layout::FactText, layout::DownloadText>> texts;
     std::vector<int> heights;
-    for (const rb::Row& row : view_.rows) heights.push_back(layout::lay_out(measure, row, width).height);
+    for (size_t i = 0; i < view_.rows.size(); ++i) {
+        const rb::Row& row = view_.rows[i];
+        const auto keep = [&](auto text, int below = 0) {
+            heights.push_back(text.height + below);
+            texts.emplace_back(std::move(text));
+        };
+        if (is_download(view_, i)) {
+            keep(layout::lay_out_download(measure, row, downloads ? layout::downloadWidth : width), layout::downloadGap);
+        } else if (row.kind == rb::RowKind::Button) {
+            heights.push_back(layout::buttonRow);
+            texts.emplace_back();
+        } else if (row.kind == rb::RowKind::Fact) {
+            const bool last = i + 1 < view_.rows.size() && view_.rows[i + 1].kind != rb::RowKind::Fact;
+            keep(layout::lay_out_fact(measure, row, width), last ? 10 : 0);  // the frame of the row below stays off the text
+        } else {
+            keep(layout::lay_out(measure, row, width));
+        }
+    }
     firstRow_ = layout::first_row(view_.rows, heights, view_.cursor, firstRow_, area);
     const int shown = layout::rows_that_fit(heights, firstRow_, area);
-    draw_scroll_bar(layout::right + 26, y, area, view_.first + firstRow_, shown, view_.total);
+    draw_scroll_bar(layout::right + (downloads ? 8 : 26), y, area, view_.first + firstRow_, shown, view_.total);
     for (int i = firstRow_; i < firstRow_ + shown; ++i) {
-        const size_t row = static_cast<size_t>(i);
-        draw_row(view_.rows[row], x, y, width, heights[row], i == page_cursor());
-        y += heights[row];
+        const size_t at = static_cast<size_t>(i);
+        const rb::Row& row = view_.rows[at];
+        const int height = heights[at];
+        const bool focused = i == page_cursor();
+        if (const auto* download = std::get_if<layout::DownloadText>(&texts[at])) {
+            if (downloads) {
+                const layout::DownloadRow place = layout::download_row(y, download->height);
+                draw_download(row, *download, place.box, place.text, focused);
+                draw_cover(row.cover, row.text, place.cover, 0);
+            } else {
+                const Rect box = {x - 13, y + 3, width + 26, download->height};
+                draw_download(row, *download, box, {x, box.y + 10, width, box.h - 20}, focused);
+            }
+        } else if (const auto* fact = std::get_if<layout::FactText>(&texts[at])) {
+            draw_fact(row, *fact, x, y);
+        } else if (const auto* text = std::get_if<layout::RowText>(&texts[at])) {
+            draw_row(row, *text, x, y, width, focused);
+        } else {
+            draw_button(row, x, y, focused);
+        }
+        y += height;
     }
 }
 
@@ -411,6 +552,7 @@ void Shell::draw_bar() {
             case rb::Key::Search: return "triangle";
             case rb::Key::Next: return "L1 R1";
             case rb::Key::NextLetter: return "L2 R2";
+            case rb::Key::ChangeView: return "SELECT";
             default: return "menu";
         }
     };

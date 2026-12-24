@@ -55,6 +55,7 @@ const std::string discMissing = "Part of this disc is missing on the server";
 const std::string discNames = "This game's disc file names can't be kept on the PS3";
 const std::string discTracks = "This app can't save all of this disc's tracks";
 const std::string noTrack = "This disc has no track file to download";
+const std::string unpackFirst = "Unpack it on a PC first, then open it from your emulator.";
 const std::string unsupported = "Not supported on this PS3 yet";
 
 }  // namespace
@@ -150,23 +151,106 @@ TEST(retro_slugs_and_endings) {
                 if (ending == "cue") files.push_back(file("Game.bin"));
                 const Placement result = placed(slug, files);
                 const rb::Place to = result.files.size() == files.size() ? result.files.back().second : rb::Place{};
-                if (to.folder != "/dev_hdd0/ROMS/" + slug || to.name != "Game." + ending)
-                    std::printf("  %s .%s\n", slug.c_str(), ending.c_str());
-                CHECK(to.folder == "/dev_hdd0/ROMS/" + slug && to.name == "Game." + ending);
+                // ps3gba reads only unpacked games in its own folder.
+                const std::string own = "/dev_hdd0/ROMS/" + slug, games = slug.starts_with("gb") ? "/dev_hdd0/ps3gba/roms" : own;
+                const std::string folder = ending == "zip" || ending == "7z" ? own : games;
+                if (to.folder != folder || to.name != "Game." + ending) std::printf("  %s .%s\n", slug.c_str(), ending.c_str());
+                CHECK(to.folder == folder && to.name == "Game." + ending);
+                CHECK(to.gameFolder == (ending == "zip" && !endings.empty() ? games : ""));
                 const bool archive = ending == "zip" || ending == "7z" || ending == "chd";
                 CHECK(to.check == (archive ? Check::SizeOnly : Check::RomHash));
             }
             CHECK(refusal(slug, file("Game.txt")) == badType);
             CHECK(refusal(slug, file("Game.pkg")) == badType);
             CHECK(placed(slug, {file("a.zip")}).whenReady == "Open it from your emulator.");
+            CHECK(placed(slug, {file("a.7z")}).whenReady == (endings.empty() ? "Open it from your emulator." : unpackFirst));
         }
     }
     CHECK(refusal("arcade", file("a.bin")) == badType);
     CHECK(refusal("genesis", file("a.smd bin")) == badType);
 }
 
+TEST(nds_goes_to_salsads) {
+    std::string why = "old";
+    CHECK(rb::supported("nds", why) && why.empty());
+    const Placement result = placed("nds", {file("Game.nds")});
+    CHECK(result.files.size() == 1 && result.whenReady == "Open it from your emulator.");
+    const rb::Place to = only("nds", file("Game.NDS"));
+    CHECK(to.folder == "/dev_hdd0/salsads" && to.name == "Game.NDS" && to.check == Check::RomHash);
+    RomFile unhashed = file("Game.nds");
+    unhashed.sha1 = unhashed.md5 = "";
+    CHECK(only("nds", unhashed).check == Check::SizeOnly);
+    for (const char* other : {"Game.bin", "Game.gba"}) CHECK(refusal("nds", file(other)) == badType);
+    CHECK(refusal("nds", file("Game.7z")) == "A .7z file has to be unpacked on a PC first");
+    CHECK(refusal("nds", file("Game.7z", "", "manual")) == badType);
+    const rb::Place zip = only("nds", file("Game.zip"));
+    CHECK(zip.folder == "/dev_hdd0/ROMS/nds" && zip.gameFolder == "/dev_hdd0/salsads" && zip.check == Check::SizeOnly);
+}
+
+TEST(a_chosen_folder_wins) {
+    for (const char* slug : {"gb", "gbc", "gba", "nds", "snes"}) {
+        const rb::Folders folders{{{slug, "/dev_hdd0/my games/"}}};
+        const std::string ending = std::string(slug) == "snes" ? "sfc" : slug;
+        CHECK(only(slug, file("Game." + ending), folders).folder == "/dev_hdd0/my games");
+        const rb::Place zip = only(slug, file("Game.zip"), folders);
+        CHECK(zip.folder == "/dev_hdd0/my games" && zip.gameFolder == zip.folder);
+    }
+    CHECK(only("arcade", file("Game.zip"), {{{"arcade", "/dev_hdd0/my games"}}}).gameFolder.empty());
+}
+
+TEST(zipped_and_plain_files_of_one_game) {
+    // The game in a zip can have the name of any other file of the console, so the zip moves out of the way.
+    CHECK(saved(placed("snes", {file("G.zip"), file("G.sfc")})) == Names{"G (2).zip", "G.sfc"});
+    CHECK(saved(placed("snes", {file("G.zip"), file("G.zip", "b"), file("G (2).smc")})) == Names{"G.zip", "G (3).zip", "G (2).smc"});
+    CHECK(saved(placed("snes", {file("G.7z"), file("G.sfc")})) == Names{"G.7z", "G.sfc"});
+    CHECK(saved(placed("arcade", {file("G.zip"), file("G.7z")})) == Names{"G.zip", "G.7z"});
+    const auto disc = placed("segacd", {file("G.zip"), file("G.cue"), file("G.bin")});
+    CHECK(saved(disc) == Names{"G (2).zip", "G.bin", "G.cue"} && disc.refused.empty());
+    const auto both = placed("snes", {file("a.7z"), file("b.sfc")});
+    CHECK(both.whenReady == "Open it from your emulator. " + unpackFirst);
+}
+
+TEST(files_that_can_become_the_same) {
+    const rb::Place gb{"/roms/gb", "G.zip", Check::SizeOnly, "/games"}, gbc{"/roms/gbc", "G.zip", Check::SizeOnly, "/games"};
+    const auto plain = [](const char* folder, const char* name) { return rb::Place{folder, name, Check::RomHash}; };
+    const auto same = [](const rb::Place& a, const rb::Place& b) {
+        CHECK(rb::same_file(a, b) == rb::same_file(b, a));
+        return rb::same_file(a, b);
+    };
+    CHECK(same(gb, gb) && same(gb, gbc) && same(gb, plain("/games", "G.gb")) && same(gb, plain("/roms/gb", "G.zip")));
+    CHECK(!same(gb, plain("/roms/gb", "G.gb")) && !same(gb, plain("/games", "H.gb")) && !same(gb, plain("/games", "G (2).gb")));
+    CHECK(!same(plain("/games", "G.gb"), plain("/games", "G.gbc")) && !same(plain("/a", "G.gb"), plain("/b", "G.gb")));
+    CHECK(rb::game_paths("gbc", gb) == Names{"/games/G.gbc", "/games/G.gb"});
+    CHECK(rb::game_paths("arcade", gb).empty() && rb::game_paths("ps3", gb).empty());
+}
+
+TEST(what_in_a_zip_is_the_game) {
+    const std::string several = "This zip has several games. Unpack it on a PC.", none = "This zip has no game for this console.";
+    const auto choose = [](const char* slug, const Names& names) {
+        std::vector<rb::Unpacked> games = {{7, "old"}};
+        std::string text = rb::choose_games(slug, {"/roms", "The Game.v1.zip", Check::SizeOnly, "/games"}, names, games);
+        CHECK(text.empty() || slug == std::string("segacd") || games.size() != 1);
+        for (const auto& [entry, name] : games)
+            if (text.empty() || text.ends_with(';')) text += std::to_string(entry) + " " + name + ";";
+        return text;
+    };
+    CHECK(choose("gb", {"a.txt", "x/y.GB"}) == "1 The Game.v1.gb;");
+    CHECK(choose("gbc", {"a.gb"}) == "0 The Game.v1.gb;" && choose("gb", {"a.gbc"}) == none && choose("gb", {}) == none);
+    CHECK(choose("gb", {"a.gb", "b.gb"}) == several && choose("gb", {"..", "/", "gb", ".gb"}) == "3 The Game.v1.gb;");
+    CHECK(choose("gb", {"__MACOSX/._a.gb", "a.gb", "._c.gb", "d/._e.gb"}) == "1 The Game.v1.gb;");
+    CHECK(choose("gb", {"__MACOSX/a.gb"}) == none);
+    CHECK(choose("segacd", {"d/a.CUE", "d/T 1.bin", "T 2.iso"}) == "1 T 1.bin;2 T 2.iso;0 The Game.v1.cue;");
+    CHECK(choose("segacd", {"a.chd"}) == "0 The Game.v1.chd;" && choose("segacd", {"a.cue"}) == "0 The Game.v1.cue;");
+    CHECK(choose("arcade", {"a.bin"}) == none);
+    Names disc = {"a.cue"};
+    for (int i = 1; i <= 99; ++i) disc.push_back("T" + std::to_string(i) + ".bin");
+    CHECK(choose("segacd", disc).ends_with(";99 T99.bin;0 The Game.v1.cue;"));
+    disc.push_back("T100.bin");
+    CHECK(choose("segacd", disc) == "This zip has more than 99 tracks. Unpack it on a PC.");
+}
+
 TEST(unsupported_platforms) {
-    for (const char* slug : {"n64", "nds", "c64", "colecovision", "sega32", "switch", "", "NES", "ne", "nes fds"}) {
+    for (const char* slug : {"n64", "3ds", "c64", "colecovision", "sega32", "switch", "", "NES", "ne", "nes fds"}) {
         std::string why;
         CHECK(!rb::supported(slug, why) && why == unsupported);
         CHECK(all_refused(placed(slug, {file("a.zip")}), 1, unsupported));
@@ -466,6 +550,13 @@ TEST(files_the_player_left_out) {
     CHECK(saved(only) == Names{contentId + ".rap"} && only.refused.empty() && rb::only_licences(only));
     CHECK(only.whenReady == "Once its package is installed, start the game from the home screen.");
     CHECK(!rb::only_licences({}));
+}
+
+TEST(names_of_covers_for_ps3gba) {
+    CHECK(rb::ps3gba_covers("Tetra.gb") == (Names{"Tetra.gb.png", "Tetra.png"}));
+    CHECK(rb::ps3gba_covers("Tetra.v1.GBC") == (Names{"Tetra.v1.GBC.png", "Tetra.v1.png"}));
+    CHECK(rb::ps3gba_covers("Tetra.v1.gba") == Names{"Tetra.v1.png"} && rb::ps3gba_covers("Tetra.GBA") == Names{"Tetra.png"});
+    for (const char* other : {"Tetra.zip", "Tetra.7z", "Tetra", "gb", ""}) CHECK(rb::ps3gba_covers(other).empty());
 }
 
 TEST_MAIN

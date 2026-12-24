@@ -22,7 +22,7 @@ namespace {
 
 // RomM's own replies nest about 8 levels.
 constexpr int maxJsonDepth = 32;
-constexpr size_t maxPictureBytes = 1 << 20;
+constexpr size_t maxPictureBytes = 1 << 20, maxIconBytes = 256 << 10;
 // A game without its files is a few KB, but each file adds about 1 KB and a PS3 game folder can hold thousands.
 // More would not fit in the PS3's memory together with the parsed copy.
 constexpr size_t maxRomsBytes = 16 << 20;
@@ -367,13 +367,13 @@ Api Romm::platforms(std::vector<Platform>& result) {
     });
 }
 
-Api Romm::roms(int platformId, std::string_view search, int offset, int limit, RomPage& page, bool letters) {
+Api Romm::roms(const std::vector<int>& platformIds, std::string_view search, int offset, int limit, RomPage& page, bool letters) {
     page = {};
     return guarded(Api::BadReply, [&] {
         std::string url = account_.origin + "/api/roms?with_files=true&with_char_index=" + (letters ? "true" : "false") +
                           "&with_rom_id_index=false&with_provider_metadata=false&order_by=name&offset=" +
                           std::to_string(offset) + "&limit=" + std::to_string(limit);
-        if (platformId != 0) url += "&platform_ids=" + std::to_string(platformId);
+        for (const int id : platformIds) url += "&platform_ids=" + std::to_string(id);
         if (!search.empty()) url += "&search_term=" + percent_encode(search);
         Reply reply;
         const Api api = send({"GET", url, "", account_.token, maxRomsBytes}, reply);
@@ -424,7 +424,7 @@ Api Romm::icon(const Platform& platform, std::string& png) {
             if (name.empty() || name == "." || name == "..") continue;
             Reply reply;
             const std::string url = account_.origin + "/assets/platforms/" + percent_encode(name) + ".ico";
-            const Api api = send({"GET", url, "", "", maxPictureBytes}, reply);
+            const Api api = send({"GET", url, "", "", maxIconBytes}, reply);
             if (api == Api::Offline || api == Api::BadCertificate || api == Api::Busy || api == Api::NoMemory)
                 return api;
             if (api != Api::Ok) continue;  // also SignedOut: without a token that says nothing about the account

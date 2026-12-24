@@ -31,7 +31,7 @@ struct RowText {
     bool beside = true;  // detail is at the right end of the first line, not below it
     int height = 0;
 };
-inline constexpr int rowPadding = 8, tickWidth = 40, progressHeight = 16;
+inline constexpr int rowPadding = 8, tickWidth = 40;
 RowText lay_out(const Measure&, const rb::Row&, int width);
 
 // The first row to draw, so that the cursor's row can be seen and the list moves as little as possible. `before`: the last result.
@@ -48,7 +48,15 @@ Rect menu_item(int index);
 
 // Home.
 Rect tile(int index);
-Rect tile_icon(const Rect& tile);
+// A console's name, always in letters of the same weight. y: of its first line, from the top of the tile. The number of
+// games has the line below the name.
+struct TileName {
+    std::vector<std::string> lines;
+    int size, step, y;
+};
+TileName tile_name(const Measure&, std::string_view name, bool withIcon);
+// Smaller above a name of two lines.
+Rect tile_icon(const Rect& tile, size_t nameLines);
 
 // The library. nameY: the line below the covers.
 inline constexpr int nameY = 596;
@@ -59,13 +67,51 @@ Rect letter_box(int index);                            // 0 is '#', 26 is 'Z'
 // The places of `count` cells or tiles, the nearest to the cursor first.
 std::vector<int> nearest_cells(int cursor, int count, int columns = coverColumns);
 
-// View::keys without the hints that have no room: first the letters go, then the pages. Never another one.
+// The library as a list. The frame of the chosen row is 4 pixels wide, around the row.
+inline constexpr int listRows = 8, listFrame = 4;
+Rect list_row(int index);
+// What a row holds. The name begins at name, and the state and the size end at stateEnd and sizeEnd.
+struct GameLine {
+    Rect cover, tick;
+    int name, stateEnd, sizeEnd;
+};
+GameLine game_line(const Rect& row);
+inline constexpr int widestState = 190;
+// The same beside every state, so that a download's progress doesn't move the end of a long name.
+int game_name_width(bool withState);
+
+// A line over the page that begins at x, above the bottom bar. As a list it leaves the last row and the letters free.
+Rect notice_box(int x, bool asList);
+
+// View::keys without the hints that have no room: first the letters go, then the pages, then the other view. Never another one.
 using Hints = decltype(rb::View::keys);
 Hints hints_that_fit(Hints, const std::function<int(const Hints::value_type&)>& width, int room);
 
 // The game's own page: its cover, and the list beside it.
 inline constexpr Rect bigCover = {mainLeft, contentTop, 330, 446};
 inline constexpr int gameTextLeft = 670, gameTextWidth = right - gameTextLeft;
+// What the page says besides: a button, and a fact with its name before it.
+inline constexpr int buttonHeight = 50, buttonFrame = 6, buttonRow = 70, buttonSize = 24, factName = 150, factSize = 21;
+struct FactText {
+    std::vector<std::string> value, note;
+    int height = 0;
+};
+FactText lay_out_fact(const Measure&, const rb::Row&, int width);
+
+// Downloads. The height is at least 92, and 8 pixels follow it.
+struct DownloadRow {
+    Rect box, cover, text;
+};
+DownloadRow download_row(int y, int height);
+inline constexpr int downloadGap = 8, downloadWidth = 812;  // the width of its text
+inline constexpr int downloadNameSize = 23, fileLine = 26, filesGap = 6;
+struct DownloadText {
+    std::string name;
+    std::vector<std::string> status, note;
+    int height = 0;  // with the bar and the files
+};
+DownloadText lay_out_download(const Measure&, const rb::Row&, int width);
+
 // A picture of this size in the middle of a box.
 Rect centred(const Rect& box, int width, int height);
 

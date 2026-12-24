@@ -17,6 +17,7 @@ using rb::Cell;
 using rb::Key;
 using rb::Kind;
 using rb::Row;
+using rb::RowKind;
 using rb::Tile;
 using rb::View;
 using rb::Worker;
@@ -33,6 +34,7 @@ struct GameFile {
     std::string name;
     uint64_t size;
     std::string updated = "2026-01-02", category = "game", folder = "roms/x";
+    bool missing = false;
 };
 struct Game {
     int id;
@@ -142,11 +144,12 @@ private:
         for (const GameFile& f : game.files)
             files += std::string(files.empty() ? "" : ",") + R"({"id":)" + std::to_string(f.id) + R"(,"file_name":")" + f.name +
                      R"(","file_path":")" + f.folder + R"(","category":")" + f.category + R"(","file_size_bytes":)" +
-                     std::to_string(f.size) + R"(,"updated_at":")" + f.updated + R"(","missing_from_fs":false})";
+                     std::to_string(f.size) + R"(,"updated_at":")" + f.updated + R"(","missing_from_fs":)" + (f.missing ? "true}" : "false}");
         const std::string id = std::to_string(game.id);
         const std::string console = game.slug == "ps3"   ? "PlayStation 3"
                                     : game.slug == "ps2" ? "PlayStation 2"
                                     : game.slug == "psx" ? "PlayStation"
+                                    : game.slug == "gb"  ? "Game Boy"
                                                          : "Super Nintendo";
         return R"({"id":)" + id + R"(,"name":")" + game.name + R"(","fs_name":"x","platform_slug":")" + game.slug +
                R"(","platform_display_name":")" + console +
@@ -154,12 +157,16 @@ private:
                (game.cover ? "\"/covers/" + id + ".png\"" : "null") + R"(,"missing_from_fs":false,"files":[)" + files + "]}";
     }
     rb::Reply page(const std::string& url) const {
-        const std::string platform = query(url, "platform_ids"), search = query(url, "search_term");
-        const std::string slug = platform == "1" ? "ps3" : platform == "5" ? "psx" : "snes";
+        const std::string search = query(url, "search_term"), name = "&platform_ids=";
+        std::set<std::string> slugs;
+        for (size_t at = url.find(name); at != url.npos; at = url.find(name, at + 1)) {
+            const int id = std::atoi(url.c_str() + at + name.size());
+            slugs.insert(id == 1 ? "ps3" : id == 4 ? "gb" : id == 5 ? "psx" : id == 6 ? "gbc" : id == 7 ? "gba" : id == 8 ? "n64" : id == 9 ? "ps2" : "snes");
+        }
         const size_t offset = std::stoul(query(url, "offset")), limit = std::stoul(query(url, "limit"));
         std::vector<const Game*> found;
         for (const Game& game : games)
-            if ((platform.empty() || game.slug == slug) && has(game.name, search)) found.push_back(&game);
+            if ((slugs.empty() || slugs.contains(game.slug)) && has(game.name, search)) found.push_back(&game);
         std::string items;
         for (size_t i = offset; i < std::min(found.size(), offset + limit); ++i) {
             if (limit > mostGames || found[i]->id == monster) return {200, "[]"};
@@ -204,6 +211,7 @@ struct SharedFiles final : rb::Files {
     bool write_atomic(S p, std::string_view c) override { return alone([&] { return files.write_atomic(p, c); }); }
     bool append(S p, std::string_view d) override { return alone([&] { return files.append(p, d); }); }
     bool flush(S p) override { return alone([&] { return files.flush(p); }); }
+    void drop() override { alone([&] { files.drop(); }); }
     bool truncate(S p, uint64_t b) override { return alone([&] { return files.truncate(p, b); }); }
     bool rename(S f, S t) override { return alone([&] { return files.rename(f, t); }); }
     bool remove(S p) override { return alone([&] { return files.remove(p); }); }
@@ -221,6 +229,7 @@ struct Ps3 {
     FakeHttp downloads;
     std::atomic<uint64_t> clock = 1000;
     std::function<void()> onWait;
+    std::function<std::string(std::string_view)> smallCover;
     std::unique_ptr<App> app;
 
     explicit Ps3(bool paired = true) {
@@ -233,6 +242,12 @@ struct Ps3 {
             for (const GameFile& f : game.files)
                 if (f.size < 1 << 20) downloads.served[rb::file_address(origin, game.id, f.id, f.name)] = {bytes(f.size, f.id)};
     }
+    // Another content for a file, which has to have this size in `site.games` too.
+    void serve_as(const Game& game, const std::string& content) {
+        const GameFile& f = game.files.at(0);
+        CHECK(f.size == content.size());
+        downloads.served[rb::file_address(origin, game.id, f.id, f.name)] = {content};
+    }
     Ps3& start() {
         app.reset();
         app = std::make_unique<App>(rb::Outside{shared, [this] { return std::make_unique<SiteHttp>(site, downloads); },
@@ -242,7 +257,7 @@ struct Ps3 {
                                                     app->tick();
                                                     if (onWait) onWait();
                                                 },
-                                                {1, 2, 3}});
+                                                {1, 2, 3}, {}, smallCover});
         return settle();
     }
     Ps3& settle() {
@@ -310,6 +325,12 @@ struct Ps3 {
         return *this;
     }
     Ps3& open_platform(const std::string& name) { return go_to_tile(name).press(Key::Ok); }
+    // From a page with a menu, also where Start does something else.
+    Ps3& open_downloads() {
+        press({Key::Left, Key::Downloads});
+        CHECK(view().title == "Downloads" && !view().inMenu);
+        return *this;
+    }
     // From the first column of a page with a menu.
     Ps3& open_settings() {
         press(Key::Left);
@@ -318,6 +339,12 @@ struct Ps3 {
         return press(Key::Right);
     }
     Ps3& ask_to_disconnect() { return open_settings().go_to("Disconnect").press(Key::Ok); }
+    // The setting, from the first column of Home and back to the same tile.
+    Ps3& show_all_consoles() {
+        open_settings().go_to("Show all consoles").press({Key::Ok, Key::Left, Key::Up, Key::Up, Key::Right});
+        CHECK(view().kind == Kind::Home && !view().inMenu);
+        return *this;
+    }
     // Square on the first games, row by row. The cursor starts on the first one and ends on the last.
     Ps3& select_games(int count) {
         for (int i = 0; i < count; ++i) {
@@ -356,7 +383,10 @@ private:
 
 inline std::string all_text(const View& view) {
     std::string text = view.title + "\n" + view.detail + "\n" + view.message + "\n" + view.bar + "\n" + view.qr + "\n";
-    for (const Row& row : view.rows) text += row.text + "|" + row.detail + "|" + row.note + "\n";
+    for (const Row& row : view.rows) {
+        text += row.text + "|" + (row.before.empty() ? "" : row.before + ": ") + row.detail + "|" + row.note + "|" + row.cover + "\n";
+        for (const rb::FileLine& file : row.files) text += file.name + "|" + file.detail + "\n";
+    }
     for (const Cell& cell : view.cells) text += cell.name + "|" + cell.size + "|" + cell.cover + "|" + cell.console + "\n";
     for (const Tile& tile : view.tiles) text += tile.name + "|" + tile.detail + "|" + tile.icon + "\n";
     for (const rb::MenuItem& item : view.menu) text += item.text + "\n";

@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cstring>
 #include <mutex>
-#include <new>
+#include <utility>
 
 using disk::Error;
 using disk::Mode;
@@ -116,7 +116,7 @@ bool Ps3Files::write_out() {
     if (used_ == 0) return true;
     const bool written = disk::write(writer_.handle, buffer_.get(), used_);
     used_ = 0;
-    if (!written) lost_.insert(writer_.path);
+    if (!written) lost_.insert(std::move(writers_));
     return written;
 }
 bool Ps3Files::close_writer() {
@@ -202,12 +202,14 @@ bool Ps3Files::append(const std::string& path, std::string_view data) {
     const std::lock_guard<rb::Lock> guard(lock_);
     if (!writer_.is(path)) {
         close_writer();  // a failure is told by that file's next flush
-        if (!buffer_) buffer_.reset(new (std::nothrow) char[bufferBytes]);
-        if (!buffer_ || !settle(path) || !open_or_create(path, Mode::Append, writer_.handle)) {
-            writer_ = {};
-            return false;
-        }
+        // All that can throw comes before the file is open.
+        if (!buffer_) buffer_.reset(new char[bufferBytes]);
+        std::set<std::string> name = {path};
+        writers_ = name.extract(path);
         writer_.path = path;
+        int handle = -1;
+        if (!settle(path) || !open_or_create(path, Mode::Append, handle)) return false;
+        writer_.handle = handle;
     }
     while (!data.empty()) {
         const size_t part = std::min(data.size(), bufferBytes - used_);
@@ -226,6 +228,14 @@ bool Ps3Files::flush(const std::string& path) {
     const bool written = !writer_.is(path) || write_out();
     if (!written || lost_.contains(path)) return false;
     return writer_.is(path) ? disk::sync(writer_.handle) : settle(path) && sync_file(path);
+}
+
+void Ps3Files::drop() {
+    if (!lock_.ready()) return;
+    const std::lock_guard<rb::Lock> guard(lock_);
+    used_ = 0;
+    close_writer();
+    close_reader();
 }
 
 bool Ps3Files::truncate(const std::string& path, uint64_t bytes) {

@@ -2,6 +2,7 @@
 #include "check.hpp"
 
 #include <algorithm>
+#include <set>
 
 using rb::Game;
 using rb::GameList;
@@ -266,8 +267,8 @@ TEST(a_total_that_cannot_be_right) {
     answer.total = most;
     list.put(0, std::move(answer));
     CHECK(list.total() == GameList::mostGames);
-    go(list, Move::Down, GameList::mostGames / GameList::columns + 5);
-    CHECK(list.cursor() == GameList::mostGames - GameList::columns);
+    go(list, Move::Down, GameList::mostGames / rb::coverShape.columns + 5);
+    CHECK(list.cursor() == GameList::mostGames - rb::coverShape.columns);
     CHECK(list.wanted() == GameList::mostGames - GameList::perLoad);
     CHECK(list.pictures().empty());
     list.put(GameList::mostGames - GameList::perLoad, with_letters(0, most));  // the same total again
@@ -380,7 +381,7 @@ TEST(thousands) {
         size_t loaded = 0;
         for (int place = 0; place < 5000; place++) loaded += list.loaded(place);
         most = std::max(most, loaded);
-        for (int place = list.first(); place < std::min(list.first() + GameList::shown, 5000); place++)
+        for (int place = list.first(); place < std::min(list.first() + rb::coverShape.shown, 5000); place++)
             CHECK(list.at(place) && list.at(place)->rom.id == place);
         list.move(Move::Down);
     }
@@ -388,6 +389,217 @@ TEST(thousands) {
     CHECK(is(list, 4995, 4990));
     go(list, Move::Right, 4);
     CHECK(list.cursor() == 4999);
+}
+
+// ---- The same as a list: one column with eight rows
+
+namespace {
+GameList rows_of(int total, bool withLetters = false) {
+    GameList list(withLetters);
+    list.shape(rb::listShape);
+    list.put(0, withLetters ? with_letters(0, total) : part(0, total));
+    return list;
+}
+bool on_screen(const GameList& list, const rb::GameShape& shape) {
+    return list.first() % shape.columns == 0 && list.cursor() >= list.first() && list.cursor() < list.first() + shape.page();
+}
+std::set<int> parts_of(const GameList& list, int total) {
+    std::set<int> parts;
+    for (int part = 0; part < total; part += GameList::perLoad)
+        if (list.loaded(part)) parts.insert(part);
+    return parts;
+}
+}  // namespace
+
+TEST(list_moves_by_rows) {
+    GameList list = rows_of(1000);
+    go(list, Move::Down, 7);
+    CHECK(is(list, 7, 0));
+    CHECK(list.move(Move::Down) && is(list, 8, 1));
+    CHECK(list.move(Move::Right) && is(list, 8, 1));
+    CHECK(!list.move(Move::Left) && is(list, 8, 1));
+    go(list, Move::Up, 7);
+    CHECK(is(list, 1, 1));
+    CHECK(list.move(Move::Up) && list.move(Move::Up) && is(list, 0, 0));
+}
+
+TEST(list_ends) {
+    GameList list = rows_of(12);
+    go(list, Move::Down, 20);
+    CHECK(is(list, 11, 4));
+    GameList three = rows_of(3);
+    go(three, Move::Down, 5);
+    CHECK(is(three, 2, 0));
+    three.page(true);
+    CHECK(is(three, 2, 0));
+    GameList empty = rows_of(0);
+    CHECK(empty.total() == 0 && !empty.wanted() && !empty.move(Move::Left) && empty.move(Move::Down) && empty.move(Move::Right));
+    empty.page(true);
+    empty.jump(true);
+    CHECK(is(empty, 0, 0) && empty.pictures().empty());
+}
+
+TEST(list_loads_what_is_near) {
+    GameList list = rows_of(1000);
+    CHECK(serve(list, 1000) == std::vector{25});
+    go(list, Move::Down, 500);
+    CHECK(is(list, 500, 493) && !list.loaded(0));
+    CHECK(serve(list, 1000) == std::vector{500, 475, 525, 450});
+    for (int i = 0; i < 30; i++) list.page(false);
+    CHECK(is(list, 260, 253));
+    CHECK(serve(list, 1000) == std::vector{250, 225, 275});
+}
+
+TEST(list_letters) {
+    GameList list = rows_of(1000, true);
+    for (const int place : {12, 500, 990}) {
+        list.jump(true);
+        CHECK(is(list, place, place));
+    }
+    go(list, Move::Down, 3);
+    CHECK(is(list, 993, 990) && list.letter() == 'Z');
+    list.jump(false);
+    CHECK(is(list, 500, 500) && list.letter() == 'M');
+    GameList last(true);
+    last.shape(rb::listShape);
+    last.put(0, with_letters(0, 998, {{'A', 0}, {'Z', 996}}));
+    last.jump(true);
+    CHECK(is(last, 996, 990));
+}
+
+TEST(list_pages) {
+    GameList list = rows_of(1000);
+    go(list, Move::Down, 3);
+    for (const auto& [cursor, first] : {std::pair{11, 8}, {19, 16}}) {
+        list.page(true);
+        CHECK(is(list, cursor, first));
+    }
+    for (const auto& [cursor, first] : {std::pair{11, 8}, {3, 0}, {0, 0}, {0, 0}}) {
+        list.page(false);
+        CHECK(is(list, cursor, first));
+    }
+    GameList twenty = rows_of(20);
+    go(twenty, Move::Down, 3);
+    for (const auto& [cursor, first] : {std::pair{11, 8}, {19, 12}, {19, 12}}) {
+        twenty.page(true);
+        CHECK(is(twenty, cursor, first));
+    }
+    twenty.page(false);
+    CHECK(is(twenty, 11, 4));
+}
+
+TEST(list_changed_and_became_smaller) {
+    GameList list = rows_of(1000, true);
+    go(list, Move::Down, 999);
+    list.put(975, part(975, 980));
+    CHECK(list.total() == 980 && is(list, 979, 972) && list.letters().empty() && list.letters_wanted());
+    list.put(975, part(975, 5));
+    CHECK(list.total() == 5 && is(list, 4, 0));
+}
+
+TEST(list_pictures) {
+    GameList list = rows_of(1000, true);
+    list.jump(true);
+    list.jump(true);
+    CHECK(list.pictures().empty());
+    serve(list, 1000);
+    CHECK((list.pictures() == std::vector{500, 501, 502, 503, 504, 505, 506, 507, 508, 509, 510, 511, 512}));
+    list.move(Move::Up);
+    CHECK((list.pictures() == std::vector{499, 500, 501, 502, 503, 504, 505, 506, 498, 497, 496, 495, 494}));
+}
+
+TEST(list_of_thousands) {
+    GameList list;
+    list.shape(rb::listShape);
+    size_t most = 0;
+    for (int i = 0; i < 1100; i++) {
+        serve(list, 1050);
+        most = std::max(most, parts_of(list, 1050).size());
+        for (int place = list.first(); place < std::min(list.first() + 8, 1050); place++) CHECK(list.at(place) && list.at(place)->rom.id == place);
+        list.move(Move::Down);
+    }
+    CHECK(most == 4 && is(list, 1049, 1042));
+}
+
+TEST(another_shape_keeps_the_game_and_what_is_here) {
+    for (const int place : {0, 7, 500, 999}) {
+        GameList list(true);
+        serve(list, 1000);
+        go(list, Move::Down, place / 5);
+        go(list, Move::Right, place % 5);
+        serve(list, 1000);
+        CHECK(list.cursor() == place);
+        for (const rb::GameShape& shape : {rb::listShape, rb::coverShape, rb::listShape, rb::coverShape}) {
+            const std::set<int> before = parts_of(list, 1000);
+            list.shape(shape);
+            CHECK(list.cursor() == place && on_screen(list, shape) && list.at(place)->rom.id == place);
+            CHECK(list.letters() == someLetters && !list.letters_wanted());
+            for (const int asked : serve(list, 1000)) CHECK(!before.contains(asked));
+            for (const int part : parts_of(list, 1000)) CHECK(part > place - 100 && part < place + 100);
+            CHECK(parts_of(list, 1000).size() <= 4);
+        }
+    }
+}
+
+// From everywhere, and in both directions: going there and back asks for nothing twice.
+TEST(another_shape_never_loads_again) {
+    for (const int total : {3, 12, 60, 200, 203}) {
+        for (const bool forward : {true, false}) {
+            GameList list;
+            serve(list, total);
+            if (!forward)
+                for (int i = 0; i < 50; i++) list.move(Move::Down);
+            for (int step = 0; step < 50; step++) {
+                for (int column = 0; column < 5; column++) {
+                    serve(list, total);
+                    std::set<int> had = parts_of(list, total);
+                    const int cursor = list.cursor();
+                    GameList other = list;
+                    for (int i = 0; i < 4; i++) {
+                        other.shape(i % 2 == 0 ? rb::listShape : rb::coverShape);
+                        CHECK(other.cursor() == cursor && on_screen(other, i % 2 == 0 ? rb::listShape : rb::coverShape));
+                        for (const int asked : serve(other, total)) CHECK(had.insert(asked).second);
+                    }
+                    list.move(Move::Right);
+                }
+                go(list, Move::Left, 4);
+                list.move(forward ? Move::Down : Move::Up);
+            }
+        }
+    }
+}
+
+// It was asked for before the shape changed.
+TEST(a_part_next_to_the_near_ones_is_taken_while_there_is_room) {
+    GameList list = list_of(1000);
+    go(list, Move::Down, 4);
+    CHECK(is(list, 20, 15) && list.is_near(50));
+    list.shape(rb::listShape);
+    CHECK(list.is_near(50) && !list.is_near(75));
+    list.put(50, part(50, 1000));
+    CHECK(list.loaded(50) && list.wanted() == 25);
+    list.shape(rb::coverShape);
+    CHECK(list.loaded(50) && serve(list, 1000) == std::vector{25});
+
+    GameList full = list_of(1000);
+    go(full, Move::Down, 100);  // four are near
+    serve(full, 1000);
+    CHECK(!full.is_near(550) && !full.is_near(425) && parts_of(full, 1000).size() == 4);
+    full.put(550, part(550, 1000));
+    CHECK(!full.loaded(550) && parts_of(full, 1000).size() == 4);
+
+    GameList end = list_of(30);
+    CHECK(end.is_near(25) && !end.is_near(50));  // nothing is there
+}
+
+TEST(another_shape_before_the_first_part) {
+    GameList list(true);
+    list.shape(rb::listShape);
+    CHECK(list.total() == -1 && is(list, 0, 0) && list.wanted() == 0 && list.letters_wanted());
+    list.put(0, with_letters(0, 1000));
+    list.shape(rb::coverShape);
+    list.jump(true);
+    CHECK(is(list, 12, 10));
 }
 
 TEST_MAIN

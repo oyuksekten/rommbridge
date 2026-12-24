@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
-#include <new>
 
 namespace rb {
 namespace {
@@ -45,8 +44,7 @@ Verdict check_file(Files& files, const std::string& path, const RomFile& file, C
     uint64_t size = 0;
     if (files.size(path, size) != FileResult::Ok) return Verdict::Unreadable;
     if (size != file.size) return Verdict::Damaged;
-    const std::unique_ptr<char[]> buffer(new (std::nothrow) char[bufferSize]);
-    if (!buffer) return Verdict::Unreadable;
+    const std::unique_ptr<char[]> buffer(new char[bufferSize]);  // throws: a lack of memory says nothing about the file
 
     const bool needsMd5 = how != Check::SizeOnly && file.sha1.empty() && !file.md5.empty();
     Sha1 sha1;

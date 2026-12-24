@@ -1,11 +1,16 @@
 // Pictures of the app's screens, see preview.sh. The real App and Shell draw them. All games and covers are made up.
 #include "app_tools.hpp"
 #include "ps/gfx.hpp"
+#include "sbui/theme.hpp"
+#include "sbui/widgets.hpp"
 #include "shell.hpp"
+#include "short_memory.hpp"
+#include "zips.hpp"
 
 #include <zlib.h>
 
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
@@ -81,12 +86,27 @@ std::string pad(size_t kind) {
     }
     return png(side, side, rows, true);
 }
+// A picture that fills all of its square.
+std::string full_square() {
+    constexpr int side = 256;
+    std::string rows;
+    for (int y = 0; y < side; ++y) {
+        rows += '\0';
+        for (int x = 0; x < side; ++x) {
+            const bool edge = std::min({x, y, side - 1 - x, side - 1 - y}) < 14, mark = std::abs(x - 128) + std::abs(y - 128) < 70;
+            const uint32_t color = edge ? 0xE8B04A : mark ? 0xF4F4F0 : 0x2F6DB5;
+            for (const int shift : {16, 8, 0}) rows += static_cast<char>(color >> shift & 255);
+            rows += '\xFF';
+        }
+    }
+    return png(side, side, rows, true);
+}
 rb::Reply pad_for(const std::string& url) {
     const std::string name = url.substr(url.rfind('/') + 1);
     if (name == "vsmile.ico" || name == "arcade.ico") return {404, ""};
     static std::map<std::string, std::string> made;  // drawing takes long
     std::string& icon = made[name];
-    if (icon.empty()) icon = an_ico(pad(name == "ps3.ico" ? 0 : std::hash<std::string>{}(name)));
+    if (icon.empty()) icon = an_ico(name == "nes.ico" || name == "gb.ico" ? full_square() : pad(name == "ps3.ico" ? 0 : std::hash<std::string>{}(name)));
     return {200, icon};
 }
 
@@ -132,6 +152,26 @@ std::vector<Game> made_up_games() {
     return games;
 }
 
+// SDL's memory runs out together with ours.
+std::atomic<int> sdlBlocks = 0;
+void* sdl_malloc(size_t size) {
+    void* memory = ShortMemory::allocate(size);
+    sdlBlocks += memory != nullptr;
+    return memory;
+}
+void* sdl_calloc(size_t count, size_t size) {
+    void* memory = sdl_malloc(count * size);
+    return memory ? std::memset(memory, 0, count * size) : nullptr;
+}
+void* sdl_realloc(void* old, size_t size) {
+    sdlBlocks += old == nullptr;
+    return std::realloc(old, size);
+}
+void sdl_free(void* memory) {
+    sdlBlocks -= memory != nullptr;
+    std::free(memory);
+}
+
 class Preview {
 public:
     explicit Preview(std::string folder) : folder_(std::move(folder)) {
@@ -139,7 +179,75 @@ public:
         renderer_ = SDL_CreateSoftwareRenderer(canvas_);
         ps::gfx::initialize(renderer_, 1);
         ps::gfx::set_menu_label("START");
-        CHECK(ps::gfx::fonts_start("shared/fonts/IBMPlexSans-Regular.ttf", "shared/fonts/IBMPlexSans-SemiBold.ttf"));
+        start_fonts();
+    }
+    // Wherever the memory runs out, the app goes on, and the next picture has all shapes and letters again.
+    void draw_with_little_memory() {
+        const auto draw = [] {
+            using namespace sbui;
+            sb::gfx::fill(0, 0, 1280, 720, theme::GROUND);
+            fill_round({20, 20, 200, 60}, 9, theme::ACCENT);
+            draw_glyph({20, 100, 30, 30}, "cross", ps::Size::Big);
+            draw_glyph({60, 100, glyph_size("SELECT", ps::Size::Big), 30}, "SELECT", ps::Size::Big);
+            sb::gfx::text(20, 150, 24, sb::gfx::NO_WRAP, theme::TEXT, "Bag");
+            sb::gfx::text(20, 200, 18, sb::gfx::NO_WRAP, theme::TEXT, "Bag");
+        };
+        const auto pixels = [&] {
+            SDL_RenderPresent(renderer_);
+            return std::string(static_cast<const char*>(canvas_->pixels), static_cast<size_t>(canvas_->pitch) * 720);
+        };
+        draw();
+        const std::string whole = pixels();
+        bool done = false;
+        int tries = 0;
+        for (; tries < 5000 && !done; ++tries) {
+            ps::gfx::fonts_stop();
+            start_fonts();
+            try {
+                const ShortMemory memory(tries);
+                draw();
+                SDL_RenderPresent(renderer_);
+            } catch (const std::bad_alloc&) {
+            }
+            done = !ShortMemory::failed();
+            draw();
+            if (pixels() == whole) continue;
+            std::printf("  something is missing after allocation %d\n", tries);
+            CHECK(false);
+            break;
+        }
+        std::printf("drawn with little memory %d times\n", tries);
+        CHECK(done);
+    }
+    // No texture is left behind when a picture can't be taken over.
+    void take_pictures_with_little_memory(const Ps3& ps3) {
+        const View view = ps3.view();
+        const auto update = [&](int good) {
+            CoverDecoder decoder([&](const Cover& cover) { return ps3.app->cover(cover.name); });
+            Shell shell(decoder, false);
+            shell.update(view, "", 900);
+            while (decoder.work()) {}
+            View copy = view;
+            try {
+                const ShortMemory memory(good);
+                shell.update(std::move(copy), "", 900);
+            } catch (const std::bad_alloc&) {
+            }
+            shell.forget_pictures();
+        };
+        SDL_SetError("%s", std::string(500, 'x').c_str());  // keeps its memory
+        update(1000000);
+        const int before = sdlBlocks;
+        bool done = false;
+        for (int good = 0; good < 5000 && !done; ++good) {
+            update(good);
+            done = !ShortMemory::failed();
+            if (sdlBlocks <= before) continue;
+            std::printf("  %d blocks of SDL too many after allocation %d\n", sdlBlocks - before, good);
+            CHECK(false);
+            return;
+        }
+        CHECK(done);
     }
     void draw(const std::string& name, const Ps3& ps3, const std::string& notice = "") {
         CoverDecoder decoder([&](const Cover& cover) { return cover.icon ? ps3.app->icon(cover.name) : ps3.app->cover(cover.name); });
@@ -166,6 +274,9 @@ public:
     }
 
 private:
+    static void start_fonts() {
+        CHECK(ps::gfx::fonts_start("shared/fonts/IBMPlexSans-Regular.ttf", "shared/fonts/IBMPlexSans-SemiBold.ttf"));
+    }
     static std::string file(const char* path) {
         std::ifstream stream(path, std::ios::binary);
         return {std::istreambuf_iterator<char>(stream), {}};
@@ -199,6 +310,11 @@ void go_to_game(Ps3& ps3, const std::string& name) {
     CHECK(view.cells.at(static_cast<size_t>(view.cursor)).name == name);
 }
 
+void go_to_row(Ps3& ps3, const std::string& name) {
+    times(ps3, Key::Down, static_cast<int>(std::ranges::find(ps3.site.games, name, &Game::name) - ps3.site.games.begin()));
+    CHECK(ps3.view().cells.at(static_cast<size_t>(ps3.view().cursor)).name == name);
+}
+
 void library(Preview& preview) {
     Ps3 ps3;
     set_up(ps3);
@@ -223,6 +339,81 @@ void library(Preview& preview) {
     preview.draw("library-nothing-found", ps3);
 }
 
+void library_as_a_list(Preview& preview) {
+    {
+        Ps3 ps3;
+        set_up(ps3);
+        ps3.files.files[data + "/reminded.txt"] = {"1", 1, true};
+        // The names, sizes and states of the picture that this view was made after.
+        ps3.site.games = {{1, "3 Lanterns", "snes", {{11, "a.sfc", 200 << 20}}},
+                          {2, "Copper Bakery", "snes", {{21, "Copper Bakery.sfc", 12 * GB / 10}}},
+                          {3, "Copper Detective", "snes", {{31, "c.sfc", 831 << 20}}},
+                          {4, "Crystal Harbour", "snes", {{41, "d.sfc", 46 * GB / 10}}},
+                          {5, "Dawn Riders", "snes", {{51, "e.sfc", 60000}}},
+                          {6, "Deep Signal", "snes", {{61, "f.sfc", 21 * GB / 10}}},
+                          {7, "Desert Post: The Very Long Road Home to the Coast", "snes", {{71, "g.sfc", 78 * GB / 10}}},
+                          {8, "Drift Garden", "snes", {{81, "Drift Garden.sfc", 380 << 20}}},
+                          {9, "Echo Tower", "snes", {{91, "i.txt", 19 * GB / 10}}},
+                          {10, "Echo Valley", "snes", {{101, "j.sfc", 900 << 20}}},
+                          {11, longName, "snes", {{111, "k.sfc", 1023 << 20}}}};
+        ps3.files.files["/dev_hdd0/ROMS/snes/Drift Garden.sfc"] = {"game", 4, true};
+        ps3.serve();
+        ps3.start().open_platform("Super Nintendo").press(Key::ChangeView);
+        times(ps3, Key::Down, 4);
+        ps3.press({Key::Select, Key::Downloads});
+        ps3.go_to("Download").press({Key::Ok, Key::Downloads});
+        times(ps3, Key::Down, 4);
+        times(ps3, Key::Up, 3);
+        ps3.press({Key::Select, Key::Up, Key::Up, Key::Up, Key::Select});
+        preview.draw("list-waiting", ps3);
+        ps3.downloads.chunk = 600;
+        ps3.downloads.beforeSink = [&](size_t sent) {
+            if (sent != 27000) return;
+            ++ps3.clock;
+            ps3.app->tick();
+            preview.draw("list-downloading", ps3);
+        };
+        ps3.download();
+        preview.draw("list-menu", ps3.press(Key::Left));
+    }
+    Ps3 ps3;
+    set_up(ps3);
+    ps3.open_platform("Super Nintendo").press(Key::ChangeView);
+    preview.draw("list-start", ps3);
+    for (int i = 0; i < 3; ++i) ps3.press({Key::Select, Key::Down});
+    preview.draw("list-selected", ps3);
+    preview.draw("list-notice", ps3, "The PS3's keyboard didn't open. Close RomMBridge and start it again.");
+    for (int i = 0; i < 3; ++i) ps3.press({Key::Up, Key::Select});
+    go_to_row(ps3, longName);
+    preview.draw("list-long-name", ps3);
+    times(ps3, Key::Next, 20);
+    preview.draw("list-last-row", ps3);
+
+    ps3.press(Key::Search).type("nothing like it");
+    preview.draw("list-nothing-found", ps3);
+    ps3.press(Key::Search).type("o");
+    preview.draw("list-searching", ps3.press(Key::Down));
+    ps3.press({Key::Back, Key::Back, Key::Search}).type("a");
+    ps3.press({Key::Down, Key::Select, Key::Down, Key::Down});
+    preview.draw("list-search-all", ps3);
+
+    ps3.press(Key::Back).open_platform("Super Nintendo");
+    for (int i = 0; i < 9; ++i) ps3.app->key(Key::Next);
+    preview.draw("list-loading", ps3);
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    preview.draw("list-failed", ps3.settle());
+    ps3.site.nets["https://"] = rb::Net::BadCertificate;
+    preview.draw("list-certificate", ps3.press(Key::Ok));
+}
+
+void little_memory(Preview& preview) {
+    preview.draw_with_little_memory();
+    Ps3 ps3;
+    set_up(ps3);
+    ps3.open_platform("Super Nintendo");
+    preview.take_pictures_with_little_memory(ps3);
+}
+
 void home(Preview& preview) {
     {
         Ps3 ps3;
@@ -231,7 +422,12 @@ void home(Preview& preview) {
         preview.draw("home-menu", ps3.press(Key::Back));
         ps3.press({Key::Down, Key::Down});
         preview.draw("settings-menu", ps3);
-        ps3.press({Key::Right, Key::Next});
+        ps3.press(Key::Right).go_to("Show all consoles");
+        preview.draw("settings-show-all", ps3);
+        ps3.go_to("Delete zips");
+        preview.draw("settings-zips", ps3);
+        ps3.press({Key::Ok, Key::Down});
+        ps3.go_to("Show all consoles").press({Key::Ok, Key::Next});
         preview.draw("settings", ps3);
         preview.draw("question", ps3.press(Key::Ok));
         ps3.press({Key::Back, Key::Left, Key::Up});
@@ -250,6 +446,9 @@ void home(Preview& preview) {
             more.push_back(machine);
         ps3.site.platforms = platforms(more);
         ps3.start();
+        preview.draw("home-hidden", ps3);
+        ps3.show_all_consoles();
+        preview.draw("home-all", ps3);
         ps3.press({Key::Down, Key::Down, Key::Down, Key::Right});
         preview.draw("home-scrolled-unsupported", ps3);
         times(ps3, Key::Down, 2);
@@ -261,6 +460,9 @@ void home(Preview& preview) {
         ps3.site.icon = [](const std::string&) { return rb::Reply{404, ""}; };
         ps3.start();
         preview.draw("home-without-icons", ps3);
+        ps3.site.platforms = platforms({{"vsmile", "V.Smile", 7}, {"ps2", "PlayStation 2", 61}});
+        ps3.start();
+        preview.draw("home-none-playable", ps3);
         ps3.site.platforms = "[]";
         ps3.start();
         preview.draw("home-no-consoles", ps3);
@@ -288,14 +490,187 @@ void pairing(Preview& preview) {
     preview.draw("home-notice", ps3.pass(8));
 }
 
+// PS3 games. Those of 100 MB or less can really be downloaded.
+constexpr uint64_t MB = 1 << 20;
+const std::string licence = "UP0001-ABCD12345_00-ABCDEFGHIJKLMNOP.rap";
+// As long as the names of real packages.
+const std::string mainPackage = "UP0001-ABCD12345_00-MAINPACKAGEMNOPQ.pkg", extraPackage = "UP0001-ABCD12345_00-NEXTPACKAGEMNOPQ.pkg";
+void set_up_ps3(Ps3& ps3) {
+    set_up(ps3);
+    ps3.files.files[data + "/reminded.txt"] = {"1", 1, true};
+    ps3.files.files["/dev_hdd0/packages/Lantern Bay.pkg"] = {"old", 3, true};
+    ps3.site.games = {{1, "Amber Road", "ps3", {{11, "Amber Road.iso", 18 * MB}}},
+                      {2, "Brick Harbor", "ps3", {{21, "Brick Harbor.pkg", 640 * MB}}},
+                      {3, "Cloud Courier", "ps3", {{31, "Cloud Courier.iso", 41 * MB}}},
+                      {4, "Garden Heist", "ps3", {{41, mainPackage, 78 * MB}, {42, extraPackage, 26 * MB, "2026", "dlc"}}},
+                      {5, "Iron Tide", "ps3", {{51, "Iron Tide.iso", 74 * GB / 10}}},
+                      {6, "Lantern Bay", "ps3", {{61, "Lantern Bay.pkg", 29 * GB / 10}, {62, licence, 16}}},
+                      {7, "Velvet Kart", "ps3", {{71, "Velvet Kart.pkg", 41 * GB / 10}, {72, "Winter Cup.pkg", 12 * GB / 10, "2026", "dlc"},
+                                                 {73, licence, 16}, {74, "Manual.pdf", 5 * MB, "2026", "manual"}}}};
+    ps3.downloads.chunk = MB;
+    for (const Game& game : ps3.site.games)
+        for (const GameFile& file : game.files)
+            if (file.size < 100 * MB && game.id != 2)
+                ps3.downloads.served[rb::file_address(origin, game.id, file.id, file.name)] = {std::string(file.size, 'x')};
+    ps3.start().open_platform("PlayStation 3");
+}
+
+void game_pages(Preview& preview) {
+    Ps3 ps3;
+    set_up_ps3(ps3);
+    go_to_game(ps3, "Iron Tide");
+    preview.draw("game-to-download", ps3.press(Key::Ok));
+    ps3.press({Key::Back, Key::Down, Key::Left, Key::Left, Key::Left});
+    if (ps3.view().inMenu) ps3.press(Key::Right);
+    preview.draw("game-without-its-licence", ps3.press(Key::Ok));
+    CHECK(ps3.view().title == "Lantern Bay");
+    preview.draw("game-download-again", ps3.press(Key::Down));
+    ps3.press({Key::Back, Key::Right, Key::Ok});
+    CHECK(ps3.view().title == "Velvet Kart");
+    preview.draw("game-packages", ps3.go_to("Winter Cup.pkg").press(Key::Select));
+
+    ps3.site.platforms = R"([{"id":5,"slug":"psx","name":"PlayStation","rom_count":1}])";
+    ps3.site.games = {{1, "Quiet Engine", "psx", {{10, "Quiet Engine.chd", 480 * MB}}}};
+    ps3.start().open_platform("PlayStation").press(Key::Ok);
+    preview.draw("game-chd", ps3);
+}
+
+void downloads(Preview& preview) {
+    Ps3 ps3;
+    set_up_ps3(ps3);
+    ps3.select_games(5).press(Key::Downloads).go_to("Download").press(Key::Ok);
+    CHECK(ps3.view().rows.size() == 5);
+    const auto running = [&](const std::string& name) { return has(ps3.downloads.fetches.back().url, name); };
+    const auto second = [&] {
+        ++ps3.clock;
+        ps3.downloads.idle();
+        ps3.app->tick();
+    };
+    std::set<std::string> drawn;
+    const auto once = [&](const std::string& name) {
+        if (drawn.insert(name).second) preview.draw(name, ps3);
+    };
+    ps3.go_to("Cloud Courier");
+    ps3.downloads.beforeSink = [&](size_t sent) {
+        if (sent / MB % 8 == 0) second();
+        if (running("Cloud") && sent == 16 * MB) {
+            ps3.app->key(Key::Ok);
+            ps3.app->key(Key::Down);
+        }
+        if (running(mainPackage) && sent == 32 * MB) {
+            once("downloads-all-states");
+            ps3.app->key(Key::Downloads);
+            ps3.app->key(Key::Left);  // from the fifth game to the fourth
+            ps3.app->key(Key::Ok);
+            CHECK(ps3.view().title == "Garden Heist");
+            while (ps3.app->work(Worker::Covers)) {}
+            once("game-downloading");
+            ps3.app->key(Key::Downloads);
+        }
+        if (running(extraPackage) && sent == 8 * MB) {
+            once("downloads-second-file");
+            for (int i = 0; i < 11; ++i) second();
+            once("downloads-waiting-for-the-server");
+        }
+    };
+    int reads = 0;
+    ps3.files.before = [&](std::string_view call, const std::string& path) {
+        if (call != "read" || !has(path, mainPackage)) return;
+        ++reads;
+        if (reads % 100 == 0) second();
+        if (reads != 560) return;
+        once("downloads-checking");
+        ps3.app->key(Key::Downloads);  // back to the game's page, where it was opened
+        CHECK(ps3.view().title == "Garden Heist");
+        once("game-checking");
+        ps3.app->key(Key::Downloads);
+    };
+    ps3.downloads.onFetch = [&] {
+        if (running("Iron")) ps3.downloads.next = {FetchEnd::Offline};
+    };
+    ps3.onWait = [&] {
+        once("downloads-waiting-for-the-network");
+        ps3.app->stop();
+    };
+    ps3.app->work(Worker::Downloads);
+    CHECK(drawn.size() == 7);
+}
+
+void zips(Preview& preview) {
+    Ps3 ps3;
+    set_up(ps3);
+    ps3.files.files[data + "/reminded.txt"] = {"1", 1, true};
+    ps3.site.platforms = R"([{"id":4,"slug":"gb","name":"Game Boy","rom_count":4}])";
+    const std::string game = bytes(32 * MB, 1), several = zip_of({{"One.gb", "one", 0}, {"Two.gb", "two", 0}}),
+                      one = zip_of({{"One.gb", game, 0}}), small = zip_of({{"One.gb", bytes(131072, 2), 0}});
+    ps3.site.games = {{1, "Amber Road", "gb", {{11, "Amber Road.zip", small.size()}}},
+                      {2, "Hollow Peak", "gb", {{21, "Hollow Peak.zip", several.size()}}},
+                      {3, "Iron Tide", "gb", {{31, "Iron Tide.zip", one.size()}}},
+                      {4, "Lantern Bay", "gb", {{41, "Lantern Bay.7z", 90000}}}};
+    ps3.serve_as(ps3.site.games[0], small);
+    ps3.serve_as(ps3.site.games[1], several);
+    ps3.serve_as(ps3.site.games[2], one);
+    ps3.downloads.chunk = MB;
+    ps3.start().open_platform("Game Boy").press({Key::Right, Key::Right, Key::Right, Key::Ok});
+    preview.draw("game-7z", ps3);
+    ps3.press({Key::Back, Key::Left, Key::Ok});
+    preview.draw("game-zipped", ps3);
+    ps3.press({Key::Back, Key::Left, Key::Left}).select_games(3).press({Key::Downloads, Key::Ok});
+    CHECK(ps3.view().kind == Kind::Downloads && ps3.view().rows.size() == 3);
+    // Between its page and Downloads.
+    ps3.press({Key::Left, Key::Up, Key::Right, Key::Back}).open_platform("Game Boy").press({Key::Right, Key::Right, Key::Ok});
+    CHECK(ps3.view().title == "Iron Tide");
+    ps3.press(Key::Downloads).go_to("Iron Tide");
+    bool drawn = false;
+    ps3.files.before = [&](std::string_view call, const std::string& path) {
+        if (drawn || call != "read" || !has(path, "Iron Tide")) return;
+        ++ps3.clock;
+        ps3.app->tick();
+        const Row now = row(ps3.view(), "Iron Tide");
+        if (!has(now.detail, "Unpacking") || now.percent < 45) return;
+        drawn = true;
+        preview.draw("downloads-unpacking", ps3);
+        ps3.app->key(Key::Downloads);
+        CHECK(ps3.view().title == "Iron Tide");
+        while (ps3.app->work(Worker::Covers)) {}
+        preview.draw("game-unpacking", ps3);
+        ps3.app->key(Key::Downloads);
+    };
+    ps3.download();
+    CHECK(drawn);
+    ps3.files.before = nullptr;
+    preview.draw("downloads-unpacked", ps3.go_to("Hollow Peak"));
+}
+
 void many_downloads(Preview& preview) {
     Ps3 ps3;
     set_up(ps3);
-    ps3.open_platform("Super Nintendo").select_games(20).press({Key::Downloads, Key::Ok});
+    const auto uncovered = std::ranges::find(ps3.site.games, "Copper Jungle", &Game::name);
+    ps3.site.replies["/covers/" + std::to_string(uncovered->id) + ".png"] = {404, ""};
+    ps3.open_platform("Super Nintendo").select_games(22).press({Key::Downloads, Key::Ok});
     CHECK(ps3.view().kind == Kind::Downloads);
     times(ps3, Key::Down, 13);
     preview.draw("downloads-scrolled", ps3);
     preview.draw("downloads-menu", ps3.press(Key::Back));
+
+    // Finished ones below the others, first with all the hints that there can be.
+    for (Game& game : ps3.site.games) game.files[0].size = 90000;
+    ps3.files.files.erase(queueFile);
+    ps3.serve();
+    const Game& missing = ps3.site.games.at(3);
+    ps3.downloads.refuses[rb::file_address(origin, missing.id, missing.files[0].id, missing.files[0].name)] = FetchEnd::Missing;
+    ps3.start().open_platform("Super Nintendo").select_games(16).press({Key::Downloads, Key::Ok}).go_to(missing.name);
+    ps3.downloads.chunk = 9000;
+    ps3.downloads.beforeSink = [&](size_t sent) {
+        ++ps3.clock;
+        ps3.app->tick();
+        if (ps3.downloads.fetches.size() < 6 || sent < 45000) return;
+        preview.draw("downloads-finished-below", ps3);
+        ps3.press(Key::Select);
+        preview.draw("downloads-finished-below-paused", ps3);
+    };
+    ps3.app->work(Worker::Downloads);
+    preview.draw("downloads-cleared", ps3.press(Key::ChangeView));
 }
 
 void on_this_ps3(Preview& preview) {
@@ -316,6 +691,9 @@ void long_name(Preview& preview) {
     set_up(ps3);
     go_to_game(ps3.open_platform("Super Nintendo"), longName);
     preview.draw("library-long-name", ps3);
+    preview.draw("game-long-name", ps3.press(Key::Ok));
+    ps3.press({Key::Ok, Key::Ok});
+    preview.draw("downloads-long-name", ps3);
 }
 
 void waiting_and_failing(Preview& preview) {
@@ -341,16 +719,21 @@ void waiting_and_failing(Preview& preview) {
 }  // namespace
 
 int main(int count, char** arguments) {
-    if (count != 2 || SDL_Init(0) != 0) return 2;
+    if (count != 2 || SDL_SetMemoryFunctions(sdl_malloc, sdl_calloc, sdl_realloc, sdl_free) != 0 || SDL_Init(0) != 0) return 2;
     try {
         Preview preview(arguments[1]);
+        little_memory(preview);
         home(preview);
         pairing(preview);
         library(preview);
+        library_as_a_list(preview);
         on_this_ps3(preview);
         long_name(preview);
         waiting_and_failing(preview);
         many_downloads(preview);
+        game_pages(preview);
+        downloads(preview);
+        zips(preview);
     } catch (const std::exception& error) {
         std::printf("threw: %s\n", error.what());
         return 1;

@@ -3,6 +3,7 @@
 #include "text.hpp"
 
 #include <algorithm>
+#include <exception>
 #include <utility>
 
 namespace rb {
@@ -92,13 +93,17 @@ bool Lease::take() {
 
 bool Lease::renew() {
     if (!held_) return false;
-    std::string text;
-    const FileResult result = read_line(files_, leasePath, text);
-    const auto record = parse(text);
-    if (record && record->owner != owner_) return held_ = false;
-    if (result != FileResult::Failed && files_.write_atomic(leasePath, line(true))) {
-        renewed_ = now();
-        return true;
+    try {
+        std::string text;
+        const FileResult result = read_line(files_, leasePath, text);
+        const auto record = parse(text);
+        if (record && record->owner != owner_) return held_ = false;
+        if (result != FileResult::Failed && files_.write_atomic(leasePath, line(true))) {
+            renewed_ = now();
+            return true;
+        }
+    } catch (const std::exception&) {
+        // The memory is short: the same as a drive that can't be written.
     }
     return held_ = distance(now(), renewed_) < unsureSeconds;
 }
@@ -109,19 +114,27 @@ void Lease::ask() {
 }
 
 bool Lease::asked() const {
-    std::string text;
-    if (read_line(files_, askPath, text) != FileResult::Ok) return false;
-    const auto record = parse(text);
-    return record && record->owner != owner_;
+    try {
+        std::string text;
+        if (read_line(files_, askPath, text) != FileResult::Ok) return false;
+        const auto record = parse(text);
+        return record && record->owner != owner_;
+    } catch (const std::exception&) {
+        return false;  // asked again a second later
+    }
 }
 
 void Lease::give() {
     if (!held_) return;
     held_ = false;
-    std::string text;
-    read_line(files_, leasePath, text);
-    const auto record = parse(text);
-    if (record && record->owner == owner_) files_.write_atomic(leasePath, line(false));
+    try {
+        std::string text;
+        read_line(files_, leasePath, text);
+        const auto record = parse(text);
+        if (record && record->owner == owner_) files_.write_atomic(leasePath, line(false));
+    } catch (const std::exception&) {
+        // Then the other owner takes it after some seconds of silence.
+    }
 }
 
 }  // namespace rb

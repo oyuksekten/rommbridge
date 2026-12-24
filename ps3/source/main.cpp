@@ -49,19 +49,29 @@ int64_t now() { return static_cast<int64_t>(disk::milliseconds()); }
 
 // Times and memory of this start, for finding out why something is slow. Never an address, a name, a code or a token.
 // The pictures thread writes it, so that a busy disk doesn't hold up the screen, and at the end the main thread.
+// add never throws: when the memory is short, the line is left out.
 class Log {
 public:
     // Only for texts without anything of the player's.
     void add(const char* text) {
         const char* number = std::strrchr(text, ' ');
-        if (number) add(std::string(text, number).c_str(), std::strtol(number, nullptr, 10));
+        char what[100];
+        if (!number) return;
+        std::snprintf(what, sizeof what, "%.*s", static_cast<int>(number - text), text);
+        add(what, std::strtol(number, nullptr, 10));
     }
-    void add(const char* what, long long value) {
-        if (!lock_.ready()) return;
+    // False when it was left out.
+    bool add(const char* what, long long value) {
+        if (!lock_.ready()) return true;
         char line[120];
         std::snprintf(line, sizeof line, "%7lld ms  %s %lld\n", static_cast<long long>(now() - start_), what, value);
         const std::lock_guard<rb::Lock> guard(lock_);
-        waiting_ += line;
+        try {
+            waiting_ += line;
+        } catch (const std::exception&) {
+            return false;
+        }
+        return true;
     }
     void write() {
         if (!lock_.ready() || !fileLock_.ready()) return;
@@ -107,7 +117,12 @@ void system_event(u64 status, u64, void*) {
         case SYSUTIL_MENU_CLOSE: menuOpen = false; break;
         case SYSUTIL_DRAW_BEGIN: systemDraws = true; break;
         case SYSUTIL_DRAW_END: systemDraws = false; break;
-        default: keyboard.on_sysutil(status);
+        default:
+            try {
+                keyboard.on_sysutil(status);
+            } catch (const std::exception&) {
+                // No memory for the text. It may not throw through the console's code, and the keyboard closes without a text.
+            }
     }
 }
 
@@ -146,6 +161,13 @@ public:
     // The same picture again: what the system draws over the app needs that.
     void show_again() {
         if (otherIsOld_) copy();
+        otherIsOld_ = false;
+        flip();
+    }
+    // Goes on showing the last picture after drawing was given up halfway. Reading it back from the RSX is slow, but only
+    // the first of such frames in a row does it.
+    void keep_last() {
+        if (otherIsOld_) std::memcpy(color_buffer[curr_fb], color_buffer[curr_fb ^ 1], static_cast<size_t>(display_height) * color_pitch);
         otherIsOld_ = false;
         flip();
     }
@@ -195,7 +217,7 @@ PadState read_pads() {
                          (data.BTN_CIRCLE ? PadCircle : 0u) | (data.BTN_SQUARE ? PadSquare : 0u) |
                          (data.BTN_TRIANGLE ? PadTriangle : 0u) | (data.BTN_START ? PadStart : 0u) |
                          (data.BTN_L1 ? PadL1 : 0u) | (data.BTN_R1 ? PadR1 : 0u) | (data.BTN_L2 ? PadL2 : 0u) |
-                         (data.BTN_R2 ? PadR2 : 0u);
+                         (data.BTN_R2 ? PadR2 : 0u) | (data.BTN_SELECT ? PadSelect : 0u);
             if (data.len >= 8) held[port] |= stick_arrow(static_cast<int>(data.ANA_L_H), static_cast<int>(data.ANA_L_V));
         }
         all.held |= held[port];
@@ -306,7 +328,9 @@ private:
                     return static_cast<uint64_t>(seconds);
                 },
             .wait = [](int seconds) { sleep(static_cast<unsigned>(seconds)); },
-            .random = random});
+            .random = random,
+            .log = [this](const char* what, long long value) { log_.add(what, value); },
+            .smallCover = [this](std::string_view file) { return decoder_.small_cover(file); }});
         if (!decoder_.ready() || !start_threads())
             problem_ = std::string("The PS3 has no room left to run ") + appName + ". Close " + appName + " and start it again.";
     }
@@ -325,8 +349,13 @@ private:
         runs_ = {worker(rb::Worker::Jobs, 100000), worker(rb::Worker::Covers, 100000), worker(rb::Worker::Downloads, 1000000),
                  [this] {
                      while (!stopping_) {
-                         const bool more = decoder_.work();
-                         log_.write();
+                         bool more = false;
+                         try {
+                             more = decoder_.work();
+                             log_.write();
+                         } catch (const std::exception&) {
+                             // The memory is short. The shell asks for the picture again.
+                         }
                          if (!more) usleep(50000);
                      }
                  }};
@@ -337,6 +366,19 @@ private:
     void frame() {
         const int64_t time = now();
         sysUtilCheckCallback();
+        try {
+            update(time);
+        } catch (const std::exception&) {
+            // The memory is short: this frame is left out, and with it perhaps a key. The next one draws all again.
+            changed_ = true;
+            skipped_.add();
+            screen_.keep_last();
+        }
+        skipped_.tell(time, [this](int count) { return log_.add("short memory, skipped frames:", count); });
+        report(time);
+    }
+
+    void update(int64_t time) {
         const bool listening = !menuOpen && !systemDraws && !keyboard.is_open();
         const PadState pads = read_pads();
         const std::vector<rb::Key> keys = buttons_.press(pads.held, time, listening, pads.reported);
@@ -359,12 +401,14 @@ private:
         if (changed_ && !covered) {
             shell_.draw();
             changed_ = false;
-            slowestFrame_ = std::max(slowestFrame_, now() - time);
+            const int64_t took = now() - time;
+            slowestFrame_ = std::max(slowestFrame_, took);
+            allFrames_ += took;
+            ++drawn_;
             screen_.show();
         } else {
             screen_.show_again();
         }
-        report(time);
     }
 
     // True when that changed the View.
@@ -410,8 +454,9 @@ private:
         log_.add("slowest small write in ms:", static_cast<long long>(atomic));
         log_.add("slowest flush in ms:", static_cast<long long>(flush));
         log_.add("slowest frame in ms:", slowestFrame_);
+        if (drawn_ > 0) log_.add("average frame in ms:", allFrames_ / drawn_);  // of those that were drawn
         log_.add("free memory in KB:", free_kilobytes());
-        slowestFrame_ = 0;
+        slowestFrame_ = allFrames_ = drawn_ = 0;
     }
 
     // The console waits for this after Quit Game, so it ends in quitMilliseconds whatever the threads are doing.
@@ -426,8 +471,9 @@ private:
             screen_.show_again();
         }
         const bool ended = all_ended();
-        // A thread can hang in a DNS lookup. The disconnect that Jobs would have finished is done here then.
-        if (!ended && app_) app_->work(rb::Worker::Jobs);
+        // A thread can hang in a DNS lookup, or the memory was short. The disconnect that Jobs would have finished is done here
+        // then.
+        if (app_) app_->work(rb::Worker::Jobs);
         log_.add(ended ? "quit after ms:" : "quit without all threads after ms:", now() - start);
         log_.write();
         if (!ended) {
@@ -451,10 +497,12 @@ private:
     Buttons buttons_{circleIsOk_};
     KeyboardRequest request_;
     NetworkWatch network_;
+    SkippedFrames skipped_;
     std::array<std::function<void()>, 4> runs_;
     std::array<Thread, 4> threads_;
     std::string notice_;
     int64_t noticeUntil_ = 0, nextNetworkLook_ = 0, nextReport_ = now() + 60000, slowestFrame_ = 0;
+    int64_t allFrames_ = 0, drawn_ = 0;  // milliseconds, and how many
     bool changed_ = true;
 };
 

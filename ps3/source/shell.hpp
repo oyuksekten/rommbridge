@@ -1,5 +1,6 @@
 #pragma once
 #include "covers.hpp"
+#include "layout.hpp"
 #include "rb/app.hpp"
 #include "sb/image.hpp"
 #include "sbui/nav.hpp"
@@ -29,15 +30,23 @@ private:
     void draw_home();
     void draw_tile(const rb::Tile& tile, const sbui::Rect& box, bool chosen);
     void draw_library();
+    void draw_covers();
+    void draw_game_list();
+    void draw_game_row(const rb::Cell& cell, const sbui::Rect& row, bool chosen);
     void draw_name();
     void draw_letters();
     void draw_scroll_bar(int x, int y, int height, int first, int shown, int total);
     void draw_list(int x, int y, int width);
     void draw_message_in_the_middle(int x, int width);
     void draw_notice(int x, const std::string& text);
-    void draw_row(const rb::Row& row, int x, int y, int width, int height, bool focused);
+    void draw_download(const rb::Row& row, const layout::DownloadText& text, const sbui::Rect& box, const sbui::Rect& area, bool focused);
+    void draw_progress(const sbui::Rect& track, int percent);
+    void draw_button(const rb::Row& row, int x, int y, bool focused);
+    void draw_fact(const rb::Row& row, const layout::FactText& text, int x, int y);
+    void draw_row(const rb::Row& row, const layout::RowText& text, int x, int y, int width, bool focused);
     void draw_bar();
-    void draw_cover(const rb::Cell& cell, int x, int y, int width, int height, int nameSize);
+    // nameSize: of the name that stands in for the picture; 0 for only its first character. small: the library's small one.
+    void draw_cover(const std::string& cover, const std::string& name, const sbui::Rect& box, int nameSize, bool small = false);
     // Returns the y below it.
     int draw_message(int x, int y, int width, int size, int line, size_t most);
     std::string dots() const;
@@ -48,6 +57,9 @@ private:
     struct Shown {
         sb::gfx::Image image;  // null: no picture that can be shown
         int width = 0, height = 0;
+        // Only of a library's cover: the same for a row of the list.
+        sb::gfx::Image small;
+        int smallWidth = 0, smallHeight = 0;
     };
 
     CoverDecoder& decoder_;

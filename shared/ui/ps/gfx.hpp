@@ -14,7 +14,7 @@
 namespace ps::gfx
 {
     /// @brief The renderer to draw with, and the screen's size over the 1280x720 layout's.
-    void initialize(SDL_Renderer *renderer, float scale) noexcept;
+    void initialize(SDL_Renderer *renderer, float scale);
 
     SDL_Renderer *renderer() noexcept;
 
@@ -47,12 +47,13 @@ namespace ps::gfx
     void fonts_stop();
 
     /// @brief A rounded rectangle with anti-aliased corners, in layout units: the corners come from a cached quarter-disc per physical radius.
-    bool fill_round(int x, int y, int w, int h, int radius, sb::gfx::Color c) noexcept;
+    /// Throws std::bad_alloc when there is no memory for a new corner, like bar_glyph and sb::gfx::text; what is missing is made at a later call.
+    bool fill_round(int x, int y, int w, int h, int radius, sb::gfx::Color c);
 
     /// @brief A bar glyph (ps::draw_bar_glyph) filling the layout rect, anti-aliased at the screen's pixels. body is the disc or the
     /// box's rim, mark the symbol or the box's inside; at ps::Size::Big the glyph's parts grow by a quarter. False when nothing was drawn.
-    bool bar_glyph(ps::GlyphShape shape, int x, int y, int w, int h, sb::gfx::Color body, sb::gfx::Color mark, ps::Size size) noexcept;
+    bool bar_glyph(ps::GlyphShape shape, int x, int y, int w, int h, sb::gfx::Color body, sb::gfx::Color mark, ps::Size size);
 
-    /// @brief Wraps an SDL texture (taken over, destroyed with the image) as an sb::gfx image.
+    /// @brief Wraps an SDL texture (taken over, also when this throws; destroyed with the image) as an sb::gfx image.
     sb::gfx::Image texture(SDL_Texture *texture, int w, int h);
 } // namespace ps::gfx

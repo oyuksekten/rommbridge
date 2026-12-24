@@ -12,7 +12,9 @@ namespace {
 constexpr std::string_view firstLine = "RomMBridge queue\t1\n";
 constexpr std::array<std::string_view, 4> states = {"waiting", "ready", "paused", "attention"};
 constexpr std::array<std::string_view, 3> stages = {"fetching", "placing", "placed"};
-constexpr std::array<std::string_view, 3> checks = {"package", "hash", "size"};
+// The last one is a zip to unpack, whose size is checked. It has two fields more.
+constexpr std::array<std::string_view, 4> checks = {"package", "hash", "size", "zip"};
+constexpr size_t zipCheck = 3;
 
 // An item that is being downloaded or checked is waiting again after a restart.
 size_t state_index(State state) {
@@ -107,9 +109,28 @@ private:
 
 bool safe_place(const Place& place) {
     if (place.name.empty() || place.name == "." || place.name == ".." || place.name.find('/') != place.name.npos ||
-        !place.folder.starts_with('/'))
+        !place.folder.starts_with('/') || (is_unpacked(place) && !place.gameFolder.starts_with('/')))
         return false;
-    return (place.folder + "/").find("/../") == std::string::npos;
+    return (place.folder + "/" + place.gameFolder + "/").find("/../") == std::string::npos;
+}
+
+void write_file(Writer& rows, const RomFile& file, const Place& place, const Part& part) {
+    rows.add("file");
+    for (const std::string* field : {&file.name, &file.folder, &file.category, &file.updatedAt, &file.sha1, &file.md5,
+                                     &place.folder, &place.name, &part.hash, &part.validator})
+        rows.add(*field);
+    rows.add(static_cast<uint64_t>(file.id));
+    rows.add(file.size);
+    rows.add(part.position);
+    rows.add(checks[is_unpacked(place) ? zipCheck : static_cast<size_t>(place.check)]);
+    rows.add(part.checked ? "1" : "0");
+    rows.add(part.hadOld ? "1" : "0");
+    if (is_unpacked(place)) {
+        rows.add(place.gameFolder);
+        rows.add(part.again ? "1" : "0");
+    }
+    if (part.replaced) rows.add("1");  // a field that the first versions don't know, so only when it is needed
+    rows.end_line();
 }
 
 // FNV-1a, 64 bits. One changed byte always gives another number.
@@ -131,38 +152,30 @@ void write_entry(std::string& text, const Entry& entry) {
     std::string line, files;
     Writer out(line), rows(files);
     const Item& item = entry.item;
+    const bool placed = entry.stage == Stage::Placed;  // then it is ready, although the player may not see that yet
     out.add("item");
     for (const std::string* field : {&item.id, &item.rom.name, &item.rom.platformSlug, &item.rom.cover,
-                                     &item.place.whenReady, &item.origin, &item.reason})
+                                     &item.place.whenReady, &item.origin})
         out.add(*field);
+    out.add(placed ? std::string_view() : item.reason);
     out.add(static_cast<uint64_t>(item.rom.id));
-    out.add(states[state_index(item.state)]);
+    out.add(states[state_index(placed ? State::Ready : item.state)]);
     out.add(stages[static_cast<size_t>(entry.stage)]);
     for (const bool flag : {item.replace, item.sizeOnly, entry.removed, entry.clash}) out.add(flag ? "1" : "0");
     out.add(entry.parts.size());
-    for (size_t i = 0; i < entry.parts.size(); ++i) {
-        const auto& [file, place] = item.place.files[i];
-        const Part& part = entry.parts[i];
-        rows.add("file");
-        for (const std::string* field : {&file.name, &file.folder, &file.category, &file.updatedAt, &file.sha1,
-                                         &file.md5, &place.folder, &place.name, &part.hash, &part.validator})
-            rows.add(*field);
-        rows.add(static_cast<uint64_t>(file.id));
-        rows.add(file.size);
-        rows.add(part.position);
-        rows.add(checks[static_cast<size_t>(place.check)]);
-        rows.add(part.checked ? "1" : "0");
-        rows.add(part.hadOld ? "1" : "0");
-        rows.end_line();
-    }
+    if (has_zip(item)) out.add(entry.games.size());
+    for (size_t i = 0; i < entry.parts.size(); ++i)
+        write_file(rows, item.place.files[i].first, item.place.files[i].second, entry.parts[i]);
+    for (size_t i = 0; i < entry.games.size(); ++i)
+        write_file(rows, entry.games[i].first, entry.games[i].second, entry.gameParts[i]);
     text += '\n' + line + '\t' + check_number(line, files) + '\n' + files;
 }
 
-void read_file(Reader& in, Entry& entry) {
+void read_file(Reader& in, std::vector<std::pair<RomFile, Place>>& files, std::vector<Part>& parts) {
     in.next_line();
     in.require(in.text() == "file");
-    auto& [file, place] = entry.item.place.files.emplace_back();
-    Part& part = entry.parts.emplace_back();
+    auto& [file, place] = files.emplace_back();
+    Part& part = parts.emplace_back();
     file.missing = false;
     for (std::string* text : {&file.name, &file.folder, &file.category, &file.updatedAt, &file.sha1, &file.md5,
                               &place.folder, &place.name, &part.hash, &part.validator})
@@ -170,11 +183,28 @@ void read_file(Reader& in, Entry& entry) {
     file.id = in.number<int>();
     file.size = in.number<uint64_t>();
     part.position = in.number<uint64_t>();
-    place.check = static_cast<Check>(in.choice(checks));
+    const size_t check = in.choice(checks);
+    place.check = check == zipCheck ? Check::SizeOnly : static_cast<Check>(check);
     part.checked = in.flag();
     part.hadOld = in.flag();
+    if (check == zipCheck) {
+        place.gameFolder = in.text();
+        part.again = in.flag();
+        in.require(is_unpacked(place));
+    }
+    if (in.ok() && !in.line_done()) in.require(part.replaced = in.flag());
     in.require(in.line_done() && part.position <= file.size &&
                (!part.checked || part.position == file.size));
+}
+
+bool usable_games(const Entry& entry) {
+    for (size_t i = 0; i < entry.games.size(); ++i) {
+        const Place& place = entry.games[i].second;
+        if (!safe_place(place)) return false;
+        for (size_t other = 0; other < i; ++other)
+            if (entry.games[other].second.name == place.name && entry.games[other].second.folder == place.folder) return false;
+    }
+    return true;
 }
 
 void read_entry(Reader& in, Entry& entry) {
@@ -187,11 +217,17 @@ void read_entry(Reader& in, Entry& entry) {
     entry.stage = static_cast<Stage>(in.choice(stages));
     for (bool* flag : {&item.replace, &item.sizeOnly, &entry.removed, &entry.clash}) *flag = in.flag();
     const size_t files = in.number<size_t>();
+    const bool more = in.ok() && !in.line_done();  // only with a zip to unpack
+    const size_t games = more ? in.number<size_t>() : 0;
     in.require(in.line_done() && (item.state == State::Ready) == (entry.stage == Stage::Placed));
-    for (size_t i = 0; i < files && in.ok(); ++i) read_file(in, entry);
-    in.require(usable(item));
-    in.require(entry.stage == Stage::Fetching ||
-               std::ranges::all_of(entry.parts, [](const Part& part) { return part.checked; }));
+    for (size_t i = 0; i < files && in.ok(); ++i) read_file(in, item.place.files, entry.parts);
+    for (size_t i = 0; i < games && in.ok(); ++i) read_file(in, entry.games, entry.gameParts);
+    in.require(more == has_zip(item) && usable(item) && usable_games(entry));
+    if (entry.stage == Stage::Fetching) return;
+    in.require(!more || games > 0);
+    in.require(std::ranges::all_of(entry.gameParts, &Part::checked));
+    for (size_t i = 0; i < entry.parts.size(); ++i)
+        in.require(entry.parts[i].checked || (entry.stage == Stage::Placed && is_unpacked(item.place.files[i].second)));
 }
 
 // The first line and all lines after it that belong to files.
@@ -224,7 +260,7 @@ bool usable(const Item& item) {
         const auto& [file, place] = files[i];
         if (file.id < 0 || !safe_place(place)) return false;
         for (size_t other = 0; other < i; ++other)
-            if (files[other].second.name == place.name && files[other].second.folder == place.folder) return false;
+            if (same_file(files[other].second, place)) return false;
     }
     return true;
 }
