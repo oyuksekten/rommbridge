@@ -5,6 +5,8 @@
 #include "sb/image.hpp"
 #include "sbui/nav.hpp"
 
+#include <optional>
+
 // Draws App's View with SaveBridge's drawing code. For the main thread, after ps::gfx has been started.
 class Shell {
 public:
@@ -44,6 +46,7 @@ private:
     void draw_button(const rb::Row& row, int x, int y, bool focused);
     void draw_fact(const rb::Row& row, const layout::FactText& text, int x, int y);
     void draw_row(const rb::Row& row, const layout::RowText& text, int x, int y, int width, bool focused);
+    void draw_card();
     void draw_bar();
     // nameSize: of the name that stands in for the picture; 0 for only its first character. small: the library's small one.
     void draw_cover(const std::string& cover, const std::string& name, const sbui::Rect& box, int nameSize, bool small = false);
@@ -66,7 +69,8 @@ private:
     const bool circleIsOk_;
     RecentCovers<Shown> covers_{coversKept}, icons_{iconsKept};
     sb::gfx::Image logo_;
-    rb::View view_;
+    rb::View view_;                 // the page
+    std::optional<rb::View> card_;  // the Card over it, without View::under
     std::string notice_;
     int dotCount_ = 1;
     int firstRow_ = 0;

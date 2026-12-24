@@ -23,12 +23,15 @@ namespace {
 
 // Written when the player has seen the reminder about the automatic power-off.
 const std::string remindedPath = std::string(dataFolder) + "/reminded.txt";
-// A choice of the player with its own small file, which holds one of two lines. Anything else there, or no file, means no.
+// A choice of the player with its own small file, which holds one of these lines. Anything else there, or no file, means
+// the first one.
+template <typename Value>
 struct Remembered {
     const std::string path;
-    const std::string_view yesLine, noLine;
-    bool yes = false, toWrite = false;  // toWrite: yes isn't on the drive yet
-    bool known = false;                 // what the file says was read, or the player has chosen since
+    const std::vector<std::pair<Value, std::string_view>> lines;
+    Value value = {};
+    bool toWrite = false;  // value isn't on the drive yet
+    bool known = false;    // what the file says was read, or the player has chosen since
 };
 constexpr uint64_t saveEvery = 64ull << 20;  // see Queue
 constexpr int listStep = 5;            // rows, for L1 and R1
@@ -40,10 +43,10 @@ constexpr int stallSeconds = 10;        // without a byte
 
 static_assert(gamesShown == coverShape.shown && listShape.shown < gamesShown);
 
-// The first five are what the menu's Home shows. Downloads and Settings take their place, and Summary and Question open
-// on top of all, in this order.
-enum class Screen { Address, Pairing, Home, Games, Game, Downloads, Settings, Summary, Question };
-constexpr size_t screenCount = 9;
+// The first five are what the menu's Home shows. Downloads and Settings take their place, and Sort, a card over Games,
+// Summary and Question open on top of all, in this order.
+enum class Screen { Address, Pairing, Home, Games, Game, Downloads, Settings, Sort, Summary, Question };
+constexpr size_t screenCount = 10;
 
 // The menu, in its order.
 enum class MenuPlace { Home, Downloads, Settings };
@@ -154,9 +157,7 @@ void keep_chosen_files(const Item& item, Rom& fresh) {
 struct WantedPart {
     int visit = 0, networkReturns = 0;  // listVisit_ and networkReturns_ when it was asked for
     int first = 0;
-    bool letters = false;
-    std::vector<int> platforms = {};  // empty: all consoles
-    std::string search = {};
+    RomQuery query = {};
 };
 
 struct PictureFile {
@@ -173,11 +174,12 @@ struct ReadPart {
 // leaves its place empty. No value when stillWanted, asked before each request but the first, says no.
 std::optional<Api> read_games(Romm& romm, const WantedPart& part, const std::function<bool()>& stillWanted, ReadPart& read) {
     int limit = GameList::perLoad, failedEnd = 0;  // failedEnd: of the last request that was too large
-    bool letters = part.letters, leftOut = false;
+    RomQuery query = part.query;
+    bool leftOut = false;
     for (int at = part.first, end = part.first + GameList::perLoad; at < end;) {
         if ((at > part.first || failedEnd > 0) && !stillWanted()) return {};
         RomPage page;
-        const Api api = romm.roms(part.platforms, part.search, at, limit, page, letters);
+        const Api api = romm.roms(query, at, limit, page);
         if ((api == Api::BadReply || api == Api::NoMemory) && limit > 1) {
             failedEnd = at + limit;
             limit /= 2;
@@ -188,8 +190,8 @@ std::optional<Api> read_games(Romm& romm, const WantedPart& part, const std::fun
         } else if (api != Api::Ok) {
             return api;
         } else {
-            if (letters) read.letters = std::move(page.letters);
-            letters = false;
+            if (query.letters) read.letters = std::move(page.letters);
+            query.letters = false;
             read.total = page.total;
             end = std::min(part.first + GameList::perLoad, page.total);  // the library can change in between
             read.roms.resize(static_cast<size_t>(std::max(end - part.first, 0)));
@@ -231,6 +233,7 @@ public:
         const std::lock_guard<Lock> guard(lock_);
         // First, so before the consoles or a library are there.
         later([this] { read(asList_, &Work::show_as_list); });
+        later([this] { read(sort_, &Work::sort_by); });
         later([this] { read(showAll_, &Work::show_all); });
         later([this] {
             if (!read(keepZips_, &Work::keep_zips)) keep_zips_for_now();
@@ -290,61 +293,8 @@ public:
             return view;
         }
         const std::lock_guard<Lock> guard(lock_);
-        const Screen screen = top();
-        const Page& page = pages_[static_cast<size_t>(screen)];
-        const std::string origin = account_now().origin;
-        view.kind = kind(screen);
-        if (has_menu()) {
-            for (const auto& [place, text] : menuPlaces)
-                view.menu.push_back({text, place == MenuPlace::Downloads ? static_cast<int>(to_go(items_)) : 0});
-            view.place = static_cast<int>(place_);
-            view.inMenu = in_menu();
-            view.who = shown_server(origin);
-        }
-        view.title = page.title;
-        view.message = screen == Screen::Downloads ? downloads_message() : page.message;
-        if (screen == Screen::Game && view.message.empty()) view.message = gameNote_;
-        if (screen == Screen::Home && view.message.empty() && !busy_ && !consoles_.empty() && shown_consoles() == 0)
-            view.message = "Your RomM server has no games for this PS3.\nSettings can show all consoles.";
-        if (screen == Screen::Address && view.message.empty())
-            view.message = "Type the address of your RomM server, for example romm.example.com";
-        view.waiting = busy_ && screen == screen_;
-        view.keyboard = keyboard_;
-        view.total = static_cast<int>(page.rows.size());
-        if (!page.rows.empty()) {
-            const size_t end = std::min(page.first + rowsShown, page.rows.size());
-            view.rows.assign(page.rows.begin() + static_cast<std::ptrdiff_t>(page.first),
-                             page.rows.begin() + static_cast<std::ptrdiff_t>(end));
-            view.first = static_cast<int>(page.first);
-            if (takes_cursor(page.rows[page.cursor])) view.cursor = static_cast<int>(page.cursor - page.first);
-        }
-        if (screen == Screen::Downloads && !page.rows.empty()) {
-            for (Row& row : view.rows) row.coverReady = cover_ready(row.cover);
-            view.rows[page.cursor - page.first].files = file_lines(items_[page.cursor]);
-        }
-        if (screen == Screen::Home) add_tiles(view);
-        if (screen == Screen::Downloads) view.detail = queue_text(items_);
-        if (screen == Screen::Games) {
-            const int first = games_.first(), total = std::max(games_.total(), 0);
-            for (int place = first; place < std::min(first + shape().shown, total); ++place) view.cells.push_back(cell_at(place, origin));
-            view.asList = asList_.yes;
-            view.first = first;
-            view.total = total;
-            if (total > 0) {
-                view.cursor = games_.cursor() - first;
-                view.detail = games_text(static_cast<size_t>(total));
-            }
-            for (const Letter& letter : games_.letters()) view.letters += letter.name;
-            view.letter = games_.letter();
-            if (view.message.empty()) {
-                view.message = games_message();
-                view.waiting = games_missing() && listProblem_.empty();
-            }
-        }
-        if (screen == Screen::Game) view.cells.push_back(cell(game_));
-        if (screen == Screen::Pairing && pairing_) view.qr = shown_address(pairing_->code.pageWithCode);
-        view.bar = bar(screen);
-        view.keys = keys(screen);
+        view = view_of(top());
+        if (view.kind == Kind::Card) view.under.push_back(view_of(open_screen()));
         return view;
     }
 
@@ -368,6 +318,7 @@ public:
             if (worker == Worker::Jobs) {
                 finish_disconnect();
                 write(asList_);
+                write(sort_);
                 write(showAll_);
                 write(keepZips_);
             }
@@ -513,7 +464,8 @@ private:
     }
 
     // use: sets it, with lock_ held. False when it isn't known what the file says. Doesn't throw.
-    bool read(Remembered& choice, void (Work::*use)(bool)) {
+    template <typename Value>
+    bool read(Remembered<Value>& choice, void (Work::*use)(Value)) {
         char text[16] = {};
         size_t got = 0;
         {
@@ -525,31 +477,36 @@ private:
             const std::lock_guard<Lock> guard(lock_);
             if (choice.known) return true;  // the player was faster
             if (result == FileResult::Failed) return false;
-            (this->*use)(result == FileResult::Ok && std::string_view(text, got) == choice.yesLine);
+            const auto line = std::ranges::find(choice.lines, std::string_view(text, got), [](const auto& one) { return one.second; });
+            const bool found = result == FileResult::Ok && line != choice.lines.end();
+            (this->*use)(found ? line->first : choice.lines.front().first);
             return choice.known = true;
         } catch (const std::exception&) {
             return false;
         }
     }
     // After a failure it is tried again with the player's next change of it, and when the app closes. Only for the Jobs thread.
-    void write(Remembered& choice) {
-        bool yes = false;
+    template <typename Value>
+    void write(Remembered<Value>& choice) {
+        Value value = {};
         {
             const std::lock_guard<Lock> guard(lock_);
             if (!std::exchange(choice.toWrite, false)) return;
-            yes = choice.yes;
+            value = choice.value;
         }
         try {
-            if (files_.write_atomic(choice.path, yes ? choice.yesLine : choice.noLine)) return;
+            const auto line = std::ranges::find(choice.lines, value, [](const auto& one) { return one.first; });
+            if (files_.write_atomic(choice.path, line->second)) return;
         } catch (const std::exception&) {
         }
         const std::lock_guard<Lock> guard(lock_);
         choice.toWrite = true;  // the next try writes what is chosen then
     }
-    // The player wants the other one. This one needs lock_ held.
-    void change(Remembered& choice, void (Work::*use)(bool)) {
+    // The player wants this one. This needs lock_ held.
+    template <typename Value>
+    void change(Remembered<Value>& choice, Value value, void (Work::*use)(Value)) {
         later([this, &choice] { write(choice); });  // does nothing when the next line throws
-        (this->*use)(!choice.yes);
+        (this->*use)(value);
         choice.toWrite = choice.known = true;
     }
 
@@ -848,9 +805,10 @@ private:
     Screen top() const {
         if (!answers_.empty()) return Screen::Question;
         if (offer_) return Screen::Summary;
+        if (sorting_) return Screen::Sort;
         return open_screen();
     }
-    // Without a summary or a question on top of it.
+    // Without a card, a summary or a question on top of it.
     Screen open_screen() const {
         switch (place_) {
             case MenuPlace::Downloads: return Screen::Downloads;
@@ -866,6 +824,7 @@ private:
             case Screen::Games: return Kind::Library;
             case Screen::Game: return Kind::Game;
             case Screen::Downloads: return Kind::Downloads;
+            case Screen::Sort: return Kind::Card;
             default: return Kind::Rows;
         }
     }
@@ -942,6 +901,7 @@ private:
             case Screen::Game: return key_on_game(key);
             case Screen::Downloads: return key_on_downloads(key);
             case Screen::Settings: return key_on_settings(key);
+            case Screen::Sort: return key_on_sort(key);
             case Screen::Summary: return key_on_summary(key);
             case Screen::Question: return key_on_question(key);
         }
@@ -1000,15 +960,15 @@ private:
                 {deleteZipsText, keepZips ? "Off" : "On"},
                 {disconnectText}};
     }
-    void list_settings() { set_rows(page(Screen::Settings), settings_rows(showAll_.yes, keepZips_.yes)); }
+    void list_settings() { set_rows(page(Screen::Settings), settings_rows(showAll_.value, keepZips_.value)); }
     bool on_setting(std::string_view text) const {
         const Page& page = pages_[static_cast<size_t>(Screen::Settings)];
         return page.cursor < page.rows.size() && page.rows[page.cursor].text == text;
     }
     // Whether Home has the consoles that the PS3 can't play too. When it throws, nothing has changed.
     void show_all(bool all) {
-        std::vector<Row> rows = settings_rows(all, keepZips_.yes);
-        showAll_.yes = all;
+        std::vector<Row> rows = settings_rows(all, keepZips_.value);
+        showAll_.value = all;
         set_rows(page(Screen::Settings), std::move(rows));
         // The order stays, so the chosen tile keeps its place while it is there.
         const int count = shown_consoles();
@@ -1017,20 +977,20 @@ private:
         homeFirst_ = std::min(homeFirst_, std::max(lastRow - tilesShown + tileColumns, 0));
     }
     void keep_zips(bool keep) {
-        std::vector<Row> rows = settings_rows(showAll_.yes, keep);
-        keepZips_.yes = keep;
+        std::vector<Row> rows = settings_rows(showAll_.value, keep);
+        keepZips_.value = keep;
         set_rows(page(Screen::Settings), std::move(rows));
     }
     // These lock.
     bool keeps_zips() const {
         const std::lock_guard<Lock> guard(lock_);
-        return keepZips_.yes;
+        return keepZips_.value;
     }
     // A deleted zip can't be brought back, so while the player's choice can't be read, zips stay. Doesn't throw.
     void keep_zips_for_now() {
         const std::lock_guard<Lock> guard(lock_);
         if (keepZips_.known) return;
-        keepZips_.yes = true;
+        keepZips_.value = true;
         try {
             list_settings();
         } catch (const std::exception&) {
@@ -1050,8 +1010,8 @@ private:
     void key_on_settings(Key key) {
         if (key == Key::Downloads) return open_downloads();
         if (key == Key::Back) return open_menu();
-        if (key == Key::Ok && on_setting(showAllText)) return change(showAll_, &Work::show_all);
-        if (key == Key::Ok && on_setting(deleteZipsText)) return change(keepZips_, &Work::keep_zips);
+        if (key == Key::Ok && on_setting(showAllText)) return change(showAll_, !showAll_.value, &Work::show_all);
+        if (key == Key::Ok && on_setting(deleteZipsText)) return change(keepZips_, !keepZips_.value, &Work::keep_zips);
         if (key != Key::Ok || !on_setting(disconnectText)) return;
         ask("Disconnect from RomM?",
             "This PS3 is signed out of " + shown_server(account_now().origin) +
@@ -1331,7 +1291,7 @@ private:
     static bool playable(const Console& console) { return console.why.empty(); }
     // How many of consoles_ Home has, from the first one on.
     int shown_consoles() const {
-        return static_cast<int>(showAll_.yes ? std::ssize(consoles_) : std::ranges::count_if(consoles_, playable));
+        return static_cast<int>(showAll_.value ? std::ssize(consoles_) : std::ranges::count_if(consoles_, playable));
     }
 
     const Console* console_at_cursor() const {
@@ -1401,6 +1361,7 @@ private:
         ++listVisit_;
         games_ = GameList();
         listProblem_.clear();
+        sorting_ = false;
         arrived_.clear();  // the look at the drive that comes with each part finds what is there
     }
 
@@ -1408,7 +1369,8 @@ private:
     // which parts are missing.
     void show_games(Platform platform, std::string search) {
         std::string title = platform.name + (search.empty() ? "" : ", search: " + search);
-        GameList games(search.empty());
+        const bool byName = sort_.value == Sort::NameUp || sort_.value == Sort::NameDown;
+        GameList games(search.empty() && byName);
         games.shape(shape());
         std::vector<int> asked;
         if (platform.id != 0) {
@@ -1429,7 +1391,7 @@ private:
     std::optional<WantedPart> wanted_part() const {
         const std::optional<int> first = list_open() && listProblem_.empty() ? games_.wanted() : std::nullopt;
         if (!first) return {};
-        return WantedPart{listVisit_, networkReturns_, *first, games_.letters_wanted(), platformsAsked_, search_};
+        return WantedPart{listVisit_, networkReturns_, *first, {platformsAsked_, search_, sort_.value, games_.letters_wanted()}};
     }
     // Whether its games would still be kept.
     bool of_use(const WantedPart& part) const {
@@ -1462,7 +1424,7 @@ private:
         // With an empty queue this only finds out what is on the drive.
         const BatchPlan here = plan_batch(roms, folders_, files_, {}, false);
         GamePart loaded{.games = {}, .total = read.total, .letters = {}};
-        if (part.letters) loaded.letters = std::move(read.letters);
+        if (part.query.letters) loaded.letters = std::move(read.letters);
         for (std::optional<Rom>& rom : read.roms) {
             std::optional<Game>& game = loaded.games.emplace_back();
             if (!rom) continue;
@@ -1481,6 +1443,35 @@ private:
         refresh();
     }
 
+    // ---- The order of the games
+
+    void open_sort() {
+        std::vector<Row> rows;
+        size_t cursor = 0;
+        for (const auto& [sort, line] : sort_.lines) {
+            const bool chosen = sort == sort_.value;
+            if (chosen) cursor = rows.size();
+            rows.push_back({.text = sort_text(sort), .tick = chosen ? Tick::On : Tick::Off});
+        }
+        page(Screen::Sort) = {"Sort by", "", std::move(rows), cursor};
+        sorting_ = true;
+    }
+    void key_on_sort(Key key) {
+        if (key == Key::Back) sorting_ = false;
+        if (key == Key::Ok) change(sort_, sort_.lines[page(Screen::Sort).cursor].first, &Work::sort_by);
+    }
+    // An open list begins again. When it throws, nothing has changed.
+    void sort_by(Sort sort) {
+        const Sort before = std::exchange(sort_.value, sort);
+        if (screen_ != Screen::Games) return;
+        try {
+            show_games(platform_, search_);
+        } catch (...) {
+            sort_.value = before;
+            throw;
+        }
+    }
+
     // Whether the cursor is on a place that isn't loaded. Also before the first answer.
     bool games_missing() const { return games_.total() != 0 && !games_.loaded(games_.cursor()); }
 
@@ -1490,9 +1481,9 @@ private:
         return listProblem_.empty() ? "Loading the games" : listProblem_;
     }
 
-    const GameShape& shape() const { return asList_.yes ? listShape : coverShape; }
+    const GameShape& shape() const { return asList_.value ? listShape : coverShape; }
     void show_as_list(bool list) {
-        asList_.yes = list;
+        asList_.value = list;
         games_.shape(shape());
     }
 
@@ -1524,7 +1515,8 @@ private:
             keyboard_ = Keyboard{all_consoles() ? searchAll : "Search " + platform_.name, search_};
             return;
         }
-        if (key == Key::ChangeView) return change(asList_, &Work::show_as_list);
+        if (key == Key::ChangeView) return change(asList_, !asList_.value, &Work::show_as_list);
+        if (key == Key::Sort) return open_sort();
         if (key == Key::Downloads && selected_.empty()) return open_downloads();
         if (key == Key::Next || key == Key::Previous || key == Key::NextLetter || key == Key::PreviousLetter)
             return move_in_games(key);
@@ -1569,7 +1561,7 @@ private:
         game.downloadable = !placed.files.empty();
     }
 
-    // In the order of RomM's list, which is by name.
+    // By name in every order of the list, because they can be from several lists.
     std::vector<Rom> roms_selected() const {
         std::vector<Rom> roms;
         for (const Game& game : selected_) roms.push_back(chosen(game.rom));
@@ -1785,9 +1777,10 @@ private:
 
     enum class Choice { Start, Replace, GoBack };
 
-    // Only on the page that asked for it, and never under the player's fingers in the menu or over a question.
+    // Only on the page that asked for it, and never under the player's fingers in the menu, or over a card or a
+    // question.
     void show_waiting_offer() {
-        if (offer_ || keyboard_ || in_menu() || place_ == MenuPlace::Settings || !answers_.empty()) return;
+        if (offer_ || sorting_ || keyboard_ || in_menu() || place_ == MenuPlace::Settings || !answers_.empty()) return;
         std::optional<Offer>& waiting = place_ == MenuPlace::Downloads ? offerInDownloads_ : offerThere_;
         if (waiting && waiting->from == From::Retry && !needs_attention(waiting->retried)) waiting.reset();
         if (!waiting) return;
@@ -2092,13 +2085,73 @@ private:
 
     // ---- What the View adds
 
+    // One page, without what is below or on top of it.
+    View view_of(Screen screen) const {
+        View view;
+        const Page& page = pages_[static_cast<size_t>(screen)];
+        const std::string origin = account_now().origin;
+        view.kind = kind(screen);
+        if (has_menu()) {
+            for (const auto& [place, text] : menuPlaces)
+                view.menu.push_back({text, place == MenuPlace::Downloads ? static_cast<int>(to_go(items_)) : 0});
+            view.place = static_cast<int>(place_);
+            view.inMenu = in_menu();
+            view.who = shown_server(origin);
+        }
+        view.title = page.title;
+        view.message = screen == Screen::Downloads ? downloads_message() : page.message;
+        if (screen == Screen::Game && view.message.empty()) view.message = gameNote_;
+        if (screen == Screen::Home && view.message.empty() && !busy_ && !consoles_.empty() && shown_consoles() == 0)
+            view.message = "Your RomM server has no games for this PS3.\nSettings can show all consoles.";
+        if (screen == Screen::Address && view.message.empty())
+            view.message = "Type the address of your RomM server, for example romm.example.com";
+        view.waiting = busy_ && screen == screen_;
+        view.keyboard = keyboard_;
+        view.total = static_cast<int>(page.rows.size());
+        if (!page.rows.empty()) {
+            const size_t end = std::min(page.first + rowsShown, page.rows.size());
+            view.rows.assign(page.rows.begin() + static_cast<std::ptrdiff_t>(page.first),
+                             page.rows.begin() + static_cast<std::ptrdiff_t>(end));
+            view.first = static_cast<int>(page.first);
+            if (takes_cursor(page.rows[page.cursor])) view.cursor = static_cast<int>(page.cursor - page.first);
+        }
+        if (screen == Screen::Downloads && !page.rows.empty()) {
+            for (Row& row : view.rows) row.coverReady = cover_ready(row.cover);
+            view.rows[page.cursor - page.first].files = file_lines(items_[page.cursor]);
+        }
+        if (screen == Screen::Home) add_tiles(view);
+        if (screen == Screen::Downloads) view.detail = queue_text(items_);
+        if (screen == Screen::Games) {
+            const int first = games_.first(), total = std::max(games_.total(), 0);
+            for (int place = first; place < std::min(first + shape().shown, total); ++place) view.cells.push_back(cell_at(place, origin));
+            view.asList = asList_.value;
+            view.first = first;
+            view.total = total;
+            if (total > 0) {
+                view.cursor = games_.cursor() - first;
+                view.detail = games_text(static_cast<size_t>(total));
+            }
+            for (const Letter& letter : games_.letters()) view.letters += letter.name;
+            view.letter = games_.letter();
+            if (view.message.empty()) {
+                view.message = games_message();
+                view.waiting = games_missing() && listProblem_.empty();
+            }
+        }
+        if (screen == Screen::Game) view.cells.push_back(cell(game_));
+        if (screen == Screen::Pairing && pairing_) view.qr = shown_address(pairing_->code.pageWithCode);
+        view.bar = bar(screen);
+        view.keys = keys(screen);
+        return view;
+    }
+
     // origin: of the server that is paired.
     Cell cell_at(int place, const std::string& origin) const {
         if (!games_.loaded(place)) return {.loaded = false};
         const Game* game = games_.at(place);
         if (!game) return {.name = "This game can't be shown"};
         Cell result = cell(*game);
-        if (!asList_.yes) return result;
+        if (!asList_.value) return result;
         if (const Item* item = download_of(*game, origin)) {
             result.state = item_state(*item);
             result.inDownloads = true;
@@ -2129,7 +2182,8 @@ private:
     std::string bar(Screen screen) const {
         const auto free = freeBytes_ > 0 ? std::optional(freeBytes_) : std::nullopt;
         switch (screen) {
-            case Screen::Games: {
+            case Screen::Games:
+            case Screen::Sort: {
                 uint64_t bytes = 0;
                 for (const Game& game : selected_) bytes += game.bytes;
                 return selection_text(selected_.size(), bytes, free);
@@ -2187,7 +2241,8 @@ private:
                     add(Key::Ok, "Try again");
                 }
                 add(Key::Search, "Search");
-                add(Key::ChangeView, asList_.yes ? "Covers" : "List");
+                add(Key::ChangeView, asList_.value ? "Covers" : "List");
+                add(Key::Sort, "Sort");
                 if (games_.total() > shape().page()) add(Key::Next, "Page");
                 if (!games_.letters().empty()) add(Key::NextLetter, "Letter");
                 // Without a selection Start opens Downloads here too. The bar has no room to say so.
@@ -2217,6 +2272,10 @@ private:
                 if (std::ranges::contains(items_, State::Ready, &Item::state)) add(Key::ChangeView, "Clear finished");
                 add_pages();
                 add(Key::Back, downloads_go_back() ? "Back" : "Menu");
+                return keys;
+            case Screen::Sort:
+                add(Key::Ok, "Choose");
+                add(Key::Back, "Back");
                 return keys;
             case Screen::Summary:
             case Screen::Question:
@@ -2271,8 +2330,8 @@ private:
     std::optional<Pairing> pairing_;
 
     std::vector<Console> consoles_;  // all with games, first those that the PS3 can play
-    Remembered showAll_{std::string(dataFolder) + "/consoles.txt", "all\n", "playable\n"};
-    Remembered keepZips_{std::string(dataFolder) + "/keep-zips.txt", "keep\n", "delete\n"};
+    Remembered<bool> showAll_{std::string(dataFolder) + "/consoles.txt", {{false, "playable\n"}, {true, "all\n"}}};
+    Remembered<bool> keepZips_{std::string(dataFolder) + "/keep-zips.txt", {{false, "delete\n"}, {true, "keep\n"}}};
     int homeCursor_ = 0, homeFirst_ = 0;        // places in consoles_
     std::map<std::string, PictureFile> icons_;  // by Console::icon, at most iconsKept
     std::set<std::string> noIcon_;              // those that the server doesn't have. Never written to the drive
@@ -2281,7 +2340,15 @@ private:
     std::vector<int> platformsAsked_;  // the same for the server, chosen when the list was opened: empty for all consoles
     std::string search_;
     GameList games_;
-    Remembered asList_{std::string(dataFolder) + "/view.txt", "list\n", "covers\n"};  // the games of all consoles
+    Remembered<bool> asList_{std::string(dataFolder) + "/view.txt", {{false, "covers\n"}, {true, "list\n"}}};  // the games of all consoles
+    Remembered<Sort> sort_{std::string(dataFolder) + "/sort.txt",  // the same. The card has them in this order
+                           {{Sort::NameUp, "name-up\n"},
+                            {Sort::NameDown, "name-down\n"},
+                            {Sort::Added, "added\n"},
+                            {Sort::Largest, "largest\n"},
+                            {Sort::Released, "released\n"},
+                            {Sort::Rated, "rated\n"}}};
+    bool sorting_ = false;     // the card for sort_ is open, over the list
     int listVisit_ = 0;        // another one for each console or search that is opened
     std::string listProblem_;  // why the last part didn't come. Until it is empty again no other one is asked for
     int networkReturns_ = 0;   // how often network_back was called

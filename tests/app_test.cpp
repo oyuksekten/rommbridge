@@ -3886,11 +3886,12 @@ TEST(choices_that_cannot_be_written_are_tried_again) {
         ps3.app->stop();
         CHECK(!ps3.app->work(Worker::Jobs) && writes == 2 && !ps3.files.files.contains(keepFile));
     }
-    for (const std::string& file : {data + "/view.txt", data + "/consoles.txt"}) {
+    for (const std::string& file : {data + "/view.txt", data + "/sort.txt", data + "/consoles.txt"}) {
         Ps3 ps3;
         ps3.start();
         fail_on(ps3, "write_atomic", 1, false, {}, file);
         if (file.ends_with("view.txt")) ps3.open_platform("Super Nintendo").press(Key::ChangeView);
+        else if (file.ends_with("sort.txt")) ps3.open_platform("Super Nintendo").press({Key::Sort, Key::Down, Key::Ok});
         else ps3.open_settings().go_to("Show all").press(Key::Ok);
         CHECK(!ps3.files.files.contains(file));
         ps3.app->stop();
@@ -4040,6 +4041,196 @@ TEST(parts_of_a_search_have_the_same_consoles) {
     CHECK(asked == 4 && ps3.site.count("&platform_ids=2&platform_ids=1&") == asked);
 }
 
+// ---- Sorting
+
+namespace {
+const std::string sortFile = data + "/sort.txt";
+// 60 games. The larger ones have the lower numbers.
+std::vector<Game> smaller_and_smaller() {
+    std::vector<Game> games = many_games(60);
+    for (size_t i = 0; i < games.size(); ++i) games[i].files[0].size = 100000 - 1000 * i;
+    std::ranges::rotate(games, games.begin() + 7);
+    for (size_t i = 0; i < games.size(); ++i) games[i].name = (i < 30 ? "A" : "B") + std::to_string(100 + i);
+    return games;
+}
+// Opens the card and chooses this row.
+Ps3& sort_by(Ps3& ps3, const std::string& text) { return ps3.press(Key::Sort).go_to(text).press(Key::Ok); }
+std::string last_list(Ps3& ps3) {
+    std::string url;
+    for (const rb::Request& request : ps3.site.asked)
+        if (has(request.url, "/api/roms?")) url = request.url;
+    return url;
+}
+}  // namespace
+
+TEST(sort_card) {
+    Ps3 ps3;
+    open_games(ps3, smaller_and_smaller()).press({Key::Down, Key::Down, Key::Select, Key::Right, Key::Select});
+    const View page = ps3.view();
+    CHECK(label(page, Key::Sort) == "Sort" && page.under.empty());
+    const int asked = requests(ps3);
+    View card = ps3.press(Key::Sort).view();
+    CHECK(card.kind == Kind::Card && card.title == "Sort by" && card.cursor == 0 && card.total == 6);
+    std::vector<std::string> texts;
+    for (const Row& row : card.rows) {
+        texts.push_back(row.text);
+        CHECK(row.tick == (row.text == "Name A-Z" ? rb::Tick::On : rb::Tick::Off));
+    }
+    CHECK((texts == std::vector<std::string>{"Name A-Z", "Name Z-A", "Newest added", "Largest first", "Release date", "Best rated"}));
+    CHECK((card.keys == std::vector<std::pair<Key, std::string>>{{Key::Ok, "Choose"}, {Key::Back, "Back"}}));
+    CHECK(card.under.size() == 1 && card.under.at(0) == page);  // the page below it stays as it was
+
+    // Nothing else can be done meanwhile, and Circle changes nothing.
+    ps3.press({Key::Left, Key::Right, Key::Select, Key::Search, Key::Downloads, Key::ChangeView, Key::NextLetter, Key::Sort});
+    CHECK(ps3.view() == card);
+    CHECK(ps3.press({Key::Down, Key::Down}).view().cursor == 2);
+    CHECK(ps3.press(Key::Back).view() == page && requests(ps3) == asked && !ps3.files.files.contains(sortFile));
+
+    sort_by(ps3, "Largest first");
+    const View sorted = ps3.view();
+    CHECK(sorted.kind == Kind::Library && sorted.title == "Super Nintendo" && sorted.cursor == 0 && sorted.first == 0);
+    CHECK(at_cursor(sorted).id == 100 && sorted.cells.at(14).id == 114 && sorted.total == 60);
+    CHECK(sorted.bar == page.bar && sorted.bar.starts_with("2 games, "));
+    CHECK(has(last_list(ps3), "&order_by=fs_size_bytes&order_dir=desc&"));
+    card = ps3.press(Key::Sort).view();
+    CHECK(card.cursor == 3 && card.rows.at(3).tick == rb::Tick::On && card.rows.at(0).tick == rb::Tick::Off);
+    ps3.press(Key::Back).press({Key::Select, Key::Down});
+    CHECK(ps3.view().bar.starts_with("3 games, "));
+
+    // Also the one that is chosen already.
+    const int before = requests(ps3);
+    sort_by(ps3, "Largest first");
+    CHECK(ps3.view().cursor == 0 && ps3.view().first == 0 && requests(ps3) > before);
+}
+
+TEST(sorting_only_in_a_list_of_games) {
+    Ps3 ps3;
+    ps3.start();
+    const auto nothing = [&] {
+        CHECK(label(ps3.view(), Key::Sort).empty());
+        const View before = ps3.view();
+        CHECK(ps3.press(Key::Sort).view() == before);
+    };
+    nothing();
+    ps3.press(Key::Left);
+    nothing();
+    ps3.press(Key::Right).open_platform("Super Nintendo").press(Key::Ok);
+    CHECK(ps3.view().kind == Kind::Game);
+    nothing();
+    ps3.press({Key::Back, Key::Left});
+    CHECK(ps3.view().inMenu);
+    nothing();
+    ps3.press(Key::Right).open_downloads();
+    nothing();
+}
+
+TEST(sort_is_remembered) {
+    const struct {
+        std::string text, word, asked;
+    } sorts[] = {{"Name Z-A", "name-down", "name&order_dir=desc"},        {"Newest added", "added", "created_at&order_dir=desc"},
+                 {"Largest first", "largest", "fs_size_bytes&order_dir=desc"}, {"Release date", "released", "first_release_date&order_dir=desc"},
+                 {"Best rated", "rated", "average_rating&order_dir=desc"}, {"Name A-Z", "name-up", "name&order_dir=asc"}};
+    Ps3 ps3;
+    ps3.start();
+    for (const auto& [text, word, asked] : sorts) {
+        sort_by(ps3.open_platform("Super Nintendo"), text);
+        CHECK(ps3.files.files.at(sortFile).data == word + "\n");
+        CHECK(has(last_list(ps3), "&order_by=" + asked + "&"));
+        ps3.start();
+        for (const char* console : {"PlayStation 3", "Super Nintendo"}) {
+            ps3.open_platform(console);
+            CHECK(has(last_list(ps3), "&order_by=" + asked + "&") && has(last_list(ps3), console[0] == 'P' ? "&platform_ids=1" : "&platform_ids=2"));
+            ps3.press(Key::Back);
+        }
+        ps3.press(Key::Search).type("Alpha");
+        CHECK(has(last_list(ps3), "&order_by=" + asked + "&") && has(last_list(ps3), "&search_term=Alpha"));
+        CHECK(row(ps3.press(Key::Sort).view(), text).tick == rb::Tick::On);
+        ps3.press({Key::Back, Key::Back});
+    }
+    const auto is_by_name = [&] {
+        CHECK(has(last_list(ps3), "&order_by=name&order_dir=asc&") && ps3.view().message.empty());
+        CHECK(ps3.press(Key::Sort).view().cursor == 0);
+    };
+    for (const std::string damaged : {"", "added", "adde", "added\nx", "ADDED\n", "a line that is much longer than any of them\n"}) {
+        ps3.files.files[sortFile] = {damaged, 0, true};
+        ps3.start().open_platform("Super Nintendo");
+        is_by_name();
+    }
+    ps3.files.files[sortFile] = {"added\n", 6, true};
+    for (const bool throws : {false, true}) {
+        fail_on(ps3, "read", 1, throws, {}, sortFile);
+        ps3.start().open_platform("Super Nintendo");
+        is_by_name();
+    }
+    ps3.files.files.erase(sortFile);
+    ps3.start().open_platform("Super Nintendo");
+    is_by_name();
+}
+
+TEST(a_sort_that_cannot_be_written_is_used_until_the_app_closes) {
+    Ps3 ps3;
+    ps3.start().open_platform("Super Nintendo");
+    fail_on(ps3, "write_atomic", 1, false, {}, sortFile);
+    sort_by(ps3, "Name Z-A");
+    CHECK(!ps3.files.files.contains(sortFile) && at_cursor(ps3.view()).name == "Beta" && ps3.view().message.empty());
+    ps3.press(Key::Back).open_platform("Super Nintendo");
+    CHECK(at_cursor(ps3.view()).name == "Beta");
+}
+
+TEST(letters_only_by_name) {
+    Ps3 ps3;
+    open_games(ps3, smaller_and_smaller());
+    CHECK(ps3.view().letters == "AB");
+    sort_by(ps3, "Largest first");
+    CHECK(ps3.view().letters.empty() && ps3.view().letter == 0 && label(ps3.view(), Key::NextLetter).empty());
+    CHECK(has(last_list(ps3), "with_char_index=false"));
+    ps3.press({Key::Down, Key::Right});
+    const View before = ps3.view();
+    CHECK(ps3.press({Key::NextLetter, Key::PreviousLetter}).view() == before);
+
+    sort_by(ps3, "Name Z-A");
+    CHECK(ps3.view().letters == "BA" && ps3.view().letter == 'B' && label(ps3.view(), Key::NextLetter) == "Letter");
+    CHECK(at_cursor(ps3.view()).name == "B159" && at_cursor(ps3.press(Key::NextLetter).view()).name == "A129");
+    CHECK(ps3.view().letter == 'A' && at_cursor(ps3.press(Key::PreviousLetter).view()).name == "B159");
+}
+
+TEST(sort_during_loading) {
+    Ps3 ps3;
+    open_games(ps3, smaller_and_smaller());
+    keys_only(ps3, Key::Next, 3);
+    Held held(ps3);
+    for (const Key key : {Key::Sort, Key::Down, Key::Ok}) ps3.app->key(key);
+    CHECK(ps3.view().kind == Kind::Library && ps3.view().waiting && ps3.view().cells.empty());
+    held.release();
+    CHECK(ps3.view().waiting && ps3.view().cells.empty());  // the old order's answer came, and was dropped
+    ps3.settle();
+    CHECK(ps3.view().cursor == 0 && at_cursor(ps3.view()).name == "B159" && ps3.view().cells.at(1).name == "B158");
+}
+
+// What was asked for before the card was opened: a summary never comes under the player's fingers, and a refused sign-in
+// closes the card.
+TEST(what_comes_while_the_card_is_open) {
+    Ps3 ps3;
+    ps3.start().open_platform("Super Nintendo").press(Key::Select);
+    for (const Key key : {Key::Downloads, Key::Sort}) ps3.app->key(key);
+    ps3.settle();
+    CHECK(ps3.view().kind == Kind::Card && ps3.view().title == "Sort by");
+    CHECK(ps3.press(Key::Back).view().title == "Ready to download");
+
+    ps3.press({Key::Back, Key::Sort});
+    ps3.site.replies["/api/roms?"] = {401, "{}"};
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().kind == Kind::Pairing && ps3.view().under.empty());
+
+    Ps3 refused;
+    refused.files.files[data + "/reminded.txt"] = {"1", 1, true};
+    refused.start().open_platform("Super Nintendo").press({Key::Ok, Key::Downloads, Key::Back, Key::Back, Key::Sort});
+    CHECK(refused.view().kind == Kind::Card);
+    refused.downloads.next = {FetchEnd::Unauthorized};
+    refused.download();
+    CHECK(refused.view().kind == Kind::Pairing);
+}
+
 // ---- Short memory
 
 namespace {
@@ -4131,6 +4322,8 @@ TEST(keys_without_memory_leave_nothing_half_done) {
         {"open a game", snes, press_only(Key::Ok)},
         {"select", snes, press_only(Key::Select)},
         {"as a list", snes, press_only(Key::ChangeView)},
+        {"open the sort card", snes, press_only(Key::Sort)},
+        {"sort", [=](Ps3& ps3) { snes(ps3); ps3.press({Key::Select, Key::Sort, Key::Down}); }, press_only(Key::Ok)},
         {"to Downloads", snes, press_only(Key::Downloads)},
         {"summary", [=](Ps3& ps3) { snes(ps3); ps3.press(Key::Select); }, press_only(Key::Downloads)},
         {"start two", [=](Ps3& ps3) { snes(ps3); ps3.select_games(2).press(Key::Downloads); }, press_only(Key::Ok)},

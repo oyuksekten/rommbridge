@@ -89,6 +89,18 @@ std::string selection_text(size_t count, uint64_t bytes, std::optional<uint64_t>
     return line;
 }
 
+std::string sort_text(Sort sort) {
+    switch (sort) {
+        case Sort::NameUp: break;
+        case Sort::NameDown: return "Name Z-A";
+        case Sort::Added: return "Newest added";
+        case Sort::Largest: return "Largest first";
+        case Sort::Released: return "Release date";
+        case Sort::Rated: return "Best rated";
+    }
+    return "Name A-Z";
+}
+
 std::string shown_address(std::string_view url) {
     const size_t start = url.find("://");
     if (start == url.npos) return std::string(url);

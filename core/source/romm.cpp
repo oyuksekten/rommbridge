@@ -192,8 +192,8 @@ bool read_rom(json_object* from, Rom& rom) {
 }
 
 // RomM gives the place of the first game for each first character of the names, in lower case and in no certain order.
-// Nothing when one of the places can't be right.
-std::vector<Letter> read_letters(json_object* index, int total) {
+// Nothing when one of the places can't be right. fromZ: the list goes from Z to A.
+std::vector<Letter> read_letters(json_object* index, int total, bool fromZ) {
     std::vector<std::pair<int, std::string>> starts;
     if (!index) return {};
     const json_object_iterator end = json_object_iter_end(index);
@@ -206,15 +206,36 @@ std::vector<Letter> read_letters(json_object* index, int total) {
     std::ranges::sort(starts);
 
     std::vector<Letter> letters;
+    int others = -1;  // from Z: where the other signs since the last letter begin
     for (const auto& [first, character] : starts) {
         const char c = character.size() == 1 ? lower(character[0]) : '\0';
         const bool latin = c >= 'a' && c <= 'z';
         const char name = latin ? static_cast<char>(c - 'a' + 'A') : '#';
+        if (fromZ && !latin) {
+            if (others < 0) others = first;
+            continue;
+        }
         // Another sign after a letter, such as "é", belongs to that letter.
         const bool known = latin ? std::ranges::contains(letters, name, &Letter::name) : !letters.empty();
-        if (!known) letters.push_back({name, first});
+        // From Z, signs before the first letter are those that come after Z otherwise, so they belong to that letter.
+        if (!known) letters.push_back({name, letters.empty() && others >= 0 ? others : first});
+        others = -1;
     }
+    if (others >= 0) letters.push_back({'#', others});
     return letters;
+}
+
+// How RomM is asked for this order.
+std::string_view order_of(Sort sort) {
+    switch (sort) {
+        case Sort::NameUp: break;
+        case Sort::NameDown: return "name&order_dir=desc";
+        case Sort::Added: return "created_at&order_dir=desc";
+        case Sort::Largest: return "fs_size_bytes&order_dir=desc";
+        case Sort::Released: return "first_release_date&order_dir=desc";
+        case Sort::Rated: return "average_rating&order_dir=desc";
+    }
+    return "name&order_dir=asc";
 }
 
 // "5.5.2", with an optional "v" in front, last part left out, "-beta.1" or "+build" behind.
@@ -367,14 +388,14 @@ Api Romm::platforms(std::vector<Platform>& result) {
     });
 }
 
-Api Romm::roms(const std::vector<int>& platformIds, std::string_view search, int offset, int limit, RomPage& page, bool letters) {
+Api Romm::roms(const RomQuery& query, int offset, int limit, RomPage& page) {
     page = {};
     return guarded(Api::BadReply, [&] {
-        std::string url = account_.origin + "/api/roms?with_files=true&with_char_index=" + (letters ? "true" : "false") +
-                          "&with_rom_id_index=false&with_provider_metadata=false&order_by=name&offset=" +
-                          std::to_string(offset) + "&limit=" + std::to_string(limit);
-        for (const int id : platformIds) url += "&platform_ids=" + std::to_string(id);
-        if (!search.empty()) url += "&search_term=" + percent_encode(search);
+        std::string url = account_.origin + "/api/roms?with_files=true&with_char_index=" + (query.letters ? "true" : "false") +
+                          "&with_rom_id_index=false&with_provider_metadata=false&order_by=" + std::string(order_of(query.sort)) +
+                          "&offset=" + std::to_string(offset) + "&limit=" + std::to_string(limit);
+        for (const int id : query.platformIds) url += "&platform_ids=" + std::to_string(id);
+        if (!query.search.empty()) url += "&search_term=" + percent_encode(query.search);
         Reply reply;
         const Api api = send({"GET", url, "", account_.token, maxRomsBytes}, reply);
         if (api != Api::Ok) return api;
@@ -383,7 +404,8 @@ Api Romm::roms(const std::vector<int>& platformIds, std::string_view search, int
         if (!number(root.get(), "total", 0, read.total) ||
             !items(member(root.get(), "items", json_type_array), read.items, read_rom))
             return Api::BadReply;
-        if (letters) read.letters = read_letters(member(root.get(), "char_index", json_type_object), read.total);
+        if (query.letters)
+            read.letters = read_letters(member(root.get(), "char_index", json_type_object), read.total, query.sort == Sort::NameDown);
         page = std::move(read);
         return Api::Ok;
     });

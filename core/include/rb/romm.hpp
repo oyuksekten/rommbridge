@@ -42,9 +42,17 @@ struct Rom {
 };
 // Where the games with this first letter begin.
 struct Letter {
-    char name;  // 'A' to 'Z', or '#' for everything before them
+    char name;  // 'A' to 'Z', or '#' for everything before them, from Z to A after them
     int first;  // a place in the whole list, from 0
     bool operator==(const Letter&) const = default;
+};
+// Name A-Z, name Z-A, newest added, largest, newest released and best rated first.
+enum class Sort { NameUp, NameDown, Added, Largest, Released, Rated };
+struct RomQuery {
+    std::vector<int> platformIds = {};  // empty: all consoles
+    std::string search = {};
+    Sort sort = Sort::NameUp;
+    bool letters = false;  // ask for them too. RomM has them only for the two sorts by name
 };
 struct RomPage {
     std::vector<Rom> items;
@@ -83,9 +91,9 @@ public:
 
     Api platforms(std::vector<Platform>&);
     // Up to 1000 at a time. BadReply can also mean the page is over 16 MB, which takes many thousands of files:
-    // ask for fewer games. No platformIds: all consoles.
-    // letters: ask for them too. They stay empty when RomM gives none, or none that make sense: that is still Ok.
-    Api roms(const std::vector<int>& platformIds, std::string_view search, int offset, int limit, RomPage&, bool letters = false);
+    // ask for fewer games.
+    // The letters stay empty when RomM gives none, or none that make sense: that is still Ok.
+    Api roms(const RomQuery&, int offset, int limit, RomPage&);
     // One game with fresh details. BadReply also when it is no longer on the server.
     Api rom(int id, Rom&);
     // The picture file as it is, at most 1 MB. RomM names it .png, but it can also be a WebP.

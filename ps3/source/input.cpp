@@ -43,7 +43,7 @@ std::vector<rb::Key> Buttons::press(uint32_t held, int64_t milliseconds, bool li
         {PadStart, rb::Key::Downloads},
         {PadL1, rb::Key::Previous},    {PadR1, rb::Key::Next},
         {PadL2, rb::Key::PreviousLetter}, {PadR2, rb::Key::NextLetter},
-        {PadSelect, rb::Key::ChangeView},
+        {PadSelect, rb::Key::ChangeView}, {PadR3, rb::Key::Sort},
         {circleIsOk_ ? PadCircle : PadCross, rb::Key::Ok},
         {circleIsOk_ ? PadCross : PadCircle, rb::Key::Back}};
     std::vector<rb::Key> keys;

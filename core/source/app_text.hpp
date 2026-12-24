@@ -20,6 +20,8 @@ std::string consoles_text(size_t count);  // "1 console"
 // "12 games, 38 GB, 120 GB free", without the parts that aren't there.
 std::string selection_text(size_t count, uint64_t bytes, std::optional<uint64_t> freeBytes);
 
+std::string sort_text(Sort);  // "Name A-Z"
+
 // The address without a default port, which browsers don't show.
 std::string shown_address(std::string_view url);
 // The same without its "https://", to name a server.

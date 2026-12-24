@@ -175,7 +175,7 @@ std::vector<int> nearest_cells(int cursor, int count, int columns) {
 }
 
 Hints hints_that_fit(Hints hints, const std::function<int(const Hints::value_type&)>& width, int room) {
-    for (const rb::Key least : {rb::Key::NextLetter, rb::Key::Next, rb::Key::ChangeView}) {
+    for (const rb::Key least : {rb::Key::NextLetter, rb::Key::Next, rb::Key::Sort, rb::Key::ChangeView}) {
         int used = 0;
         for (const auto& hint : hints) used += width(hint);
         if (used <= room) break;
@@ -216,6 +216,10 @@ DownloadText lay_out_download(const Measure& measure, const rb::Row& row, int wi
                                    (row.percent >= 0 ? bar : 0) +
                                    (row.files.empty() ? 0 : filesGap + static_cast<int>(row.files.size()) * fileLine));
     return text;
+}
+
+Rect card_box(int height) {
+    return centred({0, 0, left + right, barY}, cardWidth, 2 * cardPadding + cardTitle + height);
 }
 
 Rect centred(const Rect& box, int width, int height) {

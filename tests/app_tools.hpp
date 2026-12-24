@@ -156,6 +156,16 @@ private:
                R"(","full_path":"roms/x/)" + id + R"(","path_cover_small":)" +
                (game.cover ? "\"/covers/" + id + ".png\"" : "null") + R"(,"missing_from_fs":false,"files":[)" + files + "]}";
     }
+    // The games are in the order of their names. A game with a higher id came later.
+    static void sort(std::vector<const Game*>& found, const std::string& by, bool down) {
+        const auto value = [&](const Game* game) {
+            uint64_t bytes = 0;
+            for (const GameFile& f : game->files) bytes += f.size;
+            return by == "fs_size_bytes" ? bytes : static_cast<uint64_t>(game->id);
+        };
+        if (by != "name") std::ranges::stable_sort(found, {}, value);
+        if (down) std::ranges::reverse(found);
+    }
     rb::Reply page(const std::string& url) const {
         const std::string search = query(url, "search_term"), name = "&platform_ids=";
         std::set<std::string> slugs;
@@ -167,13 +177,14 @@ private:
         std::vector<const Game*> found;
         for (const Game& game : games)
             if ((slugs.empty() || slugs.contains(game.slug)) && has(game.name, search)) found.push_back(&game);
+        sort(found, query(url, "order_by"), query(url, "order_dir") == "desc");
         std::string items;
         for (size_t i = offset; i < std::min(found.size(), offset + limit); ++i) {
             if (limit > mostGames || found[i]->id == monster) return {200, "[]"};
             items += (items.empty() ? "" : ",") + json(*found[i]);
         }
         std::string letters;
-        if (charIndex && query(url, "with_char_index") == "true") {
+        if (charIndex && query(url, "with_char_index") == "true" && query(url, "order_by") == "name") {
             std::map<char, size_t> starts;
             for (size_t i = 0; i < found.size(); ++i) starts.emplace(rb::lower(found[i]->name.substr(0, 1)).at(0), i);
             for (const auto& [letter, first] : starts)

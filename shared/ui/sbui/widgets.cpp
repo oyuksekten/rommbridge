@@ -29,8 +29,8 @@ namespace
         return ps::GlyphShape::Disc;
     }
 
-    // The buttons drawn as a box with their label: "menu" (the console's own word), "SELECT" and the pairs of shoulder buttons.
-    bool is_boxed(std::string_view g) { return g == "menu" || g == "SELECT" || g == "L1 R1" || g == "L2 R2"; }
+    // The buttons drawn as a box with their label: "menu" (the console's own word), "SELECT", "R3" and the pairs of shoulder buttons.
+    bool is_boxed(std::string_view g) { return g == "menu" || g == "SELECT" || g == "R3" || g == "L1 R1" || g == "L2 R2"; }
     std::string_view boxed_label(std::string_view g) { return g == "menu" ? ps::gfx::menu_label() : g; }
 } // namespace
 

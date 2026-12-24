@@ -22,9 +22,10 @@ inline constexpr int rowsShown = 12;
 inline constexpr int tileColumns = 4, tilesShown = 12;
 
 // Select is Square, Search is Triangle, Downloads is Start, Previous and Next (a page, or 5 rows of a list) are L1 and R1,
-// PreviousLetter and NextLetter are L2 and R2, ChangeView is the Select button. View::keys says what each one does now.
+// PreviousLetter and NextLetter are L2 and R2, ChangeView is the Select button, Sort is R3. View::keys says what each one
+// does now.
 enum class Key { Up, Down, Left, Right, Ok, Back, Select, Search, Downloads, Previous, Next, PreviousLetter, NextLetter,
-                 ChangeView };
+                 ChangeView, Sort };
 
 enum class Tick { None, Off, On };
 enum class RowKind { Plain, Heading, Fact, Button };  // the cursor is never on a Heading or Fact
@@ -76,8 +77,8 @@ struct Keyboard {
     std::string title, text;  // text: what is already filled in
     bool operator==(const Keyboard&) const = default;
 };
-// How the page is laid out.
-enum class Kind { Rows, Pairing, Home, Library, Game, Downloads };
+// How the page is laid out. Card: a panel over the page in View::under, with a title, rows and keys.
+enum class Kind { Rows, Pairing, Home, Library, Game, Downloads, Card };
 // All there is to draw. It holds only what fits on the screen, and never the token or the device code.
 struct View {
     Kind kind = Kind::Rows;
@@ -104,6 +105,7 @@ struct View {
     std::vector<std::pair<Key, std::string>> keys;
     // While it is there, show the on-screen keyboard. Answer with App::text or App::cancel_text.
     std::optional<Keyboard> keyboard;
+    std::vector<View> under;  // only of a Card, and always one: the page below it, whose keys do nothing now
     bool operator==(const View&) const = default;
 };
 
@@ -158,7 +160,7 @@ public:
     // Ends the download in progress within 0.1 seconds, keeping what has arrived. A request to the server that Jobs or
     // Covers is waiting for ends by itself, at the latest after Http's own time limit.
     // The next work(Worker::Jobs) finishes a disconnect on this PS3, without telling the server, and writes a changed view
-    // (Key::ChangeView) or setting, so it must still be called.
+    // (Key::ChangeView), order (Key::Sort) or setting, so it must still be called.
     void stop();
 
 private:

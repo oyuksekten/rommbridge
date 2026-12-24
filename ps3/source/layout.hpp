@@ -83,7 +83,8 @@ int game_name_width(bool withState);
 // A line over the page that begins at x, above the bottom bar. As a list it leaves the last row and the letters free.
 Rect notice_box(int x, bool asList);
 
-// View::keys without the hints that have no room: first the letters go, then the pages, then the other view. Never another one.
+// View::keys without the hints that have no room: first the letters go, then the pages, then the order, then the other
+// view. Never another one.
 using Hints = decltype(rb::View::keys);
 Hints hints_that_fit(Hints, const std::function<int(const Hints::value_type&)>& width, int room);
 
@@ -111,6 +112,10 @@ struct DownloadText {
     int height = 0;  // with the bar and the files
 };
 DownloadText lay_out_download(const Measure&, const rb::Row&, int width);
+
+// A card in the middle of the page, over it: its title, then rows that are `height` high together.
+inline constexpr int cardWidth = 520, cardPadding = 32, cardTitle = 56, cardTextWidth = cardWidth - 2 * cardPadding;
+Rect card_box(int height);
 
 // A picture of this size in the middle of a box.
 Rect centred(const Rect& box, int width, int height);

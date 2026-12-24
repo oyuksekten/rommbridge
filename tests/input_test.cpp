@@ -33,6 +33,13 @@ TEST(the_select_button_changes_the_view_once) {
     CHECK(PadSelect > PadR2 && (PadSelect & (PadR2 | PadL2 | PadStart | PadSquare)) == 0);
 }
 
+TEST(r3_sorts_once) {
+    Buttons buttons(false);
+    CHECK(buttons.press(PadR3, 0, true) == Keys{Key::Sort});
+    for (int ms = 10; ms <= 1500; ms += 10) CHECK(buttons.press(PadR3, ms, true).empty());
+    CHECK(PadR3 > PadSelect && (PadR3 & (PadSelect | PadR1 | PadR2)) == 0);
+}
+
 TEST(skipped_frames_are_told_once_a_minute) {
     SkippedFrames skipped;
     std::vector<int> told;
