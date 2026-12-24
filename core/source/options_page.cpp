@@ -13,7 +13,7 @@ bool can_go_to_top(const Item& item) {
 
 OptionsPage::OptionsPage(const Item& item, bool allPaused, const Progress& progress, std::function<void(Option, const Item&)> choose)
     : item_(item), choose_(std::move(choose)) {
-    page_.title = item_name(item);
+    page_.title = name_with_console(item);
     page_.detail = "Downloads";
     page_.shown = 6;  // below the message
     list(allPaused, progress);

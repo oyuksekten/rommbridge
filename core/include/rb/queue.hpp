@@ -188,6 +188,12 @@ public:
     // Without those that a download in the queue is to replace. The player can have deleted some since.
     std::vector<Finished> finished_in(std::string_view folder) const;
     Line line() const;
+    // The seconds until the next attempt while it waits for one, else 0.
+    int next_try() const;
+    // With canLoseDrive: run has found that the drive with the queue is out, so nothing the player changes is saved.
+    bool drive_out() const;
+    // Whether all that the player changed is in queue.tsv.
+    bool saved() const;
 
     // Works while it holds the lease, and gives it back at the end. Returns when
     //   - nothing is left that it can do,

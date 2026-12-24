@@ -21,6 +21,9 @@ std::string folder_text(std::string_view path);
 // The first sentence, without its full stop.
 std::string first_sentence(std::string_view text);
 
+// "Kid (Super Nintendo)" for a retro game, else only the name.
+std::string name_with_console(const Item&);
+
 // How the queue is doing, for the texts about its items.
 struct Progress {
     uint64_t speed = 0;  // of the item that is on its way, 0 when it isn't known

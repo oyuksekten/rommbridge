@@ -193,7 +193,8 @@ TEST(the_page_of_a_game) {
     view = psp.view();
     CHECK(view.rows.at(0).text == "On this PSP" && view.rows[0].tone == rb::Tone::Good);
     CHECK(has(view.rows.at(1).text, " in ISO / CAT_PSP"));
-    CHECK(!has(all_text(view), "Download") && about_a_psp(view));  // it would be a second one
+    for (const Row& row : view.rows) CHECK(!has(row.text, "Download"));
+    CHECK(label(view, Key::Ok).empty() && about_a_psp(view));  // it would be a second one
     psp.put("ms0:/ISO/Alpha.iso", an_iso("", 200'000));
     psp.start();
     psp.open_library().press(Key::Ok);
@@ -406,7 +407,7 @@ TEST(the_network_goes_and_comes) {
     psp.site.nets[origin] = rb::Net::Offline;
     bool seen = false;
     psp.onWait = [&] {
-        if (!has(psp.view().message, "Waiting for the network. It goes on by itself.")) return;
+        if (!has(psp.view().message, "Waiting for the network. Trying again in ")) return;
         seen = seen || (psp.view().warns && about_a_psp(psp.view()));
         psp.site.nets.clear();
     };
@@ -834,21 +835,6 @@ TEST(a_changed_folder_changes_the_marks) {
     CHECK(psp.view().cells[0].onThisPs3);
     psp.to_tab("Settings").go_to("Folders").press({Key::Ok, Key::Ok, Key::Back, Key::Back});
     CHECK(psp.view().kind == Kind::Library && !psp.view().cells[0].onThisPs3);
-}
-
-TEST(signing_out_closes_the_pages) {
-    Psp psp;
-    psp.add("Large", 300'000);
-    psp.fill_stick({"Own"}, 100'000);
-    psp.start();
-    psp.open_library().to_game("Large").press(Key::Ok);
-    psp.site.replies["platform_ids=5&platform_ids=10"] = {401, "{}"};
-    psp.press(Key::Ok).pass(3);
-    psp.site.replies.clear();
-    psp.press({Key::Back, Key::Back});
-    psp.to_tab("Settings").go_to("Disconnect").press({Key::Ok, Key::Up, Key::Up});
-    psp.go_to("Disconnect").press(Key::Ok);
-    CHECK(has(psp.view().title, "RomM server") && !psp.view().keyboard && psp.holds("ms0:/ISO/Own.iso"));
 }
 
 // What pairing asks and says.

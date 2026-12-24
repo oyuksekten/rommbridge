@@ -262,6 +262,16 @@ public:
         return line_;
     }
 
+    int next_try() const { return nextTry_; }
+    bool drive_out() const {
+        const std::lock_guard<Lock> guard(lock_);
+        return away_;
+    }
+    bool saved() const {
+        const std::lock_guard<Lock> guard(lock_);
+        return changes_.empty();
+    }
+
     void network_back() { networkBack_ = true; }
     void on_rejoin(std::function<void()> rejoin) { rejoin_ = std::move(rejoin); }
 
@@ -272,6 +282,7 @@ public:
         if (resting && (!canLoseDrive || !driveId_.empty())) return;
         try {
             if (drive_lost()) return wait_for_drive();
+            set_away(false);
             if (resting) return;
             if (!lease_.take()) {
                 if (lease_.failed()) rest(true);
@@ -376,6 +387,7 @@ private:
     void wait_for_drive() {
         give_back();
         const std::lock_guard<Lock> guard(lock_);
+        away_ = true;
         line_ = Line::Idle;
         for (const auto& entry : entries_) {
             Item& item = entry->item;
@@ -385,6 +397,10 @@ private:
             if (item.state != State::Paused) item.state = State::Waiting;
             tell(item, true);
         }
+    }
+    void set_away(bool away) {
+        const std::lock_guard<Lock> guard(lock_);
+        away_ = away;
     }
     // Of an unfinished item that isn't being worked on. Needs lock_ held.
     void tell(Item& item, bool away) const {
@@ -808,8 +824,10 @@ private:
         const int soonest = early_ ? 5 : 1;
         for (int i = 0; i < seconds && going() && wanted(); ++i) {
             if (offline && i >= soonest && networkBack_) break;
+            nextTry_ = seconds - i;
             wait_(1);
         }
+        nextTry_ = 0;
         early_ = offline && networkBack_.exchange(false);
         if (early_) failures_ = 0;
     }
@@ -2106,6 +2124,7 @@ private:
     const std::string installIdPath_ = install_id_path();
     std::atomic<bool> networkBack_ = false;  // since the last attempt began
     std::atomic<int> silent_ = 0;            // as Item::silent
+    std::atomic<int> nextTry_ = 0;           // seconds
 
     mutable Lock lock_;
     Entries entries_;
@@ -2114,6 +2133,7 @@ private:
     std::vector<Deletion> deletions_;  // the games that the player ticked, in their order. Empty without canMakeRoom
     bool changed_ = false;  // by the player, since the last run began
     bool allPaused_ = false;
+    bool away_ = false;  // the drive with the queue was out when run last looked
     Line line_ = Line::Idle;
 
     // Of run's thread.
@@ -2196,6 +2216,9 @@ std::vector<Finished> Queue::finished_in([[maybe_unused]] std::string_view folde
     return ready() ? work_->finished_in(folder) : std::vector<Finished>();
 }
 Line Queue::line() const { return ready() ? work_->line() : Line::Idle; }
+int Queue::next_try() const { return ready() ? work_->next_try() : 0; }
+bool Queue::drive_out() const { return ready() && work_->drive_out(); }
+bool Queue::saved() const { return !ready() || work_->saved(); }
 void Queue::run(const std::atomic<bool>& stop) {
     if (ready()) work_->run(stop);
 }

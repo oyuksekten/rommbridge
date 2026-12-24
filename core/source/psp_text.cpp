@@ -2,10 +2,12 @@
 
 #ifdef RB_PSP
 #include "app_text.hpp"
+#include "place_names.hpp"
 #include "text.hpp"
 
 #include <algorithm>
 #include <cstdio>
+#include <utility>
 
 namespace rb {
 namespace {
@@ -51,6 +53,11 @@ std::string first_sentence(std::string_view text) {
     return std::string(first.substr(0, first.size() - (first.ends_with('.') ? 1 : 0)));
 }
 
+std::string name_with_console(const Item& item) {
+    const bool retro = !zip_endings(item.rom.platformSlug).empty();
+    return item_name(item) + (retro && !item.rom.console.empty() ? " (" + item.rom.console + ")" : "");
+}
+
 std::string state_text(const Item& item, bool next, const Progress& progress) {
     switch (item.state) {
         case State::Waiting:
@@ -83,14 +90,19 @@ std::string short_state(const Item& item) {
 
 std::vector<Row> download_rows(const std::vector<Item>& items, const Progress& progress) {
     std::vector<Row> rows;
-    bool next = true;
+    // The first one that waits is next. When it is here in part it says that, so the one after it is next then.
+    const bool working = std::ranges::any_of(items, [](const Item& item) {
+        return item.state == State::Downloading || item.state == State::Checking || item.state == State::Unpacking;
+    });
+    bool next = true, first = !working;
     for (const Item& item : items) {
         Row row = item_row(item, 0);  // for the percent
+        row.text = name_with_console(item);
         row.before.clear();
         row.detail = progress_size(item);
         row.note = state_text(item, next && item.state == State::Waiting, progress);
         row.steady = false;
-        if (item.state == State::Waiting) next = false;
+        if (item.state == State::Waiting) next = next && std::exchange(first, false) && item.done > 0;
         if (item.state == State::Ready) row.tone = Tone::Good;
         if (item.state == State::NeedsAttention) row.tone = Tone::Warning;
         rows.push_back(std::move(row));

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 namespace rb {
 namespace {
@@ -130,12 +131,25 @@ RoomPage::RoomPage(RoomWish wish, RoomNow now, Ask ask, Go go)
     list();
 }
 
+void RoomPage::plan_again() {
+    page_.message = "Looking at the memory stick";
+    outdated_ = waiting_ = true;
+    list();
+}
+void RoomPage::fail(std::string message) {
+    if (!outdated_) return OwnPage::fail(std::move(message));
+    waiting_ = false;
+    page_.message = std::move(message);
+}
+
 void RoomPage::update(RoomNow now) {
     const std::string path = page_.cursor < plan_.rows.size() ? plan_.rows[page_.cursor].game.path : "";
     plan_ = std::move(now.plan);
     taken_ = now.taken;
     const auto same = std::ranges::find(plan_.rows, path, [](const RoomRow& row) { return row.game.path; });
     if (same != plan_.rows.end()) page_.cursor = static_cast<size_t>(same - plan_.rows.begin());
+    if (std::exchange(outdated_, false)) page_.message = note_;
+    waiting_ = false;
     list();
 }
 
@@ -167,6 +181,7 @@ void RoomPage::list() {
 
 OwnPage::Keys RoomPage::keys() const {
     Keys keys;
+    if (outdated_) return keys;
     if (!plan_.rows.empty()) keys.emplace_back(Key::Ok, "Choose");
     keys.emplace_back(Key::Downloads, plan_.enough() ? "Continue" : "Download only what fits");
     if (plan_.rows.size() > page_.shown) keys.emplace_back(Key::Next, "Page");
@@ -174,6 +189,7 @@ OwnPage::Keys RoomPage::keys() const {
 }
 
 OwnPage::Action RoomPage::press(Key key) {
+    if (outdated_) return {};
     if (key == Key::Ok && page_.cursor < plan_.rows.size()) {
         plan_.tick(page_.cursor, !plan_.rows[page_.cursor].ticked);
         page_.message = note_;

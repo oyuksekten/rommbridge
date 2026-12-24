@@ -47,6 +47,10 @@ public:
 
     const RoomWish& wish() const { return wish_; }
     std::vector<Deletion> ticked() const { return plan_.deletions(); }
+    // Its plan is too old, so the player can only go back until update has given it a new one.
+    void plan_again();
+    bool outdated() const { return outdated_; }
+    void fail(std::string message) override;
     // The stick or the queue has changed. The cursor stays on its game.
     void update(RoomNow);
     // What is known about the server's games now, each with its path.
@@ -64,6 +68,7 @@ private:
     RoomPlan plan_;
     uint64_t taken_;
     std::string note_;  // stands over the games
+    bool outdated_ = false;
     Ask ask_;
     Go go_;
 };
