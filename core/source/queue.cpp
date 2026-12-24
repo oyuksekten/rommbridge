@@ -280,7 +280,7 @@ public:
                 return;
             }
             stop_ = &stop;
-            leaving_ = broken_ = saveFailed_ = false;
+            leaving_ = broken_ = saveFailed_ = removing_ = false;
             lastSecond_ = lease_.now();
             failures_ = 0;
             const bool loaded = load(), signedOut = loaded && work();
@@ -427,6 +427,7 @@ private:
         uint64_t free = 0;
         otherGone_ = !path.empty() && files_.free_bytes(path, free) == FileResult::Failed;
         if (otherGone_) {
+            deletionsLeft_ = true;
             ++otherTime_;
             otherPath_ = std::move(path);
         }
@@ -447,16 +448,22 @@ private:
     }
     // Whether a checked file is still the one that was checked, also when another drive may have come in place of the one from
     // then. Reads it again when the drive was out or failed since, or when it was checked before this run. Nothing when that
-    // isn't known now.
-    std::optional<bool> sure(const RomFile& file, Part& part, const std::string& path) {
+    // isn't known now, also because the player paused or removed the item: then heldUp_ is set.
+    std::optional<bool> sure(const Entry& entry, const RomFile& file, Part& part, const std::string& path) {
         if (part.sureAt == otherTime_) return true;
+        const auto held_up = [&] {
+            if (removing_) return false;
+            const std::lock_guard<Lock> guard(lock_);
+            return heldUp_ = allPaused_ || entry.removed || entry.item.state == State::Paused;
+        };
+        if (held_up()) return {};
         const auto checked = Sha1::load(part.hash);
         if (!checked) return false;
         const uint64_t time = otherTime_;
         std::atomic<bool> stop = false;
         const Verdict verdict = check_file(files_, path, file, Check::SizeOnly, *checked, &stop, [&](uint64_t) {
-            (void)going();  // a pause may not leave it half renamed
-            stop = broken_ || leaving_ || otherGone_;
+            (void)going();
+            stop = broken_ || leaving_ || otherGone_ || held_up();
         });
         if (verdict == Verdict::Stopped || verdict == Verdict::Unreadable || time != otherTime_) return {};
         if (verdict == Verdict::Damaged) return false;
@@ -845,6 +852,7 @@ private:
     // Whether one of the item's drives is out, so that it waits for that. failed: a call for the item has failed.
     bool drive_away(Entry& entry, bool failed) {
         if (drive_lost()) return true;
+        deletionsLeft_ = deletionsLeft_ || failed;
         if (!elsewhere(entry)) return false;
         if (failed) ++otherTime_;  // it can have been out for a moment
         look_at_other();
@@ -877,6 +885,11 @@ private:
         settle();
         while (clean_up() && going()) {
             look_at_other();
+            if constexpr (canMakeRoom) {
+                // While the other drive is out, each look sets it again.
+                if (std::exchange(deletionsLeft_, false)) finish_deletions();
+                if (broken_) return false;
+            }
             const Account account = known_ = account_();
             const std::string origin = origin_of(account.origin);
             const bool signedOut = account.token.empty() || account.token == refusedToken_ || origin.empty();
@@ -1014,7 +1027,12 @@ private:
     // Deletes everything of a removed item except a finished game. False when something is left.
     bool delete_files(Entry& entry) {
         if (entry.stage == Stage::Placed) return delete_old(entry);
-        if (entry.stage == Stage::Placing && !put_back(entry)) return false;
+        if (entry.stage == Stage::Placing) {
+            removing_ = true;
+            const bool back = put_back(entry);
+            removing_ = false;
+            if (!back) return false;
+        }
         if (entry.clash) return true;
         bool all = true;
         for (const auto& [file, place] : entry.item.place.files) all = remove(part_path(place)) && all;
@@ -1119,6 +1137,7 @@ private:
         }
         if (goesOn) {
             received = *saved;
+            entry.cutFailed = false;
         } else {
             const bool recorded = part.position > 0;
             part = {.again = part.again};
@@ -1177,10 +1196,17 @@ private:
                 if (files_.free_bytes(path, free) != FileResult::Ok) return needs_attention(entry, cannotRead);
                 if (has_room(free, needed)) return true;
             }
+            // Before the next attempt a started one is finished or taken back.
+            if (canLoseDrive && deletion_started(drive_of(path)) && !std::exchange(entry.failedOnce, true))
+                return !drive_away(entry, true) && try_later(entry);
         }
         return needs_attention(entry, noSpace);
     }
 
+    bool deletion_started(std::string_view drive) const {
+        const std::lock_guard<Lock> guard(lock_);
+        return std::ranges::any_of(deletions_, [&](const Deletion& one) { return one.started && same_name(drive_of(one.path), drive); });
+    }
     // The ticked games on this drive that could go now, in their order. False when run has to leave the item.
     bool find_deletable(std::string_view drive, std::vector<Deletion>& games) {
         games.clear();
@@ -1896,7 +1922,8 @@ private:
         bool placed;
         bool foreign = false;  // the new file isn't the one that was checked: another drive has come
     };
-    Names look(Entry& entry, size_t i) {
+    // back: to undo the renaming. Then it doesn't matter what a .part file is.
+    Names look(Entry& entry, size_t i, bool back = false) {
         const auto& [file, place] = targets(entry).files[i];
         Part& part = targets(entry).parts[i];
         const bool hadOld = part.hadOld;
@@ -1906,8 +1933,8 @@ private:
         names.known = names.part != There::Unknown && names.final != There::Unknown && names.old != There::Unknown;
         names.placed = names.known && names.part == There::No && names.final == There::File && size == file.size &&
                        (names.old == There::File || !hadOld);
-        if (names.known && elsewhere(place.folder) && (names.placed || names.part == There::File)) {
-            const std::optional<bool> same = sure(file, part, names.placed ? final_path(place) : part_path(place));
+        if (names.known && elsewhere(place.folder) && (names.placed || (names.part == There::File && !back))) {
+            const std::optional<bool> same = sure(entry, file, part, names.placed ? final_path(place) : part_path(place));
             names.known = same.has_value();
             names.foreign = same == false;
             names.placed = names.placed && same == true;
@@ -1934,14 +1961,16 @@ private:
             entry.stage = Stage::Placing;
             if (!save()) return;
         }
+        heldUp_ = false;
         const std::string problem = move_all(entry);
-        if (broken_ || (canLoseDrive && leaving_ && !problem.empty())) return;
+        // Held up, it stays half renamed: undoing that would need the same reading.
+        if (broken_ || heldUp_ || (canLoseDrive && leaving_ && !problem.empty())) return;
         if (!problem.empty()) {
             if (put_back(entry)) {
                 forget_lost_parts(entry);
                 (void)forget_games(entry);
             }
-            if (!broken_) needs_attention(entry, problem);
+            if (!broken_ && !heldUp_) needs_attention(entry, problem);
             return;
         }
         // The record says Ready with it. The player sees that only once it is saved: until then the record says Placing, and
@@ -2025,12 +2054,12 @@ private:
     bool put_back(Entry& entry) {
         const auto [files, parts] = targets(entry);
         for (size_t i = files.size(); i-- > 0;) {
-            const Names names = look(entry, i);
+            const Names names = look(entry, i, true);
             if (!names.known) return false;
             if (names.placed && !rename(final_path(files[i].second), part_path(files[i].second))) return false;
         }
         for (size_t i = 0; i < files.size(); ++i) {
-            const Names names = look(entry, i);
+            const Names names = look(entry, i, true);
             if (!names.known) return false;
             if (parts[i].hadOld && names.old == There::File && names.final == There::No &&
                 !rename(old_path(files[i].second), final_path(files[i].second)))
@@ -2103,6 +2132,9 @@ private:
     bool otherGone_ = false;
     std::string otherPath_;
     uint64_t otherTime_ = 1;
+    bool deletionsLeft_ = false;  // a drive was out or failed, so deletions can have been left started
+    bool heldUp_ = false;         // see sure
+    bool removing_ = false;       // sure works for the removal of an item
     bool soon_ = false;  // next has left out an item that is tried again in a moment
     uint64_t lookedAt_ = 0;   // when still_ours last looked
     bool resting_ = false;  // all is done but what failed. That waits for pause_ more runs
