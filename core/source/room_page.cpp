@@ -127,7 +127,7 @@ DeleteQuestion question_about(const RoomPlan& plan) {
     } gone[] = {{OnServer::No, "Not on RomM, so gone for good:", 180},
                 {OnServer::OtherFormat, "Can't be downloaded again yet:", 100},
                 {OnServer::Unknown, "RomM isn't checked yet, so maybe gone for good:", 100}};
-    const auto text_of = [&](OnServer server) { return names_text(names[static_cast<size_t>(server)], most); };
+    const auto text_of = [&](OnServer server) { return names_text(names[static_cast<size_t>(server)], std::string::npos); };
     const bool fits = std::ranges::all_of(gone, [&](const auto& one) { return text_of(one.server).size() <= one.longest; });
     for (const auto& [server, text, longest] : gone) {
         const auto& found = names[static_cast<size_t>(server)];

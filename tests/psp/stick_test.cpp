@@ -427,7 +427,8 @@ TEST(a_game_elsewhere_on_the_stick_is_not_downloaded_twice) {
     // Its id on the server is read only when it is chosen. Then its page offers no second one.
     const auto stays = [](WithPs1& mine) {
         CHECK(mine.view().title == "Alpha" && mine.view().message == "This game is already on this PSP.");
-        CHECK(has(all_text(mine.view()), "PSP / GAME / CAT_PSX") && !has(all_text(mine.view()), "Download"));
+        CHECK(has(all_text(mine.view()), "PSP / GAME / CAT_PSX") && label(mine.view(), Key::Ok).empty());
+        for (const Row& row : mine.view().rows) CHECK(!has(row.text, "Download"));
         mine.press({Key::Ok, Key::Downloads}).download();
         CHECK(mine.view().title == "Downloads" && mine.view().rows.empty());
     };
