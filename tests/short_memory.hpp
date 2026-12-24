@@ -29,12 +29,13 @@ public:
         const int before_;
     };
 
-    static void* allocate(std::size_t size) {
+    static void* allocate(std::size_t size, std::size_t alignment = 0) {
         if (left_ >= 0 && size >= from_ && left_-- == 0) {
             left_ = 0;
             failed_ = true;
             return nullptr;
         }
+        if (alignment > 0) return std::aligned_alloc(alignment, (size + alignment - 1) / alignment * alignment);
         return std::malloc(size > 0 ? size : 1);
     }
 
@@ -58,3 +59,9 @@ private:
 [[gnu::noinline]] void operator delete[](void* memory) noexcept { std::free(memory); }
 [[gnu::noinline]] void operator delete[](void* memory, std::size_t) noexcept { std::free(memory); }
 [[gnu::noinline]] void operator delete[](void* memory, const std::nothrow_t&) noexcept { std::free(memory); }
+[[gnu::noinline]] void* operator new(std::size_t size, std::align_val_t alignment) {
+    if (void* memory = ShortMemory::allocate(size, static_cast<std::size_t>(alignment))) return memory;
+    throw std::bad_alloc();
+}
+[[gnu::noinline]] void operator delete(void* memory, std::align_val_t) noexcept { std::free(memory); }
+[[gnu::noinline]] void operator delete(void* memory, std::size_t, std::align_val_t) noexcept { std::free(memory); }

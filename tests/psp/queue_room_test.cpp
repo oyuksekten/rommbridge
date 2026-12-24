@@ -868,6 +868,43 @@ TEST(what_a_download_has_put_there_is_not_the_ticked_game) {
     CHECK(stick.removed.empty() && stick.world.complete(same) && stick.saved().empty());
 }
 
+// The app goes on running meanwhile.
+TEST(the_stick_is_out_at_every_call) {
+    int calls = 0;
+    for (int at = 0; at <= calls; ++at) {
+        Stick stick(10000);
+        stick.world.put(data + "/install-id.txt", std::string(32, 'a'));
+        stick.disc(a, 50000, "ULUS-00001");
+        stick.eboot(e, 60000, "SLUS00001");
+        stick.disc(c, 70000, "ULUS-00003");
+        const Item game = stick.game(1, 80000);
+        const Drive before = stick.drive();
+        const auto seconds = [&](int count) {
+            for (int i = 0; i < count; ++i) {
+                stick->run();
+                ++stick.world.clock;
+            }
+        };
+        stick.add({game});
+        stick.world.http.chunk = 20000;
+        stick.world.files.calls = 0;
+        stick.world.files.losePowerAt = at;
+        seconds(3);
+        const State state = stick->state("1");
+        CHECK(state == State::Ready || (state == State::Waiting && stick->reason("1") == "The memory stick isn't there"));
+        CHECK(stick.world.http.fetches.size() < 10);
+        stick.world.files.restart();
+        seconds(3);
+        CHECK(stick->state("1") == State::Ready && stick.drive() == stick.after(before, {a, e}, {game}));
+        if (at == 0) calls = stick.world.files.calls;
+        CHECK(calls > 60);
+        if (check::failed) {
+            std::printf("  the stick was out at call %d\n", at);
+            return;
+        }
+    }
+}
+
 TEST(a_power_loss_while_a_download_replaces_a_ticked_game) {
     std::string fresh = an_iso("ULUS-00001", 50000);
     fresh.back() = 'n';

@@ -48,6 +48,7 @@ struct Entry {
     std::optional<uint64_t> movedAt;  // the count of downloads when it was moved behind the others for that
     int turns = 0;  // in a row that brought no byte although the server answered something else
     bool behind = false;  // was moved behind the others, and hasn't been tried again since
+    bool failedOnce = false;  // the drive failed, and nothing was recorded since
     bool stuck = false;  // removed, but its files couldn't be deleted yet. The next run tries again
 };
 inline bool has_zip(const Item& item) {

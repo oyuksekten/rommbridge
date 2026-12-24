@@ -27,5 +27,7 @@ bool delete_account(Files&);
 // source, not from a clock, and is used only when no identifier is stored yet. When the new one can't be written, it lasts
 // only for this run.
 std::string install_id(Files&, const std::array<uint8_t, 16>& random);
+// Its file.
+std::string install_id_path();
 
 }  // namespace rb

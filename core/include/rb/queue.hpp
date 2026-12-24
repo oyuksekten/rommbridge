@@ -192,7 +192,9 @@ public:
     //   - stop is set or the other owner asked for the lease,
     //   - the player has to sign in again: line() is SignedOut until account returns another token,
     //   - the lease or queue.tsv can't be had or was lost,
-    //   - the memory is short: the lease is given back and 5 seconds have passed.
+    //   - the memory is short: the lease is given back and 5 seconds have passed,
+    //   - with canLoseDrive: the drive with the queue is out, or it is another one, without this installation's install_id.
+    //     Unfinished items then wait with a reason, nothing is written, and it goes on from the record once the drive is back.
     // In every case call it again later, about once a second.
     //
     // Once all is done that can be done, the next calls use no files and leave the lease free, until the player changes

@@ -54,6 +54,7 @@ constexpr char sameInZips[] = "Two files in this game's zips have the same name.
 constexpr char foreignTrack[] = "Another game on this " RB_DEVICE " has a file with the name of one of this disc's tracks";
 constexpr char cannotRead[] = "The " RB_STORAGE " couldn't be read";
 constexpr char cannotWrite[] = "The " RB_STORAGE " couldn't save this game";
+constexpr char driveAway[] = "The " RB_STORAGE " isn't there";
 
 // So that the player knows which file to leave out.
 std::string about(const Place& place, const char* reason) {
@@ -265,8 +266,9 @@ public:
     void on_rejoin(std::function<void()> rejoin) { rejoin_ = std::move(rejoin); }
 
     void run(const std::atomic<bool>& stop) {
-        if (stop || rests()) return;
+        if (stop || (!driveGone_ && rests())) return;
         try {
+            if (drive_lost()) return wait_for_drive();
             if (!lease_.take()) {
                 if (lease_.failed()) rest(true);
                 return;
@@ -276,6 +278,7 @@ public:
             lastSecond_ = lease_.now();
             failures_ = 0;
             const bool loaded = load(), signedOut = loaded && work();
+            if (driveGone_ || ((broken_ || !loaded) && drive_lost())) return wait_for_drive();
             set_line(signedOut ? Line::SignedOut : Line::Idle);
             give_back();
             const bool lost = broken_ && !saveFailed_;  // the lease
@@ -335,7 +338,43 @@ private:
     // What isn't in the record by now may not reach the drive after another program has the lease.
     void give_back() {
         files_.drop();
-        lease_.give();  // does nothing when it was lost
+        if (!driveGone_) lease_.give();  // does nothing when it was lost
+    }
+
+    // ---- A drive that can be taken out
+
+    // Looks whether the drive with the queue is out, or another one is in its place: then nothing may be changed, and what was
+    // read isn't known to be true. A drive that only fails isn't lost.
+    bool drive_lost() {
+        if constexpr (!canLoseDrive) return false;
+        char id[64];
+        size_t got = 0;
+        uint64_t free = 0;
+        const FileResult result = files_.read(installIdPath_, 0, id, sizeof(id), got);
+        if (result == FileResult::Failed) {
+            driveGone_ = files_.free_bytes(queuePath_, free) == FileResult::Failed;
+        } else {
+            const std::string_view found(id, got);
+            if (!driveId_) driveId_ = found;
+            driveGone_ = found != *driveId_;
+        }
+        broken_ = broken_ || driveGone_;
+        return driveGone_;
+    }
+    // Only for this run: the next one looks for the drive again, and reads the record. The player's changes are kept until then.
+    void wait_for_drive() {
+        give_back();
+        const std::lock_guard<Lock> guard(lock_);
+        line_ = Line::Idle;
+        for (const auto& entry : entries_) {
+            Item& item = entry->item;
+            if (item.state == State::Ready || item.state == State::NeedsAttention) continue;
+            item.file = -1;
+            item.checked = 0;
+            if (item.state != State::Paused) item.state = State::Waiting;
+            if (item.state == State::Waiting && !allPaused_) item.reason = driveAway;
+            else if (item.reason == driveAway) item.reason.clear();
+        }
     }
 
     // The memory is short. The items here may be ahead of the record, so the next run reads that again and goes on from it.
@@ -604,6 +643,14 @@ private:
 
     // Asked right before every change on the disk, because the call before it may have blocked for long.
     bool still_ours() {
+        if (canLoseDrive && !broken_ && lookedAt_ != lease_.now()) {
+            lookedAt_ = lease_.now();
+            try {
+                drive_lost();
+            } catch (const std::exception&) {
+                // The memory is short, which says nothing about the drive.
+            }
+        }
         broken_ = broken_ || !lease_.keep();
         return !broken_;
     }
@@ -689,6 +736,16 @@ private:
     }
     // Always false: the item is not going on.
     bool needs_attention(Entry& entry, std::string_view reason) {
+        if constexpr (canLoseDrive) {
+            if (drive_lost()) return false;
+            // It can have been out for a moment, or the PSP slept, and then the next attempt works.
+            if ((reason == cannotRead || reason == cannotWrite) && !std::exchange(entry.failedOnce, true)) {
+                show(entry, State::Waiting);
+                save();
+                return false;
+            }
+            entry.failedOnce = false;
+        }
         {
             const std::lock_guard<Lock> guard(lock_);
             entry.item.state = State::NeedsAttention;
@@ -939,7 +996,8 @@ private:
         if (!part.checked && part.position > 0 && found == FileResult::Ok && size >= part.position && saved &&
             saved->length() == part.position) {
             received = *saved;
-            if (size > part.position && !cut(path, part.position))
+            // With canLoseDrive also when the size is right: until the cut, files_ can remember data that was lost.
+            if ((size > part.position || canLoseDrive) && !cut(path, part.position))
                 return needs_attention(entry, about(place, cannotWrite));
         } else {
             const bool recorded = part.position > 0;
@@ -1325,6 +1383,7 @@ private:
         std::string hash = is_licence(place) ? "" : received.save();
         part.position = received.length();
         part.hash = std::move(hash);
+        entry.failedOnce = false;
         return save();
     }
 
@@ -1869,6 +1928,7 @@ private:
     const Unpacking unpacking_;
     std::function<void()> rejoin_;  // set before the first run
     const std::string queuePath_ = std::string(data_folder()) + "/queue.tsv";
+    const std::string installIdPath_ = install_id_path();
     std::atomic<bool> networkBack_ = false;  // since the last attempt began
     std::atomic<int> silent_ = 0;            // as Item::silent
 
@@ -1886,6 +1946,10 @@ private:
     bool leaving_ = false;  // stop, or the other owner asked
     bool broken_ = false;   // the lease is lost or queue.tsv can't be written: change nothing more
     bool saveFailed_ = false;  // it was queue.tsv
+    // With canLoseDrive: what the first look found in install_id's file, which is the same as long as the drive is.
+    std::optional<std::string> driveId_;
+    bool driveGone_ = false;  // at the last look
+    uint64_t lookedAt_ = 0;   // when still_ours last looked
     bool resting_ = false;  // all is done but what failed. That waits for pause_ more runs
     int pause_ = 0, failedRuns_ = 0;  // failedRuns_: in a row, up to quickRuns
     Account known_;  // the last one that work or has_news saw

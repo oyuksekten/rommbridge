@@ -13,7 +13,6 @@ constexpr size_t maxBytes = 64 << 10;
 
 // Built when used: the PSP's data folder is only known once the app runs.
 std::string account_path() { return std::string(data_folder()) + "/account.txt"; }
-std::string install_id_path() { return std::string(data_folder()) + "/install-id.txt"; }
 
 FileResult read_text(Files& files, const std::string& path, std::string& text) {
     text.assign(maxBytes, '\0');
@@ -74,6 +73,7 @@ std::optional<Account> load_account(Files& files) {
 
 bool delete_account(Files& files) { return files.remove(account_path()); }
 
+std::string install_id_path() { return std::string(data_folder()) + "/install-id.txt"; }
 std::string install_id(Files& files, const std::array<uint8_t, 16>& random) {
     std::string id;
     const FileResult stored = read_text(files, install_id_path(), id);

@@ -1,11 +1,13 @@
-// ps3/source/disk.hpp on a real folder of the PC, where a call can fail or the power can go. Like lv2, it never replaces a
-// file by renaming. Include it in one file of a test program.
+// The console's disk.hpp on a real folder of the PC, where a call can fail or the power can go. Like lv2, the PS3's never
+// replaces a file by renaming. The PSP's is a memory stick that can also be taken out. It takes capitals for small letters,
+// and where it isn't known what a PSP does, it does the worst. Include it in one file of a test program.
 #pragma once
 #include "disk.hpp"
 #include "short_memory.hpp"
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -15,8 +17,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <mutex>
+#include <optional>
+#include <set>
 #include <stdexcept>
 
 struct TestDisk {
@@ -33,10 +38,18 @@ struct TestDisk {
     uint64_t space = 1ull << 40;
 
     TestDisk() {
+#ifdef RB_PSP
+        char name[] = "/dev/shm/disk-XXXXXX";  // in memory: its tests make many more calls
+#else
         char name[] = "/tmp/disk-XXXXXX";
+#endif
         if (!mkdtemp(name)) throw std::runtime_error("no folder for the test disk");
         root = name;
+#ifdef RB_PSP
+        std::filesystem::create_directories(root + "/ms0:/PSP/GAME/ROMMBRIDGE");
+#else
         std::filesystem::create_directories(root + "/dev_hdd0/game/RMBR00001/USRDIR");
+#endif
         now() = this;
     }
     ~TestDisk() {
@@ -54,14 +67,30 @@ struct TestDisk {
         losePowerAt = 0;
     }
     std::string content(const std::string& path) const {
-        std::ifstream file(root + path, std::ios::binary);
-        if (!file || std::filesystem::is_directory(root + path)) return "nothing there";
+        std::ifstream file(real(path), std::ios::binary);
+        if (!file || std::filesystem::is_directory(real(path))) return "nothing there";
         return {std::istreambuf_iterator<char>(file), {}};
     }
-    bool has(const std::string& path) const { return std::filesystem::exists(root + path); }
+    bool has(const std::string& path) const { return std::filesystem::exists(real(path)); }
     void put(const std::string& path, const std::string& text) {
-        std::filesystem::create_directories(std::filesystem::path(root + path).parent_path());
-        std::ofstream(root + path, std::ios::binary) << text;
+        std::filesystem::create_directories(std::filesystem::path(real(path)).parent_path());
+        std::ofstream(real(path), std::ios::binary) << text;
+    }
+    // Where a path of the console is on the PC.
+    std::string real(const std::string& path) const {
+#ifdef RB_PSP
+        std::error_code error;
+        const std::string same = root + "/" + path;
+        if (path.empty() || std::filesystem::exists(same, error)) return same;
+        const size_t slash = path.rfind('/');
+        const std::string name = path.substr(slash + 1);  // all of it without a slash
+        const std::string folder = real(slash == path.npos ? "" : path.substr(0, slash));
+        for (const auto& entry : std::filesystem::directory_iterator(folder, error))
+            if (strcasecmp(entry.path().filename().c_str(), name.c_str()) == 0) return entry.path().string();
+        return folder + (folder.ends_with('/') ? "" : "/") + name;
+#else
+        return root + path;
+#endif
     }
 
     // A call that changes something. Returns whether the caller should do it, and whether to say that it worked.
@@ -90,18 +119,71 @@ struct TestDisk {
     std::map<std::string, State> unsynced;  // files with data that a power loss can take
     std::map<int, std::string> handles;
 
+#ifdef RB_PSP
+    // A name that was changed, or a file that was deleted or cut, can be as before after a power loss, until the next sync.
+    bool changesVanish = false;
+    bool goneLooksMissing = false;  // what a call says while there is no stick: "no such file" or another error
+    std::function<void(const char* call)> before;  // before each call but close, without the lock
+    int synced = 0;
+    std::map<int, uint64_t> writing;  // with the size that the file had when it was opened: the new one comes with close
+    std::set<int> dead;
+    std::vector<std::function<void()>> undo;
+
+    // The stick is taken out, now or during a call by setting losePowerAt: the app sees both in the same way.
+    void take_out() {
+        const std::lock_guard lock(mutex);
+        if (powered_) lose_power();
+    }
+    void put_in() {
+        const std::lock_guard lock(mutex);
+        restart();
+    }
+    // Another stick in place of this one, and back. `name` is any word.
+    void exchange(const std::string& name) {
+        const std::lock_guard lock(mutex);
+        if (powered_) lose_power();
+        std::filesystem::rename(root + "/ms0:", root + "/stick-" + stick_);
+        stick_ = name;
+        if (std::filesystem::exists(root + "/stick-" + name)) std::filesystem::rename(root + "/stick-" + name, root + "/ms0:");
+        else std::filesystem::create_directories(root + "/ms0:");
+        restart();
+    }
+    // The PSP slept: the stick is there, but files are no longer open. sized: whether their new size came to the stick.
+    void sleep(bool sized) {
+        const std::lock_guard lock(mutex);
+        for (const auto& [handle, size] : writing)
+            if (!sized && !dead.contains(handle) && has(handles.at(handle))) std::filesystem::resize_file(real(handles.at(handle)), size);
+        for (const auto& [handle, path] : handles) dead.insert(handle);
+        writing.clear();
+    }
+    bool powered() const { return powered_; }
+    std::string trash() { return root + "/trash" + std::to_string(++trashed_); }
+#endif
+
 private:
     void lose_power() {
         powered_ = false;
+#ifdef RB_PSP
+        if (changesVanish)
+            for (; !undo.empty(); undo.pop_back()) undo.back()();
+        undo.clear();
+        for (const auto& [handle, path] : handles) dead.insert(handle);
+        writing.clear();
+#endif
         for (const auto& [path, state] : unsynced) {
             std::error_code error;
-            const uint64_t size = std::filesystem::file_size(root + path, error);
+            const std::string there = real(path);
+            const uint64_t size = std::filesystem::file_size(there, error);
             if (error) continue;
-            if (state.isNew && newFilesVanish) std::filesystem::remove(root + path);
-            else std::filesystem::resize_file(root + path, std::min(size, state.synced + std::min(unsyncedKept, size)));
+            if (state.isNew && newFilesVanish) std::filesystem::remove(there);
+            else std::filesystem::resize_file(there, std::min(size, state.synced + std::min(unsyncedKept, size)));
         }
         unsynced.clear();
     }
+#ifdef RB_PSP
+    std::string stick_ = "own";
+    int trashed_ = 0;
+#endif
     bool powered_ = true;
 };
 
@@ -122,6 +204,186 @@ Error change(Act act) {
     return fate.say ? result : Error::Other;
 }
 }  // namespace test
+
+#ifdef RB_PSP
+
+namespace test {
+inline void begin(const char* call) {
+    if (TestDisk::now()->before) TestDisk::now()->before(call);
+}
+// Without a stick.
+inline Error away(TestDisk& disk) { return !disk.powered() && disk.goneLooksMissing ? Error::Missing : Error::Other; }
+inline std::string key(TestDisk& disk, const std::string& path) { return disk.real(path).substr(disk.root.size() + 1); }
+template <typename Act>
+Error change_stick(const char* call, Act act) {
+    const ShortMemory::Enough enough;
+    begin(call);
+    const Error result = change(act);
+    TestDisk& disk = *TestDisk::now();
+    const std::lock_guard lock(disk.mutex);
+    return result == Error::Other ? away(disk) : result;
+}
+// What is at the path goes, and comes back when a power loss undoes that.
+inline bool throw_away(TestDisk& disk, const std::string& path) {
+    const std::string there = disk.real(path), trash = disk.trash(), name = key(disk, path);
+    if (::rename(there.c_str(), trash.c_str()) != 0) return false;
+    auto state = disk.unsynced.extract(name);
+    const auto before = state ? std::optional(state.mapped()) : std::nullopt;
+    disk.undo.push_back([=, &disk] {
+        ::rename(trash.c_str(), there.c_str());
+        if (before) disk.unsynced[name] = *before;
+    });
+    return true;
+}
+}  // namespace test
+
+Error info(const std::string& path, Info& info) {
+    const ShortMemory::Enough enough;
+    test::begin("info");
+    TestDisk& disk = *TestDisk::now();
+    const std::lock_guard lock(disk.mutex);
+    if (!disk.next(false).act) return test::away(disk);
+    struct stat found = {};
+    if (stat(disk.real(path).c_str(), &found) != 0) return test::error();
+    info = {S_ISDIR(found.st_mode), static_cast<uint64_t>(found.st_size)};
+    for (const auto& [handle, size] : disk.writing)
+        if (disk.handles.at(handle) == test::key(disk, path)) info.bytes = size;
+    return Error::None;
+}
+Error open(const std::string& path, Mode mode, int& handle) {
+    return test::change_stick("open", [&](TestDisk& disk) {
+        const int flags[] = {O_RDONLY, O_WRONLY | O_CREAT | O_APPEND, O_WRONLY | O_CREAT | O_TRUNC, O_WRONLY | O_APPEND};
+        const bool isNew = !disk.has(path);
+        const uint64_t size = isNew || mode == Mode::Replace || !std::filesystem::is_regular_file(disk.real(path))
+                                  ? 0 : std::filesystem::file_size(disk.real(path));
+        handle = ::open(disk.real(path).c_str(), flags[static_cast<int>(mode)], 0666);
+        if (handle < 0) return false;
+        ++disk.opened;
+        const std::string name = test::key(disk, path);
+        disk.handles[handle] = name;
+        disk.dead.erase(handle);
+        if (mode == Mode::Read) return true;
+        disk.writing[handle] = size;
+        if (!disk.unsynced.contains(name)) disk.unsynced[name] = {size, isNew};
+        return true;
+    });
+}
+bool close(int handle) {
+    const ShortMemory::Enough enough;
+    TestDisk& disk = *TestDisk::now();
+    const std::lock_guard lock(disk.mutex);
+    const auto fate = disk.next(true);
+    if (disk.handles.erase(handle) == 0) throw std::logic_error("closed twice");
+    disk.writing.erase(handle);
+    ::close(handle);
+    disk.done(fate);
+    return disk.dead.erase(handle) == 0 && fate.say;
+}
+bool write(int handle, const char* data, size_t size) {
+    if (size > 64 << 10 || reinterpret_cast<uintptr_t>(data) % 64 != 0) throw std::logic_error("not a block");
+    return test::change_stick("write", [&](TestDisk& disk) {
+               if (disk.dead.contains(handle)) return false;
+               const size_t fits = std::min<uint64_t>(size, disk.space);
+               disk.space -= fits;
+               return ::write(handle, data, fits) == static_cast<ssize_t>(size);
+           }) == Error::None;
+}
+bool read(int handle, uint64_t offset, char* data, size_t size, size_t& got) {
+    test::begin("read");
+    TestDisk& disk = *TestDisk::now();
+    const std::lock_guard lock(disk.mutex);
+    if (size > 64 << 10) throw std::logic_error("not a block");
+    if (!disk.next(false).act || disk.dead.contains(handle)) return false;
+    const ssize_t count = ::pread(handle, data, size, static_cast<off_t>(offset));
+    got = count > 0 ? static_cast<size_t>(count) : 0;
+    return count >= 0;
+}
+bool sync(const std::string& drive) {
+    return test::change_stick("sync", [&](TestDisk& disk) {
+               if (!disk.has(drive)) return false;
+               ++disk.synced;
+               disk.undo.clear();
+               std::erase_if(disk.unsynced, [&](const auto& file) {
+                   return std::ranges::none_of(disk.writing, [&](const auto& open) { return disk.handles.at(open.first) == file.first; });
+               });
+               return true;
+           }) == Error::None;
+}
+bool cut(const std::string& path, uint64_t bytes) {
+    return test::change_stick("cut", [&](TestDisk& disk) {
+               const std::string there = disk.real(path), copy = disk.trash();
+               if (!std::filesystem::is_regular_file(there)) return false;
+               if (std::filesystem::file_size(there) < 1 << 20) {
+                   std::filesystem::copy_file(there, copy);
+                   disk.undo.push_back([=] { std::filesystem::rename(copy, there); });
+               }
+               if (const auto state = disk.unsynced.find(test::key(disk, path)); state != disk.unsynced.end())
+                   state->second.synced = std::min(state->second.synced, bytes);
+               return ::truncate(there.c_str(), static_cast<off_t>(bytes)) == 0;
+           }) == Error::None;
+}
+// The folder of the new name is ignored, and a file with that name is replaced.
+Error rename(const std::string& from, const std::string& to) {
+    return test::change_stick("rename", [&](TestDisk& disk) {
+        const std::string source = disk.real(from), target = from.substr(0, from.rfind('/')) + to.substr(to.rfind('/'));
+        if (!std::filesystem::exists(source)) {
+            errno = ENOENT;
+            return false;
+        }
+        const std::string name = test::key(disk, from);
+        if (disk.has(target) && disk.real(target) != source) test::throw_away(disk, target);
+        const std::string there = disk.real(target), newName = test::key(disk, target);
+        if (::rename(source.c_str(), there.c_str()) != 0) return false;
+        const auto move = [&disk](const std::string& before, const std::string& after) {
+            if (auto moved = disk.unsynced.extract(before)) {
+                moved.key() = after;
+                disk.unsynced.insert(std::move(moved));
+            }
+        };
+        move(name, newName);
+        disk.undo.push_back([=] {
+            ::rename(there.c_str(), source.c_str());
+            move(newName, name);
+        });
+        return true;
+    });
+}
+// Also a folder with all that is in it.
+Error remove_file(const std::string& path) {
+    return test::change_stick("remove_file", [&](TestDisk& disk) { return test::throw_away(disk, path); });
+}
+Error remove_folder(const std::string& path) {
+    return test::change_stick("remove_folder", [&](TestDisk& disk) { return test::throw_away(disk, path); });
+}
+Error make_folder(const std::string& path) {
+    return test::change_stick("make_folder", [&](TestDisk& disk) { return ::mkdir(disk.real(path).c_str(), 0777) == 0; });
+}
+bool there(const std::string& drive) {
+    test::begin("there");
+    TestDisk& disk = *TestDisk::now();
+    const std::lock_guard lock(disk.mutex);
+    return disk.next(false).act && disk.has(drive);
+}
+bool free_bytes(const std::string& drive, uint64_t& bytes) {
+    test::begin("free_bytes");
+    TestDisk& disk = *TestDisk::now();
+    const std::lock_guard lock(disk.mutex);
+    bytes = disk.space;
+    return disk.next(false).act && disk.has(drive);
+}
+// Of a file: nothing in it.
+Error list(const std::string& folder, std::vector<std::string>& names) {
+    test::begin("list");
+    TestDisk& disk = *TestDisk::now();
+    const std::lock_guard lock(disk.mutex);
+    if (!disk.next(false).act) return test::away(disk);
+    if (std::filesystem::is_regular_file(disk.real(folder))) return Error::None;
+    if (!disk.has(folder)) return Error::Missing;
+    for (const auto& entry : std::filesystem::directory_iterator(disk.real(folder))) names.push_back(entry.path().filename());
+    return Error::None;
+}
+
+#else
 
 Error info(const std::string& path, Info& info) {
     const ShortMemory::Enough enough;
@@ -225,4 +487,6 @@ uint64_t milliseconds() {
     using namespace std::chrono;
     return static_cast<uint64_t>(duration_cast<std::chrono::milliseconds>(steady_clock::now().time_since_epoch()).count());
 }
+
+#endif
 }  // namespace disk
