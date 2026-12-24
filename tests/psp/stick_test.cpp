@@ -1,0 +1,370 @@
+// Which games are on the memory stick, and what that means for the games on the server.
+#include "app_tools.hpp"
+#include "../../core/source/sfo.hpp"
+#include "rb/batch.hpp"
+#include "rb/console.hpp"
+#include "rb/room.hpp"
+
+using rb::Installed;
+using rb::OnStick;
+using rb::Stick;
+using Strings = std::vector<std::string>;
+
+namespace {
+
+const std::string indexFile = "ms0:/PSP/GAME/ROMMBRIDGE/data/discs.tsv";
+
+std::string little(uint32_t value, int bytes) {
+    std::string text;
+    for (int i = 0; i < bytes; ++i) text += static_cast<char>(value >> (8 * i) & 255);
+    return text;
+}
+
+// An EBOOT.PBP with these values in its PARAM.SFO, and nothing after it but the start of a picture.
+std::string a_pbp(const std::vector<std::pair<std::string, std::string>>& values) {
+    std::string entries, keys, data;
+    for (const auto& [key, value] : values) {
+        entries += little(static_cast<uint32_t>(keys.size()), 2) + little(0x0204, 2) + little(static_cast<uint32_t>(value.size()) + 1, 4) +
+                   little(static_cast<uint32_t>(value.size()) + 1, 4) + little(static_cast<uint32_t>(data.size()), 4);
+        keys += key + '\0';
+        data += value + '\0';
+    }
+    const uint32_t keysAt = 20 + static_cast<uint32_t>(entries.size()), dataAt = keysAt + static_cast<uint32_t>(keys.size());
+    const std::string sfo = std::string("\0PSF", 4) + little(0x101, 4) + little(keysAt, 4) + little(dataAt, 4) +
+                            little(static_cast<uint32_t>(values.size()), 4) + entries + keys + data;
+    std::string pbp = std::string("\0PBP", 4) + little(0x10000, 4) + little(40, 4);
+    for (int i = 0; i < 7; ++i) pbp += little(40 + static_cast<uint32_t>(sfo.size()), 4);
+    return pbp + sfo;
+}
+std::string an_eboot(const std::string& category, const std::string& id = "", const std::string& title = "Alpha") {
+    return a_pbp({{"CATEGORY", category}, {"DISC_ID", id}, {"TITLE", title}}) + "picture";
+}
+std::string an_iso(const std::string& id, size_t size = 0x9000) {
+    std::string iso(size, '\0');
+    iso.replace(0x8373, id.size(), id);
+    return iso;
+}
+
+struct Card {
+    MemoryFiles files;
+    std::atomic<bool> stop = false;
+    int reads = 0;  // of games
+    Card() {
+        files.before = [this](std::string_view name, const std::string& path) { reads += name == "read" && path != indexFile; };
+    }
+    Card& put(const std::string& path, const std::string& content) {
+        files.files["ms0:/" + path].data = content;
+        return *this;
+    }
+    Card& eboot(const std::string& folder, const std::string& category = "ME", const std::string& id = "") {
+        return put(folder + "/EBOOT.PBP", an_eboot(category, id));
+    }
+    std::vector<Installed> games(bool whole = true) {
+        Stick stick(files);
+        CHECK(stick.scan({}, stop) == whole);
+        return stick.games();
+    }
+    Strings paths(bool whole = true) {
+        Strings all;
+        for (const Installed& game : games(whole)) all.push_back(game.path);
+        std::ranges::sort(all);
+        return all;
+    }
+};
+
+rb::Rom a_rom(const std::string& slug, const std::string& fsName, const std::string& discId = "") {
+    rb::Rom rom{1, "Alpha", slug, "", {{11, fsName, "", "game", 1000, "", "", "", false}}};
+    rom.files[0].discId = discId;
+    rom.fsName = fsName;
+    return rom;
+}
+
+}  // namespace
+
+TEST(an_iso_says_its_id) {
+    Card card;
+    card.put("ISO/Beta [ULES00001].iso", an_iso("ULUS-10511")).put("ISO/Nonsense [ULES00002].iso", an_iso("ULUS\n10511"));
+    card.put("ISO/Short [ULES00003].ISO", "short").put("ISO/Other [ULES00004].cso", an_iso("ULUS-10511"));
+    std::map<std::string, std::string> ids;
+    for (const Installed& game : card.games()) {
+        CHECK(game.kind == OnStick::Disc);
+        ids[game.title] = game.key.id;
+    }
+    CHECK(ids == (std::map<std::string, std::string>{{"Beta [ULES00001]", "ULUS10511"}, {"Nonsense [ULES00002]", "ULES00002"},
+                                                     {"Short [ULES00003]", "ULES00003"}, {"Other [ULES00004]", "ULES00004"}}));
+}
+
+TEST(all_disc_formats_largest_first) {
+    Card card;
+    card.put("ISO/a.cso", "12").put("ISO/b.zso", "1234").put("ISO/c.jso", "1").put("ISO/d.DAX", "123").put("ISO/e.txt", "12345");
+    card.put("ISO/._a.cso", "123456").put("ISO/f.iso.part", "1234567");
+    const std::vector<Installed> games = card.games();
+    CHECK(games.size() == 4 && games[0].path == "ms0:/ISO/b.zso" && games[0].bytes == 4 && games[1].path == "ms0:/ISO/d.DAX" &&
+          games[3].path == "ms0:/ISO/c.jso");
+    CHECK(games[1].key.stem == "d" && games[1].key.id.empty());
+}
+
+TEST(a_known_disc_is_not_read_again) {
+    Card card;
+    card.put("ISO/a.iso", an_iso("ULUS-10511")).put("ISO/b.iso", an_iso("nothing"));
+    CHECK(card.games().size() == 2 && card.reads == 2 && card.files.files.contains(indexFile));
+    card.reads = 0;
+    const std::vector<Installed> again = card.games();
+    CHECK(card.reads == 0 && again.size() == 2);
+    CHECK(std::ranges::count(again, "ULUS10511", [](const Installed& game) { return game.key.id; }) == 1);
+    // Another size is another disc.
+    card.put("ISO/a.iso", an_iso("ULES-00001", 0x9001));
+    CHECK(card.games().at(0).key.id == "ULES00001" && card.reads == 1);
+    // What is gone leaves the index.
+    card.files.files.erase("ms0:/ISO/b.iso");
+    card.games();
+    CHECK(!has(card.files.files[indexFile].data, "b.iso") && has(card.files.files[indexFile].data, "a.iso"));
+}
+
+TEST(a_damaged_index_costs_only_a_new_read) {
+    Card card;
+    card.put("ISO/a.iso", an_iso("ULUS-10511")).games();
+    const std::string good = card.files.files[indexFile].data;
+    std::vector<std::string> damaged = {"", "\n", "nonsense", good + good, good + "x"};
+    for (size_t at = 0; at < good.size(); ++at) {
+        damaged.push_back(good.substr(0, at));
+        damaged.push_back(good);
+        damaged.back()[at] ^= 1;
+    }
+    for (const std::string& text : damaged) {
+        card.files.files[indexFile].data = text;
+        card.reads = 0;
+        const std::vector<Installed> games = card.games();
+        CHECK(games.size() == 1 && games[0].key.id == "ULUS10511" && card.reads == 1);
+        CHECK(card.files.files[indexFile].data == good);
+    }
+}
+
+TEST(folders_that_are_scanned) {
+    Card card;
+    card.put("ISO/a.iso", "x").put("ISO/CAT_PSP/b.iso", "x").put("ISO/CAT_PSP/deep/c.iso", "x");
+    card.put("ISO/VIDEO/d.iso", "x").put("ISO/video/e.iso", "x").put("ROMs/f.iso", "x");
+    card.eboot("PSP/GAME/ONE").eboot("PSP/GAME/CAT_PSX/TWO").eboot("PSP/GAME/CAT_PSX/deep/THREE").eboot("PSP/OTHER/FOUR");
+    card.put("PSP/GAME/EBOOT.PBP", an_eboot("ME"));
+    CHECK(card.paths() == Strings{"ms0:/ISO/CAT_PSP/b.iso", "ms0:/ISO/a.iso", "ms0:/PSP/GAME/CAT_PSX/TWO", "ms0:/PSP/GAME/ONE"});
+}
+
+TEST(only_the_drive_of_the_games) {
+    MemoryFiles files;
+    files.files["ms0:/ISO/a.iso"].data = "x";
+    files.files["ef0:/ISO/b.iso"].data = "x";
+    const std::atomic<bool> stop = false;
+    Stick stick(files);
+    CHECK(stick.scan({{}, "ef0:"}, stop) && stick.games().size() == 1 && stick.games()[0].path == "ef0:/ISO/b.iso");
+    CHECK(stick.scan({}, stop) && stick.games().size() == 1 && stick.games()[0].path == "ms0:/ISO/a.iso");
+}
+
+TEST(eboots_that_are_games) {
+    Card card;
+    card.eboot("PSP/GAME/SCUS94154", "ME", "SCUS94154").eboot("PSP/GAME/Beta", "EG", "bad id").eboot("PSP/GAME/Tool", "MG");
+    card.eboot("PSP/GAME/None", "").put("PSP/GAME/Broken/EBOOT.PBP", "nonsense").put("PSP/GAME/Empty/readme.txt", "x");
+    card.put("PSP/GAME/SCUS94154/keys.bin", "1234").put("PSP/GAME/SCUS94154/DOCUMENT.DAT", "12");
+    const std::vector<Installed> games = card.games();
+    CHECK(games.size() == 2);
+    CHECK(games[0].path == "ms0:/PSP/GAME/SCUS94154" && games[0].kind == OnStick::Eboot && games[0].title == "Alpha");
+    CHECK(games[0].key.id == "SCUS94154" && games[0].bytes == an_eboot("ME", "SCUS94154").size() + 6);
+    CHECK(games[1].path == "ms0:/PSP/GAME/Beta" && games[1].key.id.empty() && games[1].key.stem == "beta");
+}
+
+TEST(a_folder_with_anything_else_is_no_game) {
+    Card card;
+    card.eboot("PSP/GAME/SAVES").put("PSP/GAME/SAVES/save.bin", "x");
+    card.eboot("PSP/GAME/PLUGIN").put("PSP/GAME/PLUGIN/sub/file", "x");
+    card.eboot("PSP/GAME/OUTER").eboot("PSP/GAME/OUTER/INNER");
+    card.eboot("PSP/GAME/KEYS").put("PSP/GAME/KEYS/KEYS.BIN/file", "x");
+    CHECK(card.paths(false).empty());
+}
+
+TEST(programs_are_never_listed) {
+    Card card;
+    for (const char* folder : {"CAT_APPS/A", "cat_utilities/B", "CAT_EMULATORS/C", "ARK_01234", "Arkade", "CAT_PSX/xArKx", "SaveBridge",
+                               "my savebridge/D", "ROMMBRIDGE", "rommbridgeprobe", "CAT_PSX/RomMBridge"})
+        card.eboot(std::string("PSP/GAME/") + folder, "ME", "SCUS94154");
+    for (const char* disc : {"CAT_APPS/a.iso", "ARK/b.iso", "savebridge/c.iso", "ark.iso"}) card.put(std::string("ISO/") + disc, "x");
+    CHECK(card.paths().empty());
+}
+
+TEST(a_scan_that_is_stopped_or_fails) {
+    Card card;
+    card.put("ISO/a.iso", an_iso("ULUS-10511")).put("ISO/CAT_PSP/b.iso", an_iso("ULUS-10512"));
+    card.eboot("PSP/GAME/ONE").eboot("PSP/GAME/CAT_PSX/TWO");
+    card.games();
+    const std::string index = card.files.files[indexFile].data;
+    card.stop = true;
+    CHECK(card.paths(false).empty() && card.files.files[indexFile].data == index);
+    card.stop = false;
+    const std::string isos = "ms0:/ISO";
+    const auto before = card.files.before;
+    // A folder that can't be read: the rest is still found, and the index keeps what is in that folder.
+    card.files.before = [&](std::string_view name, const std::string& path) {
+        if (name == "list" && path == isos) card.files.failAt = card.files.calls + 1;
+    };
+    CHECK(card.paths(false) == (Strings{"ms0:/PSP/GAME/CAT_PSX/TWO", "ms0:/PSP/GAME/ONE"}) && card.files.files[indexFile].data == index);
+    // Any one call that fails never lists what isn't a game, and never hides that something is missing.
+    card.files.before = before;
+    card.files.calls = card.files.failAt = 0;
+    const size_t all = card.paths().size();
+    const int calls = card.files.calls;
+    CHECK(all == 4);
+    for (int at = 1; at <= calls; ++at) {
+        card.files.calls = 0;
+        card.files.failAt = at;
+        Stick stick(card.files);
+        const bool whole = stick.scan({}, card.stop);
+        CHECK(stick.games().size() == all || (!whole && stick.games().size() < all));
+    }
+}
+
+TEST(nothing_there) {
+    Card card;
+    CHECK(card.paths().empty() && card.files.files.empty());
+}
+
+TEST(what_the_stick_has) {
+    Card card;
+    card.put("ISO/Alpha.iso", an_iso("ULUS-10511")).put("ISO/Beta.cso", "x").eboot("PSP/GAME/Gamma", "ME", "SCUS94154");
+    Stick stick(card.files);
+    CHECK(!stick.has(rb::key_of_name("Alpha.iso")));  // nothing before the first scan
+    CHECK(stick.scan({}, card.stop));
+    for (const char* name : {"other name [ULUS10511].iso", "ALPHA.cso", "Beta.iso", "gamma", "SCUS94154.pbp"})
+        CHECK(stick.has(rb::key_of_name(name)));
+    for (const char* name : {"Alpha [ULUS10512].iso", "Delta.iso", ""}) CHECK(!stick.has(rb::key_of_name(name)));
+}
+
+TEST(folders_that_the_player_uses) {
+    const std::atomic<bool> stop = false;
+    Card card;
+    rb::Folders found = rb::find_folders(card.files, "ms0:");
+    CHECK(found.drive == "ms0:" && found.discs == "ms0:/ISO" && found.psOne == "ms0:/PSP/GAME" && found.pspEboots == "ms0:/PSP/GAME");
+
+    card.put("ISO/a.iso", "x").put("ISO/CAT_PSP/b.iso", "x").put("ISO/CAT_PSP/c.cso", "x").put("ISO/Other/d.iso", "x");
+    for (const char* name : {"1", "2", "3"}) card.put(std::string("ISO/VIDEO/") + name + ".iso", "x");
+    card.eboot("PSP/GAME/ONE").eboot("PSP/GAME/CAT_PSX/TWO").eboot("PSP/GAME/CAT_PSX/THREE");
+    card.eboot("PSP/GAME/CAT_MINIS/FOUR", "EG").eboot("PSP/GAME/CAT_HOMEBREW/FIVE", "MG");
+    found = rb::find_folders(card.files, "ms0:");
+    CHECK(found.discs == "ms0:/ISO/CAT_PSP" && found.psOne == "ms0:/PSP/GAME/CAT_PSX" && found.pspEboots == "ms0:/PSP/GAME/CAT_MINIS");
+    CHECK(card.files.files.count(indexFile) == 0);
+    // As many in both: the usual one.
+    card.put("ISO/e.iso", "x");
+    CHECK(rb::find_folders(card.files, "ms0:").discs == "ms0:/ISO");
+    CHECK(rb::find_folders(card.files, "ef0:").discs == "ef0:/ISO");
+}
+
+TEST(sfo_of_an_eboot) {
+    const std::string pbp = a_pbp({{"BOOTABLE", "1"}, {"CATEGORY", "ME"}, {"DISC_ID", "SCUS94154"}, {"TITLE", "Alpha\nBeta \xff"}});
+    const auto sfo = rb::read_sfo(pbp + "picture");
+    CHECK(sfo && sfo->category == "ME" && sfo->discId == "SCUS94154" && sfo->title == "Alpha Beta \xEF\xBF\xBD");
+    const auto bare = rb::read_sfo(a_pbp({}));
+    CHECK(bare && bare->discId.empty() && bare->title.empty() && bare->category.empty());
+    for (size_t size = 0; size < pbp.size(); ++size) CHECK(!rb::read_sfo(std::string(pbp, 0, size)));
+}
+
+TEST(damaged_sfo) {
+    const std::string pbp = a_pbp({{"CATEGORY", "ME"}, {"DISC_ID", "SCUS94154"}});
+    const auto with = [&](size_t at, uint32_t value, int bytes) { return std::string(pbp).replace(at, static_cast<size_t>(bytes), little(value, bytes)); };
+    // The offset and the end of the SFO, its tables and count, and of the first entry its key, length and data.
+    for (const size_t at : {8, 12, 48, 52, 56, 64, 72})
+        for (const uint32_t value : {0x10000u, 0x7fffffffu, 0xffffffffu}) CHECK(!rb::read_sfo(with(at, value, 4)));
+    CHECK(!rb::read_sfo(with(60, 0xffff, 2)));
+    CHECK(!rb::read_sfo(with(0, 0x12345678, 4)) && !rb::read_sfo(with(40, 0x12345678, 4)));
+    // Whatever one byte becomes, nothing outside the data is read.
+    for (size_t at = 0; at < pbp.size(); ++at)
+        for (const int value : {0, 1, 0x7f, 0x80, 0xff}) rb::read_sfo(with(at, static_cast<uint32_t>(value), 1));
+}
+
+TEST(a_game_with_the_same_id_or_name_is_there) {
+    Card card;
+    card.put("ISO/CAT_PSP/Any [ULUS10511].cso", "x").eboot("PSP/GAME/CAT_PSX/Other", "ME", "SCUS94154");
+    Stick stick(card.files);
+    CHECK(stick.scan({}, card.stop));
+    const auto there = [&](const rb::Rom& rom) {
+        const rb::BatchPlan plan = rb::plan_batch({rom}, {}, card.files, {}, false, {}, false, &stick);
+        const rb::BatchPlan replace = rb::plan_batch({rom}, {}, card.files, {}, true, {}, false, &stick);
+        CHECK(plan.existing.size() + plan.start.size() == 1 && replace.start.size() == 1);
+        CHECK(replace.start.at(0).replace == (plan.existing.size() == 1));
+        return plan.existing.size() == 1;
+    };
+    CHECK(there(a_rom("psp", "Alpha [ULUS10511].iso")) && there(a_rom("psp", "any [ulus10511].iso")));
+    CHECK(!there(a_rom("psp", "Alpha.iso")) && !there(a_rom("psp", "Alpha [ULUS10512].iso")));
+    CHECK(there(a_rom("psx", "Alpha.pbp", "SCUS94154")) && there(a_rom("psx", "other.pbp")));
+    // The id in the file decides, not the name.
+    CHECK(!there(a_rom("psx", "Other.pbp", "SCUS94155")) && !there(a_rom("psx", "Alpha [SCUS94154].pbp", "SCUS94155")));
+    CHECK(!there(a_rom("gba", "other.gba")));  // another console's
+}
+
+TEST(a_retro_game_with_the_same_stem_is_there) {
+    Card card;
+    card.put("ROMs/gba/ALPHA.7z", "x").put("ROMs/gba/Beta.sav", "x").put("ROMs/gba/Gamma/file", "x").put("ROMs/gba/Delta.zip", "x");
+    card.put("ROMs/gb/Epsilon.gb", "x");
+    const auto there = [&](const char* name, bool keepZips = false) {
+        return rb::plan_batch({a_rom("gba", name)}, {}, card.files, {}, false, {}, keepZips).existing.size() == 1;
+    };
+    CHECK(there("Alpha.gba") && there("Alpha.zip"));
+    CHECK(!there("Beta.gba") && !there("Gamma.gba") && !there("Epsilon.gba"));
+    // A zip counts for a zip only when zips are to stay, as everywhere.
+    CHECK(there("Delta.gba") && !there("Delta.zip") && there("Delta.zip", true));
+}
+
+namespace {
+
+// A PSP whose library has one PS1 game.
+struct WithPs1 : Ps3 {
+    const std::string pbp = an_eboot("ME", "SCUS94154") + std::string(500, 'x');
+    WithPs1() {
+        site.platforms = R"([{"id":5,"slug":"psx","name":"PlayStation","rom_count":1}])";
+        site.games = {{11, "Alpha", "psx", {{111, "alpha.pbp", pbp.size()}}}};
+        serve_as(site.games[0], pbp);
+    }
+    WithPs1& open_game() {
+        start().open_platform("PlayStation").press(Key::Ok);
+        CHECK(view().title == "Alpha");
+        return *this;
+    }
+};
+
+}  // namespace
+
+TEST(a_ps1_game_goes_to_the_folder_of_its_id) {
+    WithPs1 psp;
+    psp.open_game().press(Key::Ok).download();
+    CHECK(psp.files.files["ms0:/PSP/GAME/SCUS94154/EBOOT.PBP"].data == psp.pbp);
+}
+
+TEST(a_retry_of_a_ps1_game_goes_on_where_it_was) {
+    WithPs1 psp;
+    psp.open_game().press(Key::Ok);
+    psp.downloads.fetches.clear();
+    psp.downloads.dropAfter = 400;
+    psp.downloads.onFetch = [&] {
+        if (psp.downloads.fetches.size() == 2) psp.downloads.next = {FetchEnd::Missing};
+    };
+    psp.download();
+    CHECK(has(row(psp.view(), "Alpha").detail, "No longer on the server"));
+    psp.downloads.dropAfter = 0;
+    psp.press(Key::Ok).download();
+    CHECK(psp.view().detail == "1 ready" && psp.downloads.fetches.back().offset == 400);
+    CHECK(psp.files.files["ms0:/PSP/GAME/SCUS94154/EBOOT.PBP"].data == psp.pbp);
+}
+
+TEST(a_game_elsewhere_on_the_stick_is_not_downloaded_twice) {
+    WithPs1 psp;
+    psp.files.files["ms0:/PSP/GAME/CAT_PSX/Mine/EBOOT.PBP"].data = an_eboot("ME", "SCUS94154");
+    psp.open_game().press(Key::Ok);
+    CHECK(psp.view().title == "Nothing to download" && has(all_text(psp.view()), "Already on this PSP"));
+}
+
+TEST(the_library_marks_what_is_on_the_stick) {
+    Ps3 psp;
+    psp.site.platforms = R"([{"id":5,"slug":"psx","name":"PlayStation","rom_count":2}])";
+    psp.site.games = {{11, "Alpha", "psx", {{111, "alpha.pbp", 1000}}}};
+    psp.files.files["ms0:/PSP/GAME/CAT_PSX/X/EBOOT.PBP"].data = an_eboot("ME", "SCUS94154");  // "x" is every game's name on the server
+    psp.start().open_platform("PlayStation");
+    CHECK(psp.view().cells.at(0).onThisPs3);
+}
+
+TEST_MAIN

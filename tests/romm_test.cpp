@@ -530,6 +530,48 @@ TEST(file_urls) {
     CHECK(start.size() >= 100);
 }
 
+TEST(start_of_a_file) {
+    struct Fetching final : rb::Http {
+        std::vector<rb::Fetch> asked;
+        std::optional<rb::FetchEnd> end;  // instead of asking the server
+        std::unique_ptr<rb::Http> http = rb::curl_http("");
+        Net send(const rb::Request&, rb::Reply&) override { return Net::Offline; }
+        rb::FetchEnd fetch(const rb::Fetch& request, const rb::Sink& sink) override {
+            asked.push_back(request);
+            if (!end) return http->fetch(request, sink);
+            sink("some", 4);
+            return *end;
+        }
+    } http;
+    const auto pattern = [](size_t size) {
+        std::string text;
+        for (size_t i = 0; i < size; ++i) text += static_cast<char>(i * 7 % 251);
+        return text;
+    };
+    const rb::Rom rom{12, "Folder Game", "psx", "", {}};
+    const auto file = [](int id, uint64_t size) { return rb::RomFile{id, "base.pbp", "", "game", size, "", "", "", false}; };
+    rb::Romm romm(http, paired());
+    std::string data = "old";
+    CHECK(romm.start_of({11, "Example", "psx", "", {}}, file(101, 5'000'000'000), 65536, data) == Api::Ok && data == pattern(65536));
+    CHECK(http.asked.size() == 1 && http.asked[0].bearer == "rmm_made-up" && http.asked[0].url.starts_with(main_origin() + "/api/roms/11/"));
+    CHECK(romm.start_of(rom, file(102, 3000), 65536, data) == Api::Ok && data == pattern(3000));
+    CHECK(romm.start_of(rom, file(102, 3000), 3000, data) == Api::Ok && data == pattern(3000));
+    CHECK(http.asked.size() == 3);
+    CHECK(romm.start_of(rom, file(102, 0), 65536, data) == Api::Ok && data.empty());
+    // Only the whole start counts.
+    CHECK(romm.start_of(rom, file(102, 2999), 65536, data) == Api::BadReply && data.empty());
+    using rb::FetchEnd;
+    for (const auto& [end, api] : std::map<FetchEnd, Api>{{FetchEnd::Offline, Api::Offline}, {FetchEnd::Stopped, Api::Offline},
+             {FetchEnd::BadCertificate, Api::BadCertificate}, {FetchEnd::Unauthorized, Api::SignedOut}, {FetchEnd::Missing, Api::BadReply},
+             {FetchEnd::ServerBusy, Api::Busy}, {FetchEnd::Changed, Api::BadReply}, {FetchEnd::Redirected, Api::BadReply}}) {
+        http.end = end;
+        data = "old";
+        CHECK(romm.start_of(rom, file(102, 3000), 65536, data) == api && data.empty());
+    }
+    http.asked.clear();
+    CHECK(rb::Romm(http, paired("")).start_of(rom, file(102, 3000), 65536, data) == Api::BadReply && http.asked.empty());
+}
+
 TEST(covers) {
     FakeServer http;
     rb::Romm romm(http, paired());

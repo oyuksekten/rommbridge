@@ -63,6 +63,15 @@ TEST(remove_and_truncate) {
     CHECK(!files.flush("/a"));
 }
 
+TEST(only_an_empty_folder_is_removed) {
+    MemoryFiles files;
+    files.files["/d/a"].data = "a";
+    CHECK(!files.remove_folder("/d") && !files.remove_folder("/d/a") && files.files.size() == 1);
+    CHECK(files.remove("/d/a") && files.remove_folder("/d"));
+    files.failAt = files.calls + 1;
+    CHECK(!files.remove_folder("/d"));
+}
+
 TEST(free_space) {
     MemoryFiles files;
     files.space = 10;

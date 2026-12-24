@@ -174,7 +174,7 @@ TEST(a_file_beside_needs_exactly_one_eboot_in_its_folder) {
     RomFile left = in(1, "one.pbp", "1");
     left.leftOut = true;
     const Placement result = placed("psx", {left, in(2, "two.pbp", "2"), in(3, "KEYS.BIN", "1")});
-    CHECK(paths(result) == Names{base + "A game (2)/EBOOT.PBP"} || paths(result) == Names{base + "A game/EBOOT.PBP"});
+    CHECK(paths(result) == Names{base + "A game (2)/EBOOT.PBP"});
     CHECK(result.refused.size() == 1 && result.refused[0].first.id == 3);
 }
 

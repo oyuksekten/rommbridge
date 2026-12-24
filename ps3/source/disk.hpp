@@ -29,6 +29,7 @@ bool cut(int handle, uint64_t bytes);
 Error rename(const std::string& from, const std::string& to);
 Error remove_file(const std::string& path);
 Error make_folder(const std::string& path);
+Error remove_folder(const std::string& path);  // only an empty one
 bool free_bytes(const std::string& folder, uint64_t& bytes);
 Error list(const std::string& folder, std::vector<std::string>& names);
 uint64_t milliseconds();

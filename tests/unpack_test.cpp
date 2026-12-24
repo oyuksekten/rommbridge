@@ -79,6 +79,7 @@ public:
     bool truncate(S p, uint64_t b) override { return calmly([&] { return files_.truncate(p, b); }); }
     bool rename(S f, S t) override { return calmly([&] { return files_.rename(f, t); }); }
     bool remove(S p) override { return calmly([&] { return files_.remove(p); }); }
+    bool remove_folder(S p) override { return calmly([&] { return files_.remove_folder(p); }); }
     R free_bytes(S p, uint64_t& b) override { return calmly([&] { return files_.free_bytes(p, b); }); }
     R list(S p, std::vector<std::string>& n) override { return calmly([&] { return files_.list(p, n); }); }
 

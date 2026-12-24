@@ -1111,6 +1111,7 @@ TEST(default_save_interval) {
         bool truncate(const std::string&, uint64_t bytes) override { return (part = bytes) > 0; }
         bool rename(const std::string& from, const std::string& to) override { return small.rename(from, to); }
         bool remove(const std::string& path) override { return small.remove(path); }
+        bool remove_folder(const std::string& path) override { return small.remove_folder(path); }
         rb::FileResult free_bytes(const std::string& path, uint64_t& bytes) override {
             return small.free_bytes(path, bytes);
         }

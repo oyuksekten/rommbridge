@@ -8,6 +8,8 @@
 
 namespace rb {
 
+class Stick;
+
 // What becomes of the games chosen together. A game chosen twice counts once. Each one ends in exactly one of start,
 // existing, noSpace, unsupported or nameClash, unless it is in queued.
 //
@@ -30,8 +32,11 @@ struct BatchPlan {
 // Only looks at the files. existing stays empty with replaceExisting. origin: the server of the games. It tells a queued
 // licence, or the game a licence belongs to, from one with the same id on another server; when empty, all are the same.
 // keepZips: a zip that is to stay counts as there too when there is one with its name. Without it only its game counts.
+// On a PSP a game counts as there too when `stick` has it anywhere, and a game of another console when its folder has a file
+// with the same name and another ending. stick: scanned before; without it only the game's own place counts.
 BatchPlan plan_batch(const std::vector<Rom>&, const Folders&, Files&, const std::vector<Item>& queued,
-                     bool replaceExisting, const std::string& origin = {}, bool keepZips = false);
+                     bool replaceExisting, const std::string& origin = {}, bool keepZips = false,
+                     const Stick* stick = nullptr);
 
 // Why nothing of the game can be downloaded: the first reason among those that say the most. placed: what place gave for it.
 std::string why_not(const Rom&, const Placement& placed);

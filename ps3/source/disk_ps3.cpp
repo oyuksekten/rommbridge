@@ -72,6 +72,7 @@ Error rename(const std::string& from, const std::string& to) {
 
 Error remove_file(const std::string& path) { return error_of(sysLv2FsUnlink(path.c_str())); }
 Error make_folder(const std::string& path) { return error_of(sysLv2FsMkdir(path.c_str(), 0777)); }
+Error remove_folder(const std::string& path) { return error_of(sysLv2FsRmdir(path.c_str())); }
 
 bool free_bytes(const std::string& folder, uint64_t& bytes) {
     u32 blockSize = 0;

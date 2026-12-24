@@ -9,7 +9,9 @@
 #include "rb/places.hpp"
 #include "rb/queue.hpp"
 #include "rb/romm.hpp"
+#include "rb/room.hpp"
 #include "rb/url.hpp"
+#include "sfo.hpp"
 #include "text.hpp"
 
 #include <algorithm>
@@ -779,13 +781,39 @@ private:
         return found != covers_.end() && !found->second.file.empty();
     }
 
+    // What is on the PSP's memory stick, for jobs. again: the player can have changed it since the last scan.
+    const Stick* stick_now([[maybe_unused]] bool again) {
+#ifdef RB_PSP
+        if (again || !stickScanned_) stick_.scan(folders_, stop_);
+        stickScanned_ = true;
+        return &stick_;
+#else
+        return nullptr;
+#endif
+    }
+    // Asks the server for the ids in the game's EBOOTs, which give their folders their names. For jobs, before place. An
+    // EBOOT that can't be asked for keeps the game's name. False when the server doesn't answer: then don't ask for more.
+    bool read_disc_ids(Rom& rom, const Account& account) {
+        if (!hasEboots) return true;
+        std::string start;
+        for (RomFile& file : rom.files) {
+            if (stop_ || file.missing || file.leftOut || !lower(file.name).ends_with(".pbp")) continue;
+            const Api api = Romm(*jobsHttp_, account).start_of(rom, file, pbpStartBytes, start, &stop_);
+            if (api == Api::Offline) return false;
+            if (const auto sfo = read_sfo(start)) file.discId = sfo->discId;  // nothing was read without Ok
+        }
+        return true;
+    }
+
     // Looks at the drive, so only for jobs.
     Offer look(const std::vector<Rom>& roms, From from, const std::string& origin) {
         Offer offer{.from = from, .origin = origin};
         const std::vector<Item> queued = queue_.items();
         const bool keepZips = keeps_zips();
-        offer.keep = plan_batch(roms, folders_, files_, queued, false, origin, keepZips);
-        if (!offer.keep.existing.empty()) offer.replace = plan_batch(roms, folders_, files_, queued, true, origin, keepZips);
+        const Stick* stick = stick_now(true);
+        offer.keep = plan_batch(roms, folders_, files_, queued, false, origin, keepZips, stick);
+        if (!offer.keep.existing.empty())
+            offer.replace = plan_batch(roms, folders_, files_, queued, true, origin, keepZips, stick);
         offer.queued = offer.keep.queued;
         offer.remind = remindsPowerOff && from != From::Licence && from != From::Retry && !files_.exists(remindedPath_);
         return offer;
@@ -1455,7 +1483,7 @@ private:
         for (const std::optional<Rom>& rom : read.roms)
             if (rom) roms.push_back(*rom);
         // With an empty queue this only finds out what is on the drive.
-        const BatchPlan here = plan_batch(roms, folders_, files_, {}, false);
+        const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick_now(false));
         GamePart loaded{.games = {}, .total = read.total, .letters = {}};
         if (part.letters) loaded.letters = std::move(read.letters);
         for (std::optional<Rom>& rom : read.roms) {
@@ -1760,7 +1788,12 @@ private:
 
     void choose(std::vector<Rom> roms, From from) {
         wait_for(screen_, "Looking at the " RB_STORAGE,
-                 [this, from, roms = std::move(roms), origin = account_now().origin](int visit) {
+                 [this, from, roms = std::move(roms), origin = account_now().origin](int visit) mutable {
+            const Account account = account_now();
+            for (Rom& rom : roms) {
+                if (!is_current(visit)) return;
+                if (!read_disc_ids(rom, account)) break;
+            }
             if (!is_current(visit)) return;
             Offer offer = look(roms, from, origin);
             if (from == From::Licence) look_for_licences();  // it can have come since the page was opened
@@ -2063,6 +2096,7 @@ private:
             std::optional<Offer> offer;
             if (known) {
                 keep_chosen_files(item, fresh);
+                read_disc_ids(fresh, account);
                 offer = look({fresh}, From::Retry, item.origin);
                 offer->retried = item.id;
                 const Placement now = place(fresh, folders_);
@@ -2238,6 +2272,10 @@ private:
     const std::function<uint64_t()> seconds_;
     const std::unique_ptr<Http> jobsHttp_, coversHttp_, queueHttp_;
     const Folders folders_;
+#ifdef RB_PSP
+    Stick stick_{files_};  // these two are for the Jobs thread
+    bool stickScanned_ = false;
+#endif
     std::atomic<bool> stop_ = false;
 
     mutable Lock accountLock_;

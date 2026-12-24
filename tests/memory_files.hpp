@@ -127,6 +127,11 @@ public:
         });
     }
 
+    bool remove_folder(const std::string& path) override {
+        note("remove_folder", path);
+        return change([&] { return !files.contains(path) && !is_folder(path); });
+    }
+
     rb::FileResult free_bytes(const std::string& path, uint64_t& bytes) override {
         note("free_bytes", path);
         const bool ok = works();

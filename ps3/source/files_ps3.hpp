@@ -24,6 +24,7 @@ public:
     bool truncate(const std::string& path, uint64_t bytes) override;
     bool rename(const std::string& from, const std::string& to) override;
     bool remove(const std::string& path) override;
+    bool remove_folder(const std::string& path) override;
     rb::FileResult free_bytes(const std::string& path, uint64_t& bytes) override;
     rb::FileResult list(const std::string& folder, std::vector<std::string>& names) override;
 

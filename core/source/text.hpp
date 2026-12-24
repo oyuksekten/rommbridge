@@ -17,6 +17,9 @@ inline std::string lower(std::string_view text) {
     return result;
 }
 
+// Valid UTF-8, with a space for each control character.
+std::string clean(std::string_view text);
+
 template <typename Number>
 std::optional<Number> number(std::string_view text) {
     Number value{};

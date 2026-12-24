@@ -1,6 +1,10 @@
 #include "rb/batch.hpp"
 
 #include "place_names.hpp"
+#ifdef RB_PSP
+#include "rb/identity.hpp"
+#include "rb/room.hpp"
+#endif
 
 #include <algorithm>
 #include <limits>
@@ -19,6 +23,42 @@ std::string target(const Place& place) { return place.folder + "/" + place.name;
 
 constexpr char licenceThere[] = "Its licence is already on this " RB_DEVICE;
 
+#ifdef RB_PSP
+// A disc or an EBOOT. The ids in its files say more than its name.
+bool on_stick(const Stick& stick, const Rom& rom) {
+    GameKey key = key_of(rom);
+    bool known = false;
+    for (const RomFile& file : rom.files) {
+        if (file.leftOut || !is_disc_id(file.discId)) continue;
+        known = true;
+        key.id = file.discId;
+        if (stick.has(key)) return true;
+    }
+    return !known && stick.has(key);
+}
+
+// The games of other consoles in one folder, by their names without ending.
+class RetroFolder {
+public:
+    RetroFolder(Files& files, const std::string& folder) {
+        std::vector<std::string> names;
+        if (files.list(folder, names) != FileResult::Ok) return;
+        for (const std::string& name : names) {
+            const std::string stem = key_of_name(name).stem;
+            // Without a game's ending it is a save, a picture or a folder.
+            if (stem != lower(name)) (same_text(ending_of(name), "zip") ? zips_ : others_).insert(stem);
+        }
+    }
+    bool has(const Place& place, bool keepZips) const {
+        const std::string stem = key_of_name(place.name).stem;
+        return others_.contains(stem) || ((keepZips || !is_unpacked(place)) && zips_.contains(stem));
+    }
+
+private:
+    std::set<std::string> zips_, others_;
+};
+#endif
+
 }  // namespace
 
 std::string why_not(const Rom& rom, const Placement& placed) {
@@ -32,7 +72,7 @@ std::string why_not(const Rom& rom, const Placement& placed) {
 }
 
 BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files& files, const std::vector<Item>& queued,
-                     bool replaceExisting, const std::string& origin, bool keepZips) {
+                     bool replaceExisting, const std::string& origin, bool keepZips, [[maybe_unused]] const Stick* stick) {
     BatchPlan plan;
     const bool spaceKnown = files.free_bytes(games_drive(), plan.freeBytes) == FileResult::Ok;
     if (!spaceKnown) plan.freeBytes = 0;
@@ -107,6 +147,16 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
                                    [&](const std::string& path) { return games ? games->contains(name_key(path)) : path_there(file, path); }) ||
                (keepZips && path_there(file, target(place)));
     };
+#ifdef RB_PSP
+    std::map<std::string, RetroFolder> retro;
+    const auto elsewhere_there = [&](const Rom& rom, const Placement& placed) {
+        if (zip_endings(rom.platformSlug).empty()) return stick && on_stick(*stick, rom);
+        return std::ranges::any_of(placed.files, [&](const auto& file) {
+            const std::string& folder = file.second.folder;
+            return retro.try_emplace(name_key(folder), files, folder).first->second.has(file.second, keepZips);
+        });
+    };
+#endif
     for (const Rom& rom : roms) {
         if (!seen.insert(rom.id).second) continue;
         Item item;
@@ -129,6 +179,9 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
         item.replace = std::ranges::any_of(item.place.files, [&](const auto& file) {
             return !is_licence(file.second) && there(rom, file);
         });
+#ifdef RB_PSP
+        item.replace = item.replace || elsewhere_there(rom, item.place);
+#endif
         if (item.replace && !replaceExisting) {
             plan.existing.push_back(rom);
             continue;

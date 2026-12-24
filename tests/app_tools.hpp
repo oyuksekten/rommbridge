@@ -215,6 +215,7 @@ struct SharedFiles final : rb::Files {
     bool truncate(S p, uint64_t b) override { return alone([&] { return files.truncate(p, b); }); }
     bool rename(S f, S t) override { return alone([&] { return files.rename(f, t); }); }
     bool remove(S p) override { return alone([&] { return files.remove(p); }); }
+    bool remove_folder(S p) override { return alone([&] { return files.remove_folder(p); }); }
     R free_bytes(S p, uint64_t& b) override { return alone([&] { return files.free_bytes(p, b); }); }
     R list(S p, std::vector<std::string>& n) override { return alone([&] { return files.list(p, n); }); }
 };

@@ -26,7 +26,7 @@ constexpr Row unproven(std::string_view slugs, std::string_view endings, std::st
 }
 
 constexpr Row rows[] = {
-    {"psp", "iso cso zso jso dax", Kind::Disc},
+    {"psp", discEndings, Kind::Disc},
     {"psp psx", "pbp", Kind::Eboot},
     retro("gb", "gb"),
     retro("gbc", "gbc gb"),
@@ -166,7 +166,9 @@ std::vector<std::string> eboot_folders(const Rom& rom, const Folders& folders, s
 }  // namespace
 
 bool game_ending(std::string_view ending) {
-    return ending == "zip" || std::ranges::any_of(rows, [&](const Row& row) { return has_word(row.endings, ending); });
+    // Archives and disc files too: the same game can be such a file on the server or on the stick.
+    return has_word("zip 7z rar gz bin cue img ccd mdf mds m3u chd", ending) ||
+           std::ranges::any_of(rows, [&](const Row& row) { return has_word(row.endings, ending); });
 }
 
 std::string_view zip_endings(std::string_view slug) {

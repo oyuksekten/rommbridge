@@ -12,6 +12,7 @@ namespace rb {
 inline constexpr size_t maxNameBytes = 200;
 inline constexpr char unpackOnPc[] = "A .7z file has to be unpacked on a PC first";
 inline constexpr char keepsNoNames[] = "This game's disc file names can't be kept on the " RB_DEVICE;
+inline constexpr std::string_view discEndings = "iso cso zso jso dax";  // of a PSP's discs
 inline constexpr char missingFile[] = "Missing on the server";
 
 // The endings of the games that are in a zip of this console; empty when its zips aren't unpacked. Each console has its own.

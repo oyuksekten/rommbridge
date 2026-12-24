@@ -45,6 +45,11 @@ TEST(a_dot_in_a_folder_name_is_no_ending) {
         CHECK(rb::key_of_name(name).stem == "alpha");
 }
 
+TEST(archives_and_discs_have_endings_too) {
+    for (const char* name : {"Alpha.7z", "Alpha.rar", "Alpha.cue", "Alpha.img", "Alpha.M3U", "Alpha.chd", "Alpha.bin"})
+        CHECK(rb::same_game(rb::key_of_name(name), rb::key_of_name("Alpha.gba")));
+}
+
 TEST(a_game_has_the_key_of_its_name_on_the_server) {
     CHECK(rb::key_of(named("Alpha [ULUS10025].iso", "other.iso")).id == "ULUS10025");
     CHECK(rb::key_of(named("", "Beta.iso")).stem == "beta");

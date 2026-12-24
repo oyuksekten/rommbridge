@@ -1,0 +1,18 @@
+// The PARAM.SFO in an EBOOT.PBP: which game it is.
+#pragma once
+#include <cstddef>
+#include <optional>
+#include <string>
+#include <string_view>
+
+namespace rb {
+
+struct Sfo {
+    std::string discId, title, category;  // empty when it doesn't say. title: valid UTF-8 without control characters
+};
+// So many bytes of an EBOOT.PBP are enough for its PARAM.SFO.
+inline constexpr size_t pbpStartBytes = 65536;
+// From the first bytes of an EBOOT.PBP. Nothing when its PARAM.SFO is damaged or not wholly in them.
+std::optional<Sfo> read_sfo(std::string_view pbpStart);
+
+}  // namespace rb

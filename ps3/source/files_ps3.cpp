@@ -274,6 +274,13 @@ bool Ps3Files::remove(const std::string& path) {
     return true;
 }
 
+bool Ps3Files::remove_folder(const std::string& path) {
+    if (!lock_.ready()) return false;
+    const std::lock_guard<rb::Lock> guard(lock_);
+    const Error error = disk::remove_folder(path);
+    return error == Error::None || (error == Error::Missing && disk_there(path));
+}
+
 FileResult Ps3Files::free_bytes(const std::string& path, uint64_t& bytes) {
     bytes = 0;
     if (!lock_.ready()) return FileResult::Failed;

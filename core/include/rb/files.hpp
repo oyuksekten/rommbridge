@@ -39,6 +39,8 @@ public:
     virtual bool rename(const std::string& from, const std::string& to) = 0;
     // For files. True when nothing is left there, also when nothing was.
     virtual bool remove(const std::string& path) = 0;
+    // Only for an empty folder. True when nothing is there afterwards.
+    virtual bool remove_folder(const std::string& path) = 0;
     // Free space on the drive that holds the path, which need not exist yet.
     virtual FileResult free_bytes(const std::string& path, uint64_t& bytes) = 0;
     // Names of the files and folders directly inside a folder, in any order.

@@ -2,6 +2,7 @@
 #include "rb/account.hpp"
 #include "rb/http.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -72,7 +73,7 @@ enum class PairState { Waiting, SlowDown, Approved, Denied, Expired, Offline };
 
 // Talks only to the account's origin. Results are empty unless the answer is Ok. Use one per thread, like Http.
 // In the whole app, only one thread at a time may call a method that handles JSON: on PS3 json-c changes the process's
-// number format (LC_NUMERIC) while it reads. Only cover, icon, disconnect and file_url don't handle JSON.
+// number format (LC_NUMERIC) while it reads. Only cover, icon, start_of, disconnect and file_url don't handle JSON.
 class Romm {
 public:
     // To pair, the account needs only its origin and installId (see install_id).
@@ -96,6 +97,8 @@ public:
     // The console's picture as a PNG, at most 1 MB. Asked for without the token.
     // BadReply: there is none, don't ask again. Offline, BadCertificate, Busy and NoMemory: it isn't known yet.
     Api icon(const Platform&, std::string& png);
+    // The first bytes of a file, all of a smaller one. For the PARAM.SFO of an EBOOT.PBP. Ends as Offline once stop is set.
+    Api start_of(const Rom&, const RomFile&, size_t bytes, std::string& data, const std::atomic<bool>* stop = nullptr);
     // Revokes the token on the server and forgets it here. Ok also when the server had revoked it before.
     // Anything else means the server could not be told. The token is gone after the first call, so a second one doesn't
     // ask again and returns the same. Call delete_account next, in every case.

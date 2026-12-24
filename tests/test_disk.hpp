@@ -201,6 +201,9 @@ Error remove_file(const std::string& path) {
 Error make_folder(const std::string& path) {
     return test::change([&](TestDisk& disk) { return ::mkdir((disk.root + path).c_str(), 0777) == 0; });
 }
+Error remove_folder(const std::string& path) {
+    return test::change([&](TestDisk& disk) { return ::rmdir((disk.root + path).c_str()) == 0; });
+}
 bool free_bytes(const std::string& folder, uint64_t& bytes) {
     TestDisk& disk = *TestDisk::now();
     const std::lock_guard lock(disk.mutex);

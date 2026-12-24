@@ -225,6 +225,15 @@ TEST(rename_and_remove) {
     CHECK(!ps3.files->remove("/dev_hdd0/d"));
 }
 
+TEST(only_an_empty_folder_is_removed) {
+    Ps3 ps3;
+    ps3.disk.put("/dev_hdd0/d/a", "a");
+    CHECK(!ps3.files->remove_folder("/dev_hdd0/d") && !ps3.files->remove_folder("/dev_hdd0/d/a"));
+    CHECK(ps3.content("/dev_hdd0/d/a") == "a");
+    CHECK(ps3.files->remove("/dev_hdd0/d/a") && ps3.files->remove_folder("/dev_hdd0/d") && !ps3.disk.has("/dev_hdd0/d"));
+    CHECK(ps3.files->remove_folder("/dev_hdd0/d") && !ps3.files->remove_folder("/dev_usb000/d"));
+}
+
 TEST(write_atomic_replaces_and_leaves_nothing_else) {
     Ps3 ps3;
     CHECK(ps3.files->write_atomic(queuePath, "one") && ps3.content(queuePath) == "one");
