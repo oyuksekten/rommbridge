@@ -1756,6 +1756,100 @@ TEST(old_file_that_cannot_be_deleted_keeps_its_record) {
     CHECK(!world.has(roms + "game1.sfc.old") && world.content(roms + "game1.sfc") == bytes(1000, 1));
 }
 
+namespace {
+std::string ids(const std::vector<Item>& items) {
+    std::string text;
+    for (const Item& item : items) text += item.id + " ";
+    return text;
+}
+}  // namespace
+
+TEST(finished_ones_stand_in_the_order_they_finished) {
+    World world;
+    world->queue.add({game(world.http, 1), game(world.http, 2), game(world.http, 3), game(world.http, 4), game(world.http, 5)});
+    world->queue.pause("1");
+    world->queue.pause("4");
+    world->run();
+    CHECK(ids(world->queue.items()) == "1 4 2 3 5 ");
+    world->queue.resume("4");
+    world->queue.resume("1");
+    world->run();
+    const std::vector<std::string> order = {"2", "3", "5", "1", "4"};  // the work goes on in the order they were added
+    for (size_t i = 0; i < order.size(); ++i) CHECK(world.http.fetches.at(i).url == address(game(world.http, std::stoi(order[i]))));
+    CHECK(ids(world->queue.items()) == "2 3 5 1 4 ");
+    CHECK(ids(world.start().queue.items()) == "2 3 5 1 4 ");
+}
+
+TEST(clear_finished_leaves_the_others) {
+    World world;
+    const std::vector<Item> games = {game(world.http, 1), game(world.http, 2), game(world.http, 3), game(world.http, 4)};
+    world.http.refuses[address(games[3])] = FetchEnd::Missing;
+    world->queue.add(games);
+    world->queue.pause("3");
+    world->run();
+    int saves = 0;
+    world.files.before = [&](std::string_view call, const std::string& path) { saves += call == "write_atomic" && path == queueFile; };
+    // Those that aren't finished are left out, also when the caller thinks they are.
+    world->queue.clear_finished({"3", "4", "9"});
+    world->queue.clear_finished({});
+    world->run();
+    CHECK(saves == 0 && world->queue.items().size() == 4);
+    world->queue.clear_finished({"1", "2", "3", "4", "9"});
+    CHECK(ids(world->queue.items()) == "3 4 ");
+    world->run();
+    CHECK(saves == 2);  // one hides all of them, and one takes the records away
+    CHECK(ids(world.start().queue.items()) == "3 4 ");
+    CHECK(world.complete(games[0]) && world.complete(games[1]));
+    CHECK(world->state("3") == State::Paused && world->state("4") == State::NeedsAttention);
+    world->queue.add({games[0]});
+    world->run();
+    CHECK(world->reason("1") == "Already on this PS3");
+}
+
+TEST(clear_finished_during_a_download) {
+    World world(1 << 20);
+    const std::vector<Item> games = {game(world.http, 1), game(world.http, 2), game(world.http, 3)};
+    world->queue.add(games);
+    world.http.onChunk = [&](size_t sent) {
+        if (world.http.fetches.size() != 3) return;
+        if (sent == 200) world->queue.clear_finished({"1", "2", "3"});
+        if (sent >= 200) ++world.clock;
+        if (sent != 280) return;
+        World copy;  // the power goes now
+        copy.files = world.files;
+        CHECK(ids(copy.start().queue.items()) == "3 ");
+    };
+    world->run();
+    CHECK(world.http.fetches.size() == 3 && ids(world->queue.items()) == "3 " && world->all_ready());
+    for (const Item& item : games) CHECK(world.complete(item));
+}
+
+TEST(clear_finished_without_memory_changes_nothing) {
+    bool done = false;
+    for (int good = 0; good < 200 && !done; ++good) {
+        World world;
+        world->queue.add({game(world.http, 1), game(world.http, 2), game(world.http, 3)});
+        world->queue.pause("3");
+        world->run();
+        std::set<std::string> all = {"1", "2", "3"};
+        const auto known = [&] { return world->queue.finished_in(roms.substr(0, roms.size() - 1)).size(); };
+        bool threw = false;
+        try {
+            const ShortMemory memory(good);
+            world->queue.clear_finished(std::move(all));
+        } catch (const std::bad_alloc&) {
+            threw = true;
+        }
+        done = !ShortMemory::failed();
+        const std::string left = threw ? "3 1 2 " : "3 ";
+        CHECK(threw != done && ids(world->queue.items()) == left && known() == 2);
+        world->run();
+        CHECK(ids(world->queue.items()) == left && known() == 2);
+        CHECK(ids(world.start().queue.items()) == left);
+    }
+    CHECK(done);
+}
+
 TEST(changes_without_a_run_are_kept) {
     World world;
     world->queue.add({game(world.http, 1), game(world.http, 2)});
@@ -1944,6 +2038,8 @@ TEST(many_changes_from_another_thread) {
         world->queue.pause(id);
         if (round % 7 == 0) world->queue.remove(id);
         if (round % 5 == 0) world->queue.pause_all();
+        if (round % 3 == 0) world->queue.clear_finished({id, "8"});
+        (void)world->queue.finished_in(roms.substr(0, roms.size() - 1));
         (void)world->queue.line();
         CHECK(world->queue.items().size() <= 8);
         world->queue.add({game(forItems, round % 8 + 1, 4000)});

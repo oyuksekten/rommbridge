@@ -1883,6 +1883,9 @@ private:
     void refresh() {
         Page& shown = page(Screen::Downloads);
         std::vector<Item> items = queue_.items();
+        // Finished ones go below the others, the one that finished last first.
+        const auto finished = std::ranges::stable_partition(items, [](const Item& item) { return item.state != State::Ready; });
+        std::ranges::reverse(finished);
         measure_speed(items);
         std::vector<Row> rows;
         for (const Item& item : items) {
@@ -1890,7 +1893,7 @@ private:
             rows.back().cover = cover_of(item);
         }
 
-        // Only what finished since the last time: a finished item stays in the list after its files were deleted.
+        // Only what finished since the last time: a finished item can stay in the list after its files were deleted.
         const std::string origin = account_now().origin;
         bool lookAgain = false;
         for (const Item& item : items) {
@@ -1977,6 +1980,7 @@ private:
         if (key == Key::Downloads) return close_downloads();
         if (key == Key::Back) return downloads_go_back() ? close_downloads() : open_menu();
         if (key == Key::Select && any_unfinished()) pause_or_resume_all();
+        if (key == Key::ChangeView) return clear_finished();
         if (items_.empty() || (key != Key::Ok && key != Key::Search)) return;
         const Item item = items_[shown.cursor];
         if (key == Key::Search) return remove(item);
@@ -2024,6 +2028,16 @@ private:
         if (item.state == State::Ready) return now();  // the game itself stays
         ask("Remove " + item_name(item) + "?", "What was downloaded of it so far is deleted.",
             {{"Keep it", nullptr}, {"Remove it", now}});
+    }
+
+    // Only those that the page shows as finished: what refresh hasn't seen yet still has to reach the library.
+    void clear_finished() {
+        std::set<std::string> ids;
+        for (const Item& item : items_)
+            if (item.state == State::Ready) ids.insert(item.id);
+        if (ids.empty()) return;
+        queue_.clear_finished(std::move(ids));
+        refresh();
     }
 
     // False when the player has removed it, or started it again.
@@ -2197,6 +2211,7 @@ private:
                     add(Key::Search, "Remove");
                 }
                 if (any_unfinished()) add(Key::Select, all_paused() ? "Resume all" : "Pause all");
+                if (std::ranges::contains(items_, State::Ready, &Item::state)) add(Key::ChangeView, "Clear finished");
                 add_pages();
                 add(Key::Back, downloads_go_back() ? "Back" : "Menu");
                 return keys;
@@ -2288,7 +2303,7 @@ private:
     std::optional<Offer> offerThere_, offerInDownloads_;
     std::vector<Choice> choices_;
 
-    std::vector<Item> items_;  // one for each row of Downloads
+    std::vector<Item> items_;  // one for each row of Downloads, in the same order
     bool newOnesPaused_ = false;  // games were added while all was paused
     uint64_t speed_ = 0;                          // of the item that is downloaded or checked, 0 when it isn't known
     bool stalled_ = false;                        // no byte has come for stallSeconds

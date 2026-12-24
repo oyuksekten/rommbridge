@@ -1048,8 +1048,7 @@ TEST(only_the_download_that_finished_last_has_a_name) {
     zips->queue.resume("2");
     CHECK(covers().empty());
     zips->run();
-    // The first in the queue, but the last one that finished.
-    CHECK(zips->queue.items().at(0).id == "2" && covers() == Found{"/2.png"});
+    CHECK(zips->queue.items().at(1).id == "2" && covers() == Found{"/2.png"});
     zips.restart();
     CHECK(covers() == Found{"/2.png"});
     zips->queue.remove("2");
@@ -1058,6 +1057,120 @@ TEST(only_the_download_that_finished_last_has_a_name) {
     zips->queue.add({one});
     zips->run();
     CHECK(covers() == Found{"/1.png"});
+}
+
+// A cover can still be on its way when the list is cleared.
+TEST(cleared_games_are_known_until_another_one_replaces_them) {
+    for (const bool clearBoth : {false, true}) {
+        Zips zips;
+        const std::string folder = gbaFolder.substr(0, gbaFolder.size() - 1);
+        using Found = std::vector<std::string>;
+        const auto covers = [&] {
+            Found found;
+            for (const rb::Finished& one : zips->queue.finished_in(folder)) found.push_back(one.cover);
+            return found;
+        };
+        Item one = gb_game(zips.http, 1), two = gb_game(zips.http, 2);
+        one.rom.cover = "/1.png";
+        two.rom.cover = "/2.png";
+        two.replace = true;
+        zips->queue.add({one});
+        zips->run();
+        zips->queue.clear_finished({"1"});
+        CHECK(zips->queue.items().empty() && covers() == Found{"/1.png"});
+        zips->run();
+        zips->run();
+        CHECK(covers() == Found{"/1.png"});
+        const rb::Finished known = zips->queue.finished_in(folder).at(0);
+        CHECK(known.id == "1" && known.name == "Tetra.gb" && known.origin == server);
+
+        zips->queue.add({two});
+        CHECK(covers().empty());
+        zips->run();
+        CHECK(zips->state("2") == State::Ready && covers() == Found{"/2.png"});
+        if (clearBoth) {
+            zips->queue.clear_finished({"2"});
+            zips->run();
+            CHECK(covers() == Found{"/2.png"});
+        } else {
+            zips->queue.remove("2");
+            CHECK(covers().empty());  // the game on the drive isn't the first one's
+        }
+        CHECK(zips.drive() == (Drive{{tetraFile, tetra}}));
+    }
+}
+
+// Its tracks have the names of a finished download that is being cleared.
+TEST(finished_downloads_cleared_while_their_game_is_replaced) {
+    for (const bool clear : {false, true}) {
+        const std::string cue = "FILE \"Track 01.bin\" BINARY\n", folder = ownFolder + "segacd/";
+        const std::string zip = zip_of({{"d.cue", cue}, {"Track 01.bin", "track"}});
+        Zips world;
+        world->queue.add({item_of(world.http, 1, "segacd", {{"Disc.zip", zip}})});
+        world->run();
+        Item again = item_of(world.http, 2, "segacd", {{"Disc.zip", zip}});
+        again.replace = true;
+        world->queue.add({again});
+        world.http.onFetch = [&] {
+            if (clear) world->queue.clear_finished({"1"});
+            else world->queue.remove("1");
+        };
+        world->run();
+        CHECK(world->state("2") == State::Ready && world->queue.items().size() == 1);
+        CHECK(world.drive() == (Drive{{folder + "Disc.cue", cue}, {folder + "Track 01.bin", "track"}}));
+    }
+}
+
+// Two finished ones, of which one still has its zip and an old file to be deleted, and a paused one.
+TEST(clear_finished_with_a_fault_at_every_call) {
+    struct Fault {
+        bool power, done;
+    };
+    for (const Fault fault : {Fault{false, false}, Fault{true, false}, Fault{true, true}}) {
+        bool over = false;
+        int before = 0, cleared = 0;
+        for (int at = 1; at < 200 && !over; ++at) {
+            Zips world;
+            world.put(tetraFile, oldGame);
+            Item one = gb_game(world.http, 1), three = gb_game(world.http, 3, "Third");
+            const Item two = item_of(world.http, 2, "snes", {{"Other.sfc", bytes(90, 4)}});
+            one.replace = true;
+            world->queue.add({one, two, three});
+            world->queue.pause("3");
+            world.files.before = [&](std::string_view call, const std::string& path) {
+                if (call == "remove" && (path == tetraZip + ".part" || path == tetraFile + ".old")) world.files.failAt = world.files.calls + 1;
+            };
+            world->run();
+            world.files.before = nullptr;
+            const Drive done = {{tetraFile, tetra}, {ownFolder + "snes/Other.sfc", bytes(90, 4)}};
+            CHECK(world->state("1") == State::Ready && world.has(tetraZip + ".part") && world.has(tetraFile + ".old"));
+
+            world->queue.clear_finished({"1", "2"});
+            world.files.lastCallDone = fault.done;
+            (fault.power ? world.files.losePowerAt : world.files.failAt) = world.files.calls + at;
+            const int last = world.files.calls + at;
+            world->run();
+            over = world.files.calls < last;
+            world.files.failAt = 0;
+            world.files.restart();
+            if (fault.power) {
+                world.restart();
+                const size_t left = world->queue.items().size();
+                CHECK(left == 3 || left == 1);
+                (left == 3 ? before : cleared) += 1;
+                CHECK(left == 1 || (world->state("1") == State::Ready && world->state("2") == State::Ready));
+                world->queue.clear_finished({"1", "2"});
+            }
+            for (const Item& item : world->queue.items()) CHECK(item.id == "3" && item.state == State::Paused);
+            world->run();
+            world->run();
+            CHECK(world.drive() == done);
+            CHECK(world.restart().queue.items().size() == 1 && world->state("3") == State::Paused);
+            CHECK(world.content(queueFile).find("Other.sfc") == std::string::npos);
+            if (check::failed) return std::printf("  call %d, power %d, done %d\n", at, fault.power, fault.done), void();
+        }
+        CHECK(over && (!fault.power || (before > 0 && cleared > 3)));
+    }
 }
 
 TEST_MAIN

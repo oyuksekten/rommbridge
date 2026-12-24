@@ -95,9 +95,16 @@ bool can_have(const Place& place, std::string_view folder, std::string_view name
 }
 
 struct Change {
-    enum Kind { Add, Pause, Resume, Remove, PauseAll, ResumeAll } kind;
+    enum Kind { Add, Pause, Resume, Remove, PauseAll, ResumeAll, Clear } kind;
     std::string id;
     Item item;  // for Add
+    std::set<std::string> ids = {};  // for Clear
+};
+
+// A file of a finished item that the player cleared from the list.
+struct Cleared {
+    std::string folder;
+    Finished game;
 };
 
 }  // namespace
@@ -105,8 +112,8 @@ struct Change {
 // Which thread uses what:
 //   - Only run's thread uses files_, http_, lease_, the parts and `stage` of the entries, takes entries out of entries_ and
 //     files out of an item, and changes `games`.
-//   - lock_ guards entries_, the items, games and flags in them, Part::replaced, changes_, allPaused_ and line_. It is never held during a file or
-//     network call. run's thread may read without it what no other thread changes.
+//   - lock_ guards entries_, the items, games and flags in them, Part::replaced, cleared_, changes_, allPaused_ and line_. It is never held during
+//     a file or network call. run's thread may read without it what no other thread changes.
 class Queue::Work {
 public:
     Work(Files& files, Http& http, Lease& lease, std::function<Account()> account, std::function<void(int)> wait,
@@ -131,6 +138,26 @@ public:
             changes_.pop_back();
             throw;
         }
+    }
+
+    // The same. An id counts only while its item is Ready, also when a later run has to do this change again.
+    void clear_finished(std::set<std::string> ids) {
+        const std::lock_guard<Lock> guard(lock_);
+        std::vector<Cleared> cleared = cleared_;
+        bool any = false;
+        for (const auto& entry : entries_) {
+            const Item& item = entry->item;
+            if (entry->removed || item.state != State::Ready || !ids.contains(item.id)) continue;
+            any = true;
+            const auto [files, parts] = targets(*entry);
+            for (size_t i = 0; i < files.size(); ++i)
+                if (!parts[i].replaced)
+                    cleared.push_back({files[i].second.folder, {files[i].second.name, item.id, item.rom.cover, item.origin}});
+        }
+        if (!any) return;
+        changes_.push_back({Change::Clear, {}, {}, std::move(ids)});
+        apply(changes_.back());  // of this kind it can't throw
+        cleared_.swap(cleared);
     }
 
     void add(std::vector<Item> items) {
@@ -171,16 +198,20 @@ public:
     std::vector<Finished> finished_in(std::string_view folder) const {
         const std::lock_guard<Lock> guard(lock_);
         std::vector<Finished> result;
+        // The version before didn't note what was replaced. Of its items the last one in the queue counts.
+        const auto add = [&](Finished one) {
+            std::erase_if(result, [&](const Finished& other) { return same_text(other.name, one.name); });
+            result.push_back(std::move(one));
+        };
+        for (const Cleared& one : cleared_)
+            if (one.folder == folder) add(one.game);
         for (const auto& entry : entries_) {
             const Item& item = entry->item;
             if (entry->removed || item.state != State::Ready) continue;
             const auto [files, parts] = targets(*entry);
             for (size_t i = 0; i < files.size(); ++i) {
                 const Place& place = files[i].second;
-                if (place.folder != folder || parts[i].replaced) continue;
-                // The version before didn't note what was replaced. Of its items the last one in the queue counts.
-                std::erase_if(result, [&](const Finished& other) { return same_text(other.name, place.name); });
-                result.push_back({place.name, item.id, item.rom.cover, item.origin});
+                if (place.folder == folder && !parts[i].replaced) add({place.name, item.id, item.rom.cover, item.origin});
             }
         }
         std::erase_if(result, [&](const Finished& one) {
@@ -250,6 +281,11 @@ private:
     void apply(const Change& change) {
         if (change.kind == Change::PauseAll || change.kind == Change::ResumeAll) {
             allPaused_ = change.kind == Change::PauseAll;
+            return;
+        }
+        if (change.kind == Change::Clear) {
+            for (const auto& entry : entries_)
+                if (entry->item.state == State::Ready && change.ids.contains(entry->item.id)) entry->removed = true;
             return;
         }
         const auto found = std::ranges::find_if(
@@ -910,13 +946,14 @@ private:
         if (!next(entry.item.origin, &entry)) return true;
         entry.busy = 0;
         if (!entry.movedAt) entry.movedAt = downloads_;
-        {
-            const std::lock_guard<Lock> guard(lock_);
-            const auto at = std::ranges::find_if(entries_, [&](const auto& other) { return other.get() == &entry; });
-            std::rotate(at, at + 1, entries_.end());
-        }
+        move_to_end(entry);
         save();
         return false;
+    }
+    void move_to_end(const Entry& entry) {
+        const std::lock_guard<Lock> guard(lock_);
+        const auto at = std::ranges::find_if(entries_, [&](const auto& other) { return other.get() == &entry; });
+        std::rotate(at, at + 1, entries_.end());
     }
 
     bool check(Entry& entry, size_t i, const Sha1& received) {
@@ -1149,7 +1186,7 @@ private:
     bool others_have(const Entry& entry, const PlacedFiles& games) const {
         return std::ranges::any_of(entries_, [&](const auto& other) {
             if (other.get() == &entry || other->clash) return false;
-            if (!other->removed && other->item.state == State::Ready && !old_left(*other)) return false;
+            if (other->item.state == State::Ready && !old_left(*other)) return false;  // also when it was removed: its games stay
             return any_place(*other, [&](const Place& place) {
                 return std::ranges::any_of(games, [&](const auto& game) { return same_file(game.second, place); });
             });
@@ -1318,6 +1355,7 @@ private:
         // removing the item would delete the new files. When this fails, the next run tries again.
         entry.stage = Stage::Placed;
         note_replaced(entry);
+        move_to_end(entry);  // so the record says which one finished last. The others keep their order
         if (!save()) return;
         {
             const std::lock_guard<Lock> guard(lock_);
@@ -1328,20 +1366,20 @@ private:
         (void)delete_old(entry);
     }
 
-    // For finished_in: the order of the queue doesn't say which item finished last. Needs no memory.
+    // For finished_in: a game that was replaced doesn't come back when the one that finished last is removed. Needs no memory.
     void note_replaced(const Entry& entry) {
         const std::lock_guard<Lock> guard(lock_);
         const PlacedFiles& mine = has_zip(entry.item) ? entry.games : entry.item.place.files;
+        const auto is_mine = [&](std::string_view folder, std::string_view name) {
+            return std::ranges::any_of(
+                mine, [&](const auto& file) { return file.second.folder == folder && same_text(file.second.name, name); });
+        };
+        std::erase_if(cleared_, [&](const Cleared& one) { return is_mine(one.folder, one.game.name); });
         for (const auto& other : entries_) {
             if (other.get() == &entry || other->stage != Stage::Placed) continue;
             const auto [files, parts] = targets(*other);
-            for (size_t i = 0; i < files.size(); ++i) {
-                const Place& was = files[i].second;
-                if (std::ranges::any_of(mine, [&](const auto& file) {
-                        return file.second.folder == was.folder && same_text(file.second.name, was.name);
-                    }))
-                    parts[i].replaced = true;
-            }
+            for (size_t i = 0; i < files.size(); ++i)
+                if (is_mine(files[i].second.folder, files[i].second.name)) parts[i].replaced = true;
         }
     }
 
@@ -1443,6 +1481,7 @@ private:
     mutable Lock lock_;
     Entries entries_;
     std::vector<Change> changes_;  // not in queue.tsv yet
+    std::vector<Cleared> cleared_;  // in the order in which they finished, without those whose name another item has got since
     bool allPaused_ = false;
     Line line_ = Line::Idle;
 
@@ -1483,6 +1522,9 @@ void Queue::resume(std::string_view id) {
 }
 void Queue::remove(std::string_view id) {
     if (ready()) work_->change({Change::Remove, std::string(id), {}});
+}
+void Queue::clear_finished(std::set<std::string> ids) {
+    if (ready()) work_->clear_finished(std::move(ids));
 }
 void Queue::network_back() {
     if (ready()) work_->network_back();

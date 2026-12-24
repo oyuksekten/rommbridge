@@ -9,6 +9,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -141,11 +142,15 @@ public:
     void resume(std::string_view id);
     // Also deletes what was downloaded, but never a finished game.
     void remove(std::string_view id);
+    // Takes those of these ids that are Ready off the list, in one change. The games stay, and finished_in still knows them
+    // as long as this Queue lives.
+    void clear_finished(std::set<std::string> ids);
     // The PS3's network works again: a wait because the server could not be reached ends within a second, or within
     // five when the wait before it ended this way too, and the next waits are short again. It also counts during an attempt,
     // for the wait after it. Call it once each time the network comes back. It does nothing at other times.
     void network_back();
 
+    // In the order in which they are downloaded, and those that are Ready among them in the order in which they finished.
     // Without rom.files and place.refused, which the queue doesn't keep.
     std::vector<Item> items() const;
     // Those that were put into this folder, at most one for each name in any case of its letters: the one that finished last.

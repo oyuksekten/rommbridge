@@ -626,8 +626,8 @@ void zips(Preview& preview) {
         if (drawn || call != "read" || !has(path, "Iron Tide")) return;
         ++ps3.clock;
         ps3.app->tick();
-        const auto rows = ps3.view().rows;
-        if (!has(rows.at(2).detail, "Unpacking") || rows.at(2).percent < 45) return;
+        const Row now = row(ps3.view(), "Iron Tide");
+        if (!has(now.detail, "Unpacking") || now.percent < 45) return;
         drawn = true;
         preview.draw("downloads-unpacking", ps3);
         ps3.app->key(Key::Downloads);
@@ -652,6 +652,25 @@ void many_downloads(Preview& preview) {
     times(ps3, Key::Down, 13);
     preview.draw("downloads-scrolled", ps3);
     preview.draw("downloads-menu", ps3.press(Key::Back));
+
+    // Finished ones below the others, first with all the hints that there can be.
+    for (Game& game : ps3.site.games) game.files[0].size = 90000;
+    ps3.files.files.erase(queueFile);
+    ps3.serve();
+    const Game& missing = ps3.site.games.at(3);
+    ps3.downloads.refuses[rb::file_address(origin, missing.id, missing.files[0].id, missing.files[0].name)] = FetchEnd::Missing;
+    ps3.start().open_platform("Super Nintendo").select_games(16).press({Key::Downloads, Key::Ok}).go_to(missing.name);
+    ps3.downloads.chunk = 9000;
+    ps3.downloads.beforeSink = [&](size_t sent) {
+        ++ps3.clock;
+        ps3.app->tick();
+        if (ps3.downloads.fetches.size() < 6 || sent < 45000) return;
+        preview.draw("downloads-finished-below", ps3);
+        ps3.press(Key::Select);
+        preview.draw("downloads-finished-below-paused", ps3);
+    };
+    ps3.app->work(Worker::Downloads);
+    preview.draw("downloads-cleared", ps3.press(Key::ChangeView));
 }
 
 void on_this_ps3(Preview& preview) {

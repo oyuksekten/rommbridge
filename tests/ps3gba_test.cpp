@@ -228,7 +228,7 @@ TEST(a_failed_cover_of_a_game_that_is_replaced) {
 }
 
 TEST(a_game_that_is_replaced_while_its_cover_comes) {
-    for (const bool ends : {true, false}) {
+    for (const auto& [ends, cleared] : {std::pair{true, false}, {false, false}, {true, true}, {false, true}}) {
         Gba ps3;
         ps3.two_pictures();
         ps3.finished({{"Tetra.gb"}});
@@ -237,6 +237,7 @@ TEST(a_game_that_is_replaced_while_its_cover_comes) {
         ps3.site.games.erase(ps3.site.games.begin());
         ps3.site.nets[addresses] = rb::Net::Offline;
         ps3.start();
+        if (cleared) ps3.press({Key::Downloads, Key::ChangeView}).download().press(Key::Back);
         ps3.replace_with_the_second();
         ps3.site.nets.clear();
         const auto picture = ps3.site.picture;
@@ -301,6 +302,45 @@ TEST(removing_a_download_keeps_its_cover) {
     ps3.get("Game Boy").press(Key::Search).download();
     CHECK(ps3.view().rows.empty() && ps3.only("Tetra.gb.png"));
     CHECK(ps3.start().view().message.empty() && ps3.only("Tetra.gb.png"));
+}
+
+// Before the app has looked for covers, before the server can be asked, and while the cover is on its way.
+TEST(clearing_the_list_costs_no_cover) {
+    for (const int moment : {1, 2, 3}) {
+        Gba ps3;
+        ps3.offer("gb", "Tetra.zip", "inside.gb");
+        if (moment == 2) ps3.site.nets[addresses] = rb::Net::Offline;
+        const auto clear = [&] {
+            ps3.app->key(Key::ChangeView);
+            ps3.app->work(Worker::Downloads);
+            CHECK(ps3.view().title == "Downloads" && ps3.view().rows.empty());
+        };
+        bool asked = false;
+        const auto picture = ps3.site.picture;
+        ps3.site.picture = [&](const std::string& url) {
+            if (moment == 3 && ps3.files.files.contains(gamesHere + "Tetra.gb") && !std::exchange(asked, true)) clear();
+            return picture(url);
+        };
+        ps3.start().open_platform("Game Boy").press({Key::Ok, Key::Ok});
+        ps3.app->work(Worker::Downloads);
+        if (moment == 1) {
+            ++ps3.clock;
+            ps3.app->tick();
+            clear();
+        }
+        ps3.pass(2);
+        CHECK(asked == (moment == 3));
+        if (moment == 2) {
+            CHECK(ps3.covers().empty());
+            clear();
+            ps3.pass(2);
+            ps3.site.nets.clear();
+            ps3.app->network_back();
+            ps3.pass(2);
+        }
+        CHECK(ps3.only("Tetra.gb.png") && ps3.view().rows.empty());
+        if (check::failed) return std::printf("  moment %d\n", moment), void();
+    }
 }
 
 TEST(what_fails_is_tried_again_at_the_next_start) {
