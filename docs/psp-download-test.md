@@ -78,7 +78,7 @@ They are in the menu only when `probe.json` asks for them. "Everything" has "Cov
 
 ## Results
 
-PSP-3000 with ARK-4, 2026-12-23, a WPA2-AES network in 802.11b/g/n mode on 2.4 GHz. PSP Go: not run yet.
+PSP-3000 with ARK-4, 2026-12-23, a WPA2-AES network in 802.11b/g/n mode on 2.4 GHz.
 
 | Step | Speed |
 | --- | --- |
@@ -97,3 +97,21 @@ PSP-3000 with ARK-4, 2026-12-23, a WPA2-AES network in 802.11b/g/n mode on 2.4 G
 - On a guest network that is cut off from the home network, neither the PC nor RomM can be reached. Sometimes nothing answers there at all,
   although the PSP has an address and full signal. While online on the home network, the PSP did not answer broadcast ARP requests.
   ARK's WPA2 support is a possible cause; not proven.
+
+PSP-3000, 2026-12-24, on the home network:
+
+- Screen off for 60 minutes on the charger: 0.54 MB/s, against 0.57 before. The download never fell silent, and the screen came back by
+  itself. A button also turns it on.
+- Covers: 600 x 900 takes 0.4 s to decode, 1000 x 1500 takes 1.1 s.
+- After the PC forgot the PSP's address, nothing came for 96 and 203 s without announcing, and for 76 and 95 s with it. Announcing does
+  not prevent the silence, so the app joins Wi-Fi again instead.
+
+PSP Go with ARK-5 on 6.61, 2026-12-24, on the home network, everything on its own storage (`ef0:`). HTTPS and the screen test were not run.
+
+| Step | Result |
+| --- | --- |
+| HTTP from the PC, 30 s each | 0.65 to 0.66 MB/s, no lost connection |
+| Whole 110 MB file over HTTP, with a cut at half and a resume | 0.60 MB/s with pauses, PASS |
+| Writing during the download | 33 ms a write on average, 58 ms at most |
+| Reading and hashing the file | 8.3 MB/s |
+| Covers, 600 x 900 / 1000 x 1500 | 0.4 s / 1.2 s to decode |
