@@ -54,7 +54,8 @@ struct Finished {
     std::string id, cover, origin;  // as in its Item
     auto operator<=>(const Finished&) const = default;
 };
-// WaitingForNetwork also covers a server that is busy or whose certificate is refused.
+// Running also covers the wait after a game that the server didn't send although it answers. WaitingForNetwork also covers
+// a server that is busy or whose certificate is refused.
 enum class Line { Running, WaitingForNetwork, SignedOut, Idle };
 
 // Says which of two programs, the app and the menu helper, may change the queue and its files. The file queue.lease holds
@@ -160,7 +161,8 @@ public:
 
     // With asksWhoFailed: called on run's thread after each third network failure in a row, of whatever games, to join the
     // network again. Any answer from the server starts the count again. It may call the queue's methods but run, such as
-    // network_back once it has joined. The queue can't end it, so it has to return soon when the app closes.
+    // network_back once it has joined. The queue can't end it, so it has to return soon when the app closes. While it runs,
+    // the lease isn't renewed and no change by the player is saved.
     // Call this before the first run.
     void on_rejoin(std::function<void()>);
 

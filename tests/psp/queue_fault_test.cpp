@@ -72,7 +72,9 @@ TEST(a_game_that_never_comes_goes_behind_the_others) {
     const std::vector<Item> games = {small_game(night.http, 1), small_game(night.http, 2), small_game(night.http, 3)};
     night.stalls(games[0]);
     night->queue.add(games);
+    night->onWait = [&] { CHECK(night->queue.line() == Line::Running); };  // the server has just answered
     night->run();
+    night->onWait = {};
     CHECK(night.fetched() == (Strings{"1", "2", "3", "1", "1"}));
     CHECK(night.complete(games[1]) && night.complete(games[2]) && night.gave_up("1"));
     CHECK(night.asked.size() == 3 && night.rejoins.empty());
@@ -117,6 +119,29 @@ TEST(behind_all_others_small_or_large_also_from_the_top) {
     CHECK(night.order() == (Strings{"3", "2", "1"}));
 }
 
+TEST(the_player_changes_the_order_right_after_a_turn) {
+    for (const bool alone : {false, true}) {
+        Night night;
+        Item bad = small_game(night.http, 1), large = small_game(night.http, 2);
+        large.place.files[0].first.size = bad.place.files[0].first.size = 100ull << 20;
+        night.stalls(bad);
+        night->queue.add({bad});
+        if (!alone) night->queue.add({large});
+        night->onWait = [&] {
+            if (night->waited > 1) return;
+            if (!alone) {
+                CHECK(night.order() == (Strings{"2", "1"}));
+                night->queue.to_top("1");
+                CHECK(night.order() == (Strings{"1", "2"}));
+            }
+            night->queue.add({small_game(night.http, 3)});
+            CHECK(night.order() == (alone ? Strings{"3", "1"} : Strings{"1", "3", "2"}));
+        };
+        night->run();
+        CHECK(night.fetched().at(1) == (alone ? "3" : "1") && night.gave_up("1") && night->state("3") == State::Ready);
+    }
+}
+
 TEST(the_only_game_needs_attention_after_three_turns) {
     Night night;
     const Item one = small_game(night.http, 1);
@@ -138,6 +163,61 @@ TEST(when_no_game_comes_the_waits_grow) {
     CHECK(night->waits == all_waits(9) && night->all_ready());
 }
 
+TEST(a_server_that_sends_no_game_does_not_mark_all_at_once) {
+    Night night;
+    for (int id = 1; id <= 3; ++id) {
+        const Item bad = small_game(night.http, id);
+        night.stalls(bad);
+        night->queue.add({bad});
+    }
+    night->onWait = [&] {
+        CHECK(night->queue.line() == Line::Running);
+        for (const Item& item : night->queue.items())
+            CHECK(item.state == State::Waiting || (item.state == State::NeedsAttention && item.file == -1));
+    };
+    night->run();
+    CHECK(night.fetched() == (Strings{"1", "2", "3", "1", "2", "3", "1", "2", "3"}));
+    CHECK(night.gave_up("1") && night.gave_up("2") && night.gave_up("3") && night->waits == all_waits(8));
+}
+
+TEST(the_player_during_the_wait_after_the_last_turn) {
+    // What is left to wait for is the other game.
+    const std::vector<std::function<void(Night&)>> ways = {
+        [](Night& night) { night->stop = true; }, [](Night& night) { night->queue.pause_all(); },
+        [](Night& night) { night->queue.pause("2"); }, [](Night& night) { night->queue.remove("2"); }};
+    for (const auto& way : ways) {
+        Night night;
+        for (int id = 1; id <= 2; ++id) {
+            const Item bad = small_game(night.http, id);
+            night.stalls(bad);
+            night->queue.add({bad});
+        }
+        int waited = 0;
+        night->onWait = [&] {
+            if (night.http.fetches.size() < 5) return;
+            CHECK(night.gave_up("1"));
+            if (++waited == 3) way(night);
+        };
+        night->run();
+        CHECK(waited == 3 && night.http.fetches.size() == 5);
+    }
+    // The game itself can be tried again at once.
+    Night night;
+    const Item one = small_game(night.http, 1), two = small_game(night.http, 2);
+    night.stalls(one);
+    night.stalls(two);
+    night->queue.add({one, two});
+    night->onWait = [&] {
+        if (!night.gave_up("1")) return;
+        night.http.refuses.clear();
+        night->queue.resume("1");
+        night->queue.to_top("1");
+        CHECK(night->state("1") == State::Waiting && night.order() == (Strings{"1", "2"}));
+    };
+    night->run();
+    CHECK(night.complete(one) && night.complete(two) && night.fetched().at(5) == "1");
+}
+
 TEST(new_bytes_begin_the_turns_again) {
     Night night;
     const Item one = small_game(night.http, 1);
@@ -148,7 +228,7 @@ TEST(new_bytes_begin_the_turns_again) {
     };
     night->run();
     CHECK(night.complete(one) && night.http.fetches.size() == 27);
-    CHECK(night.asked.size() == 18);  // where bytes came, there is nothing to ask
+    CHECK(night.asked.size() == 26);  // after all but the last
 }
 
 TEST(a_restart_forgets_the_turns) {
@@ -186,6 +266,85 @@ TEST(without_any_answer_the_game_stays_first) {
     CHECK(writes == 0);
     CHECK(night.rejoins.size() == 66);
     for (size_t i = 0; i < night.rejoins.size(); ++i) CHECK(night.rejoins[i] == 3 * (i + 1));
+}
+
+// The server answers the question, but the download before it failed only because the network was still away.
+TEST(a_network_that_returns_during_the_question_blames_nobody) {
+    for (const size_t away : {1, 2, 3, 4}) {  // 3: directly after joining again
+        Night night;
+        const Item one = small_game(night.http, 1), two = small_game(night.http, 2);
+        night->queue.add({one, two});
+        night->queue.to_top("2");
+        night.http.next = {away + 1, FetchEnd::Offline};
+        night.onAsk = [&](const rb::Request&) { night.net = night.asked.size() > away ? Net::Ok : Net::Offline; };
+        night->onWait = [&] {
+            CHECK(night.order() == (Strings{"2", "1"}));
+            CHECK((night->queue.line() == Line::Running) == (night.asked.size() > away));
+        };
+        night->run();
+        Strings wanted(away + 2, "2");
+        wanted.push_back("1");
+        CHECK(night.fetched() == wanted);
+        std::vector<int> waits = all_waits(away);
+        waits.push_back(5);
+        CHECK(night->waits == waits && night->all_ready() && night.rejoins.size() == away / 3);
+    }
+}
+
+TEST(a_returning_network_costs_no_turn_and_no_place_at_the_top) {
+    Night night;
+    Item large = small_game(night.http, 1);
+    large.place.files[0].first.size = 100ull << 20;
+    night.stalls(large);
+    night->queue.add({large});
+    night->queue.to_top("1");
+    night.onAsk = [&](const rb::Request&) { night.net = night.asked.size() > 3 ? Net::Ok : Net::Offline; };
+    night->onWait = [&] {
+        if (night.asked.size() == 4) night->stop = true;
+    };
+    night->run();
+    night->queue.add({small_game(night.http, 2)});
+    CHECK(night.order() == (Strings{"1", "2"}));
+
+    // All three turns are still there, and then the next game has its turn.
+    Night other;
+    const Item bad = small_game(other.http, 1), good = small_game(other.http, 2);
+    other.stalls(bad);
+    other->queue.add({bad, good});
+    other.onAsk = [&](const rb::Request&) { other.net = other.asked.size() > 3 ? Net::Ok : Net::Offline; };
+    other->run();
+    CHECK(other.fetched() == (Strings{"1", "1", "1", "1", "1", "2", "1", "1"}));
+    CHECK(other.gave_up("1") && other.complete(good));
+}
+
+TEST(a_returning_network_does_not_blame_the_next_game) {
+    Night night;
+    const Item one = small_game(night.http, 1), two = small_game(night.http, 2), three = small_game(night.http, 3);
+    night->queue.add({one, two, three});
+    night.http.next = {2, FetchEnd::Offline};
+    night.onAsk = [&](const rb::Request&) { night.net = night.asked.size() > 1 ? Net::Ok : Net::Offline; };
+    night->onWait = [&] {
+        if (night->waited == 1) night->queue.pause("1");
+    };
+    night->run();
+    CHECK(night.fetched() == (Strings{"1", "2", "2", "3"}) && night.complete(two) && night.complete(three));
+}
+
+TEST(a_game_that_is_cut_is_tried_again_first) {
+    for (const bool away : {false, true}) {
+        Night night;
+        const Item one = small_game(night.http, 1, 200), two = small_game(night.http, 2, 100);
+        night.http.dropAfter = 100;
+        night->queue.add({one, two});
+        // The first attempt gets some bytes, the second none. Only when nothing answered in between is that no turn.
+        night.onAsk = [&](const rb::Request&) { night.net = away && night.asked.size() == 1 ? Net::Offline : Net::Ok; };
+        night.http.onFetch = [&] {
+            if (night.http.fetches.size() == 2) night.http.next = {FetchEnd::Offline};
+        };
+        night->run();
+        CHECK(night.fetched() == (away ? Strings{"1", "1", "1", "2"} : Strings{"1", "1", "2", "1"}));
+        CHECK(night->all_ready() && night->waits.at(0) == 5);
+    }
 }
 
 TEST(only_a_good_answer_blames_the_game) {

@@ -369,7 +369,7 @@ private:
         if (change.kind == Change::Remove) {
             entry->removed = true;
         } else if (change.kind == Change::Top) {
-            if (state != State::Ready && entry != current_) move_to_top(found);
+            if (state != State::Ready && !running(*entry)) move_to_top(found);
         } else if (change.kind == Change::Pause) {
             if (state != State::Ready && state != State::NeedsAttention) state = State::Paused;
         } else if (state == State::Paused || (state == State::NeedsAttention && !entry->item.place.files.empty())) {
@@ -379,8 +379,10 @@ private:
         }
     }
 
-    // The next three need lock_ held, and no memory.
-    bool started(const Entry& entry) const { return &entry == current_ || (entry.item.done > 0 && !entry.behind); }
+    // The next four need lock_ held, and no memory.
+    // The current one no longer counts once it was sent behind the others: only the wait after that is left.
+    bool running(const Entry& entry) const { return &entry == current_ && !entry.behind; }
+    bool started(const Entry& entry) const { return running(entry) || (entry.item.done > 0 && !entry.behind); }
     // Where a new one goes.
     Entries::iterator place_in_line(const Entry& added) {
         const auto small = [](const Entry& entry) { return entry.item.total < smallBytes; };
@@ -582,15 +584,19 @@ private:
         return entry.removed;
     }
 
-    // Waits 5, 10, 20, 40, 60, 60... seconds.
-    void wait_to_retry(Entry& entry, const char* reason, bool offline = false) {
+    void wait_to_retry(Entry& entry, const char* reason, bool offline = false, Line line = Line::WaitingForNetwork) {
+        show(entry, State::Waiting, reason);
+        set_line(line);
+        wait_longer(offline, [] { return true; });
+    }
+    // Waits 5, 10, 20, 40, 60, 60... seconds, or until `wanted` is false.
+    template <typename Wanted>
+    void wait_longer(bool offline, Wanted wanted) {
         const int seconds = std::min(5 << std::min(failures_, 4), 60);
         ++failures_;
-        show(entry, State::Waiting, reason);
-        set_line(Line::WaitingForNetwork);
         // The network can have come back since the attempt began. When it comes and goes, each attempt still waits 5 seconds.
         const int soonest = early_ ? 5 : 1;
-        for (int i = 0; i < seconds && going(); ++i) {
+        for (int i = 0; i < seconds && going() && wanted(); ++i) {
             if (offline && i >= soonest && networkBack_) break;
             wait_(1);
         }
@@ -663,6 +669,7 @@ private:
     void set_current(Entry* entry) {
         const std::lock_guard<Lock> guard(lock_);
         current_ = entry;
+        if (entry) entry->behind = false;
     }
 
     // The next item to download from this server. An empty origin stands for any server.
@@ -898,7 +905,8 @@ private:
             }
             received.add(data, size);
             arrived = true;
-            entry.busy = entry.turns = offline_ = 0;
+            entry.busy = entry.turns = 0;
+            server_answered();
             entry.movedAt.reset();
             if (failures_ > 0) show(entry, State::Downloading);
             failures_ = 0;
@@ -907,7 +915,6 @@ private:
                 const std::lock_guard<Lock> guard(lock_);
                 entry.item.done = others + received.length();
                 entry.item.fileDone[i] = received.length();
-                entry.behind = false;
                 line_ = Line::Running;
             }
             if (received.length() - part.position < saveEvery_) return true;
@@ -931,7 +938,7 @@ private:
             }
             networkBack_ = false;
             left = false;
-            const uint64_t before = received.length();
+            const uint64_t before = received.length();  // the request starts there
             FetchEnd end = FetchEnd::SinkFailed;
             // An exception, which means that the memory is short.
             bool threw = false;
@@ -974,7 +981,7 @@ private:
             }
             if (!going()) return false;
 
-            if (end != FetchEnd::Offline && end != FetchEnd::BadCertificate && end != FetchEnd::Stopped) offline_ = 0;
+            if (end != FetchEnd::Offline && end != FetchEnd::BadCertificate && end != FetchEnd::Stopped) server_answered();
             switch (end) {
                 case FetchEnd::Unauthorized:
                     refusedToken_ = account.token;
@@ -1003,6 +1010,11 @@ private:
         }
     }
 
+    void server_answered() {
+        offline_ = 0;
+        outage_ = false;
+    }
+
     enum class Answer { Good, Other, None };
     // Asks the server for something small, without the token. Takes only a 2xx for Good.
     Answer ask_server(const std::string& origin) {
@@ -1017,30 +1029,47 @@ private:
         } catch (const std::exception&) {
             // The memory is short, which says nothing about the server.
         }
-        if (net == Net::Offline || net == Net::BadCertificate) return Answer::None;
-        if (net == Net::Ok || net == Net::Redirected || net == Net::TooLarge) offline_ = 0;
+        if (net == Net::Offline || net == Net::BadCertificate) {
+            outage_ = true;
+            return Answer::None;
+        }
+        if (net == Net::Ok || net == Net::Redirected || net == Net::TooLarge) server_answered();
         return net == Net::Ok && reply.status >= 200 && reply.status < 300 ? Answer::Good : Answer::Other;
     }
 
     // After an attempt without an answer, or whose connection was lost. It is the game's fault only when the server answers
-    // something else and no byte of the game came. Waits before the next attempt. False when the item can't go on now.
+    // something else and no byte of the game came. When the network was away just before, it can have come back during the
+    // question, so the game is tried once more first. Waits before the next attempt. False when the item can't go on now.
     bool find_who_failed(Entry& entry, const Place& place, bool brought) {
         show(entry, State::Waiting);
         set_line(Line::WaitingForNetwork);
-        const Answer answer = brought ? Answer::None : ask_server(entry.item.origin);
+        const bool again = brought || outage_;
+        const Answer answer = ask_server(entry.item.origin);
         if (!going()) return false;
-        const bool blamed = answer == Answer::Good, offline = answer == Answer::None;
-        if (blamed) {
-            if (++entry.turns >= mostTurns) return needs_attention(entry, about(place, refused));
-            move_to_end(entry);  // not saved: after a restart the turns begin again too
+        if (answer == Answer::Good) {
+            if (again) failures_ = 0;  // for the shortest wait
+            else if (++entry.turns >= mostTurns) return give_up(entry, place);
+            else move_to_end(entry);  // not saved: after a restart the turns begin again too
+            // Also before another game: when the server can send none of them, they don't use up their turns within seconds.
+            wait_to_retry(entry, "", false, Line::Running);
+            return again;
         }
+        const bool offline = answer == Answer::None;
         if (offline && ++offline_ == rejoinFailures) {
             offline_ = 0;
             if (rejoin_) rejoin_();
         }
-        // Also before another game: when the server can send none of them, they don't use up their turns within seconds.
         wait_to_retry(entry, "", offline);
-        return !blamed;
+        return true;
+    }
+    // After the last turn. The wait before the next game isn't this one's any more: the player can already resume it.
+    bool give_up(Entry& entry, const Place& place) {
+        needs_attention(entry, about(place, refused));
+        on_file(entry, -1);
+        set_current(nullptr);
+        set_line(Line::Running);
+        wait_longer(false, [&] { return next(entry.item.origin, &entry) != nullptr; });
+        return false;
     }
 
     // Records everything received so far. The order matters: the record may only name bytes that are on the disk.
@@ -1623,7 +1652,9 @@ private:
     State shown_ = State::Waiting;  // the last state given to show
     bool early_ = false;  // the last wait ended because the network was back
     int failures_ = 0;  // in a row, without a byte in between
-    int offline_ = 0;  // those of the network since the server's last answer or the last rejoin_, also over several runs
+    // Both also over several runs. offline_: failures of the network since the server's last answer or the last rejoin_.
+    int offline_ = 0;
+    bool outage_ = false;  // since the server's last answer, a question to it got none
     uint64_t downloads_ = 0;  // files completed with bytes from the server, not from the disk
     std::string refusedToken_;
 };

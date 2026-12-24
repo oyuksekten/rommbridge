@@ -222,7 +222,10 @@ void read_entry(Reader& in, Entry& entry) {
     const size_t files = in.number<size_t>();
     const bool more = in.ok() && !in.line_done();  // only with a zip to unpack, or at the top
     const size_t games = more ? in.number<size_t>() : 0;
-    if (in.ok() && !in.line_done()) in.require(entry.top = in.flag());
+    if (in.ok() && !in.line_done()) {
+        entry.top = in.flag();
+        in.require(entry.top);
+    }
     in.require(in.line_done() && (item.state == State::Ready) == (entry.stage == Stage::Placed));
     for (size_t i = 0; i < files && in.ok(); ++i) read_file(in, item.place.files, entry.parts);
     for (size_t i = 0; i < games && in.ok(); ++i) read_file(in, entry.games, entry.gameParts);
