@@ -158,6 +158,18 @@ public:
         return result;
     }
 
+    std::vector<Finished> finished_in(std::string_view folder) const {
+        const std::lock_guard<Lock> guard(lock_);
+        std::vector<Finished> result;
+        for (const auto& entry : entries_) {
+            const Item& item = entry->item;
+            if (entry->removed || item.state != State::Ready) continue;
+            for (const auto& [file, place] : has_zip(item) ? entry->games : item.place.files)
+                if (place.folder == folder) result.push_back({place.name, item.rom.cover, item.origin});
+        }
+        return result;
+    }
+
     Line line() const {
         const std::lock_guard<Lock> guard(lock_);
         return line_;
@@ -1435,6 +1447,9 @@ void Queue::network_back() {
     if (ready()) work_->network_back();
 }
 std::vector<Item> Queue::items() const { return ready() ? work_->items() : std::vector<Item>(); }
+std::vector<Finished> Queue::finished_in([[maybe_unused]] std::string_view folder) const {
+    return ready() ? work_->finished_in(folder) : std::vector<Finished>();
+}
 Line Queue::line() const { return ready() ? work_->line() : Line::Idle; }
 void Queue::run(const std::atomic<bool>& stop) {
     if (ready()) work_->run(stop);

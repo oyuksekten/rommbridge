@@ -207,7 +207,8 @@ std::optional<Api> read_games(Romm& romm, const WantedPart& part, const std::fun
 // Which thread uses what:
 //   - lock_ guards everything below it. It is never held during a file or network call.
 //   - accountLock_ guards the account. It may be taken while lock_ is held, not the other way round.
-//   - files_ belongs to the Jobs thread and the queue, and each Http to one thread.
+//   - files_ belongs to the workers' threads and the queue, and each Http to one thread.
+//   - ps3gbaGames_ and ps3gbaDone_ belong to the Covers thread.
 // The main thread leaves work for the Jobs thread in jobs_. A job that belongs to what the screen shows keeps the number of
 // that visit, and when the player has gone on meanwhile, its result is dropped.
 // Methods that lock say so, except the public ones, which all do. The others need lock_ held.
@@ -220,6 +221,7 @@ public:
           coversHttp_(outside.http()), queueHttp_(outside.http()), lease_(files_, "app", seconds_),
           queue_(files_, *queueHttp_, lease_, [this] { return account_for_queue(); }, std::move(outside.wait), saveEvery,
                  {.keepZips = [this] { return keeps_zips_for_queue(); }, .log = std::move(outside.log)}),
+          smallCover_(std::move(outside.smallCover)),
           installId_(install_id(files_, outside.random)), lastSecond_(seconds_()) {
         page(Screen::Address).title = "Your RomM server";
         page(Screen::Downloads).title = "Downloads";
@@ -375,7 +377,7 @@ public:
             case Worker::Jobs: return next_job();
             case Worker::Covers:
                 try {
-                    return next_cover() || next_icon();
+                    return next_cover() || next_icon() || next_ps3gba_cover();
                 } catch (const std::exception&) {
                     return false;  // out of memory: the next call tries again
                 }
@@ -398,6 +400,7 @@ public:
         if (!ready()) return;
         const std::lock_guard<Lock> guard(lock_);
         ++networkReturns_;
+        ps3gbaGo_ = true;
         try_failed_again();
         try_icons_again();
     }
@@ -606,6 +609,79 @@ private:
             drop_far_icons();
         }
         return true;
+    }
+
+    // ps3gba shows only the covers in its own folder, so its new games get RomM's there. A cover that is there always stays.
+    // A failure is told to nobody. That game's next try is at the next start, but when the server can't be asked at all, it
+    // waits for the network, a sign-in or the next finished download. The same when this throws.
+    bool next_ps3gba_cover() {
+        if (!smallCover_) return false;
+        Account account;
+        bool look = false;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!std::exchange(ps3gbaGo_, false)) return false;
+            look = std::exchange(ps3gbaLook_, false);
+            account = account_now();
+        }
+        if (look) look_for_ps3gba_games();
+        if (ps3gbaGames_.empty() || account.token.empty()) return false;
+        const Finished game = ps3gbaGames_.back();
+        if (game.origin == account.origin) {  // the path means nothing to another server
+            Rom rom;
+            rom.cover = game.cover;
+            std::string file;
+            const Api api = Romm(*coversHttp_, account).cover(rom, file);
+            if (api == Api::Offline || api == Api::BadCertificate || api == Api::SignedOut) return true;
+            ps3gbaDone_.insert(game.name);
+            ps3gbaGames_.pop_back();
+            const std::string png = api == Api::Ok ? smallCover_(file) : "";
+            if (!png.empty()) save_ps3gba_cover(std::string(ps3gbaCovers) + "/" + ps3gba_covers(game.name).at(0), png);
+        } else {
+            ps3gbaGames_.pop_back();
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        ps3gbaGo_ = true;
+        return true;
+    }
+    // Lists the folders only when a game may need it: they can hold thousands of files.
+    void look_for_ps3gba_games() {
+        ps3gbaGames_.clear();
+        std::vector<Finished> games = queue_.finished_in(ps3gbaGames);
+        std::erase_if(games, [&](const Finished& game) {
+            return game.cover.empty() || ps3gbaDone_.contains(game.name) || ps3gba_covers(game.name).empty();
+        });
+        if (games.empty()) return;
+        std::vector<std::string> names;
+        if (files_.list(std::string(ps3gbaGames), names) != FileResult::Ok) return;
+        const std::set<std::string> here(names.begin(), names.end());
+        if (files_.list(std::string(ps3gbaCovers), names) == FileResult::Failed) return;
+        std::set<std::string> covers;
+        for (const std::string& name : names) covers.insert(lower(name));
+        for (Finished& game : games) {
+            if (!here.contains(game.name)) continue;
+            const std::vector<std::string> wanted = ps3gba_covers(game.name);
+            const std::string part = wanted[0] + ".part";
+            if (covers.contains(lower(part))) files_.remove(std::string(ps3gbaCovers) + "/" + part);
+            if (std::ranges::any_of(wanted, [&](const std::string& name) { return covers.contains(lower(name)); })) {
+                ps3gbaDone_.insert(game.name);
+                continue;
+            }
+            covers.insert(lower(wanted[0]));  // another game can be shown with the same one
+            ps3gbaGames_.push_back(std::move(game));
+        }
+        std::ranges::reverse(ps3gbaGames_);
+    }
+    void save_ps3gba_cover(const std::string& path, const std::string& png) {
+        const std::string part = path + ".part";
+        bool whole = false;
+        for (int tries = 0; !whole && tries < 3; ++tries) {
+            if (!files_.remove(part) || !files_.append(part, png) || !files_.flush(part)) break;
+            // The queue's Files::drop can have come in between, and then bytes are missing.
+            uint64_t size = 0;
+            whole = files_.size(part, size) == FileResult::Ok && size == png.size();
+        }
+        if (!whole || !files_.rename(part, path)) files_.remove(part);
     }
 
     // The consoles of Home, those whose icons matter most first: on the screen, then the nearest rows. Of rows that are
@@ -1122,6 +1198,7 @@ private:
                     accountToDelete_ = false;
                     if (visit == visit_) {
                         set_account(account);
+                        ps3gbaGo_ = true;
                         show_home(
                             saved ? "" : "The PS3 couldn't save the sign-in. After closing the app you have to pair again.");
                         return;
@@ -1802,7 +1879,7 @@ private:
                     return was.id == item.id && was.state == State::Ready;
                 })) {
                 if (item.origin == origin) arrived_.insert(item.id);  // of only a licence, this is no game's id
-                spaceWanted_ = true;
+                spaceWanted_ = ps3gbaLook_ = ps3gbaGo_ = true;
                 lookAgain = lookAgain || item.rom.platformSlug == "ps3";
             }
         }
@@ -2134,6 +2211,7 @@ private:
 
     Lease lease_;
     Queue queue_;  // has its own lock
+    const std::function<std::string(std::string_view)> smallCover_;  // see Outside
     const std::string installId_;
 
     mutable Lock lock_;
@@ -2169,6 +2247,10 @@ private:
     std::string listProblem_;  // why the last part didn't come. Until it is empty again no other one is asked for
     int networkReturns_ = 0;   // how often network_back was called
     std::map<std::string, PictureFile> covers_;  // by Rom::cover, for covers_near only
+    // For the Covers thread. Look: there can be new games for ps3gba. Go: it may ask the server for their covers.
+    bool ps3gbaLook_ = false, ps3gbaGo_ = false;
+    std::vector<Finished> ps3gbaGames_;  // those that need a cover, the next one last
+    std::set<std::string> ps3gbaDone_;   // names of games that have a cover, or for which one try failed
     std::vector<Game> selected_;
     std::map<int, std::set<int>> leftOut_;  // game -> its packages and licences that the player doesn't want
     uint64_t freeBytes_ = 0;                // 0 when it isn't known

@@ -622,7 +622,9 @@ TEST(changes_from_another_thread_while_unpacking) {
         own.run();
     });
     int seen = 0;
-    for (int round = 0; round < 3000 && (round < 400 || seen < 20); ++round) {
+    // By time and not by rounds: on a busy PC the other thread gets little of it.
+    const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    for (int round = 0; round < 400 || (seen < 20 && std::chrono::steady_clock::now() < give_up); ++round) {
         const std::string id = std::to_string(round % 4 + 1);
         for (const Item& item : own.queue.items()) seen += item.state == State::Unpacking && item.checked <= item.unpackWork;
         keep = round % 3 == 0;
@@ -995,6 +997,32 @@ TEST(short_memory_at_every_allocation_while_unpacking) {
         }
         CHECK(done && good > 100);
     }
+}
+
+TEST(finished_games_in_a_folder) {
+    Zips zips;
+    const std::string folder = gbaFolder.substr(0, gbaFolder.size() - 1);
+    const auto names = [&] {
+        std::vector<std::string> found;
+        for (const rb::Finished& one : zips->queue.finished_in(folder)) found.push_back(one.name);
+        return found;
+    };
+    using Found = std::vector<std::string>;
+    zips.keep = true;
+    zips.put(gbaFolder + "Tetra.GB", oldGame);
+    Item zipped = gb_game(zips.http), plain = item_of(zips.http, 2, "gba", {{"Other.gba", bytes(90, 4)}});
+    zipped.replace = true;
+    zipped.rom.cover = "/a.png";
+    zips->queue.add({zipped, plain, item_of(zips.http, 3, "snes", {{"Third.sfc", bytes(80, 6)}})});
+    CHECK(names().empty());  // none is finished
+    zips->run();
+    CHECK(names() == (Found{"Tetra.GB", "Other.gba"}));
+    zips.restart();
+    CHECK(names() == (Found{"Tetra.GB", "Other.gba"}));
+    const rb::Finished first = zips->queue.finished_in(folder).at(0);
+    CHECK(first.cover == "/a.png" && first.origin == server);
+    zips->queue.remove("1");
+    CHECK(names() == Found{"Other.gba"});
 }
 
 TEST_MAIN

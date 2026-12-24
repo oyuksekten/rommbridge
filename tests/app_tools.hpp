@@ -161,7 +161,7 @@ private:
         std::set<std::string> slugs;
         for (size_t at = url.find(name); at != url.npos; at = url.find(name, at + 1)) {
             const int id = std::atoi(url.c_str() + at + name.size());
-            slugs.insert(id == 1 ? "ps3" : id == 4 ? "gb" : id == 5 ? "psx" : id == 8 ? "n64" : id == 9 ? "ps2" : "snes");
+            slugs.insert(id == 1 ? "ps3" : id == 4 ? "gb" : id == 5 ? "psx" : id == 6 ? "gbc" : id == 7 ? "gba" : id == 8 ? "n64" : id == 9 ? "ps2" : "snes");
         }
         const size_t offset = std::stoul(query(url, "offset")), limit = std::stoul(query(url, "limit"));
         std::vector<const Game*> found;
@@ -229,6 +229,7 @@ struct Ps3 {
     FakeHttp downloads;
     std::atomic<uint64_t> clock = 1000;
     std::function<void()> onWait;
+    std::function<std::string(std::string_view)> smallCover;
     std::unique_ptr<App> app;
 
     explicit Ps3(bool paired = true) {
@@ -256,7 +257,7 @@ struct Ps3 {
                                                     app->tick();
                                                     if (onWait) onWait();
                                                 },
-                                                {1, 2, 3}});
+                                                {1, 2, 3}, {}, smallCover});
         return settle();
     }
     Ps3& settle() {

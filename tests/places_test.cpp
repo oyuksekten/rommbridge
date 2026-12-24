@@ -552,4 +552,11 @@ TEST(files_the_player_left_out) {
     CHECK(!rb::only_licences({}));
 }
 
+TEST(names_of_covers_for_ps3gba) {
+    CHECK(rb::ps3gba_covers("Tetra.gb") == (Names{"Tetra.gb.png", "Tetra.png"}));
+    CHECK(rb::ps3gba_covers("Tetra.v1.GBC") == (Names{"Tetra.v1.GBC.png", "Tetra.v1.png"}));
+    CHECK(rb::ps3gba_covers("Tetra.v1.gba") == Names{"Tetra.v1.png"} && rb::ps3gba_covers("Tetra.GBA") == Names{"Tetra.png"});
+    for (const char* other : {"Tetra.zip", "Tetra.7z", "Tetra", "gb", ""}) CHECK(rb::ps3gba_covers(other).empty());
+}
+
 TEST_MAIN

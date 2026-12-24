@@ -49,6 +49,11 @@ inline bool is_licence_only(const Item& item) { return item.id.ends_with(licence
 inline std::string game_id(const Item& item) {
     return item.id.substr(0, item.id.size() - (is_licence_only(item) ? licenceOnly.size() : 0));
 }
+// A file of a finished download.
+struct Finished {
+    std::string name;           // the one that it has on the drive
+    std::string cover, origin;  // as in its Item
+};
 // WaitingForNetwork also covers a server that is busy or whose certificate is refused.
 enum class Line { Running, WaitingForNetwork, SignedOut, Idle };
 
@@ -142,6 +147,8 @@ public:
 
     // Without rom.files and place.refused, which the queue doesn't keep.
     std::vector<Item> items() const;
+    // Those that were put into this folder. The player can have deleted some since.
+    std::vector<Finished> finished_in(std::string_view folder) const;
     Line line() const;
 
     // Works while it holds the lease, and gives it back at the end. Returns when

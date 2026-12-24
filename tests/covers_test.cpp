@@ -1,7 +1,6 @@
 #include "check.hpp"
 #include "covers.hpp"
-
-#include <zlib.h>
+#include "pngs.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -11,36 +10,6 @@
 extern "C" int __sanitizer_install_malloc_and_free_hooks(void (*)(const volatile void*, size_t), void (*)(const volatile void*));
 
 namespace {
-
-std::string number(uint32_t value) {
-    return {static_cast<char>(value >> 24), static_cast<char>(value >> 16), static_cast<char>(value >> 8), static_cast<char>(value)};
-}
-std::string chunk(const std::string& name, const std::string& data) {
-    const std::string body = name + data;
-    const auto crc = crc32(0, reinterpret_cast<const Bytef*>(body.data()), static_cast<uInt>(body.size()));
-    return number(static_cast<uint32_t>(data.size())) + body + number(static_cast<uint32_t>(crc));
-}
-std::string packed(const std::string& data) {
-    uLongf size = compressBound(data.size());
-    std::string result(size, '\0');
-    compress2(reinterpret_cast<Bytef*>(result.data()), &size, reinterpret_cast<const Bytef*>(data.data()), data.size(), 9);
-    result.resize(size);
-    return result;
-}
-// Red on the left, blue on the right.
-std::string rows(uint32_t width, uint32_t height) {
-    std::string row(1, '\0');
-    for (uint32_t x = 0; x < width; ++x) row += x < width / 2 ? std::string("\xff\0\0", 3) : std::string("\0\0\xff", 3);
-    std::string all;
-    for (uint32_t y = 0; y < height; ++y) all += row;
-    return all;
-}
-constexpr char rgb = 2, rgba = 6;
-std::string png(uint32_t width, uint32_t height, const std::string& data, char colours = rgb) {
-    return "\x89PNG\r\n\x1a\n" + chunk("IHDR", number(width) + number(height) + "\x08" + colours + std::string(3, '\0')) +
-           chunk("IDAT", packed(data)) + chunk("IEND", "");
-}
-std::string png(uint32_t width, uint32_t height) { return png(width, height, rows(width, height)); }
 
 std::atomic<size_t> largest = 0;
 void note_malloc(const volatile void*, size_t size) { largest = std::max(largest.load(), size); }
@@ -223,6 +192,41 @@ TEST(a_small_cover_from_the_large_one) {
     // The colours are averaged, and stay in their places.
     const Picture two = {4, 2, {0xFF000000, 0xFF0000FE, 0xFF100000, 0xFF100000, 0xFF000000, 0xFF0000FE, 0xFF100000, 0xFF100000}};
     CHECK((smaller(two, 2, 1).pixels == std::vector<uint32_t>{0xFF00007F, 0xFF100000}));
+}
+
+TEST(small_covers) {
+    const struct {
+        int width, height, smallWidth, smallHeight;
+    } cases[] = {{266, 399, 170, 256}, {399, 266, 256, 170}, {1000, 1500, 170, 256}, {256, 256, 256, 256}, {257, 257, 256, 256},
+                 {60, 90, 60, 90},     {90, 61, 90, 61},     {1, 1, 1, 1},           {1000, 1, 256, 1},    {1, 1500, 1, 256}};
+    for (const auto& one : cases) {
+        const std::string file = png(static_cast<uint32_t>(one.width), static_cast<uint32_t>(one.height)), small = small_cover(file);
+        // Read with the size that it has, so nothing is scaled here.
+        const Picture read = decode_cover(small, one.smallWidth, one.smallHeight);
+        CHECK(read.width == one.smallWidth && read.height == one.smallHeight);
+        const int box = std::max(one.smallWidth, one.smallHeight);
+        CHECK(read.pixels == decode_cover(file, box, box).pixels);
+        CHECK(small.substr(16, 8) == number(static_cast<uint32_t>(one.smallWidth)) + number(static_cast<uint32_t>(one.smallHeight)));
+        CHECK(small.size() < coverBytes);
+    }
+    for (const std::string& bad : {std::string(), std::string("RIFF"), png(1001, 10), png(300, 450).substr(0, 300)})
+        CHECK(small_cover(bad).empty());
+}
+
+TEST(small_covers_beside_the_decoder) {
+    CoverDecoder decoder([](const Cover&) { return png(20, 30); });
+    std::atomic<bool> stop = false;
+    std::thread thread([&] {
+        while (!stop) {
+            decoder.want({{"a", 134, 150}});
+            decoder.work();
+            decoder.take();
+        }
+    });
+    const std::string expected = small_cover(png(300, 450));
+    for (int i = 0; i < 20; ++i) CHECK(!expected.empty() && decoder.small_cover(png(300, 450)) == expected);
+    stop = true;
+    thread.join();
 }
 
 TEST_MAIN

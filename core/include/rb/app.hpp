@@ -109,16 +109,20 @@ struct View {
 
 // What App needs from the console.
 struct Outside {
-    Files& files;  // used by the Jobs and Downloads threads at the same time
+    Files& files;  // used by all three threads at the same time
     std::function<std::unique_ptr<Http>()> http;  // called three times by the constructor: one for each thread
     std::function<uint64_t()> seconds;            // the system time, called by the main and the Downloads thread
     std::function<void(int seconds)> wait;        // sleeps; called by the Downloads thread, always with 1
     std::array<uint8_t, 16> random;               // from the system's random number source, see install_id
     // For the log, called by the Downloads thread; see Unpacking in queue.hpp. It may be empty.
     std::function<void(const char* what, long long value)> log = {};
+    // Makes a small PNG of a cover for ps3gba, called by the Covers thread. Empty when the file can't be read. Without it
+    // ps3gba gets no covers.
+    std::function<std::string(std::string_view file)> smallCover = {};
 };
 
-// Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures. Downloads runs the queue.
+// Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures, and saves those
+// for ps3gba. Downloads runs the queue.
 enum class Worker { Jobs, Covers, Downloads };
 
 // The app without drawing: keys go in and a View comes out.

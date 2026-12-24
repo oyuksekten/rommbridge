@@ -60,4 +60,9 @@ struct Unpacked {
 // reason to show when there is no such choice.
 std::string choose_games(std::string_view slug, const Place& zip, const std::vector<std::string>& names, std::vector<Unpacked>&);
 
+// The emulator ps3gba has its games in one folder, and looks for their covers in the other.
+inline constexpr std::string_view ps3gbaGames = "/dev_hdd0/ps3gba/roms", ps3gbaCovers = "/dev_hdd0/ps3gba/covers";
+// The names that it looks for, for the game with this file name. A new cover gets the first one. Empty for other files.
+std::vector<std::string> ps3gba_covers(const std::string& game);
+
 }  // namespace rb

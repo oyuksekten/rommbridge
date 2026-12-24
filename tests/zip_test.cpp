@@ -314,7 +314,7 @@ TEST(names) {
     CHECK(name("\xc0\xaf", 0x800) == "└»");
     CHECK(name("\xe0\x80\xaf", 0x800) == "αÇ»");
     CHECK(name("\xf0\x80\x80\xaf", 0x800) == "≡ÇÇ»");
-    CHECK(name("\xf5\x80\x80\x80", 0x800) == "⌡ÇÇÇ");
+    CHECK(name("\xf9\x80\x80\x80", 0x800) == "∙ÇÇÇ");
     CHECK(name("\xed\xa0\x80", 0x800) == "φáÇ");
     CHECK(name("\xf4\x90\x80\x80", 0x800) == "⌠ÉÇÇ");
     CHECK(name("a\xe2\x82", 0x800) == "aΓé");

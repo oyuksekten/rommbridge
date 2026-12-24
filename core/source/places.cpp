@@ -34,7 +34,6 @@ constexpr char unpackOnPc[] = "A .7z file has to be unpacked on a PC first";
 constexpr Row retro(std::string_view slugs, std::string_view endings, std::string_view folder = {}) {
     return {slugs, endings, folder, open, Check::RomHash, "zip 7z"};
 }
-constexpr std::string_view ps3gba = "/dev_hdd0/ps3gba/roms";
 
 constexpr Row rows[] = {
     {"ps3", "pkg", "/dev_hdd0/packages", install, Check::Package},
@@ -45,9 +44,9 @@ constexpr Row rows[] = {
     retro("nes famicom", "nes unf unif"),
     retro("fds", "fds"),
     retro("snes sfam", "sfc smc"),
-    retro("gb", "gb", ps3gba),
-    retro("gbc", "gbc gb", ps3gba),
-    retro("gba", "gba", ps3gba),
+    retro("gb", "gb", ps3gbaGames),
+    retro("gbc", "gbc gb", ps3gbaGames),
+    retro("gba", "gba", ps3gbaGames),
     {"nds", "nds", "/dev_hdd0/salsads", open, Check::RomHash, "zip"},
     retro("virtualboy", "vb"),
     retro("pokemon-mini", "min"),
@@ -371,6 +370,13 @@ std::string choose_games(std::string_view slug, const Place& zip, const std::vec
     }
     cue->name = named("cue");
     games.push_back(std::move(*cue));
+    return {};
+}
+
+std::vector<std::string> ps3gba_covers(const std::string& game) {
+    const std::string ending = lower(ending_of(game)), stem(stem_of(game));
+    if (ending == "gba") return {stem + ".png"};
+    if (ending == "gb" || ending == "gbc") return {game + ".png", stem + ".png"};
     return {};
 }
 
