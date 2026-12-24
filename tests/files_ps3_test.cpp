@@ -1,5 +1,6 @@
 // The PS3's Files on a real folder, alone and under the queue, with a power loss at every single call to the drive.
 #include "files_ps3.hpp"
+#include "old_log.hpp"
 #include "queue_tools.hpp"
 #include "short_memory.hpp"
 #include "test_disk.hpp"
@@ -476,5 +477,21 @@ TEST(no_late_bytes_after_a_lost_lease) {
 
 TEST(download_and_a_power_loss_at_each_call) { download_with_a_power_loss_at_each_call(false); }
 TEST(replacement_and_a_power_loss_at_each_call) { download_with_a_power_loss_at_each_call(true); }
+
+TEST(the_log_of_the_run_before_is_kept) {
+    TestDisk disk;
+    const std::string log = "/dev_hdd0/game/RMBR00001/USRDIR/app.log", old = "/dev_hdd0/game/RMBR00001/USRDIR/app.old.log";
+    keep_old_log(log, old);  // the first start
+    CHECK(disk.content(log) == "nothing there" && disk.content(old) == "nothing there");
+    disk.put(log, "one");
+    keep_old_log(log, old);
+    CHECK(disk.content(log) == "nothing there" && disk.content(old) == "one");
+    // A start that wrote no log leaves the older one.
+    keep_old_log(log, old);
+    CHECK(disk.content(old) == "one");
+    disk.put(log, "two");
+    keep_old_log(log, old);
+    CHECK(disk.content(log) == "nothing there" && disk.content(old) == "two");
+}
 
 TEST_MAIN

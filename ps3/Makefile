@@ -19,13 +19,15 @@ TARGET := RomMBridgeProbe
 TITLE  := $(NAME) Probe
 else ifneq ($(filter $(APP),app test),)
 SRCS := $(wildcard $(REPO)/core/source/*.cpp) \
-        $(addprefix $(ROOT)/source/,covers.cpp disk_ps3.cpp files_ps3.cpp input.cpp layout.cpp main.cpp shell.cpp) \
+        $(addprefix $(ROOT)/source/,covers.cpp disk_ps3.cpp files_ps3.cpp input.cpp layout.cpp lookup_ps3.cpp main.cpp shell.cpp) \
         $(addprefix $(REPO)/shared/,ps3/rsxutil.cpp ps3/keyboard.cpp ui/ps/bar_glyph.cpp ui/ps/gfx_sdl.cpp \
             ui/ps/keyboard_text.cpp ui/ps/texture_pixels.cpp ui/sbui/nav.cpp ui/sbui/qr.cpp ui/sbui/widgets.cpp \
             qrcodegen/qrcodegen.c)
 TARGET := RomMBridge
 TITLE  := $(NAME)
 UILIBS := -lSDL2 -laudio
+# The probe has the console's own lookup, because it measures that.
+WRAPS  := -Wl,--wrap=gethostbyname
 ifeq ($(APP),test)
 # The same app with an id of its own, so it can be installed next to the other and has its own data folder.
 APPID  := RMBR00002
@@ -35,6 +37,8 @@ endif
 else
 $(error "APP must be app, test or probe")
 endif
+# For all three: without it a server that goes silent holds a thread for ever.
+SRCS += $(REPO)/shared/ps3/socket_flags.c
 # With the APP, because the id is compiled in.
 objname = $(APP)__$(subst /,__,$(patsubst $(REPO)/%,%.o,$(basename $(1))))
 OFILES := $(foreach f,$(SRCS),$(call objname,$(f)))
@@ -52,7 +56,7 @@ SYSTEM   := -isystem $(PORTLIBS)/include -isystem $(PSL1GHT)/ppu/include -isyste
 WARNINGS := -Wall -Wextra -Werror
 CXXFLAGS := -O2 -std=gnu++23 -mcpu=cell $(MACHDEP) -D_GLIBCXX11_USE_C99_STDIO -DRB_APP_ID=\"$(APPID)\" $(SYSTEM) \
             -I$(REPO)/core/include -ffile-prefix-map=$(REPO)/= -include $(REPO)/shared/ps3/compat.hpp
-LDFLAGS  := $(MACHDEP) -Wl,--gc-sections -Wl,-Map,$(TARGET).map
+LDFLAGS  := $(MACHDEP) -Wl,--wrap=fcntl $(WRAPS) -Wl,--gc-sections -Wl,-Map,$(TARGET).map
 # MBEDTLS: the folder with the optimized mbedTLS that ps3/build.sh makes. It must come first. The helper check doesn't link.
 LIBPATHS := $(MBEDTLS:%=-L%) -L$(PORTLIBS)/lib $(LIBPSL1GHT_LIB)
 LIBS     := $(UILIBS) -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -ljson-c -lz -lnetctl -lnet -lrsx -lgcm_sys -lio -lsysutil -lsysfs \
@@ -74,7 +78,7 @@ $(call objname,$(1)): $(1)
 endef
 define c_rule
 $(call objname,$(1)): $(1)
-	$$(CC) -O2 -mcpu=cell $$(MACHDEP) -ffile-prefix-map=$(REPO)/= -w -c $$< -o $$@
+	$$(CC) -O2 -mcpu=cell $$(MACHDEP) -isystem $(PSL1GHT)/ppu/include -ffile-prefix-map=$(REPO)/= -w -c $$< -o $$@
 endef
 $(foreach f,$(filter %.cpp,$(SRCS)),$(eval $(call cxx_rule,$(f))))
 $(foreach f,$(filter %.c,$(SRCS)),$(eval $(call c_rule,$(f))))

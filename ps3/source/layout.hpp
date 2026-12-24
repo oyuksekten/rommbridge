@@ -63,7 +63,8 @@ inline constexpr int nameY = 596;
 inline constexpr int coverColumns = 5, coverBoxWidth = 154, coverBoxHeight = 208;
 Rect cover_cell(int index);
 inline constexpr Rect gridArea = {300, 88, 850, 496};  // nothing of a cover is drawn outside
-Rect letter_box(int index);                            // 0 is '#', 26 is 'Z'
+Rect letter_box(int index);                            // from 0 to 26
+char letter_in(int index, bool fromZ);                 // the letter in that box: from '#' to 'Z', or the other way
 // The places of `count` cells or tiles, the nearest to the cursor first.
 std::vector<int> nearest_cells(int cursor, int count, int columns = coverColumns);
 
@@ -83,7 +84,8 @@ int game_name_width(bool withState);
 // A line over the page that begins at x, above the bottom bar. As a list it leaves the last row and the letters free.
 Rect notice_box(int x, bool asList);
 
-// View::keys without the hints that have no room: first the letters go, then the pages, then the other view. Never another one.
+// View::keys without the hints that have no room: first the letters go, then the pages, then the order, then the other
+// view. Never another one.
 using Hints = decltype(rb::View::keys);
 Hints hints_that_fit(Hints, const std::function<int(const Hints::value_type&)>& width, int room);
 
@@ -111,6 +113,10 @@ struct DownloadText {
     int height = 0;  // with the bar and the files
 };
 DownloadText lay_out_download(const Measure&, const rb::Row&, int width);
+
+// A card in the middle of the page, over it: its title, then rows that are `height` high together.
+inline constexpr int cardWidth = 520, cardPadding = 32, cardTitle = 56, cardTextWidth = cardWidth - 2 * cardPadding;
+Rect card_box(int height);
 
 // A picture of this size in the middle of a box.
 Rect centred(const Rect& box, int width, int height);

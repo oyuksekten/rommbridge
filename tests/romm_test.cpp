@@ -86,7 +86,7 @@ const std::string pageReply = R"({"items":[{"id":7,"name":"Game","fs_name":"game
 
 Api read_page(const std::string& body, rb::RomPage& page) {
     Canned http(body);
-    return rb::Romm(http, paired(publicOrigin)).roms({1}, "", 0, 50, page);
+    return rb::Romm(http, paired(publicOrigin)).roms({.platformIds = {1}}, 0, 50, page);
 }
 bool bad_page(const std::string& from, const std::string& to) {
     rb::RomPage page{{rb::Rom{}}, 5};
@@ -96,10 +96,10 @@ bool bad_page(const std::string& from, const std::string& to) {
 }
 
 // The letters for this part of a reply, for a list of 20 games.
-std::vector<rb::Letter> letters_for(const std::string& charIndex) {
+std::vector<rb::Letter> letters_for(const std::string& charIndex, rb::Sort sort = rb::Sort::NameUp) {
     rb::RomPage page{{}, 0, {{'X', 1}}};
     Canned http(with(pageReply, "\"total\":1", "\"total\":20" + charIndex));
-    CHECK(rb::Romm(http, paired(publicOrigin)).roms({1}, "", 0, 50, page, true) == Api::Ok);
+    CHECK(rb::Romm(http, paired(publicOrigin)).roms({.platformIds = {1}, .sort = sort, .letters = true}, 0, 50, page) == Api::Ok);
     CHECK(page.total == 20 && page.items.size() == 1);
     return page.letters;
 }
@@ -294,12 +294,12 @@ TEST(platforms_bad_replies) {
 TEST(rom_page) {
     FakeServer http;
     rb::RomPage page{};
-    CHECK(rb::Romm(http, paired()).roms({1}, "", 0, 50, page) == Api::Ok);
+    CHECK(rb::Romm(http, paired()).roms({.platformIds = {1}}, 0, 50, page) == Api::Ok);
     CHECK(page.total == 3 && page.items.size() == 3);
     const rb::Request& request = http.asked.at(0);
     CHECK(request.method == "GET" && request.url.starts_with(main_origin() + "/api/roms?"));
     for (const char* part : {"platform_ids=1", "with_files=true", "with_char_index=false", "with_rom_id_index=false",
-                             "with_provider_metadata=false", "order_by=name", "offset=0", "limit=50"})
+                             "with_provider_metadata=false", "order_by=name", "order_dir=asc", "offset=0", "limit=50"})
         CHECK(has(request.url + "&", part + std::string("&")));
     CHECK(!has(request.url, "search_term"));
 
@@ -326,10 +326,10 @@ TEST(letters) {
     FakeServer http;
     rb::Romm romm(http, paired());
     rb::RomPage page{};
-    CHECK(romm.roms({1}, "", 0, 1, page, true) == Api::Ok);
+    CHECK(romm.roms({.platformIds = {1}, .letters = true}, 0, 1, page) == Api::Ok);
     CHECK(has(http.last().url, "&with_char_index=true&") && !has(http.last().url, "with_char_index=false"));
     CHECK(page.items.size() == 1 && page.letters == Letters{{'E', 1}, {'F', 2}});
-    CHECK(romm.roms({1}, "", 0, 1, page) == Api::Ok);
+    CHECK(romm.roms({.platformIds = {1}}, 0, 1, page) == Api::Ok);
     CHECK(has(http.last().url, "&with_char_index=false&") && page.letters.empty());
 
     CHECK(letters_for(R"(,"char_index":{"0":0,"a":2,"b":9})") == Letters{{'#', 0}, {'A', 2}, {'B', 9}});
@@ -343,6 +343,47 @@ TEST(letters) {
         CHECK(letters_for(none).empty());
 }
 
+TEST(letters_from_z) {
+    using Letters = std::vector<rb::Letter>;
+    FakeServer http;
+    rb::RomPage page{};
+    CHECK(rb::Romm(http, paired()).roms({.platformIds = {1}, .sort = rb::Sort::NameDown, .letters = true}, 0, 50, page) == Api::Ok);
+    CHECK(page.letters == Letters{{'F', 0}, {'E', 1}});
+
+    const auto from_z = [](const std::string& charIndex) { return letters_for(charIndex, rb::Sort::NameDown); };
+    CHECK(from_z(R"(,"char_index":{"z":0,"b":3,"a":5,"1":9})") == Letters{{'Z', 0}, {'B', 3}, {'A', 5}, {'#', 9}});
+    CHECK(from_z(R"(,"char_index":{"a":5,"1":9,"!":12})") == Letters{{'A', 5}, {'#', 9}});
+    CHECK(from_z(R"(,"char_index":{"1":0})") == Letters{{'#', 0}});
+    // What comes after Z from A belongs to Z here too, and "é" to the letter before it.
+    CHECK(from_z(R"(,"char_index":{"日":0,"z":3,"a":5})") == Letters{{'Z', 0}, {'A', 5}});
+    CHECK(from_z(R"(,"char_index":{"f":0,"é":4,"b":6})") == Letters{{'F', 0}, {'B', 6}});
+    CHECK(letters_for(R"(,"char_index":{"1":0,"a":4})") == Letters{{'#', 0}, {'A', 4}});
+}
+
+TEST(sorts) {
+    FakeServer http;
+    rb::Romm romm(http, paired());
+    const struct {
+        rb::Sort sort;
+        std::string by, direction;
+        std::vector<int> ids;
+    } sorts[] = {{rb::Sort::NameUp, "name", "asc", {13, 11, 12, 21}},
+                 {rb::Sort::NameDown, "name", "desc", {21, 12, 11, 13}},
+                 {rb::Sort::Added, "created_at", "desc", {13, 21, 11, 12}},
+                 {rb::Sort::Largest, "fs_size_bytes", "desc", {11, 12, 21, 13}},
+                 {rb::Sort::Released, "first_release_date", "desc", {12, 21, 11, 13}},
+                 {rb::Sort::Rated, "average_rating", "desc", {21, 11, 12, 13}}};
+    for (const auto& [sort, by, direction, ids] : sorts) {
+        rb::RomPage page{};
+        CHECK(romm.roms({.sort = sort, .letters = true}, 0, 50, page) == Api::Ok);
+        CHECK(has(http.last().url, "&order_by=" + by + "&order_dir=" + direction + "&"));
+        std::vector<int> found;
+        for (const rb::Rom& rom : page.items) found.push_back(rom.id);
+        CHECK(found == ids);
+        CHECK(page.letters.empty() == (by != "name"));
+    }
+}
+
 TEST(letters_that_nobody_asked_for) {
     rb::RomPage page{};
     CHECK(read_page(with(pageReply, "\"total\":1", R"("total":1,"char_index":{"a":0})"), page) == Api::Ok);
@@ -352,7 +393,7 @@ TEST(letters_that_nobody_asked_for) {
 TEST(all_consoles) {
     FakeServer http;
     rb::RomPage page{};
-    CHECK(rb::Romm(http, paired()).roms({}, "game", 0, 50, page) == Api::Ok);
+    CHECK(rb::Romm(http, paired()).roms({.search = "game"}, 0, 50, page) == Api::Ok);
     CHECK(http.last().url.starts_with(main_origin() + "/api/roms?with_files=true&") && !has(http.last().url, "platform_ids"));
     CHECK(page.total == 2 && page.items.size() == 2);
     CHECK(page.items.at(0).console == "PlayStation 3" && page.items.at(1).console == "Süper");
@@ -363,21 +404,21 @@ TEST(several_consoles) {
     FakeServer http;
     rb::RomPage page{};
     rb::Romm romm(http, paired());
-    CHECK(romm.roms({2, 1}, "game", 0, 50, page) == Api::Ok);
+    CHECK(romm.roms({.platformIds = {2, 1}, .search = "game"}, 0, 50, page) == Api::Ok);
     CHECK(has(http.last().url + "&", "&platform_ids=2&platform_ids=1&") && page.total == 2);
-    CHECK(romm.roms({2, 7}, "game", 0, 50, page) == Api::Ok && page.total == 1 && page.items.at(0).console == "Süper");
+    CHECK(romm.roms({.platformIds = {2, 7}, .search = "game"}, 0, 50, page) == Api::Ok && page.total == 1 && page.items.at(0).console == "Süper");
     // More than any server has, through curl and a real server.
     std::vector<int> many;
     for (int id = 1000; id < 1200; ++id) many.push_back(id);
     many.push_back(1);
-    CHECK(romm.roms(many, "game", 0, 50, page) == Api::Ok && page.total == 1 && page.items.at(0).platformSlug == "ps3");
+    CHECK(romm.roms({.platformIds = many, .search = "game"}, 0, 50, page) == Api::Ok && page.total == 1 && page.items.at(0).platformSlug == "ps3");
     CHECK(http.last().url.size() < 4096);
 }
 
 TEST(folder_and_category_of_each_file) {
     FakeServer http;
     rb::RomPage page{};
-    CHECK(rb::Romm(http, paired()).roms({1}, "", 0, 50, page) == Api::Ok);
+    CHECK(rb::Romm(http, paired()).roms({.platformIds = {1}}, 0, 50, page) == Api::Ok);
     const auto is = [](const rb::RomFile& file, const std::string& name, const std::string& folder, const std::string& category) {
         return file.name == name && file.folder == folder && file.category == category;
     };
@@ -439,15 +480,15 @@ TEST(rom_paging_and_search) {
     FakeServer http;
     rb::RomPage page{};
     rb::Romm romm(http, paired());
-    CHECK(romm.roms({1}, "", 1, 1, page) == Api::Ok);
+    CHECK(romm.roms({.platformIds = {1}}, 1, 1, page) == Api::Ok);
     CHECK(page.total == 3 && page.items.size() == 1 && page.items.at(0).id == 11);
-    CHECK(romm.roms({1}, "", 3, 50, page) == Api::Ok);
+    CHECK(romm.roms({.platformIds = {1}}, 3, 50, page) == Api::Ok);
     CHECK(page.total == 3 && page.items.empty());
-    CHECK(romm.roms({2}, "", 0, 50, page) == Api::Ok);
+    CHECK(romm.roms({.platformIds = {2}}, 0, 50, page) == Api::Ok);
     CHECK(page.total == 1 && page.items.at(0).platformSlug == "snes");
-    CHECK(romm.roms({1}, "folder game", 0, 50, page) == Api::Ok);
+    CHECK(romm.roms({.platformIds = {1}, .search = "folder game"}, 0, 50, page) == Api::Ok);
     CHECK(page.total == 1 && page.items.at(0).id == 12);
-    CHECK(romm.roms({1}, "a&limit=1#ş", 0, 50, page) == Api::Ok);
+    CHECK(romm.roms({.platformIds = {1}, .search = "a&limit=1#ş"}, 0, 50, page) == Api::Ok);
     CHECK(page.total == 0);
     CHECK(has(http.last().url, "search_term=a%26limit%3D1%23%C5%9F"));
 }
@@ -514,7 +555,7 @@ TEST(file_urls) {
     FakeServer http;
     rb::Romm romm(http, paired("HTTP://127.0.0.1:" + port("MAIN") + "/"));
     rb::RomPage page{};
-    CHECK(romm.roms({1}, "quest", 0, 50, page) == Api::Ok);
+    CHECK(romm.roms({.platformIds = {1}, .search = "quest"}, 0, 50, page) == Api::Ok);
     const rb::Rom& rom = page.items.at(0);
     const std::string url = romm.file_url(rom, rom.files.at(0));
     CHECK(url == main_origin() + "/api/roms/11/content/%C3%96rnek%20oyun%20%231%20%C5%9F.pkg?file_ids=101");
@@ -576,7 +617,7 @@ TEST(covers) {
     FakeServer http;
     rb::Romm romm(http, paired());
     rb::RomPage page{};
-    CHECK(romm.roms({1}, "quest", 0, 50, page) == Api::Ok);
+    CHECK(romm.roms({.platformIds = {1}, .search = "quest"}, 0, 50, page) == Api::Ok);
     std::string png;
     CHECK(romm.cover(page.items.at(0), png) == Api::Ok);
     CHECK(png.starts_with("\x89PNG\r\n") && has(png, std::string("\0made-up", 8)));
@@ -695,7 +736,7 @@ TEST(nothing_is_thrown) {
     CHECK(romm.pair_start(code) == Api::NoMemory);
     CHECK(romm.pair_poll(code, account) == PairState::Offline);
     CHECK(romm.platforms(platforms) == Api::NoMemory);
-    CHECK(romm.roms({1}, "", 0, 50, page) == Api::NoMemory);
+    CHECK(romm.roms({.platformIds = {1}}, 0, 50, page) == Api::NoMemory);
     CHECK(romm.cover({1, "", "", "/a", {}}, text) == Api::NoMemory);
     CHECK(romm.icon(ps3, text) == Api::NoMemory);
     CHECK(romm.disconnect() == Api::NoMemory);

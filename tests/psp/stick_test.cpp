@@ -437,6 +437,26 @@ TEST(the_library_marks_what_is_on_the_stick) {
     CHECK(psp.view().cells.at(0).onThisPs3);
 }
 
+TEST(the_marks_stay_with_their_games_in_another_order) {
+    Ps3 psp;
+    psp.site.games = {{11, "Alpha One", "psp", {{111, "one.iso", 1000}}},
+                      {12, "Alpha Three", "gba", {{121, "three.gba", 3000}}},
+                      {13, "Alpha Two", "psp", {{131, "two.iso", 2000}}}};
+    psp.files.files["ms0:/ISO/one.iso"].data = std::string(1000, 'x');
+    int scans = 0;
+    psp.files.before = [&](std::string_view name, const std::string& path) { scans += name == "list" && path == "ms0:/ISO"; };
+    psp.start().show_all_consoles().press(Key::Search).type("Alpha").press(Key::ChangeView);
+    const auto marks = [&] {
+        std::string text;
+        for (const Cell& cell : psp.view().cells) text += cell.name + ":" + cell.state + (cell.onThisPs3 ? "+" : "") + "\n";
+        return text;
+    };
+    CHECK(marks() == "Alpha One:On this PSP+\nAlpha Three:\nAlpha Two:\n");
+    psp.press(Key::Sort).go_to("Largest first").press(Key::Ok);
+    CHECK(marks() == "Alpha Three:\nAlpha Two:\nAlpha One:On this PSP+\n");
+    CHECK(scans == 1);  // another order doesn't read the stick again
+}
+
 TEST(the_stick_is_scanned_only_for_its_games) {
     Ps3 psp;
     psp.site.platforms = R"([{"id":5,"slug":"psx","name":"PlayStation","rom_count":1},{"id":7,"slug":"gba","name":"Game Boy Advance","rom_count":1}])";

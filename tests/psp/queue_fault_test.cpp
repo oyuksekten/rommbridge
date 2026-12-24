@@ -560,4 +560,31 @@ TEST(a_real_question_can_be_stopped) {
     CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
 }
 
+// The same with what the log needs. The question's own keepGoing and the app's stop each end it.
+TEST(a_stopped_question_is_noted) {
+    const char* const port = std::getenv("RB_PORT_MAIN");
+    CHECK(port != nullptr);
+    if (!port) return;
+    std::atomic<bool> stop = false;
+    rb::Activity activity;
+    const auto http = rb::curl_http("", &stop, &activity);
+    rb::Request request;
+    request.method = "GET";
+    request.url = "http://127.0.0.1:" + std::string(port) + "/silent/file/10/noted";
+    rb::Reply reply;
+    int number = 0;
+    for (const bool byStop : {false, true}) {
+        // Only once the server is the one that is waited for.
+        request.keepGoing = [&] {
+            const bool waits = activity.now().step == rb::Step::FirstByte;
+            if (waits && byStop) stop = true;
+            return byStop || !waits;
+        };
+        CHECK(http->send(request, reply) == Net::Stopped);
+        const rb::Activity::Request last = activity.ended();
+        CHECK(activity.now().step == rb::Step::None);
+        CHECK(last.number == ++number && last.step == rb::Step::FirstByte && last.code == 42);  // CURLE_ABORTED_BY_CALLBACK
+    }
+}
+
 TEST_MAIN

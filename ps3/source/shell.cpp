@@ -83,10 +83,18 @@ void Shell::set_logo(std::string_view file) {
 }
 
 bool Shell::update(rb::View view, const std::string& notice, int64_t milliseconds) {
-    bool changed = !drawn_ || view != view_ || notice != notice_;
+    std::optional<rb::View> card;
+    if (view.kind == rb::Kind::Card) {
+        rb::View page = std::move(view.under.front());
+        view.under.clear();
+        card = std::move(view);
+        view = std::move(page);
+    }
+    bool changed = !drawn_ || view != view_ || card != card_ || notice != notice_;
     if (view.title != view_.title || view.kind != view_.kind) firstRow_ = 0;
     else firstRow_ = layout::row_after_sliding(firstRow_, view_.first, view.first);
     view_ = std::move(view);
+    card_ = std::move(card);
     notice_ = notice;
 
     const int count = view_.waiting ? static_cast<int>(milliseconds / 400 % 3) + 1 : 1;
@@ -149,6 +157,7 @@ void Shell::draw() {
     } else {
         draw_list(left, layout::contentTop, width);
     }
+    if (card_) draw_card();
     draw_bar();
     if (!notice_.empty()) draw_notice(left, notice_);
     else if (!view_.tiles.empty() && !view_.message.empty()) draw_notice(left, view_.message);
@@ -377,7 +386,7 @@ void Shell::draw_name() {
 
 void Shell::draw_letters() {
     for (int i = 0; i < 27; ++i) {
-        const char letter = i == 0 ? '#' : static_cast<char>('A' + i - 1);
+        const char letter = layout::letter_in(i, view_.fromZ);
         const bool current = letter == view_.letter, any = view_.letters.contains(letter);
         const int size = current ? 22 : 16;
         gfx::Color color = current ? look::accent : theme::QUIET;
@@ -539,7 +548,25 @@ void Shell::draw_list(int x, int y, int width) {
     }
 }
 
+void Shell::draw_card() {
+    gfx::fill(0, 0, gfx::SCREEN_W, layout::barY, theme::DIM);
+    std::vector<layout::RowText> texts;
+    int height = 0;
+    for (const rb::Row& row : card_->rows) height += texts.emplace_back(layout::lay_out(measure, row, layout::cardTextWidth)).height;
+    const Rect box = layout::card_box(height);
+    frame(box, 2, 12, theme::EDGE, theme::PANEL);
+    const int x = box.x + layout::cardPadding;
+    int y = box.y + layout::cardPadding;
+    line(x, y - 8, layout::titleSize, theme::TEXT, layout::fit(measure, layout::titleSize, layout::cardTextWidth, card_->title));
+    y += layout::cardTitle;
+    for (size_t i = 0; i < texts.size(); ++i) {
+        draw_row(card_->rows[i], texts[i], x, y, layout::cardTextWidth, static_cast<int>(i) == card_->cursor);
+        y += texts[i].height;
+    }
+}
+
 void Shell::draw_bar() {
+    const rb::View& view = card_ ? *card_ : view_;  // whose keys work
     constexpr int left = 48, height = 30, gap = 26, textSize = bodySize;
     constexpr int y = layout::barY + (gfx::SCREEN_H - layout::barY - 14 - height) / 2;  // a little above the middle
     gfx::fill(0, layout::barY, gfx::SCREEN_W, gfx::SCREEN_H - layout::barY, theme::GROUND);
@@ -553,18 +580,19 @@ void Shell::draw_bar() {
             case rb::Key::Next: return "L1 R1";
             case rb::Key::NextLetter: return "L2 R2";
             case rb::Key::ChangeView: return "SELECT";
+            case rb::Key::Sort: return "R3";
             default: return "menu";
         }
     };
     const auto width = [&](const layout::Hints::value_type& hint) {
         return gap + sbui::glyph_size(glyph(hint.first), ps::Size::Big) + 9 + measure(textSize, hint.second);
     };
-    const int room = layout::right - left - measure(layout::smallSize, view_.bar);
+    const int room = layout::right - left - measure(layout::smallSize, view.bar);
     int x = layout::right + gap;
-    const layout::Hints hints = layout::hints_that_fit(view_.keys, width, room);
+    const layout::Hints hints = layout::hints_that_fit(view.keys, width, room);
     for (const auto& hint : hints) x -= width(hint);
     line(left, text_y(y, height, layout::smallSize), layout::smallSize, theme::QUIET,
-         layout::fit(measure, layout::smallSize, x - gap - left, view_.bar));
+         layout::fit(measure, layout::smallSize, x - gap - left, view.bar));
     for (const auto& hint : hints) {
         const int glyphWidth = sbui::glyph_size(glyph(hint.first), ps::Size::Big);
         sbui::draw_glyph({x, y, glyphWidth, height}, glyph(hint.first), ps::Size::Big);

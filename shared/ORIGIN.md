@@ -31,6 +31,12 @@ Repository `savebridge-ps`, branch `open-source`, commit `e35c47ab2eb7870cb53f98
 | `shared/ps3/fontdata.h` | `ps3/source/cellos/` | no; first from PSL1GHT's `debugfont_renderer` sample |
 | `licenses/PSL1GHT.txt`, `curl-7.64.1.txt`, `Apache-2.0.txt`, `json-c.txt`, `zlib.txt` | same path | no |
 
+From the same repository, commit `75be6d91`:
+
+| Here | There | Changed |
+| --- | --- | --- |
+| `shared/ps3/socket_flags.c` | `ps3/source/cellos/socket_flags.c` | no |
+
 ### For the PSP
 
 From the branch `save-sharing`, commit `2ba2eb9c889847779481b6d4aa1b0df630e652c5`.

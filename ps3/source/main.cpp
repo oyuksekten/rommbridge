@@ -4,9 +4,12 @@
 #include "files_ps3.hpp"
 #include "input.hpp"
 #include "keyboard.hpp"
+#include "lookup.hpp"
+#include "old_log.hpp"
 #include "ps/gfx.hpp"
 #include "rb/app.hpp"
 #include "rb/name.hpp"
+#include "request_log.hpp"
 #include "rsxutil.h"
 #include "shell.hpp"
 
@@ -39,6 +42,7 @@ const std::string appFolder = "/dev_hdd0/game/" RB_APP_ID "/USRDIR";
 const std::string rootsPath = appFolder + "/assets/roots.pem";
 const std::string logoPath = appFolder + "/assets/logo.png";
 const std::string logPath = std::string(rb::data_folder()) + "/app.log";
+const std::string oldLogPath = std::string(rb::data_folder()) + "/app.old.log";  // of the run before
 
 constexpr size_t MiB = 1024 * 1024;
 constexpr int longestText = 200;           // of an address or a search
@@ -48,7 +52,8 @@ constexpr int64_t noticeMilliseconds = 6000;
 int64_t now() { return static_cast<int64_t>(disk::milliseconds()); }
 
 // Times and memory of this start, for finding out why something is slow. Never an address, a name, a code or a token.
-// The pictures thread writes it, so that a busy disk doesn't hold up the screen, and at the end the main thread.
+// The pictures thread writes it, so that a busy disk doesn't hold up the screen, and at the end the main thread. What is
+// needed after a hang goes in with event: it is flushed too, or it could be gone when the PS3 is switched off.
 // add never throws: when the memory is short, the line is left out.
 class Log {
 public:
@@ -61,31 +66,38 @@ public:
         add(what, std::strtol(number, nullptr, 10));
     }
     // False when it was left out.
-    bool add(const char* what, long long value) {
+    bool add(const char* what, long long value, bool flush = false) {
         if (!lock_.ready()) return true;
         char line[120];
         std::snprintf(line, sizeof line, "%7lld ms  %s %lld\n", static_cast<long long>(now() - start_), what, value);
         const std::lock_guard<rb::Lock> guard(lock_);
         try {
             waiting_ += line;
+            flush_ |= flush;
         } catch (const std::exception&) {
             return false;
         }
         return true;
     }
+    void event(const char* what, long long value) { add(what, value, true); }
     void write() {
         if (!lock_.ready() || !fileLock_.ready()) return;
         const std::lock_guard<rb::Lock> writing(fileLock_);
         std::string text;
+        bool flush = false;
         {
             const std::lock_guard<rb::Lock> guard(lock_);
             text.swap(waiting_);
+            std::swap(flush, flush_);
         }
         if (text.empty()) return;
+        if (!keptOld_) keep_old_log(logPath, oldLogPath);
+        keptOld_ = true;
         int file = -1;
         if (disk::open(logPath, begun_ ? disk::Mode::Append : disk::Mode::Replace, file) != disk::Error::None) return;
         begun_ = true;
         disk::write(file, text.data(), text.size());
+        if (flush) disk::sync(file);
         disk::close(file);
     }
 
@@ -93,9 +105,11 @@ private:
     const int64_t start_ = now();
     rb::Lock lock_, fileLock_;
     std::string waiting_;  // under lock_
+    bool flush_ = false;   // under lock_: whether waiting_ has an event
     bool begun_ = false;   // under fileLock_, as the file
+    bool keptOld_ = false;  // under fileLock_
 };
-Log* keyboardLog = nullptr;  // ps3::Keyboard takes only a plain function
+Log* theLog = nullptr;  // for what takes only a plain function
 
 long long free_kilobytes() {
     struct {
@@ -112,11 +126,20 @@ bool exitAsked = false, menuOpen = false, systemDraws = false;
 
 void system_event(u64 status, u64, void*) {
     switch (status) {
-        case SYSUTIL_EXIT_GAME: exitAsked = true; break;
-        case SYSUTIL_MENU_OPEN: menuOpen = true; break;
-        case SYSUTIL_MENU_CLOSE: menuOpen = false; break;
-        case SYSUTIL_DRAW_BEGIN: systemDraws = true; break;
-        case SYSUTIL_DRAW_END: systemDraws = false; break;
+        case SYSUTIL_EXIT_GAME:
+            exitAsked = true;
+            theLog->event("quit asked:", 1);
+            break;
+        case SYSUTIL_MENU_OPEN:
+        case SYSUTIL_MENU_CLOSE:
+            menuOpen = status == SYSUTIL_MENU_OPEN;
+            theLog->event("PS menu open:", menuOpen);
+            break;
+        case SYSUTIL_DRAW_BEGIN:
+        case SYSUTIL_DRAW_END:
+            systemDraws = status == SYSUTIL_DRAW_BEGIN;
+            theLog->event("system draws:", systemDraws);
+            break;
         default:
             try {
                 keyboard.on_sysutil(status);
@@ -217,7 +240,8 @@ PadState read_pads() {
                          (data.BTN_CIRCLE ? PadCircle : 0u) | (data.BTN_SQUARE ? PadSquare : 0u) |
                          (data.BTN_TRIANGLE ? PadTriangle : 0u) | (data.BTN_START ? PadStart : 0u) |
                          (data.BTN_L1 ? PadL1 : 0u) | (data.BTN_R1 ? PadR1 : 0u) | (data.BTN_L2 ? PadL2 : 0u) |
-                         (data.BTN_R2 ? PadR2 : 0u) | (data.BTN_SELECT ? PadSelect : 0u);
+                         (data.BTN_R2 ? PadR2 : 0u) | (data.BTN_SELECT ? PadSelect : 0u) |
+                         (data.BTN_R3 ? PadR3 : 0u);
             if (data.len >= 8) held[port] |= stick_arrow(static_cast<int>(data.ANA_L_H), static_cast<int>(data.ANA_L_V));
         }
         all.held |= held[port];
@@ -289,8 +313,8 @@ std::string small_file(const std::string& path) {
 class Program {
 public:
     void run() {
-        keyboardLog = &log_;
-        ps3::Keyboard::set_log([](const char* line) { keyboardLog->add(line); });
+        theLog = &log_;
+        ps3::Keyboard::set_log([](const char* line) { theLog->add(line); });
         const bool screen = screen_.start();
         log_.add("free memory in KB:", free_kilobytes());
         if (screen) {
@@ -320,7 +344,7 @@ private:
         if (!problem_.empty()) return;
         app_ = std::make_unique<rb::App>(rb::Outside{
             .files = files_,
-            .http = [this] { return rb::curl_http(rootsPath, &stopping_); },
+            .http = [this, next = size_t{0}]() mutable { return rb::curl_http(rootsPath, &stopping_, &activities_.at(next++)); },
             .seconds =
                 [] {
                     u64 seconds = 0, nanoseconds = 0;
@@ -352,12 +376,13 @@ private:
                          bool more = false;
                          try {
                              more = decoder_.work();
-                             log_.write();
                          } catch (const std::exception&) {
                              // The memory is short. The shell asks for the picture again.
                          }
+                         log_.write();
                          if (!more) usleep(50000);
                      }
+                     log_.write();
                  }};
         return threads_[0].start("rb jobs", 1050, runs_[0]) && threads_[1].start("rb covers", 1100, runs_[1]) &&
                threads_[2].start("rb downloads", 1050, runs_[2]) && threads_[3].start("rb pictures", 1200, runs_[3]);
@@ -374,6 +399,7 @@ private:
             skipped_.add();
             screen_.keep_last();
         }
+        look_at_requests(time);
         skipped_.tell(time, [this](int count) { return log_.add("short memory, skipped frames:", count); });
         report(time);
     }
@@ -444,7 +470,16 @@ private:
         if (time < nextNetworkLook_) return;
         nextNetworkLook_ = time + 1000;
         s32 state = 0;
-        if (network_.is_back(netCtlGetState(&state) == 0 && state == NET_CTL_STATE_IPObtained)) app_->network_back();
+        const s32 error = netCtlGetState(&state);
+        if (const s32 told = error != 0 ? error : state; told != networkState_) {
+            networkState_ = told;
+            log_.event("network state, 3 is ready:", told);
+        }
+        if (network_.is_back(error == 0 && state == NET_CTL_STATE_IPObtained)) app_->network_back();
+    }
+
+    void look_at_requests(int64_t time) {
+        requests_.look(time, [this](const char* what, long long value) { log_.event(what, value); });
     }
 
     void report(int64_t time) {
@@ -464,18 +499,32 @@ private:
         const int64_t start = now();
         keyboard.abort();
         stopping_ = true;
+        stopLookups = true;
         if (app_) app_->stop();
         const auto all_ended = [this] { return std::ranges::all_of(threads_, &Thread::ended); };
         while (!all_ended() && now() - start < quitMilliseconds) {
             sysUtilCheckCallback();
+            look_at_requests(now());
             screen_.show_again();
         }
         const bool ended = all_ended();
-        // A thread can hang in a DNS lookup, or the memory was short. The disconnect that Jobs would have finished is done here
-        // then.
-        if (app_) app_->work(rb::Worker::Jobs);
-        log_.add(ended ? "quit after ms:" : "quit without all threads after ms:", now() - start);
-        log_.write();
+        look_at_requests(now());
+        // Only when no thread can hang in the drive: this one would wait for it too, and quitting wouldn't end. So the
+        // log can miss its last lines, and never says that the pictures thread hasn't ended.
+        const std::array<bool, 3> workersEnded = {threads_[0].ended(), threads_[1].ended(), threads_[2].ended()};
+        if (threads_.back().ended() && only_the_network_holds(activities_, workersEnded)) {
+            for (size_t i = 0; i < activities_.size(); ++i) {
+                if (workersEnded[i]) continue;
+                char what[80];
+                std::snprintf(what, sizeof what, "%s has not ended, %s, after ms:", RequestLog::threads[i], step_name(activities_[i]));
+                log_.event(what, now() - start);
+            }
+            if (!ended) log_.write();  // before the rest, in case that hangs after all
+            // The disconnect that Jobs would have finished, had it ended in time or had there been memory for its thread.
+            if (app_) app_->work(rb::Worker::Jobs);
+            log_.add(ended ? "quit after ms:" : "quit without all threads after ms:", now() - start);
+            log_.write();
+        }
         if (!ended) {
             screen_.stop();
             sysProcessExit(0);
@@ -486,6 +535,8 @@ private:
     }
 
     Log log_;
+    std::array<rb::Activity, 3> activities_;  // in the order of rb::Worker
+    RequestLog requests_{activities_};
     Screen screen_;
     Ps3Files files_;
     std::atomic<bool> stopping_{false};
@@ -501,6 +552,7 @@ private:
     std::array<std::function<void()>, 4> runs_;
     std::array<Thread, 4> threads_;
     std::string notice_;
+    s32 networkState_ = -1;  // the last one in the log
     int64_t noticeUntil_ = 0, nextNetworkLook_ = 0, nextReport_ = now() + 60000, slowestFrame_ = 0;
     int64_t allFrames_ = 0, drawn_ = 0;  // milliseconds, and how many
     bool changed_ = true;

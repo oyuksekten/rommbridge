@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -421,6 +422,114 @@ TEST(stop_flag_while_connecting) {
 TEST(stop_flag_during_tls_handshake) {
     DeafServer server(8);
     CHECK(stops_quickly(file("https://" + server.host() + "/", 10)));
+}
+
+// Every way in which a server can go silent, with the step in which the request then is. PS3 once hung in some of them.
+struct Silence {
+    std::string url;
+    rb::Step step;
+    // For what has to stay open.
+    std::vector<std::shared_ptr<void>> keep = {};
+};
+std::vector<Silence> silences() {
+    const auto full = std::make_shared<DeafServer>(0), open = std::make_shared<DeafServer>(8);
+    const auto first = std::make_shared<Socket>(SOCK_NONBLOCK), second = std::make_shared<Socket>(SOCK_NONBLOCK);
+    if (!full->answers(*first) || full->answers(*second)) throw std::runtime_error("the connections are not as wanted");
+    return {{"https://" + full->host() + "/", rb::Step::Connect, {full, first, second}},
+            {"https://" + open->host() + "/", rb::Step::Handshake, {open}},
+            {tls_at("HALF_HANDSHAKE", "/"), rb::Step::Handshake},
+            {"http://" + open->host() + "/", rb::Step::FirstByte, {open}},
+            {tls_at("TLS_GOOD", "/silent/file/1000/a"), rb::Step::FirstByte},
+            {tls_at("TLS_GOOD", "/halfrecord/0/file/1000/a"), rb::Step::Body},
+            {tls_at("TLS_GOOD", "/halfrecord/400/file/1000/a"), rb::Step::Body}};
+}
+
+TEST(stop_ends_a_silent_request_at_once) {
+    for (const Silence& silence : silences())
+        for (const bool download : {false, true}) {
+            std::atomic<bool> stop = false;
+            rb::Activity activity;
+            const auto http = rb::curl_http(certificate("tls_good"), &stop, &activity);
+            Clock::time_point asked;
+            rb::Step before = rb::Step::None;
+            std::thread other([&] {
+                std::this_thread::sleep_for(500ms);
+                before = activity.now().step;
+                asked = Clock::now();
+                stop = true;
+            });
+            bool stopped = false;
+            if (download) {
+                Fetch request = file(silence.url, 1000);
+                request.stop = &stop;
+                stopped = http->fetch(request, [](const char*, size_t) { return true; }) == FetchEnd::Stopped;
+            } else {
+                rb::Reply reply;
+                stopped = http->send({"GET", silence.url, "", ""}, reply) == Net::Stopped;
+            }
+            const auto ended = Clock::now();
+            other.join();
+            if (before != silence.step) std::printf("  %s: step %d\n", silence.url.c_str(), static_cast<int>(before));
+            CHECK(stopped);
+            CHECK(ended >= asked && ended - asked < 200ms);
+            CHECK(before == silence.step);
+            const rb::Activity::Request now = activity.now(), last = activity.ended();
+            CHECK(now.step == rb::Step::None);
+            CHECK(last.number == now.number && last.step == silence.step && last.code == 42);  // CURLE_ABORTED_BY_CALLBACK
+        }
+}
+
+// 20 seconds to connect, with the handshake, and 30 without a byte after that, or 35 because curl looks at the last 5 seconds.
+// All at the same time.
+TEST(a_silent_request_ends_by_itself) {
+    const std::vector<Silence> all = silences();
+    struct Outcome {
+        FetchEnd end{};
+        Clock::duration took{};
+        rb::Activity activity;
+    };
+    std::vector<Outcome> outcomes(all.size());
+    std::vector<std::thread> threads;
+    for (size_t i = 0; i < all.size(); ++i)
+        threads.emplace_back([&, i] {
+            const auto start = Clock::now();
+            const auto http = rb::curl_http(certificate("tls_good"), nullptr, &outcomes[i].activity);
+            outcomes[i].end = http->fetch(file(all[i].url, 1000), [](const char*, size_t) { return true; });
+            outcomes[i].took = Clock::now() - start;
+        });
+    for (std::thread& thread : threads) thread.join();
+    for (size_t i = 0; i < all.size(); ++i) {
+        CHECK(outcomes[i].end == FetchEnd::Offline);
+        CHECK(outcomes[i].took > 15s && outcomes[i].took < 38s);
+        CHECK(outcomes[i].activity.ended().step == all[i].step);
+        CHECK(outcomes[i].activity.ended().code == 28);  // CURLE_OPERATION_TIMEDOUT
+    }
+}
+
+TEST(activity_of_requests_that_work) {
+    rb::Activity activity;
+    CHECK(activity.now().step == rb::Step::None && activity.now().number == 0);
+    const auto http = rb::curl_http(certificate("tls_good"), nullptr, &activity);
+    rb::Reply reply;
+    for (int number = 1; number <= 3; ++number) {  // from the second on over the same connection
+        CHECK(http->send({"GET", tls_at("TLS_GOOD", "/echo"), "", ""}, reply) == Net::Ok);
+        CHECK(activity.now().number == number && activity.now().step == rb::Step::None);
+        CHECK(activity.ended().number == number && activity.ended().step == rb::Step::Body && activity.ended().code == 0);
+    }
+    rb::Step seen = rb::Step::None;
+    CHECK(http->fetch(file(at("/file/1000/seen"), 1000), [&](const char*, size_t) {
+        seen = activity.now().step;
+        return true;
+    }) == FetchEnd::Complete);
+    CHECK(seen == rb::Step::Body);
+    std::string url;
+    {
+        DeafServer closed(0);
+        url = "http://" + closed.host() + "/";
+    }
+    CHECK(http->send({"GET", url, "", ""}, reply) == Net::Offline);
+    CHECK(activity.ended().number == 5 && activity.ended().step == rb::Step::Connect && activity.ended().code == 7);
+    CHECK(activity.socketError == rb::Activity::unknown);  // only the PS3 has a setting to tell about
 }
 
 TEST(stop_flag_before_start) {

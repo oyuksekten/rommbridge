@@ -338,7 +338,9 @@ TEST(the_app_never_keeps_a_zip) {
         Ps3 psp;
         const std::string keepFile = data + "/keep-zips.txt", zip = zip_of({{"inner name.gba", alpha}});
         psp.files.files[keepFile] = {"keep\n", 5, true};
+        bool used = false;
         psp.files.before = [&](std::string_view, const std::string& path) {
+            used = used || path == keepFile;
             if (unreadable && path == keepFile) psp.files.failAt = psp.files.calls + 1;
         };
         psp.site.platforms = R"([{"id":7,"slug":"gba","name":"Game Boy Advance","rom_count":1}])";
@@ -354,6 +356,9 @@ TEST(the_app_never_keeps_a_zip) {
         // The library knows the game again by the name of the zip.
         psp.start().open_platform("Game Boy Advance").press(Key::Ok);
         CHECK(row(psp.view(), "Download").text == "Download again");
+        psp.app->stop();
+        psp.settle();
+        CHECK(!used && psp.files.files.at(keepFile).data == "keep\n");
     }
 }
 

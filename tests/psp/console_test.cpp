@@ -178,4 +178,21 @@ TEST(a_download_on_a_psp) {
     CHECK(!ps3gba);
 }
 
+// The order of the games, on the drive the app is on.
+TEST(sorting_on_a_psp) {
+    const OnInternalStorage moved;
+    Ps3 psp;
+    psp.site.platforms = R"([{"id":7,"slug":"gba","name":"Game Boy Advance","rom_count":2}])";
+    psp.site.games = {{11, "Alpha", "gba", {{111, "alpha.gba", 1000}}}, {12, "Beta", "gba", {{121, "beta.gba", 2000}}}};
+    psp.start().open_platform("Game Boy Advance").press(Key::Sort);
+    const View card = psp.view();
+    CHECK(card.kind == Kind::Card && card.rows.size() == 6 && card.under.size() == 1);
+    for (const std::string& text : {all_text(card), all_text(card.under.at(0))}) CHECK(about_a_psp(text) && !has(text, "R3"));
+    psp.go_to("Largest first").press(Key::Ok);
+    CHECK(psp.view().cells.at(0).name == "Beta");
+    CHECK(psp.files.files.at(internal + "/sort.txt").data == "largest\n" && !psp.files.files.contains(usual + "/sort.txt"));
+    psp.start().open_platform("Game Boy Advance");
+    CHECK(psp.view().cells.at(0).name == "Beta");
+}
+
 TEST_MAIN

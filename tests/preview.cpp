@@ -406,6 +406,21 @@ void library_as_a_list(Preview& preview) {
     preview.draw("list-certificate", ps3.press(Key::Ok));
 }
 
+void sorting(Preview& preview) {
+    Ps3 ps3;
+    set_up(ps3);
+    ps3.open_platform("Super Nintendo").press({Key::Down, Key::Right, Key::Sort, Key::Down});
+    preview.draw("sort-card", ps3);
+    ps3.press(Key::Down).press({Key::Down, Key::Ok});
+    preview.draw("sort-footer", ps3);
+    preview.draw("sort-footer-selected", ps3.press({Key::Select, Key::Right, Key::Select}));
+    ps3.press({Key::ChangeView, Key::Down, Key::Sort});
+    preview.draw("sort-card-list", ps3);
+    ps3.press({Key::Up, Key::Up, Key::Ok});
+    times(ps3, Key::Down, 4);
+    preview.draw("sort-from-z", ps3);
+}
+
 void little_memory(Preview& preview) {
     preview.draw_with_little_memory();
     Ps3 ps3;
@@ -727,6 +742,7 @@ int main(int count, char** arguments) {
         pairing(preview);
         library(preview);
         library_as_a_list(preview);
+        sorting(preview);
         on_this_ps3(preview);
         long_name(preview);
         waiting_and_failing(preview);

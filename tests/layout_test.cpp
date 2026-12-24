@@ -211,6 +211,15 @@ TEST(letters_beside_the_covers) {
     for (int i = 0; i < 27; ++i) CHECK(apart(letter_box(i), gridArea) && letter_box(i).x + letter_box(i).w <= right);
 }
 
+TEST(letters_run_the_way_of_the_list) {
+    std::string down, up;
+    for (int i = 0; i < 27; ++i) {
+        down += letter_in(i, false);
+        up += letter_in(i, true);
+    }
+    CHECK(down == "#ABCDEFGHIJKLMNOPQRSTUVWXYZ" && up == "ZYXWVUTSRQPONMLKJIHGFEDCBA#");
+}
+
 TEST(rows_of_games) {
     CHECK(listRows == rb::listShape.shown && listRows == rb::listShape.page());
     for (int i = 0; i < listRows; ++i) {
@@ -243,17 +252,31 @@ TEST(covers_nearest_to_the_cursor) {
 
 TEST(bar_leaves_out_hints) {
     using rb::Key;
-    const Hints all = {{Key::Ok, ""}, {Key::ChangeView, ""}, {Key::Next, ""}, {Key::NextLetter, ""}, {Key::Downloads, ""}, {Key::Back, ""}};
+    const Hints all = {{Key::Ok, ""}, {Key::ChangeView, ""}, {Key::Sort, ""}, {Key::Next, ""}, {Key::NextLetter, ""},
+                       {Key::Downloads, ""}, {Key::Back, ""}};
     const auto hints = [&](int room) {
         std::vector<Key> keys;
         for (const auto& [key, text] : hints_that_fit(all, [](const auto&) { return 100; }, room)) keys.push_back(key);
         return keys;
     };
-    CHECK(hints(600).size() == 6);
-    CHECK((hints(599) == std::vector{Key::Ok, Key::ChangeView, Key::Next, Key::Downloads, Key::Back}));
+    CHECK(hints(700).size() == 7);
+    CHECK((hints(699) == std::vector{Key::Ok, Key::ChangeView, Key::Sort, Key::Next, Key::Downloads, Key::Back}));
+    CHECK((hints(599) == std::vector{Key::Ok, Key::ChangeView, Key::Sort, Key::Downloads, Key::Back}));
     CHECK((hints(499) == std::vector{Key::Ok, Key::ChangeView, Key::Downloads, Key::Back}));
     CHECK((hints(399) == std::vector{Key::Ok, Key::Downloads, Key::Back}));
     CHECK(hints(100).size() == 3);  // the others always stay
+}
+
+TEST(card_over_a_page) {
+    const RowText row = lay_out(half, {.text = "Release date", .tick = rb::Tick::Off}, cardTextWidth);
+    CHECK(row.text.size() == 1);
+    for (const int rows : {1, 6, 10}) {
+        const Rect card = card_box(rows * row.height);
+        CHECK(card.x + card.w / 2 == 640 && card.x > left && card.x + card.w < right && card.y > 20 && card.y + card.h < barY - 20);
+        // The frame of the chosen row stays inside.
+        CHECK(cardPadding + cardTextWidth + cardPadding == card.w && cardPadding > 16);
+        CHECK(cardPadding + cardTitle + rows * row.height + cardPadding == card.h);
+    }
 }
 
 TEST(thumb) {

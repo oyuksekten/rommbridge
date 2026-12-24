@@ -5,8 +5,12 @@
 
 #include <curl/curl.h>
 #include <unistd.h>
+#ifdef __PPU__
+#include <net/socket.h>
+#endif
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <fstream>
 #include <optional>
@@ -70,6 +74,7 @@ struct Transfer {
     std::function<bool(const char*, size_t)> onBody;
     const std::atomic<bool>* stop = nullptr;
     std::function<bool()> keepGoing;
+    Activity* activity = nullptr;
     Head head;
     bool headDone = false;
     bool stopped = false;
@@ -97,6 +102,7 @@ size_t guarded(Transfer& transfer, size_t size, Function function) {
 
 size_t header_callback(char* data, size_t, size_t size, void* user) {
     auto& transfer = *static_cast<Transfer*>(user);
+    if (transfer.activity) transfer.activity->reach(Step::Body);
     return guarded(transfer, size, [&] {
         if (transfer.headDone) return true;  // trailers
         std::string_view line(data, size);
@@ -119,6 +125,27 @@ size_t body_callback(char* data, size_t, size_t size, void* user) {
     });
 }
 
+// For each new socket, before it connects.
+int socket_callback(void* user, [[maybe_unused]] curl_socket_t socket, curlsocktype) {
+    Activity* const activity = static_cast<Transfer*>(user)->activity;
+    if (activity) activity->reach(Step::Connect);
+#ifdef __PPU__
+    // On a socket that blocks, a silent server would hold the thread for ever, and curl doesn't look whether its own call
+    // failed. See shared/ps3/socket_flags.c.
+    const int on = 1;
+    const int error = setsockopt(socket, SOL_SOCKET, SO_NBIO, &on, sizeof on) == 0 ? 0 : errno;
+    if (activity) activity->socketError = error;
+    if (error != 0) return CURL_SOCKOPT_ERROR;
+#endif
+    return CURL_SOCKOPT_OK;
+}
+
+// Right before a handshake.
+CURLcode handshake_callback(CURL*, void*, void* user) {
+    static_cast<Activity*>(user)->reach(Step::Handshake);
+    return CURLE_OK;
+}
+
 bool certificate_error(CURLcode code) {
     return code == CURLE_PEER_FAILED_VERIFICATION || code == CURLE_SSL_CACERT_BADFILE ||
            code == CURLE_SSL_ISSUER_ERROR;
@@ -131,7 +158,8 @@ struct Free {
 
 class CurlHttp final : public Http {
 public:
-    CurlHttp(std::string caFile, const std::atomic<bool>* stop) : caFile_(std::move(caFile)), stop_(stop) {
+    CurlHttp(std::string caFile, const std::atomic<bool>* stop, Activity* activity)
+        : caFile_(std::move(caFile)), stop_(stop), activity_(activity) {
         static const CURLcode ready = curl_global_init(CURL_GLOBAL_DEFAULT);
         if (ready == CURLE_OK) multi_ = curl_multi_init();
     }
@@ -291,12 +319,15 @@ private:
         if (transfer.stop_now()) return CURLE_ABORTED_BY_CALLBACK;
         if (origin.starts_with("https:") && !ca_file_readable()) return CURLE_SSL_CACERT_BADFILE;
 
+        transfer.activity = activity_;
         easy.set(CURLOPT_URL, url.c_str());
         easy.set(CURLOPT_HTTPHEADER, easy.headers.get());
         easy.set(CURLOPT_HEADERFUNCTION, header_callback);
         easy.set(CURLOPT_HEADERDATA, &transfer);
         easy.set(CURLOPT_WRITEFUNCTION, body_callback);
         easy.set(CURLOPT_WRITEDATA, &transfer);
+        easy.set(CURLOPT_SOCKOPTFUNCTION, socket_callback);
+        easy.set(CURLOPT_SOCKOPTDATA, &transfer);
         easy.set(CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_1_1));
         easy.set(CURLOPT_HTTP09_ALLOWED, 0L);
         easy.set(CURLOPT_FOLLOWLOCATION, 0L);
@@ -312,16 +343,32 @@ private:
         easy.set(CURLOPT_LOW_SPEED_LIMIT, 1L);
         easy.set(CURLOPT_LOW_SPEED_TIME, stallSeconds);
         if (!easy.ok || curl_multi_add_handle(multi_, easy.handle.get()) != CURLM_OK) return CURLE_FAILED_INIT;
-        const CURLcode code = drive(transfer);
+        if (activity_) {
+            // Not with set: a curl that can't do this only leaves the step out of the log.
+            curl_easy_setopt(easy.handle.get(), CURLOPT_SSL_CTX_FUNCTION, handshake_callback);
+            curl_easy_setopt(easy.handle.get(), CURLOPT_SSL_CTX_DATA, activity_);
+            activity_->begin();
+        }
+        const CURLcode code = drive(easy.handle.get(), origin.starts_with("https:"), transfer);
         curl_multi_remove_handle(multi_, easy.handle.get());
+        if (activity_) activity_->end(code);
         return code;
     }
 
+    // Tells activity_ when only the answer is still to come.
+    void note_step(CURL* easy, bool secure) {
+        if (!activity_ || activity_->now().step >= Step::FirstByte) return;
+        double seconds = 0;
+        const CURLINFO last = secure ? CURLINFO_APPCONNECT_TIME : CURLINFO_CONNECT_TIME;
+        if (curl_easy_getinfo(easy, last, &seconds) == CURLE_OK && seconds > 0) activity_->reach(Step::FirstByte);
+    }
+
     // The multi interface with short waits, because curl_easy_perform can take over a second to notice a stop.
-    CURLcode drive(Transfer& transfer) {
+    CURLcode drive(CURL* easy, bool secure, Transfer& transfer) {
         while (!transfer.stop_now()) {
             int running = 0, ready = 0, left = 0;
             if (curl_multi_perform(multi_, &running) != CURLM_OK) return CURLE_FAILED_INIT;
+            note_step(easy, secure);
             if (running == 0) {
                 const CURLMsg* message = curl_multi_info_read(multi_, &left);
                 return message ? message->data.result : CURLE_FAILED_INIT;
@@ -335,13 +382,14 @@ private:
 
     std::string caFile_;
     const std::atomic<bool>* const stop_;  // for send
+    Activity* const activity_;
     CURLM* multi_ = nullptr;
 };
 
 }  // namespace
 
-std::unique_ptr<Http> curl_http(std::string caFile, const std::atomic<bool>* stop) {
-    return std::make_unique<CurlHttp>(std::move(caFile), stop);
+std::unique_ptr<Http> curl_http(std::string caFile, const std::atomic<bool>* stop, Activity* activity) {
+    return std::make_unique<CurlHttp>(std::move(caFile), stop, activity);
 }
 
 }  // namespace rb

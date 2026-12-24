@@ -14,6 +14,7 @@ import inspect
 import json
 import os
 import re
+import socket
 import ssl
 import struct
 import subprocess
@@ -54,7 +55,7 @@ class Answer:
         self.last_modified = LAST_MODIFIED
         self.use_range = self.use_if_range = True
         self.cut_after = self.stall_after = None
-        self.silent = False
+        self.silent = self.half_record = False
         self.version = "5.5.2"
         self.after = []
 
@@ -88,6 +89,13 @@ def drop(answer, sent):
 @fault
 def stall(answer, sent):
     answer.stall_after = int(sent)
+
+
+@fault
+def halfrecord(answer, sent):
+    """Like stall, but over TLS another record has begun by then: its first 100 bytes of 4096 come too."""
+    answer.stall_after = int(sent)
+    answer.half_record = True
 
 
 @fault
@@ -294,7 +302,7 @@ def a_file(id, name, size, folder="roms/ps3", top=True, category="game", sha1=No
         "chd_sha1_hash": None, "archive_members": None, "category": category, "track_meta": None, "doc_meta": None}
 
 
-def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False):
+def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False, created=WHEN, released=None, rated=None):
     empty = ("igdb_id", "sgdb_id", "moby_id", "ss_id", "ra_id", "launchbox_id", "hasheous_id", "tgdb_id", "flashpoint_id",
              "hltb_id", "demozoo_id", "pouet_id", "csdb_id", "steam_id", "gamelist_id", "libretro_id",
              "platform_custom_name", "slug", "summary", "youtube_video_id", "igdb_metadata", "moby_metadata",
@@ -317,11 +325,11 @@ def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False):
         "fs_size_bytes": sum(f["file_size_bytes"] for f in files), "name": name, "name_sort_key": name and name.lower(),
         "metadatum": {"rom_id": id, "genres": [], "franchises": [], "collections": [], "companies": [], "publishers": [],
                       "developers": [], "game_modes": [], "age_ratings": [], "player_count": None,
-                      "first_release_date": None, "average_rating": None},
+                      "first_release_date": released, "average_rating": rated},
         "path_cover_small": cover and cover % "small", "path_cover_large": cover and cover % "big",
         "url_cover": "https://covers.example.com/1.jpg", "is_identified": True,
         "has_simple_single_file": len(files) == 1, "has_multiple_files": len(files) > 1,
-        "full_path": f"{folder}/{fs_name}", "created_at": WHEN, "updated_at": WHEN, "missing_from_fs": missing,
+        "full_path": f"{folder}/{fs_name}", "created_at": created, "updated_at": WHEN, "missing_from_fs": missing,
         "has_file_on_disk": not missing, "rom_user": {"id": -1, "user_id": -1, "rom_id": -1, "status": None},
         "files": [f | {"rom_id": id} for f in files]}
 
@@ -329,17 +337,28 @@ def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False):
 PLATFORMS = [a_platform(1, "ps3", "PlayStation 3", None, 3),
              a_platform(2, "snes", "Super Nintendo", "Süper", 1, "super nes")]
 ROMS = [
-    a_rom(11, "Example Quest", "Örnek oyun #1 ş.pkg", [a_file(101, "Örnek oyun #1 ş.pkg", 5_000_000_000)]),
+    a_rom(11, "Example Quest", "Örnek oyun #1 ş.pkg", [a_file(101, "Örnek oyun #1 ş.pkg", 5_000_000_000)],
+          created="2026-01-03T00:00:00+00:00", released=1_100_000_000_000, rated=70.5),
     a_rom(12, "Folder Game", "Folder Game", [
         a_file(102, "base.pkg", 3000, "roms/ps3/Folder Game", sha1="AB" * 20, md5="cd" * 16),
         a_file(103, "extra.pkg", 2000, "roms/ps3/Folder Game/dlc", False, "dlc", sha1="not a hash", md5=""),
         a_file(104, "gone.pkg", 1000, "roms/ps3/Folder Game", missing=True),
         a_file(106, "guide.pdf", 50, "roms/ps3/Folder Game/manual", False, "manual"),
         a_file(107, "track.bin", 60, "roms/ps3/Folder Game/discs/1", False),
-        a_file(108, "track.bin", 70, "roms/ps3/Folder Game/discs/2", False)]),
-    a_rom(13, None, "unmatched.iso", [a_file(105, "unmatched.iso", 10)], missing=True),
-    a_rom(21, "Small Game", "small.sfc", [a_file(201, "small.sfc", 512, "roms/super nes")], platform=(2, "snes")),
+        a_file(108, "track.bin", 70, "roms/ps3/Folder Game/discs/2", False)],
+          released=1_300_000_000_000, rated=8.0),
+    a_rom(13, None, "unmatched.iso", [a_file(105, "unmatched.iso", 10)], missing=True,
+          created="2026-01-05T00:00:00+00:00"),
+    a_rom(21, "Small Game", "small.sfc", [a_file(201, "small.sfc", 512, "roms/super nes")], platform=(2, "snes"),
+          created="2026-01-04T00:00:00+00:00", released=1_200_000_000_000, rated=91.0),
 ]
+ORDERS = {
+    "name": lambda rom: rom["name_sort_key"] or "",
+    "created_at": lambda rom: rom["created_at"],
+    "fs_size_bytes": lambda rom: rom["fs_size_bytes"],
+    "first_release_date": lambda rom: rom["metadatum"]["first_release_date"],
+    "average_rating": lambda rom: rom["metadatum"]["average_rating"],
+}
 
 
 def pair_init(answer, sent):
@@ -371,10 +390,15 @@ def rom_list(answer, query, platforms):
         return query.get(name, "true") == "true"
     found = [rom for rom in ROMS if (not platforms or str(rom["platform_id"]) in platforms)
              and query.get("search_term", "").lower() in (rom["name"] or rom["fs_name"]).lower()]
-    found.sort(key=lambda rom: rom["name_sort_key"] or "")
+    order_by = query.get("order_by", "name")
+    value = ORDERS[order_by]
+    # Games of the same value are ordered by id, in the same direction. Those without one come last in both.
+    known = [rom for rom in found if value(rom) is not None]
+    known.sort(key=lambda rom: (value(rom), rom["id"]), reverse=query.get("order_dir") == "desc")
+    found = known + [rom for rom in found if value(rom) is None]
     letters = {}
     for place, rom in enumerate(found):
-        if rom["name_sort_key"]:
+        if order_by == "name" and rom["name_sort_key"]:
             letters.setdefault(rom["name_sort_key"][0], place)
     offset, limit = int(query.get("offset", 0)), int(query.get("limit", 50))
     files = query.get("with_files") == "true"
@@ -512,6 +536,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"%x\r\n%b\r\n" % (len(piece), piece) if chunked_body else piece)
             position += len(piece)
             left -= len(piece)
+        if answer.half_record:
+            socket.socket.sendall(self.connection, b"\x17\x03\x03\x10\x00" + bytes(100))  # past the TLS layer
         if answer.stall_after is not None:
             self.wait_for_close()
         elif answer.cut_after is not None:
@@ -544,6 +570,28 @@ class Server(ThreadingHTTPServer):
             super().handle_error(request, client_address)
 
 
+def serve_half_handshake():
+    """Answers a client's first message with the start of a TLS record, and never sends the rest."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    ports["half_handshake"] = listener.getsockname()[1]
+
+    def talk(client):
+        try:
+            client.recv(4096)
+            client.sendall(b"\x16\x03\x03\x10\x00\x02" + bytes(100))
+            while client.recv(4096):
+                pass
+        except ConnectionError:
+            pass
+        finally:
+            client.close()
+
+    def accept():
+        while True:
+            threading.Thread(target=talk, args=(listener.accept()[0],), daemon=True).start()
+    threading.Thread(target=accept, daemon=True).start()
+
+
 def make_certificate(folder, name, host, start_days, end_days):
     """Self-signed, so a client can trust exactly this one by using it as its CA file."""
     def date(days):
@@ -567,6 +615,7 @@ def main(folder):
         Server("tls_future", make_certificate(folder, "tls_future", here, 1, 30)),
         Server("tls_other_host", make_certificate(folder, "tls_other_host", "DNS:other.example.com", -1, 30)),
     ]
+    serve_half_handshake()
     for server in servers:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     with open(f"{folder}/ports.new", "w") as out:
