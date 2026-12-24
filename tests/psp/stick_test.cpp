@@ -198,6 +198,26 @@ TEST(names_that_only_look_like_a_program) {
                                   "ms0:/PSP/GAME/Arkade", "ms0:/PSP/GAME/CAT_PSX/Dark Alpha", "ms0:/PSP/GAME/Parkour"});
 }
 
+TEST(a_downloaded_eboot_is_always_listed) {
+    // In the last two the word appears only when the name is cut, in the second of them only to make room for a number.
+    const Strings names = {"Alpha ARK", "Alpha ARK (2)", "ARK", "ARK-4", "ARK_01234", "FasterARK", "Parkour", "Parkour ARK",
+                           "SaveBridge", "My savebridge 2", "ROMMBRIDGE", "rommbridgeprobe", "CAT_APPS", "Cat_Games", "update",
+                           std::string(196, 'a') + " arkade", std::string(192, 'a') + " arkade"};
+    for (const std::string& name : names) {
+        Card card;
+        rb::Rom rom{1, name, "psx", "", {{11, "a.pbp", "", "game", 1000, "", "", "", false}, {12, "b.pbp", "", "game", 1000, "", "", "", false}}};
+        const rb::Placement placed = rb::place(rom, {});
+        CHECK(placed.files.size() == 2);
+        Strings folders;
+        for (const auto& [file, place] : placed.files) {
+            card.files.files[place.folder + "/" + place.name].data = an_eboot("ME");
+            folders.push_back(place.folder);
+        }
+        std::ranges::sort(folders);
+        CHECK(card.paths() == folders);
+    }
+}
+
 TEST(a_folder_with_the_name_of_a_disc) {
     Card card;
     card.put("ISO/CAT_PSP/Alpha.iso/readme.txt", "x").put("ISO/Beta.iso/c.iso", "x").put("ISO/a.iso", "x");

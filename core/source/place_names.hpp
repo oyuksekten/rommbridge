@@ -37,6 +37,12 @@ inline bool same_name(std::string_view a, std::string_view b) { return ignoresCa
 // The folder chosen in Settings without slashes at its end. Empty unless it is a folder below root, such as "ms0:/".
 std::string folder_below(std::string_view root, std::string_view chosen);
 
+#ifdef RB_PSP
+// Where a name says that it isn't a game's but SaveBridge's, this app's, or one of a file manager's folders of programs; npos
+// when it doesn't. folder: also the custom firmware ARK's. The scan leaves such names out, and no game is saved in such a folder.
+size_t program_in(std::string_view name, bool folder);
+#endif
+
 // A category other than the game itself: DLC, a hack, a manual and so on.
 inline bool extra(const RomFile& file) { return !file.category.empty() && file.category != "game"; }
 

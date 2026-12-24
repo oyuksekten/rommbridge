@@ -183,15 +183,21 @@ TEST(a_game_name_never_takes_the_folder_of_a_program) {
         return paths(rb::place({1, name, "psx", "", {disc_id(file("Disc.pbp"), id)}}, usual)).at(0);
     };
     const std::string base = "ms0:/PSP/GAME/CAT_PSX/";
-    for (const char* name : {"ROMMBRIDGE", "RommBridge", "rommbridgeprobe", "SaveBridge", "ARK_01234", "ark_cipl", "Cat_Games",
-                             "ARK", "update", "RetroArch"})
+    for (const char* name : {"Cat_Games", "CAT_APPS", "update", "RetroArch"})
         CHECK(folder(name) == base + name + " (2)/EBOOT.PBP");
-    for (const char* name : {"Arkade", "Updated", "Catalog", "RetroArch 2", "ROMMBRIDGES"})
+    // The scan would leave these out with a number too, so the word itself is changed.
+    const std::map<std::string, std::string> changed = {
+        {"ROMMBRIDGE", "R_OMMBRIDGE"},   {"rommbridgeprobe", "r_ommbridgeprobe"}, {"My SaveBridge 3", "My S_aveBridge 3"},
+        {"ARK", "A_RK"},                 {"ARK_01234", "A_RK_01234"},             {"ARK-4", "A_RK-4"},
+        {"Alpha ARK", "Alpha A_RK"},     {"Alpha ARK (2)", "Alpha A_RK (2)"},     {"FasterARK", "F_asterARK"},
+        {"Ark of the Ark", "A_rk of the A_rk"}};
+    for (const auto& [name, safe] : changed) CHECK(folder(name) == base + safe + " (2)/EBOOT.PBP");
+    for (const char* name : {"Arkade", "Parkour", "Dark Alpha", "Updated", "Catalog", "RetroArch 2"})
         CHECK(folder(name) == base + name + "/EBOOT.PBP");
     CHECK(folder("ARK", "SCUS94154") == base + "SCUS94154/EBOOT.PBP");
     // A second disc of such a game counts on.
     CHECK(paths(rb::place({1, "ARK", "psx", "", {in(1, "a.pbp"), in(2, "b.pbp")}}, usual)) ==
-          Names{base + "ARK (2)/EBOOT.PBP", base + "ARK (3)/EBOOT.PBP"});
+          Names{base + "A_RK (2)/EBOOT.PBP", base + "A_RK (3)/EBOOT.PBP"});
 }
 
 TEST(other_ps1_formats_wait) {

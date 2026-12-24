@@ -5,6 +5,10 @@
 #include <string_view>
 #include <utility>
 
+#if defined(__psp__) && !defined(RB_PSP)
+#error "a build for the PSP needs -DRB_PSP: without it the app would use the PS3's paths"
+#endif
+
 #ifdef RB_PSP
 
 #define RB_DEVICE "PSP"            // the console's name, to be joined with texts

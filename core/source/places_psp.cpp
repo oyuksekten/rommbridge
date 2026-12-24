@@ -78,11 +78,19 @@ std::string_view beside_eboot(std::string_view name) {
     return {};
 }
 
-// Folders in PSP/GAME that belong to programs, so no game's name may be theirs.
-bool program_folder(std::string_view name) {
+// Folders in PSP/GAME that aren't a game's, so no game's name may be theirs.
+bool reserved_folder(std::string_view name) {
     const std::string small = lower(name);
-    return small.starts_with("ark_") || small.starts_with("cat_") ||
-           has_word("rommbridge rommbridgeprobe savebridge ark update retroarch", small);
+    return program_in(name, true) != name.npos || small.starts_with("cat_") || has_word("update retroarch", small);
+}
+
+// The name with the number after it. A program's word that is still in it, also one that only the cut made, gets a "_"
+// after its first letter, so that the scan lists the folder: "Alpha A_RK (2)".
+std::string numbered_folder(std::string name, int number) {
+    const std::string tail = " (" + std::to_string(number) + ")";
+    std::string own = fit(name, tail);
+    for (size_t at; (at = program_in(own, true)) != own.npos; own = fit(name, tail)) name.insert(at + 1, "_");
+    return own;
 }
 
 // The folders of a PSP's games, with the usual ones for those that aren't chosen or can't be used.
@@ -134,11 +142,11 @@ std::vector<std::string> eboot_folders(const Rom& rom, const Folders& folders, s
             name = folder_name(rom.name);
             if (name.empty()) name = folder_name(stem_of(c.file->name));
             if (name.empty()) name = "game";
-            if (program_folder(name)) taken.insert(name_key(name));
+            if (reserved_folder(name)) taken.insert(name_key(name));
         }
         std::string own = name;
         for (int number = 2; !taken.insert(name_key(own)).second; ++number)
-            own = fit(name, " (" + std::to_string(number) + ")");
+            own = numbered_folder(name, number);
         result[at] = root + "/" + own;
     }
 
@@ -164,6 +172,19 @@ std::vector<std::string> eboot_folders(const Rom& rom, const Folders& folders, s
 }
 
 }  // namespace
+
+size_t program_in(std::string_view name, bool folder) {
+    const std::string small = lower(name);
+    for (const std::string_view app : {"savebridge", "rommbridge"})
+        if (const size_t at = small.find(app); at != small.npos) return at;
+    if (has_word("cat_apps cat_utilities cat_emulators", small)) return 0;
+    if (!folder) return name.npos;
+    // ARK as a word of its own, so not "Parkour", or FasterARK.
+    const auto letter = [&](size_t at) { return at < small.size() && small[at] >= 'a' && small[at] <= 'z'; };
+    for (size_t at = small.find("ark"); at != small.npos; at = small.find("ark", at + 1))
+        if ((at == 0 || !letter(at - 1)) && !letter(at + 3)) return at;
+    return small.find("fasterark");
+}
 
 bool game_ending(std::string_view ending) {
     // Archives and disc files too: the same game can be such a file on the server or on the stick.

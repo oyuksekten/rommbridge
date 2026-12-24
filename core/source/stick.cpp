@@ -19,21 +19,8 @@ constexpr uint64_t idAt = 0x8373;  // in an .iso: ten bytes such as "ULUS-10511"
 constexpr size_t idBytes = 10;
 constexpr uint64_t largestIndex = 1 << 20;
 
-// Whether a folder or a disc with this name is SaveBridge's or this app's, or one of a file manager's folders of programs.
-bool of_a_program(std::string_view name) {
-    const std::string small = lower(name);
-    return small.contains("savebridge") || small.contains("rommbridge") ||
-           has_word("cat_apps cat_utilities cat_emulators", small);
-}
-
-// Whether a folder may be the custom firmware ARK's: with ARK as a word of its own, so not "Parkour", or FasterARK.
-bool of_ark(std::string_view folder) {
-    const std::string small = lower(folder);
-    const auto letter = [&](size_t at) { return at < small.size() && small[at] >= 'a' && small[at] <= 'z'; };
-    for (size_t at = small.find("ark"); at != small.npos; at = small.find("ark", at + 1))
-        if ((at == 0 || !letter(at - 1)) && !letter(at + 3)) return true;
-    return small.contains("fasterark");
-}
+// The rule of the folders that games are saved in, so that each of those is listed.
+bool of_a_program(std::string_view name, bool folder) { return program_in(name, folder) != name.npos; }
 
 struct Found {
     OnStick kind;
@@ -82,7 +69,7 @@ private:
         if (stopped() || !list(folder, names)) return;
         for (const std::string& name : names) {
             if (stopped()) return;
-            if (name.starts_with('.') || of_a_program(name)) continue;
+            if (name.starts_with('.') || of_a_program(name, false)) continue;
             const std::string path = folder + "/" + name;
             uint64_t bytes = 0;
             const bool disc = has_word(discEndings, lower(ending_of(name)));
@@ -90,7 +77,7 @@ private:
             if (size == FileResult::Ok) found.push_back({OnStick::Disc, folder, name, bytes});
             if (size != FileResult::Failed) continue;
             if (disc) not_read(path);
-            if (top && !same_name(name, "VIDEO") && !of_ark(name)) discs(path, false);
+            if (top && !same_name(name, "VIDEO") && !of_a_program(name, true)) discs(path, false);
         }
     }
 
@@ -100,7 +87,7 @@ private:
         for (const std::string& name : names) {
             if (stopped()) return;
             const std::string path = folder + "/" + name;
-            if (name.starts_with('.') || of_a_program(name) || of_ark(name) || !list(path, inside)) continue;
+            if (name.starts_with('.') || of_a_program(name, true) || !list(path, inside)) continue;
             const auto eboot = std::ranges::find_if(inside, [](const std::string& one) { return same_name(one, "EBOOT.PBP"); });
             if (eboot != inside.end()) add_eboot(folder, name, inside, *eboot);
             else if (top) eboots(path, false);
