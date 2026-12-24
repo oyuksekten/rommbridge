@@ -14,6 +14,7 @@ import inspect
 import json
 import os
 import re
+import socket
 import ssl
 import struct
 import subprocess
@@ -54,7 +55,7 @@ class Answer:
         self.last_modified = LAST_MODIFIED
         self.use_range = self.use_if_range = True
         self.cut_after = self.stall_after = None
-        self.silent = False
+        self.silent = self.half_record = False
         self.version = "5.5.2"
         self.after = []
 
@@ -88,6 +89,13 @@ def drop(answer, sent):
 @fault
 def stall(answer, sent):
     answer.stall_after = int(sent)
+
+
+@fault
+def halfrecord(answer, sent):
+    """Like stall, but over TLS another record has begun by then: its first 100 bytes of 4096 come too."""
+    answer.stall_after = int(sent)
+    answer.half_record = True
 
 
 @fault
@@ -528,6 +536,8 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b"%x\r\n%b\r\n" % (len(piece), piece) if chunked_body else piece)
             position += len(piece)
             left -= len(piece)
+        if answer.half_record:
+            socket.socket.sendall(self.connection, b"\x17\x03\x03\x10\x00" + bytes(100))  # past the TLS layer
         if answer.stall_after is not None:
             self.wait_for_close()
         elif answer.cut_after is not None:
@@ -560,6 +570,28 @@ class Server(ThreadingHTTPServer):
             super().handle_error(request, client_address)
 
 
+def serve_half_handshake():
+    """Answers a client's first message with the start of a TLS record, and never sends the rest."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    ports["half_handshake"] = listener.getsockname()[1]
+
+    def talk(client):
+        try:
+            client.recv(4096)
+            client.sendall(b"\x16\x03\x03\x10\x00\x02" + bytes(100))
+            while client.recv(4096):
+                pass
+        except ConnectionError:
+            pass
+        finally:
+            client.close()
+
+    def accept():
+        while True:
+            threading.Thread(target=talk, args=(listener.accept()[0],), daemon=True).start()
+    threading.Thread(target=accept, daemon=True).start()
+
+
 def make_certificate(folder, name, host, start_days, end_days):
     """Self-signed, so a client can trust exactly this one by using it as its CA file."""
     def date(days):
@@ -583,6 +615,7 @@ def main(folder):
         Server("tls_future", make_certificate(folder, "tls_future", here, 1, 30)),
         Server("tls_other_host", make_certificate(folder, "tls_other_host", "DNS:other.example.com", -1, 30)),
     ]
+    serve_half_handshake()
     for server in servers:
         threading.Thread(target=server.serve_forever, daemon=True).start()
     with open(f"{folder}/ports.new", "w") as out:

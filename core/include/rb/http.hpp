@@ -48,6 +48,47 @@ enum class FetchEnd {
 };
 using Sink = std::function<bool(const char*, size_t)>;
 
+// How far a request has come. FirstByte: the server has it, or nearly, and hasn't answered yet.
+enum class Step : uint8_t { None, Lookup, Connect, Handshake, FirstByte, Body };
+// What an Http is doing, for the log: only numbers. The Http writes it and any thread may read it, also while the Http hangs.
+class Activity {
+public:
+    // number: which request it is, from 1. code: curl's, once it has ended.
+    struct Request {
+        uint16_t number = 0;
+        Step step = Step::None;
+        uint8_t code = 0;
+    };
+    // Step None: nothing now, and number is the last one's.
+    Request now() const { return unpacked(now_); }
+    // The last request that has ended, with the step in which it did. It is there before now() says None.
+    Request ended() const { return unpacked(ended_); }
+
+    static constexpr int unknown = -1;
+    // PS3 only: 0 when the last socket was told not to block, or errno.
+    std::atomic<int> socketError{unknown};
+
+    void begin() { now_ = packed({static_cast<uint16_t>(now().number + 1), Step::Lookup}); }
+    // Does nothing when it is there already.
+    void reach(Step step) {
+        if (const Request request = now(); request.step < step) now_ = packed({request.number, step});
+    }
+    void end(int code) {
+        const Request request = now();
+        ended_ = packed({request.number, request.step, static_cast<uint8_t>(code)});
+        now_ = packed({request.number});
+    }
+
+private:
+    static uint32_t packed(Request request) {
+        return uint32_t{request.number} << 16 | static_cast<uint32_t>(request.step) << 8 | request.code;
+    }
+    static Request unpacked(uint32_t value) {
+        return {static_cast<uint16_t>(value >> 16), static_cast<Step>(value >> 8 & 255), static_cast<uint8_t>(value)};
+    }
+    std::atomic<uint32_t> now_{0}, ended_{0};  // each in one piece, so that a reader never gets half of it
+};
+
 // Use one Http per thread, and don't call it from its own sink.
 class Http {
 public:
@@ -58,6 +99,7 @@ public:
     virtual FetchEnd fetch(const Fetch&, const Sink&) = 0;
 };
 // While stop is set, send ends as Stopped within 0.1 seconds, but on PS3 not during a DNS lookup. fetch has its own.
-std::unique_ptr<Http> curl_http(std::string caFile, const std::atomic<bool>* stop = nullptr);
+// activity: optional, and only for this Http.
+std::unique_ptr<Http> curl_http(std::string caFile, const std::atomic<bool>* stop = nullptr, Activity* activity = nullptr);
 
 }  // namespace rb
