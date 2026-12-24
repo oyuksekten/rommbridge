@@ -1,9 +1,12 @@
 // The PSP's Files on a real folder, alone and under the queue: with a power loss at every single call to the memory stick, and
 // with a stick that is taken out, put back or exchanged.
 #include "files_psp.hpp"
+#include "games.hpp"
 #include "queue_tools.hpp"
+#include "rb/room.hpp"
 #include "short_memory.hpp"
 #include "test_disk.hpp"
+#include "zips.hpp"
 
 #include <chrono>
 #include <thread>
@@ -248,7 +251,7 @@ TEST(write_atomic_replaces_and_leaves_nothing_else) {
     CHECK(!psp.files->write_atomic(data, "x"));
 }
 
-// The next thing the app does with the file, after switching the PS3 on again.
+// The next thing the app does with the file, after switching the PSP on again.
 TEST(write_atomic_and_a_power_loss_at_each_call) {
     const std::vector<std::string> texts = {"the old content", "the new content, a little longer"};
     for (const bool hadOne : {false, true})
@@ -585,6 +588,7 @@ struct Download {
     explicit Download(bool replaces)
         : replace(replaces), item(game(http, 1, {{"a.bin", bytes(330, 1)}, {"a.cue", cueText}}, games)) {
         item.replace = replace;
+        psp.disk.put(data + "/install-id.txt", std::string(32, 'a'));
         if (replace) {
             psp.disk.put(games + "a.bin", "the old track");
             psp.disk.put(games + "a.cue", "the old cue");
@@ -677,7 +681,6 @@ namespace {
 // The app goes on running, and looks at the queue once a second.
 struct Outside : Download {
     explicit Outside(bool replaces = false) : Download(replaces) {
-        psp.disk.put(data + "/install-id.txt", std::string(32, 'a'));
         console->queue.add({item});
     }
     void seconds(int count) {
@@ -852,6 +855,7 @@ TEST(a_download_whose_last_bytes_were_lost) {
         Psp psp;
         FakeHttp http;
         http.chunk = 16'000;
+        psp.disk.put(data + "/install-id.txt", std::string(32, 'a'));
         uint64_t clock = 1000;
         Console console(*psp.files, http, clock, 400'000);
         const Item item = game(http, 1, {{"a.bin", bytes(700'000, 1)}}, games);
@@ -897,6 +901,405 @@ TEST(closing_the_app_while_the_stick_is_out) {
     one.restart();
     one.seconds(30);
     CHECK(one.finished());
+}
+
+// ---- When the PSP can't cut a file
+
+namespace {
+
+void never_cuts(Outside& one) {
+    one.psp.disk.before = [&disk = one.psp.disk](std::string_view call) { disk.failAt = call == "cut" ? disk.calls + 1 : 0; };
+}
+
+}  // namespace
+
+TEST(a_download_goes_on_without_cut) {
+    Outside one;
+    never_cuts(one);
+    one.http.onChunk = [&, done = false](size_t sent) mutable {
+        if (sent != 200 || std::exchange(done, true)) return;
+        one.psp.disk.put(games + "a.bin.part", bytes(330, 1).substr(0, 160));
+        one.psp.disk.sleep(true);
+    };
+    one.console->run();
+    CHECK(one.finished());
+    // From the last record at first, and the file in question again from its beginning.
+    CHECK(one.http.fetches.size() == 3 && one.http.fetches.at(1).offset == 0 && one.http.fetches.at(1).url == address(one.item));
+}
+
+// The finished one of its files stays.
+TEST(only_the_file_that_cannot_be_cut_starts_again) {
+    Outside one;
+    never_cuts(one);
+    const Item two = game(one.http, 2, {{"b1.bin", bytes(330, 2)}, {"b2.bin", bytes(330, 3)}}, games);
+    one.console->queue.add({two});
+    one.http.onChunk = [&, done = false](size_t sent) mutable {
+        if (one.http.fetches.back().url != address(two, 1) || sent != 200 || std::exchange(done, true)) return;
+        one.psp.disk.put(games + "b2.bin.part", bytes(330, 3).substr(0, 160));
+        one.psp.disk.sleep(true);
+    };
+    one.console->run();
+    CHECK(one.console->all_ready() && one.psp.disk.content(games + "b2.bin") == bytes(330, 3));
+    const auto times = [&](size_t file) {
+        return std::ranges::count_if(one.http.fetches, [&](const auto& fetch) { return fetch.url == address(two, file); });
+    };
+    CHECK(times(0) == 1 && times(1) == 2);
+}
+
+TEST(starting_again_does_not_repeat_without_end) {
+    Outside one;
+    bool full = true;
+    one.psp.disk.before = [&](std::string_view call) {
+        const Item item = one.console->item("1");
+        // Each time after the first record a part of the next bytes comes to the stick.
+        const bool fails = full && call == "write" && item.state == State::Downloading && item.done >= 200;
+        if (fails) one.psp.disk.put(games + "a.bin.part", bytes(330, 1).substr(0, 120) + "more");
+        one.psp.disk.failAt = call == "cut" || fails ? one.psp.disk.calls + 1 : 0;
+    };
+    one.seconds(3);
+    CHECK(one.console->state("1") == State::NeedsAttention && one.http.fetches.size() == 2);
+    full = false;
+    one.console->queue.resume("1");
+    one.seconds(3);
+    CHECK(one.finished());
+}
+
+// Out or failing for a moment is no reason to lose what is there.
+TEST(a_cut_that_fails_once_costs_nothing) {
+    for (const bool out : {false, true}) {
+        Outside one;
+        one.http.onChunk = [&](size_t sent) {
+            if (sent == 200) one.console->stop = true;
+        };
+        one.console->run();
+        one.http.onChunk = {};
+        one.console->stop = false;
+        one.psp.disk.put(games + "a.bin.part", bytes(330, 1).substr(0, 200) + "more");
+        bool done = false;
+        one.psp.disk.before = [&](std::string_view call) {
+            if (call != "cut" || std::exchange(done, true)) return;
+            if (out) one.psp.disk.take_out();
+            else one.psp.disk.failAt = one.psp.disk.calls + 1;
+        };
+        one.seconds(3);
+        if (out) CHECK(one.waits_for_it());
+        one.psp.disk.put_in();
+        one.seconds(2);
+        CHECK(one.finished() && one.http.fetches.at(1).offset == 200);
+    }
+}
+
+TEST(starting_again_and_a_power_loss_at_each_call) {
+    int calls = 0, wrong = 0;
+    for (int at = 0; at <= calls; ++at) {
+        Outside one;
+        one.http.onChunk = [&](size_t sent) {
+            if (sent == 200) one.console->stop = true;
+        };
+        one.console->run();
+        one.http.onChunk = {};
+        one.console->stop = false;
+        one.psp.disk.put(games + "a.bin.part", bytes(330, 1).substr(0, 200) + "more");
+        never_cuts(one);
+        one.psp.disk.calls = 0;
+        lose_power(one.psp.disk, at, at % 16);
+        one.seconds(1);
+        if (at == 0) calls = one.psp.disk.calls;
+        const bool right = one.names_are_right();
+        one.restart();
+        one.seconds(5);
+        if (right && one.finished()) continue;
+        if (++wrong < 5) std::printf("  call %d: %s\n", at, one.console->reason("1").c_str());
+    }
+    CHECK(wrong == 0 && calls > 50);
+}
+
+// ---- The extra try
+
+TEST(the_extra_try_waits_for_the_stick_and_not_for_other_games) {
+    Outside one;
+    one.console->queue.add({game(one.http, 2, {{"b.sfc", bytes(200, 2)}}, games)});
+    uint64_t ready = 0;
+    one.psp.disk.before = [&](std::string_view call) {
+        // Files can't be written for 3 seconds after sleep.
+        const bool working = one.console->state("1") == State::Downloading;
+        if (call == "write" && working && one.http.fetches.size() == 1 && ready == 0) ready = one.clock + 3;
+        one.psp.disk.failAt = call == "write" && working && one.clock < ready ? one.psp.disk.calls + 1 : 0;
+    };
+    one.console->run();
+    CHECK(one.console->all_ready() && one.console->waited >= 3 && one.console->waited <= 6);
+    CHECK(one.http.fetches.at(1).url.find("b.sfc") != std::string::npos);
+
+    Outside stopped;
+    stopped.psp.disk.before = [&](std::string_view call) {
+        stopped.psp.disk.failAt = call == "write" && stopped.console->state("1") == State::Downloading ? stopped.psp.disk.calls + 1 : 0;
+    };
+    stopped.console->onWait = [&] { stopped.console->stop = true; };
+    stopped.console->run();
+    CHECK(stopped.console->waited == 1 && stopped.console->state("1") == State::Waiting);
+}
+
+// ---- Which stick it is
+
+TEST(exchanged_before_the_first_run) {
+    for (const bool hasApp : {false, true}) {
+        Outside one;
+        one.psp.disk.exchange("other");
+        if (hasApp) one.psp.disk.put(data + "/install-id.txt", std::string(32, 'b'));
+        one.seconds(3);
+        CHECK(one.waits_for_it() && one.untouched() && !one.psp.disk.has(queuePath));
+        one.psp.disk.exchange("own");
+        one.seconds(2);
+        CHECK(one.finished());
+    }
+}
+
+// Without an id the queue works while the stick stays in. Once it was out, no stick is taken for it until the app starts again.
+TEST(a_stick_without_an_id) {
+    for (const int other : {0, 1, 2, 3}) {  // 3: exchanged between two looks
+        Outside one;
+        CHECK(one.psp.files->remove(data + "/install-id.txt"));
+        one.start();
+        one.console->queue.add({one.item});
+        one.seconds(3);
+        CHECK(one.finished());
+        one.seconds(3);  // nothing to do
+        if (other < 3) {
+            one.psp.disk.take_out();
+            one.seconds(1);
+            one.psp.disk.put_in();
+        }
+        if (other > 0) one.psp.disk.exchange("other");
+        if (other > 1) one.psp.disk.put(data + "/install-id.txt", std::string(32, 'b'));
+        one.console->queue.add({game(one.http, 2, {{"b.sfc", bytes(200, 2)}}, games)});
+        one.seconds(20);
+        CHECK(one.console->reason("2") == awayText && !one.psp.disk.has(games + "b.sfc") && (other == 0 || one.untouched()));
+        if (other > 0) one.psp.disk.exchange("own");
+        one.restart();
+        one.console->queue.add({game(one.http, 2, {{"b.sfc", bytes(200, 2)}}, games)});
+        one.seconds(3);
+        CHECK(one.psp.disk.content(games + "b.sfc") == bytes(200, 2) && one.console->state("1") == State::Ready);
+    }
+}
+
+// ---- A PSP Go: the app on its own storage, and games on a stick
+
+namespace {
+
+struct Go {
+    const std::string before = rb::data_folder();
+    Psp psp;
+    FakeHttp http;
+    uint64_t clock = 1000;
+    std::unique_ptr<Console> console;
+    std::vector<std::string> marked;  // games that needed attention at some time
+
+    Go() {
+        rb::set_data_folder("ef0:/PSP/GAME/ROMMBRIDGE/data");
+        psp.disk.put(rb::data_folder() + "/install-id.txt", std::string(32, 'a'));
+        start();
+    }
+    ~Go() {
+        console = nullptr;
+        rb::set_data_folder(before);
+    }
+    void start() { console = std::make_unique<Console>(*psp.files, http, clock); }
+    void seconds(int count) {
+        for (int i = 0; i < count; ++i) {
+            console->run();
+            ++clock;
+            for (const Item& item : console->queue.items())
+                if (item.state == State::NeedsAttention) marked.push_back(item.reason);
+        }
+    }
+    bool waits(const std::string& id) const { return console->state(id) == State::Waiting && console->reason(id) == awayText; }
+    // On the call with this number the stick goes.
+    void eject_at(int at) {
+        psp.disk.calls = 0;
+        psp.disk.before = [this, at, done = false](std::string_view) mutable {
+            if (done || psp.disk.calls < at) return;
+            done = true;
+            psp.disk.eject();
+        };
+    }
+    bool out() const { return !psp.disk.has("ms0:"); }
+};
+Item one_file(FakeHttp& http, int id, const std::string& folder) {
+    return game(http, id, {{"g" + std::to_string(id) + ".sfc", bytes(330, id)}}, folder);
+}
+
+}  // namespace
+
+TEST(games_on_the_other_drive_wait_for_it) {
+    Go go;
+    go.psp.disk.eject();
+    go.console->queue.add({one_file(go.http, 1, games), one_file(go.http, 2, "ef0:/ROMs/snes/"), one_file(go.http, 3, games)});
+    go.seconds(2);
+    CHECK(go.waits("1") && go.waits("3") && go.console->state("2") == State::Ready && go.http.fetches.size() == 1);
+    const int calls = go.psp.disk.calls, waited = go.console->waited;
+    go.seconds(600);
+    CHECK(go.waits("1") && go.waits("3") && go.psp.disk.calls - calls <= 600 * 2 && go.console->waited == waited);
+    go.console->queue.pause("3");
+    go.seconds(1);
+    CHECK(go.console->state("3") == State::Paused && go.console->reason("3").empty());
+    go.psp.disk.insert();
+    go.seconds(2);
+    CHECK(go.console->state("1") == State::Ready && go.psp.disk.content(games + "g1.sfc") == bytes(330, 1) && go.marked.empty());
+}
+
+// Back while another game is downloaded: the text goes at once.
+TEST(the_other_drive_is_back_during_another_download) {
+    Go go;
+    go.psp.disk.eject();
+    go.console->queue.add({one_file(go.http, 1, games), one_file(go.http, 2, "ef0:/ROMs/snes/")});
+    go.http.onChunk = [&](size_t sent) {
+        if (go.http.fetches.size() > 1) return;
+        ++go.clock;
+        if (sent == 80) CHECK(go.waits("1"));
+        if (sent == 80) go.psp.disk.insert();
+        if (sent == 200) CHECK(go.console->state("1") == State::Waiting && go.console->reason("1").empty());
+    };
+    go.console->run();
+    CHECK(go.console->all_ready());
+}
+
+namespace {
+
+// Three kinds of games: with two files, in a zip, and one that needs the space of a ticked one.
+struct Kind {
+    Item item;
+    std::vector<std::pair<std::string, std::string>> right;  // the files in the end
+};
+Kind add_kind(Go& go, int kind) {
+    Kind made;
+    if (kind == 0) {
+        made.item = game(go.http, 1, {{"a.bin", bytes(330, 1)}, {"a.cue", cueText}}, games);
+        made.right = {{games + "a.bin", bytes(330, 1)}, {games + "a.cue", cueText}};
+    } else {
+        const std::string content = bytes(300, 7);
+        made.item = game(go.http, 1, {{"a.zip", zip_of({{"a.sfc", content}})}}, games);
+        made.item.place.files[0].second.gameFolder = games.substr(0, games.size() - 1);
+        made.right = {{games + "a.sfc", content}};
+    }
+    go.console->queue.add({made.item});
+    return made;
+}
+
+}  // namespace
+
+TEST(the_other_drive_is_out_at_each_call) {
+    for (const int kind : {0, 1}) {
+        int calls = 0, wrong = 0;
+        for (int at = 0; at <= calls; ++at) {
+            Go go;
+            const Kind made = add_kind(go, kind);
+            go.psp.disk.calls = 0;
+            if (at > 0) go.eject_at(at);
+            go.seconds(4);
+            if (at == 0) calls = go.psp.disk.calls;
+            bool right = go.console->state("1") == State::Ready || go.waits("1");
+            if (go.out()) go.psp.disk.insert();
+            go.seconds(4);
+            for (const auto& [path, content] : made.right) right = right && go.psp.disk.content(path) == content;
+            if (right && go.console->all_ready() && go.marked.empty()) continue;
+            if (++wrong < 5)
+                std::printf("  kind %d, call %d: %d '%s'\n", kind, at, static_cast<int>(go.console->state("1")),
+                            go.console->reason("1").c_str());
+        }
+        CHECK(wrong == 0 && calls > 50);
+    }
+}
+
+// Nobody can tell the sticks apart. The other one has files with the same names and sizes, and the game may only be Ready when
+// it is right on the stick that is there.
+TEST(another_stick_in_the_other_drive_never_makes_a_wrong_game_ready) {
+    for (const int kind : {0, 1})
+        for (const bool named : {false, true}) {  // under the .part or the final name
+            int calls = 0, wrong = 0;
+            for (int at = 0; at <= calls; ++at) {
+                Go go;
+                const Kind made = add_kind(go, kind);
+                go.psp.disk.calls = 0;
+                if (at > 0) go.eject_at(at);
+                go.seconds(2);
+                if (at == 0) calls = go.psp.disk.calls;
+                if (at == 0 || !go.out() || go.console->state("1") == State::Ready) continue;
+                go.psp.disk.insert("other");
+                for (const auto& [path, content] : made.right)
+                    go.psp.disk.put(path + (named ? "" : ".part"), std::string(content.size(), 'x'));
+                go.seconds(5);
+                bool whole = true, kept = true;
+                for (const auto& [path, content] : made.right) {
+                    whole = whole && go.psp.disk.content(path) == content;
+                    kept = kept && go.psp.disk.content(path) == std::string(content.size(), 'x');
+                }
+                // A game that the other stick had stays as it is.
+                if ((go.console->state("1") != State::Ready || whole) && (!named || kept)) continue;
+                if (++wrong < 5)
+                    std::printf("  kind %d, named %d, call %d: %d '%s'\n", kind, named, at, static_cast<int>(go.console->state("1")),
+                                go.console->reason("1").c_str());
+            }
+            CHECK(wrong == 0 && calls > 50);
+        }
+}
+
+// So fast that only the call that failed tells it: the first rename of the game's files.
+TEST(another_stick_in_the_other_drive_during_a_rename) {
+    Go go;
+    const std::string part = games + "g1.sfc.part";
+    go.console->queue.add({one_file(go.http, 1, games)});
+    bool out = false, other = false;
+    go.psp.disk.before = [&](std::string_view call) {
+        if (out && !std::exchange(other, true)) {
+            go.psp.disk.insert("other");
+            go.psp.disk.put(part, std::string(330, 'x'));
+        }
+        bool saves = false;
+        for (const auto& entry : std::filesystem::directory_iterator(go.psp.disk.real(rb::data_folder())))
+            saves = saves || entry.path().extension() == ".tmp" || entry.path().extension() == ".new";
+        if (call != "rename" || saves || out || !go.psp.disk.has(part)) return;
+        out = true;
+        go.psp.disk.eject();
+    };
+    go.seconds(10);
+    CHECK(other);
+    CHECK(go.console->state("1") != State::Ready && !go.psp.disk.has(games + "g1.sfc"));
+}
+
+TEST(a_ticked_game_on_the_other_drive) {
+    const std::string first = "ms0:/ISO/first.iso", second = "ms0:/ISO/second.iso";
+    int calls = 0, wrong = 0;
+    for (int at = 0; at <= calls; ++at) {
+        Go go;
+        go.psp.disk.put(first, an_iso("ULUS-00001", 50'000));
+        go.psp.disk.put(second, an_iso("ULUS-00002", 50'000));
+        std::vector<rb::Deletion> ticked;
+        rb::Stick stick(*go.psp.files);
+        const std::atomic<bool> never = false;
+        CHECK(stick.scan({{}, "ms0:"}, never) && stick.games().size() == 2);
+        for (const rb::Installed& one : stick.games())
+            if (one.path == first) ticked.push_back(rb::deletion_of(one));
+        // The stick is full until the first game is gone.
+        const auto space = [&go, first] { go.psp.disk.space = rb::spareBytes + (go.psp.disk.has(first) || go.out() ? 100 : 60'000); };
+        go.console->queue.add({one_file(go.http, 1, games)}, ticked);
+        go.psp.disk.calls = 0;
+        go.psp.disk.before = [&, done = false](std::string_view call) mutable {
+            if (call == "free_bytes") space();
+            if (at == 0 || done || go.psp.disk.calls < at) return;
+            done = true;
+            go.psp.disk.eject();
+        };
+        go.seconds(3);
+        if (at == 0) calls = go.psp.disk.calls;
+        const bool waited = go.console->state("1") == State::Ready || go.waits("1");
+        if (go.out()) go.psp.disk.insert();
+        go.seconds(5);
+        if (waited && go.marked.empty() && go.console->all_ready() && !go.psp.disk.has(first) && go.psp.disk.has(second) &&
+            go.psp.disk.content(games + "g1.sfc") == bytes(330, 1) && go.console->queue.deletions().empty())
+            continue;
+        if (++wrong < 5) std::printf("  call %d: %d '%s'\n", at, static_cast<int>(go.console->state("1")), go.console->reason("1").c_str());
+    }
+    CHECK(wrong == 0 && calls > 50);
 }
 
 TEST_MAIN

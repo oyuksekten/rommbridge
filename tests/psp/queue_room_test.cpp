@@ -873,7 +873,6 @@ TEST(the_stick_is_out_at_every_call) {
     int calls = 0;
     for (int at = 0; at <= calls; ++at) {
         Stick stick(10000);
-        stick.world.put(data + "/install-id.txt", std::string(32, 'a'));
         stick.disc(a, 50000, "ULUS-00001");
         stick.eboot(e, 60000, "SLUS00001");
         stick.disc(c, 70000, "ULUS-00003");

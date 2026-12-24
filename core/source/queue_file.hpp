@@ -17,7 +17,9 @@ namespace rb {
 struct Part {
     // This many bytes are on the disk for certain. 0 starts again, whatever the .part file holds.
     uint64_t position = 0;
-    std::string hash = {};  // Sha1::save() at that position; empty for a licence
+    // Sha1::save() at that position; empty for a licence. Once the file is checked only on a drive that isn't the app's, until
+    // the item is Placed.
+    std::string hash = {};
     std::string validator = {};
     bool checked = false;  // complete and passed its checks
     // While Placing: a file had the final name before, and goes to .old. While Placed: that .old is still to be deleted.
@@ -26,6 +28,7 @@ struct Part {
     bool again = false;  // of a zip: it was damaged once and is being downloaded for the second time
     // Only while Placed: a download that finished later has put a file with this name there, in any case of its letters.
     bool replaced = false;
+    uint64_t sureAt = 0;  // not saved. Of a checked file on another drive than the app's: see Queue::Work::sure
 };
 // Placing: from the moment any file gets another name until all have their final ones.
 enum class Stage { Fetching, Placing, Placed };
@@ -48,7 +51,11 @@ struct Entry {
     std::optional<uint64_t> movedAt;  // the count of downloads when it was moved behind the others for that
     int turns = 0;  // in a row that brought no byte although the server answered something else
     bool behind = false;  // was moved behind the others, and hasn't been tried again since
-    bool failedOnce = false;  // the drive failed, and nothing was recorded since
+    // With canLoseDrive. The first two are over once something is recorded, the third once the file is checked.
+    bool failedOnce = false;    // the drive failed
+    bool cutFailed = false;     // a .part file couldn't be cut
+    bool startedOver = false;   // and was started again for that
+    std::optional<uint64_t> notBefore;  // the time of the next attempt
     bool stuck = false;  // removed, but its files couldn't be deleted yet. The next run tries again
 };
 inline bool has_zip(const Item& item) {

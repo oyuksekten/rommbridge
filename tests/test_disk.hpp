@@ -148,6 +148,26 @@ struct TestDisk {
         else std::filesystem::create_directories(root + "/ms0:");
         restart();
     }
+    // Only the stick in ms0: goes, and a PSP Go's own storage stays. Then this or another one comes.
+    void eject() {
+        const std::lock_guard lock(mutex);
+        const auto on_it = [](const std::string& name) { return name.starts_with("ms0:"); };
+        for (const auto& [handle, path] : handles)
+            if (on_it(path)) {
+                dead.insert(handle);
+                writing.erase(handle);
+            }
+        for (const auto& [path, state] : unsynced)
+            if (on_it(path)) lose(path, state);
+        std::erase_if(unsynced, [&](const auto& file) { return on_it(file.first); });
+        std::filesystem::rename(root + "/ms0:", root + "/stick-" + stick_);
+    }
+    void insert(const std::string& name = "own") {
+        const std::lock_guard lock(mutex);
+        stick_ = name;
+        std::filesystem::create_directories(root + "/stick-" + name);
+        std::filesystem::rename(root + "/stick-" + name, root + "/ms0:");
+    }
     // The PSP slept: the stick is there, but files are no longer open. sized: whether their new size came to the stick.
     void sleep(bool sized) {
         const std::lock_guard lock(mutex);
@@ -170,15 +190,16 @@ private:
         for (const auto& [handle, path] : handles) dead.insert(handle);
         writing.clear();
 #endif
-        for (const auto& [path, state] : unsynced) {
-            std::error_code error;
-            const std::string there = real(path);
-            const uint64_t size = std::filesystem::file_size(there, error);
-            if (error) continue;
-            if (state.isNew && newFilesVanish) std::filesystem::remove(there);
-            else std::filesystem::resize_file(there, std::min(size, state.synced + std::min(unsyncedKept, size)));
-        }
+        for (const auto& [path, state] : unsynced) lose(path, state);
         unsynced.clear();
+    }
+    void lose(const std::string& path, const State& state) const {
+        std::error_code error;
+        const std::string there = real(path);
+        const uint64_t size = std::filesystem::file_size(there, error);
+        if (error) return;
+        if (state.isNew && newFilesVanish) std::filesystem::remove(there);
+        else std::filesystem::resize_file(there, std::min(size, state.synced + std::min(unsyncedKept, size)));
     }
 #ifdef RB_PSP
     std::string stick_ = "own";
@@ -304,7 +325,8 @@ bool sync(const std::string& drive) {
                ++disk.synced;
                disk.undo.clear();
                std::erase_if(disk.unsynced, [&](const auto& file) {
-                   return std::ranges::none_of(disk.writing, [&](const auto& open) { return disk.handles.at(open.first) == file.first; });
+                   return file.first.starts_with(drive) &&
+                          std::ranges::none_of(disk.writing, [&](const auto& open) { return disk.handles.at(open.first) == file.first; });
                });
                return true;
            }) == Error::None;

@@ -255,7 +255,12 @@ struct World {
     uint64_t clock = 1000;
     std::unique_ptr<Console> console;
 
-    explicit World(uint64_t saveEvery = 100) { start(saveEvery); }
+    explicit World(uint64_t saveEvery = 100) {
+#ifdef RB_PSP
+        put(data + "/install-id.txt", std::string(32, 'a'));  // the app has made it before the queue is there
+#endif
+        start(saveEvery);
+    }
     Console& start(uint64_t saveEvery = 100) {
         console.reset();
         console = std::make_unique<Console>(files, http, clock, saveEvery);

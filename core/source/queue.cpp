@@ -30,6 +30,7 @@ constexpr int rejoinFailures = 3;  // of the network in a row, before it is join
 constexpr int memorySeconds = 5;  // before the next run, when the memory was short
 // What failed is tried again by the next runs, and after that many of them only by every pauseRuns-th.
 constexpr int quickRuns = 5, pauseRuns = 30;
+constexpr uint64_t retrySeconds = 5;  // after the drive failed: after sleep it can need a moment
 
 constexpr char gone[] = "No longer on the server";
 constexpr char changed[] = "It changed on the server";
@@ -130,6 +131,7 @@ public:
         : files_(files), http_(http), lease_(lease), account_(std::move(account)), wait_(std::move(wait)),
           saveEvery_(saveEvery), unpacking_(std::move(unpacking)) {
         if (!ready()) return;
+        drive_lost();  // to know the drive that the queue is read from
         std::string text;
         read_queue(entries_, allPaused_, deletions_, text);
     }
@@ -266,9 +268,13 @@ public:
     void on_rejoin(std::function<void()> rejoin) { rejoin_ = std::move(rejoin); }
 
     void run(const std::atomic<bool>& stop) {
-        if (stop || (!driveGone_ && rests())) return;
+        if (stop) return;
+        const bool resting = !driveGone_ && rests();
+        // Without an id, only looking all the time shows that the drive was out.
+        if (resting && (!canLoseDrive || !driveId_.empty())) return;
         try {
             if (drive_lost()) return wait_for_drive();
+            if (resting) return;
             if (!lease_.take()) {
                 if (lease_.failed()) rest(true);
                 return;
@@ -304,7 +310,7 @@ private:
     }
     // Whether this run has nothing to do. Doesn't throw.
     bool rests() {
-        if (has_news()) failedRuns_ = 0;
+        if (has_news() || other_is_back()) failedRuns_ = 0;
         else if (resting_ && (pause_ == 0 || --pause_ > 0)) return true;
         resting_ = false;
         return false;
@@ -347,16 +353,23 @@ private:
     // read isn't known to be true. A drive that only fails isn't lost.
     bool drive_lost() {
         if constexpr (!canLoseDrive) return false;
-        char id[64];
-        size_t got = 0;
-        uint64_t free = 0;
-        const FileResult result = files_.read(installIdPath_, 0, id, sizeof(id), got);
-        if (result == FileResult::Failed) {
-            driveGone_ = files_.free_bytes(queuePath_, free) == FileResult::Failed;
-        } else {
+        if (!neverSure_) {
+            char id[64];
+            size_t got = 0;
+            uint64_t free = 0;
+            const FileResult result = files_.read(installIdPath_, 0, id, sizeof(id), got);
             const std::string_view found(id, got);
-            if (!driveId_) driveId_ = found;
-            driveGone_ = found != *driveId_;
+            if (result == FileResult::Failed) {
+                driveGone_ = files_.free_bytes(queuePath_, free) == FileResult::Failed;
+            } else if (!driveId_.empty()) {
+                driveGone_ = found != driveId_;
+            } else {
+                // The app makes the file before the queue, so one that comes later is another drive's.
+                driveGone_ = !found.empty() && noId_;
+                if (found.empty()) noId_ = true;
+                else if (!driveGone_) driveId_ = found;
+            }
+            neverSure_ = driveGone_ && driveId_.empty();
         }
         broken_ = broken_ || driveGone_;
         return driveGone_;
@@ -372,9 +385,83 @@ private:
             item.file = -1;
             item.checked = 0;
             if (item.state != State::Paused) item.state = State::Waiting;
-            if (item.state == State::Waiting && !allPaused_) item.reason = driveAway;
-            else if (item.reason == driveAway) item.reason.clear();
+            tell(item, true);
         }
+    }
+    // Of an unfinished item that isn't being worked on. Needs lock_ held.
+    void tell(Item& item, bool away) const {
+        if (away && item.state == State::Waiting && !allPaused_) item.reason = driveAway;
+        else if (item.reason == driveAway) item.reason.clear();
+    }
+
+    // The same for a drive of games that isn't the app's. There are two drives at most, so it is one. It has no id: another one
+    // in its place looks like the same.
+    static bool elsewhere(const std::string& folder) {
+        return canLoseDrive && !folder.empty() && !same_name(drive_of(folder), games_drive());
+    }
+    static bool elsewhere(const Entry& entry) {
+        return canLoseDrive &&
+               any_place(entry, [](const Place& place) { return elsewhere(place.folder) || elsewhere(place.gameFolder); });
+    }
+    // Looks whether it is there, when something is to be done on it, and tells the player about the items that wait for it.
+    void look_at_other() {
+        if constexpr (!canLoseDrive) return;
+        std::string path;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            for (const auto& entry : entries_) {
+                const State state = entry->item.state;
+                if (!path.empty()) break;
+                if (!entry->removed && entry->stage != Stage::Placing && !old_left(*entry) &&
+                    (state == State::Ready || state == State::NeedsAttention))
+                    continue;
+                any_place(*entry, [&](const Place& place) {
+                    if (elsewhere(place.folder)) path = place.folder;
+                    else if (elsewhere(place.gameFolder)) path = place.gameFolder;
+                    return !path.empty();
+                });
+            }
+            for (const Deletion& one : deletions_)
+                if (path.empty() && one.started && elsewhere(one.path)) path = one.path;
+        }
+        uint64_t free = 0;
+        otherGone_ = !path.empty() && files_.free_bytes(path, free) == FileResult::Failed;
+        if (otherGone_) {
+            ++otherTime_;
+            otherPath_ = std::move(path);
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        for (const auto& entry : entries_)
+            if (entry.get() != current_ && entry->item.state != State::Ready && entry->item.state != State::NeedsAttention)
+                tell(entry->item, otherGone_ && elsewhere(*entry));
+    }
+    // While nothing else is to be done. Doesn't throw.
+    bool other_is_back() {
+        if (!otherGone_) return false;
+        try {
+            uint64_t free = 0;
+            return files_.free_bytes(otherPath_, free) == FileResult::Ok;
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+    // Whether a checked file is still the one that was checked, also when another drive may have come in place of the one from
+    // then. Reads it again when the drive was out or failed since, or when it was checked before this run. Nothing when that
+    // isn't known now.
+    std::optional<bool> sure(const RomFile& file, Part& part, const std::string& path) {
+        if (part.sureAt == otherTime_) return true;
+        const auto checked = Sha1::load(part.hash);
+        if (!checked) return false;
+        const uint64_t time = otherTime_;
+        std::atomic<bool> stop = false;
+        const Verdict verdict = check_file(files_, path, file, Check::SizeOnly, *checked, &stop, [&](uint64_t) {
+            (void)going();  // a pause may not leave it half renamed
+            stop = broken_ || leaving_ || otherGone_;
+        });
+        if (verdict == Verdict::Stopped || verdict == Verdict::Unreadable || time != otherTime_) return {};
+        if (verdict == Verdict::Damaged) return false;
+        part.sureAt = time;
+        return true;
     }
 
     // The memory is short. The items here may be ahead of the record, so the next run reads that again and goes on from it.
@@ -665,11 +752,12 @@ private:
             leaving_ = lease_.asked();
             try {
                 if (!save_changes()) return false;
+                if (otherGone_ || (current_ && elsewhere(*current_))) look_at_other();
             } catch (const std::exception&) {
                 // They are still in changes_.
             }
         }
-        return !leaving_ && !dropped();
+        return !leaving_ && !dropped() && !(otherGone_ && current_ && elsewhere(*current_));
     }
 
     uint64_t seconds_since(uint64_t time) const {
@@ -737,14 +825,11 @@ private:
     // Always false: the item is not going on.
     bool needs_attention(Entry& entry, std::string_view reason) {
         if constexpr (canLoseDrive) {
-            if (drive_lost()) return false;
+            const bool failed = reason == cannotRead || reason == cannotWrite;
+            if (drive_away(entry, failed)) return false;
             // It can have been out for a moment, or the PSP slept, and then the next attempt works.
-            if ((reason == cannotRead || reason == cannotWrite) && !std::exchange(entry.failedOnce, true)) {
-                show(entry, State::Waiting);
-                save();
-                return false;
-            }
-            entry.failedOnce = false;
+            if (failed && !std::exchange(entry.failedOnce, true)) return try_later(entry);
+            entry.failedOnce = entry.cutFailed = entry.startedOver = false;
         }
         {
             const std::lock_guard<Lock> guard(lock_);
@@ -754,6 +839,22 @@ private:
         }
         entry.busy = entry.turns = 0;
         entry.movedAt.reset();
+        save();
+        return false;
+    }
+    // Whether one of the item's drives is out, so that it waits for that. failed: a call for the item has failed.
+    bool drive_away(Entry& entry, bool failed) {
+        if (drive_lost()) return true;
+        if (!elsewhere(entry)) return false;
+        if (failed) ++otherTime_;  // it can have been out for a moment
+        look_at_other();
+        if (otherGone_) show(entry, State::Waiting, driveAway);
+        return otherGone_;
+    }
+    // Always false: the others go first for a moment.
+    bool try_later(Entry& entry) {
+        entry.notBefore = lease_.now() + retrySeconds;
+        show(entry, State::Waiting);
         save();
         return false;
     }
@@ -772,14 +873,21 @@ private:
 
     // True when the player has to sign in.
     bool work() {
+        look_at_other();
         settle();
         while (clean_up() && going()) {
+            look_at_other();
             const Account account = known_ = account_();
             const std::string origin = origin_of(account.origin);
             const bool signedOut = account.token.empty() || account.token == refusedToken_ || origin.empty();
             if (!signedOut && !fill_in_origin(origin)) return false;
+            soon_ = false;
             Entry* entry = next(signedOut ? "" : origin);
             if (!entry && has_more_to_clean()) continue;
+            if (!entry && soon_) {
+                wait_(1);
+                continue;
+            }
             if (!entry) return false;
             if (signedOut) return true;
             refusedToken_.clear();
@@ -808,6 +916,14 @@ private:
             if (!origin.empty() && entry->item.origin != origin) {
                 entry->item.reason = otherServer;
                 continue;
+            }
+            if constexpr (canLoseDrive) {
+                if (!origin.empty() && otherGone_ && elsewhere(*entry)) continue;
+                const uint64_t now = lease_.now(), at = entry->notBefore.value_or(now);
+                if (!origin.empty() && at > now && at - now <= retrySeconds) {  // the clock can be set back
+                    soon_ = true;
+                    continue;
+                }
             }
             // Their .part or .old file has the same name, and is still to be deleted.
             bool busy = false, failed = false;
@@ -861,6 +977,7 @@ private:
                     unsettled.push_back(entry.get());
         }
         for (Entry* entry : unsettled) {
+            if (otherGone_ && elsewhere(*entry)) continue;
             if (entry->stage == Stage::Placing) place(*entry);
             else (void)delete_old(*entry);  // the next run tries again
         }
@@ -993,12 +1110,15 @@ private:
 
         if (part.checked && size == file.size && found == FileResult::Ok) return true;
         const auto saved = Sha1::load(part.hash);
-        if (!part.checked && part.position > 0 && found == FileResult::Ok && size >= part.position && saved &&
-            saved->length() == part.position) {
+        bool goesOn = !part.checked && part.position > 0 && found == FileResult::Ok && size >= part.position && saved &&
+                      saved->length() == part.position;
+        // With canLoseDrive also when the size is right: until the cut, files_ can remember data that was lost.
+        if (goesOn && (size > part.position || canLoseDrive) && !cut(path, part.position)) {
+            if (!start_over(entry, place)) return false;
+            goesOn = false;
+        }
+        if (goesOn) {
             received = *saved;
-            // With canLoseDrive also when the size is right: until the cut, files_ can remember data that was lost.
-            if ((size > part.position || canLoseDrive) && !cut(path, part.position))
-                return needs_attention(entry, about(place, cannotWrite));
         } else {
             const bool recorded = part.position > 0;
             part = {.again = part.again};
@@ -1009,6 +1129,16 @@ private:
         }
 
         return part.position == file.size || room_for(entry, i, &full);
+    }
+    // After a .part file couldn't be cut: whether it is to be started again from zero. Only after another attempt, because what is
+    // there is lost with it, and only once until the file is complete. When not, it has said why.
+    bool start_over(Entry& entry, const Place& place) {
+        if (!canLoseDrive) return needs_attention(entry, about(place, cannotWrite));
+        if (broken_ || drive_away(entry, true)) return false;
+        if (!std::exchange(entry.cutFailed, true)) return try_later(entry);
+        if (entry.startedOver) return needs_attention(entry, cannotWrite);
+        entry.cutFailed = false;
+        return entry.startedOver = true;
     }
     // For the rest of this file. later: as in make_room.
     bool room_for(Entry& entry, size_t i, bool* later) {
@@ -1383,7 +1513,7 @@ private:
         std::string hash = is_licence(place) ? "" : received.save();
         part.position = received.length();
         part.hash = std::move(hash);
-        entry.failedOnce = false;
+        entry.failedOnce = entry.cutFailed = false;
         return save();
     }
 
@@ -1419,6 +1549,7 @@ private:
             const std::lock_guard<Lock> guard(lock_);
             entry.item.checked = checked;
         };
+        const uint64_t time = otherTime_;
         const Verdict verdict = check_file(files_, part_path(place), file, place.check, received, &stop, progress);
         if (broken_) return false;
         switch (verdict) {
@@ -1442,8 +1573,10 @@ private:
                 break;
         }
         part.checked = true;
-        part.hash = {};
+        part.hash = elsewhere(place.folder) ? received.save() : std::string();
+        part.sureAt = time;
         part.validator = {};
+        entry.startedOver = false;
         show(entry, State::Downloading);
         return save();
     }
@@ -1704,6 +1837,7 @@ private:
 
         // The zip can go only when the drive has the same bytes.
         std::atomic<bool> stop = false;
+        const uint64_t time = otherTime_;
         const Verdict verdict = check_file(files_, path, made, Check::SizeOnly, written, &stop,
                                            [&](uint64_t bytes) { stop = !progress(made.size + bytes); });
         if (broken_ || verdict == Verdict::Stopped) return false;
@@ -1713,6 +1847,8 @@ private:
         Part& part = entry.gameParts[source.game];
         part.position = made.size;
         part.checked = true;
+        if (elsewhere(place.folder)) part.hash = written.save();
+        part.sureAt = time;
         return true;
     }
 
@@ -1758,16 +1894,24 @@ private:
         bool known;  // false when one of them can't be looked at: then nothing may be concluded
         // The final name is certainly the new file's: it had its .part name when Placing was recorded.
         bool placed;
+        bool foreign = false;  // the new file isn't the one that was checked: another drive has come
     };
     Names look(Entry& entry, size_t i) {
         const auto& [file, place] = targets(entry).files[i];
-        const bool hadOld = targets(entry).parts[i].hadOld;
+        Part& part = targets(entry).parts[i];
+        const bool hadOld = part.hadOld;
         uint64_t other = 0, size = 0;
         Names names{look_at(part_path(place), other), look_at(final_path(place), size),
                     is_licence(place) ? There::No : look_at(old_path(place), other), false, false};  // it has no .old
         names.known = names.part != There::Unknown && names.final != There::Unknown && names.old != There::Unknown;
         names.placed = names.known && names.part == There::No && names.final == There::File && size == file.size &&
                        (names.old == There::File || !hadOld);
+        if (names.known && elsewhere(place.folder) && (names.placed || names.part == There::File)) {
+            const std::optional<bool> same = sure(file, part, names.placed ? final_path(place) : part_path(place));
+            names.known = same.has_value();
+            names.foreign = same == false;
+            names.placed = names.placed && same == true;
+        }
         return names;
     }
 
@@ -1791,7 +1935,7 @@ private:
             if (!save()) return;
         }
         const std::string problem = move_all(entry);
-        if (broken_) return;
+        if (broken_ || (canLoseDrive && leaving_ && !problem.empty())) return;
         if (!problem.empty()) {
             if (put_back(entry)) {
                 forget_lost_parts(entry);
@@ -1803,6 +1947,9 @@ private:
         // The record says Ready with it. The player sees that only once it is saved: until then the record says Placing, and
         // removing the item would delete the new files. When this fails, the next run tries again.
         entry.stage = Stage::Placed;
+        if constexpr (canLoseDrive)
+            for (std::vector<Part>* parts : {&entry.parts, &entry.gameParts})
+                for (Part& part : *parts) part.hash.clear();
         note_replaced(entry);
         if constexpr (canMakeRoom) forget_replaced(entry);
         move_to_end(entry, false);  // so the record says which one finished last. The others keep their order
@@ -1847,7 +1994,7 @@ private:
                 if (!drop(entry, i)) return "Licence: " + std::string(cannotWrite);
                 continue;
             }
-            if (names.part != There::File) return about(place, damaged);
+            if (names.part != There::File || names.foreign) return about(place, damaged);
             if (names.final == There::Folder) return about(place, folderInTheWay);
             const bool final = names.final == There::File, old = names.old != There::No;
             if (final && !parts[i].hadOld) return alreadyThere;
@@ -1863,6 +2010,7 @@ private:
             const Place place = files[i].second;  // a copy: drop takes the original away
             const Names names = look(entry, i);
             if (!names.known) return about(place, cannotRead);
+            if (names.foreign) return about(place, damaged);
             if (names.placed || (!already_there(entry, i, names) && rename(part_path(place), final_path(place)))) {
                 ++i;
                 continue;
@@ -1898,7 +2046,7 @@ private:
         if (has_zip(entry.item)) return;  // the next attempt looks at them
         for (size_t i = 0; i < entry.parts.size(); ++i) {
             const Names names = look(entry, i);
-            if (names.part == There::No) entry.parts[i] = {};
+            if (names.part == There::No || names.foreign) entry.parts[i] = {};
         }
     }
 
@@ -1946,9 +2094,16 @@ private:
     bool leaving_ = false;  // stop, or the other owner asked
     bool broken_ = false;   // the lease is lost or queue.tsv can't be written: change nothing more
     bool saveFailed_ = false;  // it was queue.tsv
-    // With canLoseDrive: what the first look found in install_id's file, which is the same as long as the drive is.
-    std::optional<std::string> driveId_;
+    // With canLoseDrive. driveId_: what is in install_id's file, which is the same as long as the drive is. Empty: not known.
+    std::string driveId_;
+    bool noId_ = false;       // the file was missing
+    bool neverSure_ = false;  // the drive was out and has no id, so whatever is there now can be another one
     bool driveGone_ = false;  // at the last look
+    // The drive of games that isn't the app's. otherTime_ goes on whenever it is out or fails.
+    bool otherGone_ = false;
+    std::string otherPath_;
+    uint64_t otherTime_ = 1;
+    bool soon_ = false;  // next has left out an item that is tried again in a moment
     uint64_t lookedAt_ = 0;   // when still_ours last looked
     bool resting_ = false;  // all is done but what failed. That waits for pause_ more runs
     int pause_ = 0, failedRuns_ = 0;  // failedRuns_: in a row, up to quickRuns

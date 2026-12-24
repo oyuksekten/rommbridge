@@ -224,11 +224,12 @@ public:
 #ifdef RB_PSP
           log_(outside.log),
 #endif
+          installId_(install_id(files_, outside.random)),  // before the queue, which knows its drive by it
           lease_(files_, "app", seconds_),
           queue_(files_, *queueHttp_, lease_, [this] { return account_for_queue(); }, std::move(outside.wait), saveEvery,
                  {.keepZips = [this] { return keeps_zips_for_queue(); }, .log = std::move(outside.log)}),
           smallCover_(std::move(outside.smallCover)),
-          installId_(install_id(files_, outside.random)), lastSecond_(seconds_()) {
+          lastSecond_(seconds_()) {
         page(Screen::Address).title = "Your RomM server";
         page(Screen::Downloads).title = "Downloads";
         page(Screen::Settings).title = "Settings";
@@ -2357,10 +2358,10 @@ private:
     Account account_;
     std::string queueToken_, refusedToken_;  // the last one the queue got, and the last one of those that was refused
 
+    const std::string installId_;
     Lease lease_;
     Queue queue_;  // has its own lock
     const std::function<std::string(std::string_view)> smallCover_;  // see Outside
-    const std::string installId_;
 
     mutable Lock lock_;
     std::deque<std::function<void()>> jobs_;

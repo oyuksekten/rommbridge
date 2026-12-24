@@ -193,12 +193,15 @@ public:
     //   - the player has to sign in again: line() is SignedOut until account returns another token,
     //   - the lease or queue.tsv can't be had or was lost,
     //   - the memory is short: the lease is given back and 5 seconds have passed,
-    //   - with canLoseDrive: the drive with the queue is out, or it is another one, without this installation's install_id.
-    //     Unfinished items then wait with a reason, nothing is written, and it goes on from the record once the drive is back.
+    //   - with canLoseDrive: the drive with the queue is out, or it is another one, without the install_id that was there when
+    //     this Queue was made. Unfinished items then wait with a reason, nothing is written, and it goes on from the record once
+    //     the drive is back. When there was no install_id, no drive counts as the same one after it was out.
+    // Items on another drive that is out wait in the same way, while the others go on.
     // In every case call it again later, about once a second.
     //
     // Once all is done that can be done, the next calls use no files and leave the lease free, until the player changes
-    // something or account returns another one. So what another program does to the queue meanwhile is seen only then.
+    // something, account returns another one, or a drive that items wait for is back: for that they look at the drive. So what
+    // another program does to the queue meanwhile is seen only then.
     // What failed, such as saving or deleting a file, is tried again: a few times at once, then with every 30th call.
     void run(const std::atomic<bool>& stop);
 
