@@ -1172,7 +1172,7 @@ private:
                 set_line(Line::Running);
             }
             networkBack_ = false;
-            left = false;
+            left = sends = false;
             const uint64_t before = received.length();  // the request starts there
             FetchEnd end = FetchEnd::SinkFailed;
             // An exception, which means that the memory is short.
@@ -1210,7 +1210,7 @@ private:
                 if (!going()) return false;
                 continue;
             }
-            if (std::exchange(sends, false)) {
+            if (sends) {
                 full = false;
                 if (!room_for(entry, i, nullptr)) return false;
                 continue;

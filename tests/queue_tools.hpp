@@ -67,6 +67,7 @@ public:
     std::function<void()> onFetch;
     std::function<void(size_t sent)> onChunk;  // before each chunk, before keepGoing is asked
     std::function<void(size_t sent)> beforeSink;  // before each chunk, after it
+    std::function<void()> onRefusal;  // after the sink said no. It may throw, and then fetch does
 
     std::vector<rb::Fetch> fetches;  // without their pointers and functions
     std::function<rb::Net(const rb::Request&, rb::Reply&)> onSend;  // answers send. Without it nothing answers
@@ -111,10 +112,15 @@ public:
             if (stopped(request)) return FetchEnd::Stopped;
             const std::string_view part = std::string_view(file.content).substr(at, chunk);
             if (beforeSink) beforeSink(sent);
+            bool more = false;
             try {
-                if (!sink(part.data(), part.size())) return FetchEnd::SinkFailed;
+                more = sink(part.data(), part.size());
             } catch (const std::exception&) {
                 return FetchEnd::SinkFailed;  // as the real one: nothing may throw through curl
+            }
+            if (!more) {
+                if (onRefusal) onRefusal();
+                return FetchEnd::SinkFailed;
             }
         }
         return FetchEnd::Complete;

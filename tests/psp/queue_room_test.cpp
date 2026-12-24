@@ -759,6 +759,25 @@ TEST(nothing_goes_before_the_server_sends_the_file) {
     }
 }
 
+// The server began to send the file, but the request ended for want of memory. Until it sends it again, nothing goes.
+TEST(a_request_that_throws_proves_nothing_for_the_next_one) {
+    Stick stick(10000);
+    stick.disc(a, 50000, "ULUS-00001");
+    const Item game = stick.game(1, 45000);
+    const Drive before = stick.drive();
+    int thrown = 0;
+    stick.world.http.onRefusal = [&] {
+        if (thrown++ > 0) return;
+        stick.world.http.next.assign(3, FetchEnd::Offline);
+        throw std::bad_alloc();
+    };
+    stick->onWait = [&] { CHECK(stick.removed.empty() && stick.drive() == before); };
+    stick.add({game});
+    stick->run();
+    CHECK(thrown == 2 && stick.world.http.next.empty());
+    CHECK(stick->all_ready() && stick.removed == Strings{a} && stick.drive() == stick.after(before, {a}, {game}));
+}
+
 TEST(offline_at_the_start_the_game_goes_once_the_server_is_back) {
     Stick stick(10000);
     stick.disc(a, 50000, "ULUS-00001");
