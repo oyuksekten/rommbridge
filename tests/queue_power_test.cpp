@@ -30,8 +30,8 @@ struct Disc {
         item.replace = replace;
         if (replace)
             for (const std::string& name : names) world.put(roms + name, "the old " + name);
-        // A second now and then, so the lease is renewed in between too.
-        world.http.onChunk = [this](size_t sent) { world.clock += sent % 80 == 0; };
+        // Some seconds now and then, so the lease is renewed in between too.
+        world.http.onChunk = [this](size_t sent) { world.clock += sent % 80 == 0 ? 3 : 0; };
         world.files.before = [this](std::string_view, const std::string&) { look(); };
     }
 

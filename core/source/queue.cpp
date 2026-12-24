@@ -23,6 +23,8 @@ constexpr size_t maxCueBytes = 64 << 10;
 constexpr int busyTries = 5;
 constexpr uint64_t mostUnpacked = 4ull << 30;  // bytes of one item
 constexpr int memorySeconds = 5;  // before the next run, when the memory was short
+// What failed is tried again by the next runs, and after that many of them only by every pauseRuns-th.
+constexpr int quickRuns = 5, pauseRuns = 30;
 
 constexpr char gone[] = "No longer on the server";
 constexpr char changed[] = "It changed on the server";
@@ -109,8 +111,8 @@ struct Cleared {
 // Which thread uses what:
 //   - Only run's thread uses files_, http_, lease_, the parts and `stage` of the entries, takes entries out of entries_ and
 //     files out of an item, and changes `games`.
-//   - lock_ guards entries_, the items, games and flags in them, Part::replaced, cleared_, changes_, allPaused_ and line_. It is never held during
-//     a file or network call. run's thread may read without it what no other thread changes.
+//   - lock_ guards entries_, the items, games and flags in them, Part::replaced, cleared_, changes_, changed_, allPaused_ and
+//     line_. It is never held during a file or network call. run's thread may read without it what no other thread changes.
 class Queue::Work {
 public:
     Work(Files& files, Http& http, Lease& lease, std::function<Account()> account, std::function<void(int)> wait,
@@ -135,6 +137,7 @@ public:
             changes_.pop_back();
             throw;
         }
+        changed_ = true;
     }
 
     // The same. An id counts only while its item is Ready, also when a later run has to do this change again.
@@ -154,6 +157,7 @@ public:
         if (!any) return;
         changes_.push_back({Change::Clear, {}, {}, std::move(ids)});
         apply(changes_.back());  // of this kind it can't throw
+        changed_ = true;
         cleared_.swap(cleared);
     }
 
@@ -229,16 +233,21 @@ public:
     void network_back() { networkBack_ = true; }
 
     void run(const std::atomic<bool>& stop) {
-        if (stop) return;
+        if (stop || rests()) return;
         try {
-            if (!lease_.take()) return;
+            if (!lease_.take()) {
+                if (lease_.failed()) rest(true);
+                return;
+            }
             stop_ = &stop;
-            leaving_ = broken_ = false;
-            renewedAt_ = lastSecond_ = lease_.now();
+            leaving_ = broken_ = saveFailed_ = false;
+            lastSecond_ = lease_.now();
             failures_ = 0;
-            const bool signedOut = load() && work();
+            const bool loaded = load(), signedOut = loaded && work();
             set_line(signedOut ? Line::SignedOut : Line::Idle);
             give_back();
+            const bool lost = broken_ && !saveFailed_;  // the lease
+            if (!leaving_ && !lost) rest(!loaded || saveFailed_ || lease_.failed() || something_left());
         } catch (const std::exception&) {
             leave_for_now();
             for (int i = 0; i < memorySeconds && !stop; ++i) wait_(1);
@@ -248,6 +257,47 @@ public:
 private:
     static bool is_working(State state) {
         return state == State::Downloading || state == State::Checking || state == State::Unpacking;
+    }
+
+    // ---- With nothing to do, the drive is left alone
+
+    // After a run that did all it could. failed: something has to be tried again.
+    void rest(bool failed) {
+        failedRuns_ = failed ? std::min(failedRuns_ + 1, quickRuns) : 0;
+        pause_ = failed ? pauseRuns : 0;
+        resting_ = !failed || failedRuns_ == quickRuns;
+    }
+    // Whether this run has nothing to do. Doesn't throw.
+    bool rests() {
+        if (has_news()) failedRuns_ = 0;
+        else if (resting_ && (pause_ == 0 || --pause_ > 0)) return true;
+        resting_ = false;
+        return false;
+    }
+    // Whether the player changed something, or there is another account. Without the memory to know, the next run asks again.
+    bool has_news() {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (std::exchange(changed_, false)) return true;
+        }
+        if (!resting_) return false;
+        try {
+            Account account = account_();
+            if (account == known_) return false;
+            known_ = std::move(account);
+        } catch (const std::exception&) {
+            return false;
+        }
+        // The app takes SignedOut for the account that it gave last.
+        set_line(Line::Idle);
+        return true;
+    }
+    // What the next run has to try again.
+    bool something_left() const {
+        const std::lock_guard<Lock> guard(lock_);
+        return !changes_.empty() || std::ranges::any_of(entries_, [](const auto& entry) {
+            return entry->removed || entry->stage == Stage::Placing || old_left(*entry);
+        });
     }
 
     // What isn't in the record by now may not reach the drive after another program has the lease.
@@ -435,7 +485,7 @@ private:
         }
         if (!still_ours()) return false;
         if (!files_.write_atomic(queuePath_, text)) {
-            broken_ = true;
+            broken_ = saveFailed_ = true;
             return false;
         }
         const std::lock_guard<Lock> guard(lock_);
@@ -452,14 +502,9 @@ private:
 
     // ---- The lease, and when to stop
 
-    // Asked right before every change on the disk, because the call before it may have blocked for long. When the second
-    // is still the same, the lease was renewed less than a second ago.
+    // Asked right before every change on the disk, because the call before it may have blocked for long.
     bool still_ours() {
-        const uint64_t now = lease_.now();
-        if (!broken_ && now != renewedAt_) {
-            renewedAt_ = now;
-            broken_ = !lease_.renew();
-        }
+        broken_ = broken_ || !lease_.keep();
         return !broken_;
     }
 
@@ -468,8 +513,8 @@ private:
     bool going() {
         if (!still_ours()) return false;
         leaving_ = leaving_ || *stop_;
-        if (!leaving_ && lastSecond_ != renewedAt_) {
-            lastSecond_ = renewedAt_;
+        if (const uint64_t now = lease_.now(); !leaving_ && lastSecond_ != now) {
+            lastSecond_ = now;
             leaving_ = lease_.asked();
             try {
                 if (!save_changes()) return false;
@@ -568,7 +613,7 @@ private:
     bool work() {
         settle();
         while (clean_up() && going()) {
-            const Account account = account_();
+            const Account account = known_ = account_();
             const std::string origin = origin_of(account.origin);
             const bool signedOut = account.token.empty() || account.token == refusedToken_ || origin.empty();
             if (!signedOut && !fill_in_origin(origin)) return false;
@@ -958,11 +1003,11 @@ private:
         Part& part = entry.parts[i];
         show(entry, State::Checking);
         std::atomic<bool> stop = !going();
-        uint64_t shownAt = renewedAt_;
+        uint64_t shownAt = lastSecond_;
         const auto progress = [&](uint64_t checked) {
             stop = !going();
-            if (shownAt == renewedAt_) return;  // for the player, once a second is enough
-            shownAt = renewedAt_;
+            if (shownAt == lastSecond_) return;  // for the player, once a second is enough
+            shownAt = lastSecond_;
             const std::lock_guard<Lock> guard(lock_);
             entry.item.checked = checked;
         };
@@ -1226,8 +1271,8 @@ private:
         uint64_t shownAt = 0;
         const auto progress = [&](uint64_t bytes) {
             const bool goes = going();
-            if (shownAt == renewedAt_) return goes;
-            shownAt = renewedAt_;
+            if (shownAt == lastSecond_) return goes;
+            shownAt = lastSecond_;
             const std::lock_guard<Lock> guard(lock_);
             entry.item.checked = before + bytes;
             return goes;
@@ -1480,6 +1525,7 @@ private:
     Entries entries_;
     std::vector<Change> changes_;  // not in queue.tsv yet
     std::vector<Cleared> cleared_;  // in the order in which they finished, without those whose name another item has got since
+    bool changed_ = false;  // by the player, since the last run began
     bool allPaused_ = false;
     Line line_ = Line::Idle;
 
@@ -1487,7 +1533,11 @@ private:
     const std::atomic<bool>* stop_ = nullptr;
     bool leaving_ = false;  // stop, or the other owner asked
     bool broken_ = false;   // the lease is lost or queue.tsv can't be written: change nothing more
-    uint64_t renewedAt_ = 0, lastSecond_ = 0;
+    bool saveFailed_ = false;  // it was queue.tsv
+    bool resting_ = false;  // all is done but what failed. That waits for pause_ more runs
+    int pause_ = 0, failedRuns_ = 0;  // failedRuns_: in a row, up to quickRuns
+    Account known_;  // the last one that work or has_news saw
+    uint64_t lastSecond_ = 0;  // when going last looked for changes and at queue.ask
     uint64_t heardAt_ = 0;  // when the server sent the last bytes, later by the time spent at the drive since
     Entry* current_ = nullptr;
     State shown_ = State::Waiting;  // the last state given to show

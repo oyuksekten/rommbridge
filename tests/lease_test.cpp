@@ -64,6 +64,89 @@ TEST(living_owner_is_never_replaced) {
     }
 }
 
+TEST(kept_every_few_seconds_it_is_never_lost) {
+    // The other owner looks each second, just before or just after this one, and the clock jumps once at any second.
+    for (const int64_t jump : {0, -100000, -11, -2, 2, 11, 100000}) {
+        for (const bool looksFirst : {true, false}) {
+            for (int at = 10; at < 16; ++at) {
+                Two two;
+                CHECK(two.helper.take());
+                int second = 0, writes = 0;
+                two.files.before = [&](std::string_view call, const std::string&) { writes += call == "write_atomic"; };
+                CHECK(two.seconds_until_taken(two.app, [&] {
+                    if (++second == at) two.clock += static_cast<uint64_t>(jump);
+                    if (looksFirst) CHECK(!two.app.take());
+                    CHECK(two.helper.keep());
+                }, 30) == 0);
+                CHECK(writes <= 12);
+            }
+        }
+    }
+}
+
+TEST(kept_after_a_small_jump_back) {
+    // And one call to the drive blocks for a second, at any time around the jump.
+    for (int64_t jump = -1; jump >= -12; --jump) {
+        for (const bool looksFirst : {true, false}) {
+            for (int at = 10; at < 16; ++at) {
+                for (int blocked = at - 2; blocked < at + 8; ++blocked) {
+                    Two two;
+                    CHECK(two.helper.take());
+                    int second = 0;
+                    CHECK(two.seconds_until_taken(two.app, [&] {
+                        if (++second == at) two.clock += static_cast<uint64_t>(jump);
+                        if (looksFirst) CHECK(!two.app.take());
+                        if (second != blocked) CHECK(two.helper.keep());
+                    }, 30) == 0);
+                }
+            }
+        }
+    }
+}
+
+TEST(kept_with_a_slow_drive) {
+    // Each write of the lease takes 4 seconds and other calls up to 2, or one of those writes fails and other calls take up to 4.
+    for (int failing = 0; failing < 6; ++failing) {
+        Two two;
+        CHECK(two.helper.take());
+        bool looking = false;
+        int writes = 0;
+        const auto pass = [&](int seconds) {
+            looking = true;
+            for (int i = 0; i < seconds; ++i) {
+                ++two.clock;
+                CHECK(!two.app.take());
+            }
+            looking = false;
+        };
+        two.files.before = [&](std::string_view call, const std::string& path) {
+            if (looking || call != "write_atomic" || path != leaseFile) return;
+            if (failing == 0) pass(4);
+            else if (++writes == failing) two.files.failAt = two.files.calls + 1;
+        };
+        for (const int seconds : {1, 1, 6, 1, 1, 1, 1, 0, 2, 2, 1, 1}) {
+            CHECK(two.helper.keep());
+            pass(failing == 0 ? std::min(seconds, 2) : std::min(seconds, 4));
+        }
+    }
+}
+
+TEST(kept_no_longer_than_it_is_safe) {
+    Two two;
+    CHECK(two.helper.take());
+    two.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "write_atomic" && path == leaseFile) two.files.failAt = two.files.calls + 1;
+    };
+    int kept = 0;
+    while (kept < 20) {
+        ++two.clock;
+        CHECK(!two.app.take());
+        if (!two.helper.keep()) break;
+        ++kept;
+    }
+    CHECK(kept == 7 && !two.helper.keep());
+}
+
 TEST(jump_between_two_looks) {
     Two two;
     CHECK(two.helper.take());
@@ -140,6 +223,32 @@ TEST(waiting_asker_keeps_its_place) {
     ++two.clock;
     CHECK(!two.helper.take() && two.app.take());
     CHECK(!two.files.files.contains(askFile));
+}
+
+TEST(only_the_drive_fails) {
+    Two two;
+    CHECK(two.helper.take() && !two.app.take() && !two.app.failed());
+    two.helper.give();
+    // The other owner writes between this one's write and its look at it.
+    bool written = false;
+    two.files.before = [&](std::string_view call, const std::string& path) {
+        if (path != leaseFile) return;
+        if (written && call == "read") two.files.files[leaseFile].data = "helper\t1700000000\t9\theld\n";
+        written = call == "write_atomic";
+    };
+    CHECK(!two.app.take() && !two.app.failed());
+    two.files.files.erase(leaseFile);
+    for (const std::string broken : {"write_atomic", "read"}) {
+        written = false;
+        two.files.before = [&](std::string_view call, const std::string& path) {
+            if (path != leaseFile) return;
+            if (call == broken && (written || call == "write_atomic")) two.files.failAt = two.files.calls + 1;
+            written = call == "write_atomic";
+        };
+        CHECK(!two.app.take() && two.app.failed());
+    }
+    two.files.before = {};
+    CHECK(two.app.take() && !two.app.failed());
 }
 
 TEST(full_disk) {

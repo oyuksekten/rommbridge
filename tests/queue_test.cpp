@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 namespace {
 const std::string partOf1 = roms + "game1.sfc.part";
@@ -415,8 +416,8 @@ TEST(time_at_the_drive_is_not_the_servers) {
     };
     world.http.onChunk = [&](size_t sent) {
         if (sent == 0) {
-            quiet(3);
-            CHECK(silent() == 3);  // since the request
+            quiet(4);
+            CHECK(silent() == 4);  // since the request
         } else if (sent == 400) {
             CHECK(silent() == 0);
             quiet(4);
@@ -1923,6 +1924,23 @@ TEST(two_owners) {
     CHECK(both.app.all_ready() && both.app.queue.items().size() == 4);
 }
 
+TEST(the_lease_costs_little) {
+    // Ten minutes of a download, and of waiting for the server.
+    for (const bool waiting : {false, true}) {
+        World world(1 << 20);
+        const Item one = game(world.http, 1, 40 * 600);
+        world->queue.add({one});
+        int writes = 0;
+        world.files.before = [&](std::string_view call, const std::string& path) { writes += call == "write_atomic" && path == leaseFile; };
+        if (waiting) world.http.next = {1000, FetchEnd::Offline};
+        world.http.onChunk = [&](size_t) { ++world.clock; };
+        world->onWait = [&] { world->stop = world->waited >= 600; };
+        world->run();
+        CHECK(waiting ? world->waited == 600 : world.complete(one));
+        CHECK(writes >= 190 && writes <= 205);
+    }
+}
+
 TEST(dead_owner_is_replaced) {
     for (const int64_t jump : {0, -100000}) {
         Both both;
@@ -2287,6 +2305,270 @@ TEST(a_whole_game_leaves_the_failed_licence_of_another_server) {
     CHECK(world->queue.items().size() == 2);
     world->run();
     CHECK(world->state("1") == State::Ready && world->state("1-licence") == State::NeedsAttention);
+}
+
+// ---- With nothing to do
+
+namespace {
+// The calls to the drive during this many seconds, with a run in each.
+struct DriveUse {
+    int changes = 0, looks = 0;
+    bool operator==(const DriveUse&) const = default;
+};
+DriveUse runs(World& world, int seconds) {
+    DriveUse use;
+    const auto before = std::exchange(world.files.before, {});
+    world.files.before = [&](std::string_view call, const std::string& path) {
+        const bool look = call == "exists" || call == "size" || call == "read" || call == "free_bytes" || call == "list";
+        ++(look ? use.looks : use.changes);
+        if (before) before(call, path);
+    };
+    for (int i = 0; i < seconds; ++i) {
+        ++world.clock;
+        world->run();
+    }
+    world.files.before = before;
+    return use;
+}
+constexpr DriveUse none;
+bool is_free(const World& world) { return world.content(leaseFile).ends_with("free\n"); }
+}  // namespace
+
+TEST(an_idle_queue_leaves_the_drive_alone) {
+    using Act = void (*)(World&);
+    static constexpr auto finish = [](World& world) {
+        world->queue.add({game(world.http, 1), game(world.http, 2)});
+        world->run();
+        CHECK(world->all_ready());
+    };
+    const Act scenes[] = {
+        [](World&) {},
+        finish,
+        [](World& world) {  // after a restart
+            finish(world);
+            world.start();
+        },
+        [](World& world) {
+            finish(world);
+            world->queue.clear_finished({"1", "2"});
+        },
+        [](World& world) {
+            finish(world);
+            world->queue.remove("1");
+        },
+        [](World& world) {
+            world->queue.add({game(world.http, 1)});
+            world->queue.pause("1");
+        },
+        [](World& world) {
+            world->queue.add({game(world.http, 1)});
+            world->queue.pause_all();
+        },
+        [](World& world) {
+            world->queue.add({game(world.http, 1)});
+            world->account = {};
+        },
+        [](World& world) {
+            world->queue.add({game(world.http, 1)});
+            world.http.next = {FetchEnd::Unauthorized};
+        },
+        [](World& world) {
+            world->queue.add({game(world.http, 1)});
+            world->account.origin = "http://other.example:80";
+        },
+        [](World& world) {
+            world->queue.add({game(world.http, 1)});
+            world.http.served.clear();
+        },
+    };
+    int number = 0;
+    for (const Act scene : scenes) {
+        World world;
+        scene(world);
+        runs(world, 1);
+        CHECK(is_free(world));
+        const Line line = world->queue.line();
+        CHECK(runs(world, 600) == none && world->queue.line() == line && world->waited == 0);
+        // The next change by the player counts at once.
+        const Item next = game(world.http, 9);
+        world->account = Console::signed_in();
+        world->queue.resume_all();
+        world->queue.add({next});
+        world->run();
+        CHECK(world.complete(next) == (number != 8));  // this token was refused
+        CHECK(runs(world, 600) == none && is_free(world));
+        if (check::failed) {
+            std::printf("  scene %d\n", number);
+            break;
+        }
+        ++number;
+    }
+}
+
+TEST(an_idle_queue_goes_on_after_a_sign_in) {
+    for (const bool refused : {false, true}) {
+        World world;
+        const Item one = game(world.http, 1);
+        world->queue.add({one});
+        if (refused) world.http.next = {FetchEnd::Unauthorized};
+        else world->account = {};
+        runs(world, 100);
+        CHECK(world->queue.line() == Line::SignedOut && world->state("1") == State::Waiting);
+        world->account = Console::signed_in();
+        world->account.token = "another-made-up-token";
+        world->run();
+        CHECK(world.complete(one) && world->all_ready() && world->queue.line() == Line::Idle);
+    }
+}
+
+TEST(a_new_account_is_not_signed_out_while_another_owner_works) {
+    World world;
+    const Item one = game(world.http, 1);
+    world->queue.add({one});
+    world->account = {};
+    runs(world, 10);
+    rb::Lease other(world.files, "helper", [&] { return world.clock; });
+    CHECK(world->queue.line() == Line::SignedOut && other.take());
+    world->account = Console::signed_in();
+    world->run();
+    CHECK(world->queue.line() == Line::Idle && world.http.fetches.empty());
+    other.give();
+    world->run();
+    CHECK(world.complete(one));
+}
+
+TEST(an_idle_queue_without_memory_stays_as_it_is) {
+    World world;
+    world->queue.add({game(world.http, 1)});
+    world->account.token.clear();
+    runs(world, 10);
+    {
+        const ShortMemory memory(0);
+        for (int i = 0; i < 10; ++i) world->run();
+    }
+    CHECK(ShortMemory::failed() && world->waited == 0 && world->queue.line() == Line::SignedOut);
+    CHECK(runs(world, 100) == none);
+}
+
+TEST(another_owner_gets_the_lease_of_an_idle_queue) {
+    Both both;
+    const Item one = game(both.appHttp, 1), two = game(both.appHttp, 2), three = game(both.appHttp, 3);
+    for (int id = 1; id <= 3; ++id) game(both.helperHttp, id);
+    both.app.queue.add({one});
+    for (int i = 0; i < 100; ++i) both.app.run();
+    both.helper.queue.add({two});
+    both.helper.run();
+    CHECK(both.helperHttp.fetches.size() == 1 && both.helper.all_ready());
+    // Before it changes anything, the app reads what the helper did.
+    both.app.queue.add({three});
+    both.app.run();
+    CHECK(both.appHttp.fetches.size() == 2 && both.app.queue.items().size() == 3 && both.app.all_ready());
+}
+
+TEST(a_lost_lease_is_asked_for_again_at_once) {
+    Both both;
+    const Item one = game(both.appHttp, 1);
+    both.app.queue.add({one});
+    bool lost = false;
+    both.appHttp.onChunk = [&](size_t sent) {
+        ++both.clock;
+        if (sent != 400 || std::exchange(lost, true)) return;
+        both.files.files[leaseFile].data = "helper\t" + std::to_string(both.clock) + "\t1000\tfree\n";
+        both.files.files.erase(queueFile);  // as if the helper had removed the game
+    };
+    both.app.run();
+    CHECK(lost && both.app.state("1") == State::Waiting);
+    both.app.run();
+    CHECK(both.app.queue.items().empty() && both.content(leaseFile).ends_with("free\n"));
+}
+
+TEST(a_failed_save_is_tried_again_less_and_less) {
+    // The queue's file, the lease, or anything can't be written.
+    for (const std::string& broken : {queueFile, leaseFile, std::string()}) {
+        World world;
+        const Item one = game(world.http, 1);
+        world->queue.add({one});
+        bool fails = true;
+        world.files.before = [&](std::string_view call, const std::string& path) {
+            if (fails && call == "write_atomic" && (broken.empty() || path == broken)) world.files.failAt = world.files.calls + 1;
+        };
+        const DriveUse use = runs(world, 600);
+        CHECK(use.changes > 10 && use.changes <= 120 && use.looks <= 200);
+        // What the player does is tried at once.
+        CHECK(runs(world, 1) == none);
+        world->queue.pause("1");
+        CHECK(runs(world, 1).changes > 0);
+        runs(world, 100);
+        world->queue.resume("1");
+        fails = false;
+        world->run();
+        CHECK(world.complete(one) && is_free(world));
+        CHECK(runs(world, 600) == none);
+    }
+}
+
+TEST(a_failed_save_needs_no_player) {
+    World world;
+    const Item one = game(world.http, 1);
+    world->queue.add({one});
+    bool fails = true;
+    world.files.before = [&](std::string_view call, const std::string& path) {
+        if (fails && call == "write_atomic" && path == queueFile) world.files.failAt = world.files.calls + 1;
+    };
+    runs(world, 100);
+    fails = false;
+    runs(world, 30);
+    CHECK(world.complete(one));
+}
+
+TEST(a_lease_that_could_not_be_given_is_given_later) {
+    World world;
+    int writes = 0;
+    world.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "write_atomic" && path == leaseFile && ++writes == 2) world.files.failAt = world.files.calls + 1;
+    };
+    world->run();
+    CHECK(writes == 2 && world.content(leaseFile).ends_with("held\n"));
+    world->run();
+    CHECK(is_free(world) && runs(world, 600) == none);
+}
+
+TEST(a_leftover_is_tried_again_less_and_less) {
+    // Of a removed item: its .part file. Of a finished one: the old game.
+    for (const bool finished : {false, true}) {
+        World world;
+        Item one = game(world.http, 1);
+        const Item two = game(world.http, 2);
+        one.replace = finished;
+        const std::string left = finished ? roms + "game1.sfc.old" : partOf1;
+        if (finished) world.put(roms + "game1.sfc", "the old game");
+        bool fails = true;
+        int tries = 0;
+        world.files.before = [&](std::string_view call, const std::string& path) {
+            if (call != "remove" || path != left) return;
+            ++tries;
+            if (fails) world.files.failAt = world.files.calls + 1;
+        };
+        world->queue.add({one});
+        if (!finished) {
+            world.http.dropAfter = 200;
+            world->onWait = [&] { world->stop = true; };
+            world->run();
+            world->stop = false;
+            world.http.dropAfter = 0;
+            world->queue.remove("1");
+        }
+        const DriveUse use = runs(world, 600);
+        CHECK(world.has(left) && tries > 10 && tries <= 40 && use.changes <= 150);
+        // A new download begins at once all the same.
+        world->queue.add({two});
+        world->run();
+        CHECK(world.complete(two) && world.has(left));
+        runs(world, 100);
+        fails = false;
+        runs(world, 30);
+        CHECK(!world.has(left) && runs(world, 600) == none);
+    }
 }
 
 TEST_MAIN

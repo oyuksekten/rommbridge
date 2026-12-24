@@ -12,7 +12,13 @@ namespace {
 constexpr uint64_t staleSeconds = 10;
 // The clock can jump between two looks, so one look counts for at most maxStep seconds, and a time written in the file is
 // believed only once the owner has also been silent for longer than one such step.
-constexpr uint64_t maxStep = 3, silentSeconds = 5;
+constexpr uint64_t maxStep = 3, silentSeconds = 6;
+// How often the owner renews. Others then see the same content for less than that, and with a jump forward in between it
+// counts for less than renewSeconds + maxStep. After that jump the owner renews at once, and also after one back to before its
+// last renewal. A smaller one back can make the renewal late by less than renewSeconds, but then the time in the file isn't
+// old, so others wait for staleSeconds.
+constexpr uint64_t renewSeconds = 3;
+static_assert(renewSeconds + maxStep <= silentSeconds, "a jump forward could cost a living owner its lease");
 // How long the owner goes on when it can't renew. Shorter than staleSeconds, so nobody else has it yet.
 constexpr uint64_t unsureSeconds = 8;
 
@@ -61,7 +67,7 @@ std::string Lease::line(bool held) {
 }
 
 bool Lease::take() {
-    held_ = false;
+    held_ = failed_ = false;
     // A file that is damaged or can't be read counts as another owner's, until it has been silent for long enough.
     const auto taken = [&](const std::string& path, Watch& watch, bool& present) {
         std::string text;
@@ -77,16 +83,23 @@ bool Lease::take() {
         if (asking_) ask();
         return false;
     }
+    const uint64_t begun = now();
     const std::string mine = line(true);
     std::string stored;
-    if (!files_.write_atomic(leasePath_, mine) || read_line(files_, leasePath_, stored) != FileResult::Ok ||
-        stored != mine)
-        return false;
+    failed_ = !files_.write_atomic(leasePath_, mine) || read_line(files_, leasePath_, stored) != FileResult::Ok;
+    if (failed_ || stored != mine) return false;
     if (askThere) files_.remove(askPath_);
     asking_ = false;
     held_ = true;
-    renewed_ = now();
+    renewed_ = begun;
     return true;
+}
+
+bool Lease::keep() {
+    const uint64_t time = now();
+    if (!held_ || time == tried_ || (time >= renewed_ && time - renewed_ < renewSeconds)) return held_;
+    tried_ = time;
+    return renew();
 }
 
 bool Lease::renew() {
@@ -96,8 +109,9 @@ bool Lease::renew() {
         const FileResult result = read_line(files_, leasePath_, text);
         const auto record = parse(text);
         if (record && record->owner != owner_) return held_ = false;
+        const uint64_t begun = now();
         if (result != FileResult::Failed && files_.write_atomic(leasePath_, line(true))) {
-            renewed_ = now();
+            renewed_ = begun;
             return true;
         }
     } catch (const std::exception&) {
@@ -125,11 +139,13 @@ bool Lease::asked() const {
 void Lease::give() {
     if (!held_) return;
     held_ = false;
+    failed_ = true;
     try {
         std::string text;
-        read_line(files_, leasePath_, text);
+        const FileResult result = read_line(files_, leasePath_, text);
         const auto record = parse(text);
-        if (record && record->owner == owner_) files_.write_atomic(leasePath_, line(false));
+        const bool ours = record && record->owner == owner_;
+        failed_ = ours ? !files_.write_atomic(leasePath_, line(false)) : result == FileResult::Failed;
     } catch (const std::exception&) {
         // Then the other owner takes it after some seconds of silence.
     }

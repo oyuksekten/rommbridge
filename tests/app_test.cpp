@@ -4268,4 +4268,56 @@ TEST(a_left_out_package_counts_also_after_short_memory) {
     CHECK(done && late > 0);
 }
 
+// The server refused the old token, and the first run after the new sign-in has little memory.
+TEST(a_new_sign_in_without_memory_is_not_refused) {
+    bool done = false;
+    for (int good = 0; good < 3000 && !done; ++good) {
+        Ps3 ps3;
+        ps3.downloads.next = {FetchEnd::Unauthorized};
+        start_alpha(ps3).download();
+        CHECK(has(ps3.view().title, "Sign in"));
+        ps3.site.polls = {"approved"};
+        ps3.pass(6);
+        CHECK(ps3.view().kind == Kind::Home);
+        try {
+            const ShortMemory memory(good);
+            ps3.app->work(Worker::Downloads);
+        } catch (const std::bad_alloc&) {
+            // From the test's own tick, in the wait for more memory.
+        }
+        done = !ShortMemory::failed();
+        ps3.pass(2);
+        CHECK(ps3.view().kind == Kind::Home);
+        ps3.download().download();
+        CHECK(ps3.view().kind == Kind::Home && ps3.files.files.contains("/dev_hdd0/ROMS/snes/alpha.sfc"));
+        if (check::failed) {
+            std::printf("  allocation %d\n", good);
+            break;
+        }
+    }
+    CHECK(done);
+}
+
+// ---- With nothing to do
+
+TEST(an_idle_app_leaves_the_drive_alone) {
+    // All of the workers, for ten minutes: without downloads, with a finished one, with all paused, signed out by the server.
+    for (int scene = 0; scene < 4; ++scene) {
+        Ps3 ps3;
+        ps3.start();
+        if (scene > 0) start_alpha(ps3);
+        if (scene == 2) ps3.press(Key::Select);
+        if (scene == 3) ps3.downloads.next = {FetchEnd::Unauthorized};
+        ps3.download().download();
+        CHECK(ps3.downloads.fetches.size() == (scene % 2 == 1 ? 1u : 0u));
+        const int calls = ps3.files.calls;
+        for (int second = 0; second < 600; ++second) ps3.download();
+        CHECK(ps3.files.calls == calls);
+        if (check::failed) {
+            std::printf("  scene %d\n", scene);
+            break;
+        }
+    }
+}
+
 TEST_MAIN

@@ -66,15 +66,20 @@ public:
     Lease(Files&, std::string owner, std::function<uint64_t()> seconds);
 
     // True when it was free, already this owner's, or not renewed for 10 seconds. An owner seen for the first time also
-    // has to stay silent while take is called about once a second for 5 seconds, because the clock could be wrong.
+    // has to stay silent while take is called about once a second for 6 seconds, because the clock could be wrong.
     bool take();
-    // Call it each second. False when this owner no longer has the lease, or can't be sure.
+    // Call it before every change on the drive, and at least each second. Renews the lease when the last time is 3 seconds
+    // ago, and each second after a failure. False when this owner no longer has the lease, or can't be sure.
+    bool keep();
+    // The same at once.
     bool renew();
     // Asks the other owner to give the lease away. Then call take, or Queue::run, each second until it works.
     void ask();
     // Whether the other owner has asked for it.
     bool asked() const;
     void give();
+    // Whether the last take or give failed because of the drive or the memory, and not because of the other owner.
+    bool failed() const { return failed_; }
     uint64_t now() const { return seconds_(); }
 
 private:
@@ -90,8 +95,8 @@ private:
     std::string owner_;
     std::function<uint64_t()> seconds_;
     const std::string leasePath_, askPath_;
-    bool held_ = false, asking_ = false;
-    uint64_t renewed_ = 0, count_ = 0;
+    bool held_ = false, asking_ = false, failed_ = false;
+    uint64_t renewed_ = 0, tried_ = 0, count_ = 0;  // renewed_: when the last write that worked began
     Watch lease_, ask_;
 };
 
@@ -163,7 +168,11 @@ public:
     //   - the player has to sign in again: line() is SignedOut until account returns another token,
     //   - the lease or queue.tsv can't be had or was lost,
     //   - the memory is short: the lease is given back and 5 seconds have passed.
-    // In every case call it again later, about once a second while something is unfinished.
+    // In every case call it again later, about once a second.
+    //
+    // Once all is done that can be done, the next calls use no files and leave the lease free, until the player changes
+    // something or account returns another one. So what another program does to the queue meanwhile is seen only then.
+    // What failed, such as saving or deleting a file, is tried again: a few times at once, then with every 30th call.
     void run(const std::atomic<bool>& stop);
 
 private:
