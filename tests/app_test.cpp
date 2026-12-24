@@ -420,6 +420,33 @@ TEST(menu) {
     CHECK(!ps3.view().inMenu && ps3.view().title == "Your consoles");
 }
 
+TEST(circle_on_downloads_goes_back_to_where_it_was_opened) {
+    Ps3 ps3;
+    ps3.start().open_platform("Super Nintendo").press(Key::Ok);
+    const View game = ps3.view();
+    CHECK(game.kind == Kind::Game);
+    ps3.go_to("Download").press({Key::Ok, Key::Ok});  // the download itself opens Downloads
+    CHECK(ps3.view().title == "Downloads" && label(ps3.view(), Key::Back) == "Back");
+    ps3.press(Key::Back);
+    CHECK(!ps3.view().inMenu && ps3.view().kind == Kind::Game && ps3.view().title == game.title);
+
+    ps3.press({Key::Downloads, Key::Left, Key::Right});  // a look at the menu changes nothing
+    CHECK(ps3.view().title == "Downloads" && label(ps3.view(), Key::Back) == "Back");
+    ps3.press(Key::Back);
+    CHECK(!ps3.view().inMenu && ps3.view().title == game.title);
+
+    // Opened in the menu, it goes back there.
+    ps3.press({Key::Left, Key::Down, Key::Ok});
+    CHECK(ps3.view().title == "Downloads" && label(ps3.view(), Key::Back) == "Menu");
+    ps3.press(Key::Back);
+    CHECK(ps3.view().inMenu && ps3.view().title == "Downloads");
+
+    ps3.press({Key::Down, Key::Ok, Key::Downloads});
+    CHECK(ps3.view().title == "Downloads" && label(ps3.view(), Key::Back) == "Back");
+    ps3.press(Key::Back);
+    CHECK(!ps3.view().inMenu && ps3.view().title == "Settings");
+}
+
 TEST(no_menu_during_questions_and_pairing) {
     Ps3 ps3(false);
     ps3.site.polls = {"authorization_pending"};
@@ -1940,7 +1967,8 @@ TEST(a_summary_waits_while_another_page_is_open) {
     keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right});
     CHECK(ps3.settle().view().title == "Settings" && !ps3.view().inMenu);
     CHECK(ps3.press({Key::Downloads}).view().title == "Downloads" && ps3.view().rows.empty());
-    CHECK(is_summary(ps3.press(Key::Downloads).view()));
+    CHECK(ps3.press(Key::Downloads).view().title == "Settings");
+    CHECK(is_summary(ps3.press({Key::Left, Key::Up, Key::Up, Key::Right}).view()));
     CHECK(ps3.press(Key::Ok).view().title == "Downloads" && ps3.view().rows.size() == 1);
 }
 
@@ -1986,6 +2014,7 @@ TEST(a_game_starts_without_moving_the_player) {
     ps3.settle();
     CHECK(ps3.view().title == "Settings" && !ps3.view().inMenu && badge(ps3.view()) == 1);
     remove();
+    ps3.press({Key::Left, Key::Up, Key::Up, Key::Right});
     open_game();
     keys_only(ps3, Key::Left);
     ps3.settle();

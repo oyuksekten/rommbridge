@@ -952,10 +952,11 @@ private:
     // Does nothing where the menu can't be entered.
     void open_menu() { inMenu_ = has_menu() && top() == open_screen(); }
 
-    // Shows this page. The one that was open under Home stays as it is.
-    void open_place(MenuPlace place) {
+    // Shows this page. The one that was open under Home stays as it is. from: see downloadsFrom_.
+    void open_place(MenuPlace place, std::optional<MenuPlace> from = {}) {
         if (place == MenuPlace::Settings) list_settings();
         place_ = place;
+        downloadsFrom_ = from;
         if (place == MenuPlace::Home) {
             if (screen_ == Screen::Home) try_icons_again();
             return;
@@ -968,13 +969,16 @@ private:
         }
     }
     void open_downloads() {
+        const MenuPlace from = place_ == MenuPlace::Downloads ? downloadsFrom_.value_or(MenuPlace::Home) : place_;
         inMenu_ = false;
-        open_place(MenuPlace::Downloads);
+        open_place(MenuPlace::Downloads, from);
     }
     void close_downloads() {
         inMenu_ = false;
-        open_place(MenuPlace::Home);
+        open_place(downloadsFrom_.value_or(MenuPlace::Home));
     }
+    // Opened from another page, not in the menu.
+    bool downloads_go_back() const { return downloadsFrom_ || !has_menu(); }
 
     void key_in_menu(Key key) {
         if (key == Key::Downloads) return place_ == MenuPlace::Downloads ? close_downloads() : open_downloads();
@@ -1971,7 +1975,7 @@ private:
     void key_on_downloads(Key key) {
         Page& shown = page(Screen::Downloads);
         if (key == Key::Downloads) return close_downloads();
-        if (key == Key::Back) return has_menu() ? open_menu() : close_downloads();
+        if (key == Key::Back) return downloads_go_back() ? close_downloads() : open_menu();
         if (key == Key::Select && any_unfinished()) pause_or_resume_all();
         if (items_.empty() || (key != Key::Ok && key != Key::Search)) return;
         const Item item = items_[shown.cursor];
@@ -2194,7 +2198,7 @@ private:
                 }
                 if (any_unfinished()) add(Key::Select, all_paused() ? "Resume all" : "Pause all");
                 add_pages();
-                add(Key::Back, has_menu() ? "Menu" : "Back");
+                add(Key::Back, downloads_go_back() ? "Back" : "Menu");
                 return keys;
             case Screen::Summary:
             case Screen::Question:
@@ -2236,6 +2240,7 @@ private:
     int visit_ = 0;
     Screen screen_ = Screen::Address;  // one of the first five
     MenuPlace place_ = MenuPlace::Home;
+    std::optional<MenuPlace> downloadsFrom_;  // the page that opened Downloads; empty when the menu did
     bool inMenu_ = false;  // see in_menu
     bool busy_ = false;  // screen_ waits for a job
     std::array<Page, screenCount> pages_;
