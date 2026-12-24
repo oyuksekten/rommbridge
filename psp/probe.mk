@@ -12,7 +12,7 @@ objname = $(subst /,__,$(basename $(1))).o
 OBJS   := $(foreach f,$(OWN) $(COPIED),$(call objname,$(f)))
 
 INCDIR   := $(REPO)/core/include $(REPO)/ps3/source $(REPO)/psp/source
-CFLAGS   := -O2 -G0 -ffile-prefix-map=$(REPO)/= -DPSP_CLOCK_HOOKS -DPSP_ENTROPY_HOOKS -isystem $(REPO)/shared/psp/include -isystem $(REPO)/shared/stb
+CFLAGS   := -O2 -G0 -DRB_PSP -ffile-prefix-map=$(REPO)/= -DPSP_CLOCK_HOOKS -DPSP_ENTROPY_HOOKS -isystem $(REPO)/shared/psp/include -isystem $(REPO)/shared/stb
 CXXFLAGS := -std=gnu++23
 ASFLAGS  := $(CFLAGS)
 LIBS     := -lcurl -ljson-c -lmbedtls -lmbedx509 -lmbedcrypto -lz -lstdc++ -lm -lpspnet_apctl -lpspnet -lpspwlan -lpsppower -lpspkubridge
