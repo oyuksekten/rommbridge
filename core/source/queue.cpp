@@ -1049,7 +1049,7 @@ private:
         if (answer == Answer::Good) {
             if (again) failures_ = 0;  // for the shortest wait
             else if (++entry.turns >= mostTurns) return give_up(entry, place);
-            else move_to_end(entry);  // not saved: after a restart the turns begin again too
+            else move_to_end(entry, true);  // not saved: after a restart the turns begin again too
             // Also before another game: when the server can send none of them, they don't use up their turns within seconds.
             wait_to_retry(entry, "", false, Line::Running);
             return again;
@@ -1094,14 +1094,15 @@ private:
         if (!next(entry.item.origin, &entry)) return true;
         entry.busy = 0;
         if (!entry.movedAt) entry.movedAt = downloads_;
-        move_to_end(entry);
+        move_to_end(entry, true);
         save();
         return false;
     }
-    void move_to_end(Entry& entry) {
+    // behind: for a turn or a busy server, so not when it is finished.
+    void move_to_end(Entry& entry, bool behind) {
         const std::lock_guard<Lock> guard(lock_);
         entry.top = false;
-        entry.behind = true;
+        entry.behind = behind;
         const auto at = std::ranges::find_if(entries_, [&](const auto& other) { return other.get() == &entry; });
         std::rotate(at, at + 1, entries_.end());
     }
@@ -1505,7 +1506,7 @@ private:
         // removing the item would delete the new files. When this fails, the next run tries again.
         entry.stage = Stage::Placed;
         note_replaced(entry);
-        move_to_end(entry);  // so the record says which one finished last. The others keep their order
+        move_to_end(entry, false);  // so the record says which one finished last. The others keep their order
         if (!save()) return;
         {
             const std::lock_guard<Lock> guard(lock_);

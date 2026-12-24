@@ -166,6 +166,23 @@ TEST(to_the_top_does_nothing_for_finished_and_unknown_ones) {
     CHECK(order(world).size() == 2);
 }
 
+TEST(to_the_top_does_nothing_for_the_one_that_is_just_finishing) {
+    World world;
+    const Item first = real(world.http, 1, 300), second = real(world.http, 2, 300);
+    world->queue.add({first, second});
+    int asked = 0;
+    // The record that says that it is finished is being written, and the player doesn't see it as finished yet.
+    world.files.before = [&](std::string_view call, const std::string& path) {
+        if (call != "write_atomic" || path != queueFile || !world.complete(first) || world->state("1") == State::Ready) return;
+        ++asked;
+        const Strings before = order(world);
+        world->queue.to_top("1");
+        CHECK(order(world) == before);
+    };
+    world->run();
+    CHECK(asked > 0 && order(world) == (Strings{"1", "2"}) && world->all_ready());
+}
+
 TEST(the_top_is_saved_also_with_a_zip) {
     for (const bool zip : {false, true})
         for (const bool top : {false, true}) {
