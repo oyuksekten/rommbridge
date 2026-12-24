@@ -48,8 +48,9 @@ const std::string oldLogPath = std::string(rb::dataFolder) + "/app.old.log";  //
 
 constexpr size_t MiB = 1024 * 1024;
 constexpr int longestText = 200;           // of an address or a search
-// The longest wait for the threads. Quitting stays under 3 seconds, also when the last flip and the RSX don't answer.
-constexpr int64_t quitMilliseconds = 2600;
+// The longest wait for the threads. A late flip can add 200 ms and the RSX's last work 100 ms, so that quitting stays under 3
+// seconds.
+constexpr int64_t quitMilliseconds = 2400;
 constexpr int64_t noticeMilliseconds = 6000;
 static_assert(flipMilliseconds == FLIP_LIMIT_MS);
 
@@ -186,14 +187,16 @@ public:
     void show(int64_t time) {
         SDL_RenderPresent(renderer_);
         pictures_.drawn();
-        next_picture(time, true);
+        next_picture(time);
     }
     // The last whole picture again: what the system draws over the app needs that. Also after a drawing was given up halfway.
-    void show_again(int64_t time) { next_picture(time, false); }
+    void show_again(int64_t time) { next_picture(time); }
+    // The last flip hadn't come when a frame waited for it.
+    bool flip_is_late() const { return late_; }
     void stop() {
-        if (!started_) return;
+        if (!started_ || late_) return;
         gcmSetWaitFlip(context);
-        // Not without a limit: after a lost flip the RSX can wait for ever.
+        // Not without a limit, in case the RSX never answers.
         finish_rsx(100);
     }
 
@@ -219,12 +222,15 @@ private:
     }
     void flip() { ::flip(); }
 
-    void next_picture(int64_t time, bool isNew) {
-        renews_ = overlay.renews(time);
-        if (!pictures_.flip(renews_, *this)) lost_.add();
+    void next_picture(int64_t time) {
+        renews_ = overlay.renews(time) || pictures_.owes();
+        const bool isNew = pictures_.fresh();  // before the flip; it can be a drawing that an earlier frame couldn't show
+        late_ = !pictures_.flip(renews_, *this);
+        if (late_) lateFlips_.add();
         const int64_t flipped = now();
         const auto tell = [this](const char* what, long long value) { log_.event(what, value); };
-        lost_.tell(flipped, tell);
+        lateFlips_.tell(flipped, tell);
+        if (late_) return;
         watch_.flipped({flipped, isNew, look_, copyMicroseconds_}, overlay, renews_, tell);
     }
     static Pixels pixels_of(const void* picture, size_t pitch) {
@@ -246,11 +252,12 @@ private:
     SDL_Renderer* renderer_ = nullptr;
     bool started_ = false;
     Pictures pictures_;
+    bool late_ = false;
 
     // For the log
     Log& log_;
     OverlayWatch watch_;
-    LostFlips lost_;
+    LateFlips lateFlips_;
     std::array<std::optional<Pixels>, 2> put_;  // what the app last put into each buffer
     // Of the flip that is being made:
     bool renews_ = false;
@@ -537,7 +544,7 @@ private:
         slowestFrame_ = allFrames_ = drawn_ = 0;
     }
 
-    // The console waits for this after Quit Game, so it ends in quitMilliseconds whatever the threads are doing.
+    // The console waits for this after Quit Game, so it ends soon after quitMilliseconds whatever the threads are doing.
     void quit() {
         const int64_t start = now();
         keyboard.abort();
@@ -548,7 +555,9 @@ private:
         while (!all_ended() && now() - start < quitMilliseconds) {
             sysUtilCheckCallback();
             look_at_requests(now());
-            screen_.show_again(now());
+            // After a late flip only the threads count: another wait for it could take longer than what is left.
+            if (screen_.flip_is_late()) usleep(10000);
+            else screen_.show_again(now());
         }
         const bool ended = all_ended();
         look_at_requests(now());

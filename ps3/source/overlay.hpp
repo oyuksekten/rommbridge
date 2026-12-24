@@ -7,7 +7,7 @@
 #include <optional>
 
 inline constexpr int64_t renewMilliseconds = 500;  // how long the picture is still renewed after the system has ended
-inline constexpr int flipMilliseconds = 200;       // the longest wait for a flip: one that got lost must not hang the app
+inline constexpr int flipMilliseconds = 200;       // the longest wait for a flip in one frame: one that never comes must not hang the app
 
 // What the system says about its drawing. Times in milliseconds.
 class Overlay {
@@ -45,23 +45,33 @@ enum class Copy {
 class Pictures {
 public:
     // Between these two the canvas holds half a picture, also when the drawing is given up.
-    void drawing() { whole_ = false; }
+    void drawing() { whole_ = fresh_ = false; }
     void drawn() { whole_ = fresh_ = true; }
+    // Whether the next flip shows a new drawing.
+    bool fresh() const { return fresh_; }
+    // Whether a buffer is still to be renewed, because late flips took longer than the time for it.
+    bool owes() const { return toRenew_ > 0; }
 
     // Shows what was drawn, or the last picture again. First wait, then copy: before the last flip has happened, the back
-    // buffer is still on the screen. Console: bool wait() for that flip, false when it didn't come; copy(Copy); flip().
-    // False when the flip before this one got lost.
+    // buffer is still on the screen. When it is late, nothing is done and this returns false: the next call waits for the same
+    // flip again. With a second one behind it, nobody could tell which of them has come.
+    // Console: bool wait() for that flip, false when it hasn't come yet; copy(Copy); flip().
     template <typename Console>
     bool flip(bool renews, Console& console) {
-        const bool came = console.wait();
+        if (!console.wait()) {
+            if (renews) toRenew_ = 2;
+            return false;
+        }
         console.copy(next(renews));
         console.flip();
-        return came;
+        return true;
     }
 
 private:
     Copy next(bool renews) {
-        const Copy copy = whole_ && (fresh_ || otherIsOld_ || renews) ? Copy::Canvas : otherIsOld_ ? Copy::Shown : Copy::None;
+        const bool canvas = whole_ && (fresh_ || otherIsOld_ || renews || toRenew_ > 0);
+        const Copy copy = canvas ? Copy::Canvas : otherIsOld_ ? Copy::Shown : Copy::None;
+        if (canvas && toRenew_ > 0) --toRenew_;
         otherIsOld_ = fresh_;
         fresh_ = false;
         return copy;
@@ -70,6 +80,7 @@ private:
     bool whole_ = false;
     bool fresh_ = false;       // drawn, and not in any buffer yet
     bool otherIsOld_ = false;  // the back buffer still has the picture before the one on the screen
+    int toRenew_ = 0;          // buffers that a late flip kept from being renewed, perhaps until the time for that was over
 };
 
 // ---- For the log
@@ -115,7 +126,7 @@ struct Flip {
 // first new drawing after it. Nothing at other times.
 class OverlayWatch {
 public:
-    // For every flip. renews: whether the picture was renewed for this one. Calls tell(const char* what, long long value) for
+    // For every flip, not for a frame that had to leave it out. renews: whether the picture was renewed for this one. Calls tell(const char* what, long long value) for
     // each line.
     template <typename Tell>
     void flipped(const Flip& flip, const Overlay& overlay, bool renews, Tell tell) {
@@ -129,27 +140,31 @@ public:
             copy_ = std::max(copy_, flip.copyMicroseconds);
             if (flip.look && flip.look->changed >= worst_.changed) worst_ = *flip.look;
             if (overlay.open()) {
-                lastChange_ = -1;
+                lastChange_ = firstNew_ = -1;
                 if (time - since_ >= 1000) {
                     tell_group(tell);
                     begin(time);
                 }
-            } else if (flip.look && flip.look->changed > 0) {
-                lastChange_ = time - overlay.closed();
+            } else {
+                if (flip.look && flip.look->changed > 0) lastChange_ = time - overlay.closed();
+                if (flip.isNew && firstNew_ < 0) firstNew_ = time - overlay.closed();  // only after a late flip
             }
         } else if (watching_) {
             watching_ = false;
-            awaitsNew_ = true;
+            awaitsNew_ = firstNew_ < 0;
             tell_group(tell);
             tell("overlay closed, last changed pixels after ms, -1 is none:", lastChange_);
+            if (!awaitsNew_) tell(newPicture, firstNew_);
         }
         if (flip.isNew && awaitsNew_) {
             awaitsNew_ = false;
-            tell("overlay closed, first new picture after ms:", time - overlay.closed());
+            tell(newPicture, time - overlay.closed());
         }
     }
 
 private:
+    static constexpr const char* newPicture = "overlay closed, first new picture after ms:";
+
     void begin(int64_t time) {
         since_ = time;
         worst_ = {};
@@ -171,11 +186,11 @@ private:
     // Since the last lines:
     int64_t since_ = 0, gap_ = 0, copy_ = 0;
     Look worst_;  // the flip with the most changed pixels
-    int64_t lastChange_ = -1;
+    int64_t lastChange_ = -1, firstNew_ = -1;  // after closing
 };
 
-// Tells how many flips got lost so far, at once and then at most once a second.
-class LostFlips {
+// Tells how many frames were left out so far because the flip before was late, at once and then at most once a second.
+class LateFlips {
 public:
     void add() { ++count_; }
     template <typename Tell>
@@ -183,7 +198,7 @@ public:
         if (count_ == told_ || (told_ > 0 && milliseconds < next_)) return;
         told_ = count_;
         next_ = milliseconds + 1000;
-        tell("flips lost so far:", count_);
+        tell("frames left out for a late flip, so far:", count_);
     }
 
 private:

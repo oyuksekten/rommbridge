@@ -1,8 +1,10 @@
 #include "check.hpp"
 #include "overlay.hpp"
 
+#include <deque>
 #include <map>
 #include <string>
+#include <utility>
 
 namespace {
 
@@ -17,8 +19,9 @@ struct Console {
     };
     std::array<Buffer, 2> buffers;
     int back = 0, screen = 1;
-    std::optional<int> pending;  // the flip that was asked for
-    bool flips = true;           // false: every flip gets lost
+    std::deque<int> queue;     // the flips that the RSX was told to make. It makes one at a refresh, in this order,
+    int64_t heldUntil = 0;     // but none before this time
+    bool flipCame = true;      // the console's flip status. It doesn't say which flip came
     int64_t time = 1000;
 
     Overlay overlay;
@@ -30,13 +33,15 @@ struct Console {
     std::optional<Look> look;
 
     int waits = 0, flipped = 0, drawn = 0, copies = 0, readBack = 0, lost = 0, ontoScreen = 0;
+    size_t mostQueued = 0;
     int64_t lastSpoiled = 0;  // when a spoiled picture was last on the screen
     std::vector<std::pair<std::string, long long>> log;
 
     void next_refresh() {
-        if (pending && flips) {
-            screen = *pending;
-            pending.reset();
+        if (!queue.empty() && time >= heldUntil) {
+            screen = queue.front();
+            queue.pop_front();
+            flipCame = true;
         }
         if (menu || systemDraws) buffers[static_cast<size_t>(screen)].spoiled = true;
         if (buffers[static_cast<size_t>(screen)].spoiled) lastSpoiled = time;
@@ -46,8 +51,8 @@ struct Console {
     // What Pictures needs
     bool wait() {
         ++waits;
-        for (int i = 0; pending && i * refresh < flipMilliseconds; ++i) next_refresh();
-        return !pending;
+        for (int i = 0; !flipCame && i * refresh < flipMilliseconds; ++i) next_refresh();
+        return std::exchange(flipCame, false);
     }
     void copy(Copy what) {
         Buffer& to = buffers[static_cast<size_t>(back)];
@@ -60,7 +65,8 @@ struct Console {
     }
     void flip() {
         ++flipped;
-        pending = back;
+        queue.push_back(back);
+        mostQueued = std::max(mostQueued, queue.size());
         back ^= 1;
     }
 
@@ -74,9 +80,8 @@ struct Console {
     }
 
     void frame() {
-        const bool renews = overlay.renews(time);
+        const bool renews = overlay.renews(time) || pictures.owes();
         const bool draws = changed && overlay.may_draw(time, keyboard);
-        bool isNew = false;
         if (draws) {
             pictures.drawing();
             canvas = -2;  // half a picture
@@ -85,10 +90,13 @@ struct Console {
                 canvas = ++drawn;
                 pictures.drawn();
                 changed = false;
-                isNew = true;
             }
         }
-        lost += !pictures.flip(renews, *this);
+        const bool isNew = pictures.fresh();
+        if (!pictures.flip(renews, *this)) {
+            ++lost;
+            return;
+        }
         watch.flipped({time, isNew, renews ? look : std::nullopt, 900}, overlay, renews,
                       [this](const char* what, long long value) { log.emplace_back(what, value); });
     }
@@ -139,7 +147,73 @@ TEST(waits_once_for_each_flip_and_never_copies_onto_the_screen) {
     console.run(3000);
     CHECK(console.waits == console.flipped);
     CHECK(console.ontoScreen == 0);
-    CHECK(console.lost == 0);
+    CHECK(console.lost == 0 && console.mostQueued == 1);
+}
+
+TEST(a_late_flip_leaves_the_shown_picture_alone) {
+    for (const int64_t late : {300, 900}) {
+        for (const bool changes : {false, true}) {
+            Console console;
+            console.start();
+            console.set_menu(true);
+            console.run(1000);
+            const auto hold = [&] {
+                console.heldUntil = console.time + late;
+                console.changed = changes;
+                console.run(2000);
+                CHECK(console.ontoScreen == 0 && console.mostQueued == 1);
+            };
+            hold();
+            CHECK(console.lost == late / flipMilliseconds);
+            CHECK(console.value("overlay, longest time between flips in ms:") <= 2 * Console::refresh);  // of the last second
+            CHECK(std::ranges::any_of(console.log, [&](const auto& line) {
+                return line.first == "overlay, longest time between flips in ms:" && line.second >= late;
+            }));
+            console.set_menu(false);  // and once more, over the 500 ms after it
+            hold();
+            CHECK(console.lost > late / flipMilliseconds && console.lost <= 2 * (late / flipMilliseconds));
+            console.run(1000);
+            CHECK(console.count(lastLine) == 1);
+            if (late > renewMilliseconds) {  // the log has what the late flip left behind
+                CHECK(console.value(changedLine) == 64 && console.value(lastLine) >= late);
+                CHECK(console.value("overlay, longest time between flips in ms:") >= late);
+            }
+            CHECK(console.count(newLine) == (changes ? 1 : 0));
+            CHECK(console.drawn == (changes ? 2 : 1));
+            CHECK(!console.buffers[0].spoiled && !console.buffers[1].spoiled);
+            CHECK(console.buffers[0].picture == console.drawn && console.buffers[1].picture == console.drawn);
+            const int copies = console.copies;
+            console.run(1000);
+            CHECK(console.copies == copies);
+        }
+    }
+}
+
+TEST(a_new_picture_that_had_to_wait_for_a_late_flip) {
+    Console console;
+    console.start();
+    console.set_menu(true);
+    console.run(200);
+    console.set_menu(false);
+    const int64_t closed = console.time;
+    console.run(renewMilliseconds + 50);
+    console.heldUntil = console.time + 700;
+    console.changed = true;
+    console.run(400);
+    CHECK(console.drawn == 2 && console.lost > 0 && console.count(newLine) == 0);
+    console.run(1000);
+    CHECK(console.count(newLine) == 1 && console.value(newLine) >= renewMilliseconds + 750);
+    CHECK(console.value(newLine) <= console.time - closed);
+    CHECK(console.buffers[0].picture == 2 && console.buffers[1].picture == 2);
+
+    // Another drawing begins before it was shown, and is given up: the one before both of them stays.
+    console.heldUntil = console.time + 700;
+    console.changed = true;
+    console.run(400);
+    CHECK(console.drawn == 3);
+    console.changed = console.giveUp = true;
+    console.run(2000);
+    CHECK(console.buffers[0].picture == 2 && console.buffers[1].picture == 2 && console.ontoScreen == 0);
 }
 
 TEST(the_picture_is_whole_again_soon_after_any_overlay) {
@@ -274,19 +348,23 @@ TEST(a_drawing_that_was_given_up_is_never_shown) {
     CHECK(!console.buffers[0].spoiled && !console.buffers[1].spoiled);
 }
 
-TEST(a_lost_flip_does_not_hang) {
+TEST(a_flip_that_never_comes_does_not_hang) {
     Console console;
     console.start();
-    console.flips = false;
+    console.heldUntil = INT64_MAX;
+    const int flipped = console.flipped, copies = console.copies;
     const int64_t start = console.time;
     for (int i = 0; i < 5; ++i) console.frame();
     CHECK(console.lost == 5);
     CHECK(console.time - start <= 5 * (flipMilliseconds + 2 * Console::refresh));
-    console.flips = true;
-    console.run(500);
-    CHECK(console.lost == 5);
+    CHECK(console.flipped == flipped && console.copies == copies && console.mostQueued == 1);
+    console.changed = true;  // drawing goes on as well
+    console.run(1000);
+    console.set_menu(true);
+    console.run(1000);
+    CHECK(console.drawn == 2 && console.flipped == flipped && console.queue.size() == 1);
 
-    LostFlips lost;
+    LateFlips lost;
     std::vector<long long> told;
     const auto tell = [&](const char*, long long count) { told.push_back(count); };
     lost.tell(1000, tell);

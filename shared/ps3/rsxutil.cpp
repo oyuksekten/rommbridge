@@ -33,8 +33,7 @@ u32 *color_buffer[2];
 
 static u32 sLabelVal = 1;
 
-static int waited = 0;		// waitflip() was called since the last flip()
-static int flipped = 1;		// what it returned
+static int waited = 0;		// waitflip() saw the last flip happen
 
 static void waitFinish()
 {
@@ -147,22 +146,18 @@ void init_screen_at(void *host_addr,u32 size,u32 preferred)
 
 int waitflip()
 {
-	if(waited) return flipped;
+	if(waited) return 1;
 
-	flipped = 1;
 	if(!first_fb) {
 		const u64 start = sysGetSystemTime();
 		while(gcmGetFlipStatus()!=0) {
-			if(sysGetSystemTime()-start>=FLIP_LIMIT_MS*1000) {
-				flipped = 0;
-				break;
-			}
+			if(sysGetSystemTime()-start>=FLIP_LIMIT_MS*1000) return 0;
 			usleep(200);
 		}
 	}
 	gcmResetFlipStatus();
 	waited = 1;
-	return flipped;
+	return 1;
 }
 
 int finish_rsx(u32 ms)
@@ -180,9 +175,9 @@ int finish_rsx(u32 ms)
 	return 1;
 }
 
-void flip()
+int flip()
 {
-	waitflip();
+	if(!waitflip()) return 0;
 	waited = 0;
 
 	gcmSetFlip(context,curr_fb);
@@ -194,4 +189,5 @@ void flip()
 	setRenderTarget(curr_fb);
 
 	first_fb = 0;
+	return 1;
 }
