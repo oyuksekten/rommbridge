@@ -27,8 +27,13 @@ inline constexpr char pairPlatform[] = "psp";  // what RomM is told at pairing
 inline constexpr uint64_t spareBytes = 64ull << 20;  // kept free on the drive
 inline constexpr uint64_t largestFile = 0xFFFFFFFF;  // FAT32
 inline constexpr bool ignoresCase = true;  // FAT32 takes "Game" and "game" for one name
+inline constexpr std::string_view gameDrives[] = {"ms0:", "ef0:"};  // the stick and a PSP Go's own storage
 // Whether a folder of the queue starts at a drive of games.
-inline bool on_a_drive(std::string_view folder) { return folder.starts_with("ms0:/") || folder.starts_with("ef0:/"); }
+inline bool on_a_drive(std::string_view folder) {
+    for (const std::string_view drive : gameDrives)
+        if (folder.starts_with(drive) && folder.substr(drive.size()).starts_with('/')) return true;
+    return false;
+}
 
 // The most games in one View, and the most rows of a list.
 inline constexpr int gamesShown = 7, rowsShown = 7;

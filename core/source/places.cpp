@@ -181,6 +181,12 @@ void check_disc_set(std::string_view slug, std::vector<Candidate>& candidates) {
 
 }  // namespace
 
+bool game_ending(std::string_view ending) {
+    return std::ranges::any_of(rows, [&](const Row& row) {
+        return has_word(row.endings, ending) || has_word(row.archives, ending);
+    });
+}
+
 std::string_view zip_endings(std::string_view slug) {
     const Row* row = row_for(slug, "zip");
     return row ? row->endings : std::string_view();

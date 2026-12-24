@@ -4,6 +4,8 @@
 #include "rb/places.hpp"
 #include "roms.hpp"
 
+#include <algorithm>
+#include <map>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -47,6 +49,30 @@ Names paths(const Placement& result) {
     Names all;
     for (const auto& [from, to] : result.files) all.push_back(to.folder + "/" + to.name);
     return all;
+}
+// The file with this id, in this folder of the game.
+RomFile in(int id, std::string name, std::string folder = "") {
+    RomFile result = file(std::move(name), std::move(folder));
+    result.id = id;
+    return result;
+}
+// What becomes of each file, in the order of their ids: where it goes, or why it is refused.
+Names outcome(const Placement& result) {
+    std::map<int, std::string> all;
+    for (const auto& [from, to] : result.files) all[from.id] = to.folder + "/" + to.name;
+    for (const auto& [from, why] : result.refused) all[from.id] = why;
+    Names values;
+    for (const auto& [id, value] : all) values.push_back(value);
+    return values;
+}
+// The same for every order of the files; empty when the order changes it.
+Names in_any_order(const std::string& slug, std::vector<RomFile> files) {
+    const auto by_id = [](const RomFile& a, const RomFile& b) { return a.id < b.id; };
+    std::ranges::sort(files, by_id);
+    const Names first = outcome(placed(slug, files));
+    while (std::next_permutation(files.begin(), files.end(), by_id))
+        if (outcome(placed(slug, files)) != first) return {};
+    return first;
 }
 RomFile disc_id(RomFile result, std::string id) {
     result.discId = std::move(id);
@@ -111,7 +137,8 @@ TEST(files_beside_an_eboot) {
     CHECK(refusal("psx", file("DOCUMENT.DAT")) == badType);
     CHECK(refusal("psx", file("KEYS.BIN")) == badType);
     CHECK(placed("psx", {file("Game.pbp"), file("DOCUMENT.DAT", "manual", "manual")}).refused.at(0).second == extra);
-    CHECK(placed("psx", {file("Game.pbp"), file("KEYS.BIN"), file("keys.bin")}).refused.size() == 1);
+    // Two of one name: neither is the right one.
+    CHECK(placed("psx", {file("Game.pbp"), file("KEYS.BIN"), file("keys.bin")}).refused.size() == 2);
 }
 
 TEST(each_eboot_has_a_folder_of_its_own) {
@@ -125,6 +152,46 @@ TEST(each_eboot_has_a_folder_of_its_own) {
           Names{base + "A game/EBOOT.PBP", base + "A game (2)/EBOOT.PBP"});
     // With several EBOOTs and none beside it, nobody knows whose it is.
     CHECK(placed("psx", {file("one.pbp", "1"), file("two.pbp", "2"), file("DOCUMENT.DAT")}).refused.size() == 1);
+}
+
+TEST(a_file_beside_an_eboot_stays_with_its_own_disc) {
+    const std::string base = "ms0:/PSP/GAME/CAT_PSX/";
+    RomFile gone = in(2, "two.pbp", "2");
+    gone.missing = true;
+    CHECK(in_any_order("psx", {in(1, "one.pbp", "1"), gone, in(3, "KEYS.BIN", "2"), in(4, "KEYS.BIN", "1")}) ==
+          Names{base + "A game/EBOOT.PBP", "Missing on the server", badType, base + "A game/KEYS.BIN"});
+    CHECK(in_any_order("psx", {in(1, "KEYS.BIN", "backup"), in(2, "one.pbp"), in(3, "KEYS.BIN")}) ==
+          Names{badType, base + "A game/EBOOT.PBP", base + "A game/KEYS.BIN"});
+}
+
+TEST(a_file_beside_needs_exactly_one_eboot_in_its_folder) {
+    const std::string base = "ms0:/PSP/GAME/CAT_PSX/";
+    CHECK(in_any_order("psx", {in(1, "one.pbp"), in(2, "two.pbp"), in(3, "DOCUMENT.DAT")}) ==
+          Names{base + "A game/EBOOT.PBP", base + "A game (2)/EBOOT.PBP", badType});
+    RomFile gone = in(2, "two.pbp");
+    gone.missing = true;
+    CHECK(in_any_order("psx", {in(1, "one.pbp"), gone, in(3, "KEYS.BIN")}).back() == badType);
+    RomFile left = in(1, "one.pbp", "1");
+    left.leftOut = true;
+    const Placement result = placed("psx", {left, in(2, "two.pbp", "2"), in(3, "KEYS.BIN", "1")});
+    CHECK(paths(result) == Names{base + "A game (2)/EBOOT.PBP"} || paths(result) == Names{base + "A game/EBOOT.PBP"});
+    CHECK(result.refused.size() == 1 && result.refused[0].first.id == 3);
+}
+
+TEST(a_game_name_never_takes_the_folder_of_a_program) {
+    const auto folder = [](const std::string& name, const char* id = "") {
+        return paths(rb::place({1, name, "psx", "", {disc_id(file("Disc.pbp"), id)}}, usual)).at(0);
+    };
+    const std::string base = "ms0:/PSP/GAME/CAT_PSX/";
+    for (const char* name : {"ROMMBRIDGE", "RommBridge", "rommbridgeprobe", "SaveBridge", "ARK_01234", "ark_cipl", "Cat_Games",
+                             "ARK", "update", "RetroArch"})
+        CHECK(folder(name) == base + name + " (2)/EBOOT.PBP");
+    for (const char* name : {"Arkade", "Updated", "Catalog", "RetroArch 2", "ROMMBRIDGES"})
+        CHECK(folder(name) == base + name + "/EBOOT.PBP");
+    CHECK(folder("ARK", "SCUS94154") == base + "SCUS94154/EBOOT.PBP");
+    // A second disc of such a game counts on.
+    CHECK(paths(rb::place({1, "ARK", "psx", "", {in(1, "a.pbp"), in(2, "b.pbp")}}, usual)) ==
+          Names{base + "ARK (2)/EBOOT.PBP", base + "ARK (3)/EBOOT.PBP"});
 }
 
 TEST(other_ps1_formats_wait) {

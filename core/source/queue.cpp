@@ -3,6 +3,7 @@
 #include "cue.hpp"
 #include "lock.hpp"
 #include "md5.hpp"
+#include "place_names.hpp"
 #include "queue_file.hpp"
 #include "rb/check.hpp"
 #include "rb/sha1.hpp"
@@ -78,16 +79,16 @@ Targets targets(Entry& entry) {
     if (has_zip(entry.item)) return {entry.games, entry.gameParts};
     return {entry.item.place.files, entry.parts};
 }
-bool same_path(const Place& a, const Place& b) { return a.folder == b.folder && a.name == b.name; }
+bool same_path(const Place& a, const Place& b) { return same_name(a.folder, b.folder) && same_name(a.name, b.name); }
 bool among(const std::vector<std::pair<RomFile, Place>>& files, const Place& place) {
     return std::ranges::any_of(files, [&](const auto& file) { return same_path(file.second, place); });
 }
 
 // Whether this place's file can get the name, in any case of its letters. Of what is in a zip the ending isn't known before.
 bool can_have(const Place& place, std::string_view folder, std::string_view name) {
-    if (!is_unpacked(place)) return place.folder == folder && same_text(place.name, name);
+    if (!is_unpacked(place)) return same_name(place.folder, folder) && same_text(place.name, name);
     const auto stem = [](std::string_view text) { return text.substr(0, text.rfind('.')); };
-    return place.gameFolder == folder && same_text(stem(place.name), stem(name));
+    return same_name(place.gameFolder, folder) && same_text(stem(place.name), stem(name));
 }
 
 struct Change {

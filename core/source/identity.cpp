@@ -1,13 +1,13 @@
 #include "rb/identity.hpp"
 
-#include "text.hpp"
+#include "place_names.hpp"
 
 #include <algorithm>
 
 namespace rb {
 namespace {
 
-constexpr size_t idLetters = 4, idDigits = 5, mostEnding = 4;
+constexpr size_t idLetters = 4, idDigits = 5;
 
 bool letter(char c) { return lower(c) >= 'a' && lower(c) <= 'z'; }
 bool digit(char c) { return c >= '0' && c <= '9'; }
@@ -29,14 +29,9 @@ std::string id_in(std::string_view name) {
     return {};
 }
 
-// Without its ending. A folder's name can have dots too, so only something like ".iso" counts as one.
+// Without its ending. A folder's name can have dots too, so only the ending of a game's file counts as one.
 std::string_view without_ending(std::string_view name) {
-    const size_t dot = name.rfind('.');
-    if (dot == name.npos) return name;
-    const std::string_view ending = name.substr(dot + 1);
-    const bool known = !ending.empty() && ending.size() <= mostEnding && std::ranges::all_of(ending, alphanumeric) &&
-                       std::ranges::any_of(ending, letter);
-    return known ? name.substr(0, dot) : name;
+    return game_ending(lower(ending_of(name))) ? stem_of(name) : name;
 }
 
 }  // namespace

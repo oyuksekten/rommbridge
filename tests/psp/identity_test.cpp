@@ -38,6 +38,13 @@ TEST(stems_are_the_name_without_its_ending_in_lower_case) {
     CHECK(rb::key_of_name("Alpha v1.2").stem == "alpha v1.2");
 }
 
+TEST(a_dot_in_a_folder_name_is_no_ending) {
+    CHECK(rb::key_of_name("Dr.Foo").stem == "dr.foo");
+    CHECK(rb::same_game(rb::key_of_name("Dr.Foo"), rb::key_of_name("Dr.Foo.iso")));
+    for (const char* name : {"Alpha.CSO", "Alpha.pbp", "Alpha.zip", "Alpha.gba", "Alpha.unif", "Alpha.z64"})
+        CHECK(rb::key_of_name(name).stem == "alpha");
+}
+
 TEST(a_game_has_the_key_of_its_name_on_the_server) {
     CHECK(rb::key_of(named("Alpha [ULUS10025].iso", "other.iso")).id == "ULUS10025");
     CHECK(rb::key_of(named("", "Beta.iso")).stem == "beta");

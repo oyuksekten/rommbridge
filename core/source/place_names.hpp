@@ -16,6 +16,8 @@ inline constexpr char missingFile[] = "Missing on the server";
 
 // The endings of the games that are in a zip of this console; empty when its zips aren't unpacked. Each console has its own.
 std::string_view zip_endings(std::string_view slug);
+// Whether a game's file can have this ending, in small letters. Each console has its own.
+bool game_ending(std::string_view ending);
 
 // words has spaces between them.
 bool has_word(std::string_view words, std::string_view word);
@@ -28,7 +30,7 @@ std::string fit(std::string_view stem, const std::string& tail);
 std::string clean_name(std::string_view text);
 // The name, cut to length, with " (number)" before its ending when number is over 1.
 std::string numbered(const std::string& name, int number);
-// The same for two names that are one file or folder on the games' drive.
+// The same for two names that are one file or folder on the games' drive. Only the case of A to Z is folded.
 inline std::string name_key(std::string name) { return ignoresCase ? lower(name) : name; }
 inline bool same_name(std::string_view a, std::string_view b) { return ignoresCase ? same_text(a, b) : a == b; }
 // The folder chosen in Settings without slashes at its end. Empty unless it is a folder below root, such as "ms0:/".

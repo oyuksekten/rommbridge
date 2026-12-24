@@ -4,6 +4,7 @@
 #include "rb/identity.hpp"
 
 #include <algorithm>
+#include <tuple>
 
 namespace rb {
 namespace {
@@ -77,13 +78,21 @@ std::string_view beside_eboot(std::string_view name) {
     return {};
 }
 
+// Folders in PSP/GAME that belong to programs, so no game's name may be theirs.
+bool program_folder(std::string_view name) {
+    const std::string small = lower(name);
+    return small.starts_with("ark_") || small.starts_with("cat_") ||
+           has_word("rommbridge rommbridgeprobe savebridge ark update retroarch", small);
+}
+
 // The folders of a PSP's games, with the usual ones for those that aren't chosen or can't be used.
 Folders folders_of(const Folders& chosen) {
     Folders result = chosen;
-    if (result.drive != "ms0:" && result.drive != "ef0:") result.drive = games_drive();
+    if (!std::ranges::contains(gameDrives, result.drive)) result.drive = games_drive();
     const auto use = [](std::string& folder, const std::string& usual) {
-        std::string good = folder_below("ms0:/", folder);
-        if (good.empty()) good = folder_below("ef0:/", folder);
+        std::string good;
+        for (const std::string_view drive : gameDrives)
+            if (good.empty()) good = folder_below(std::string(drive) + "/", folder);
         folder = good.empty() ? usual : good;
     };
     use(result.discs, result.drive + "/ISO");
@@ -102,39 +111,63 @@ std::string retro_folder(const Rom& rom, const Folders& folders) {
 }
 
 // The folder of each accepted EBOOT and of the files beside it, by their place in candidates; empty for the others.
-// A file with no EBOOT to go with is refused.
+// A file beside goes only with the one EBOOT of its own folder on the server; else it is refused.
 std::vector<std::string> eboot_folders(const Rom& rom, const Folders& folders, std::vector<Candidate>& candidates) {
     std::vector<std::string> result(candidates.size());
-    std::vector<size_t> eboots;
-    std::set<std::string> taken;
+    const auto of_eboots = [](const Candidate& c) { return c.row && c.row->kind == Kind::Eboot; };
+    std::vector<size_t> eboots, besides;  // the refused EBOOTs too
+    for (size_t i = 0; i < candidates.size(); ++i)
+        if (of_eboots(candidates[i])) (beside_eboot(candidates[i].name).empty() ? eboots : besides).push_back(i);
+    // By where they are on the server, so that the order of the files doesn't change who gets which number.
+    std::ranges::sort(eboots, {}, [&](size_t at) {
+        const RomFile& file = *candidates[at].file;
+        return std::tie(file.folder, file.name, file.id);
+    });
+
     const std::string& root = rom.platformSlug == "psx" ? folders.psOne : folders.pspEboots;
-    const auto eboot = [](const Candidate& c) { return c.row && c.row->kind == Kind::Eboot; };
-    for (size_t i = 0; i < candidates.size(); ++i) {
-        const Candidate& c = candidates[i];
-        if (!c.refusal.empty() || !eboot(c) || !beside_eboot(c.name).empty()) continue;
-        std::string name = is_disc_id(c.file->discId) ? c.file->discId : folder_name(rom.name);
-        if (name.empty()) name = folder_name(stem_of(c.file->name));
-        if (name.empty()) name = "game";
+    std::set<std::string> taken;
+    for (const size_t at : eboots) {
+        const Candidate& c = candidates[at];
+        if (!c.refusal.empty()) continue;
+        std::string name = c.file->discId;
+        if (!is_disc_id(name)) {
+            name = folder_name(rom.name);
+            if (name.empty()) name = folder_name(stem_of(c.file->name));
+            if (name.empty()) name = "game";
+            if (program_folder(name)) taken.insert(name_key(name));
+        }
         std::string own = name;
         for (int number = 2; !taken.insert(name_key(own)).second; ++number)
             own = fit(name, " (" + std::to_string(number) + ")");
-        result[i] = root + "/" + own;
-        eboots.push_back(i);
+        result[at] = root + "/" + own;
     }
-    std::set<std::string> there;  // the files beside, each once in a folder
-    for (size_t i = 0; i < candidates.size(); ++i) {
-        Candidate& c = candidates[i];
-        if (!c.refusal.empty() || !eboot(c) || beside_eboot(c.name).empty()) continue;
-        auto own = std::ranges::find_if(eboots, [&](size_t at) { return candidates[at].file->folder == c.file->folder; });
-        if (own == eboots.end() && eboots.size() == 1) own = eboots.begin();
-        if (own == eboots.end()) c.refusal = badType;
-        else if (!there.insert(result[*own] + "/" + c.name).second) c.refusal = extraFile;
-        else result[i] = result[*own];
+
+    std::map<std::string, int> wanted;  // accepted files beside, by where they would go
+    std::vector<std::pair<size_t, std::string>> paired;
+    for (const size_t at : besides) {
+        Candidate& c = candidates[at];
+        if (!c.refusal.empty()) continue;
+        const auto here = [&](size_t eboot) { return candidates[eboot].file->folder == c.file->folder; };
+        const auto own = std::ranges::find_if(eboots, here);
+        if (std::ranges::count_if(eboots, here) != 1 || !candidates[*own].refusal.empty() || candidates[*own].file->leftOut) {
+            c.refusal = badType;
+            continue;
+        }
+        result[at] = result[*own];
+        const std::string target = result[at] + "/" + c.name;
+        if (!c.file->leftOut) ++wanted[target];
+        paired.emplace_back(at, target);
     }
+    for (const auto& [at, target] : paired)
+        if (wanted[target] > 1) candidates[at].refusal = extraFile;
     return result;
 }
 
 }  // namespace
+
+bool game_ending(std::string_view ending) {
+    return ending == "zip" || std::ranges::any_of(rows, [&](const Row& row) { return has_word(row.endings, ending); });
+}
 
 std::string_view zip_endings(std::string_view slug) {
     const Row* row = row_for(slug, "zip");
