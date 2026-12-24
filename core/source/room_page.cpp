@@ -109,8 +109,9 @@ RoomNow plan_for(const RoomWish& wish, const std::vector<Installed>& games, cons
 
 bool fits_with_confirmed(const RoomNow& now, uint64_t free) {
     uint64_t bytes = 0;
+    const bool unfinished = now.taken > spareBytes;  // without one nothing is deleted, also when less than that is free
     for (const size_t at : now.plan.order) {
-        if (sum(free, bytes) >= now.taken) break;
+        if (!unfinished || sum(free, bytes) >= now.taken) break;
         bytes = sum(bytes, now.plan.rows[at].game.bytes);
     }
     return sum(now.plan.free, bytes) >= now.plan.needed;

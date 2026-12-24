@@ -322,6 +322,60 @@ TEST(paging_and_held_keys_stop_at_go_back) {
     }
 }
 
+// The question with up to three groups: on RomM, not there, and there only as a file that a PSP can't use. From each row.
+TEST(no_page_or_held_key_ever_passes_go_back) {
+    const std::vector<std::pair<Key, bool>> ways = {{Key::Next, false}, {Key::Next, true}, {Key::Down, true}, {Key::Right, true}};
+    int twoHeadings = 0;
+    for (const int onRomm : {0, 2})
+        for (const int gone : {0, 1, 4, 6, 9})
+            for (const int packed : {0, 1, 2, 6}) {
+                const int games = onRomm + gone + packed;
+                if (games == 0) continue;
+                Psp psp;
+                psp.add("Large", 7'000'000);
+                const auto own = [&](const std::string& name, int count, const char* ending) {
+                    for (int i = 0; i < count; ++i) {
+                        const std::string each = name + ", the long way back " + std::to_string(10 + i);
+                        if (ending) psp.add(each, 1000, "psp", ending);
+                        psp.put("ms0:/ISO/" + each + ".iso", an_iso("", 7'200'000 / static_cast<size_t>(games)));
+                    }
+                };
+                own("Copper Kid", onRomm, ".iso");
+                own("Silver Kid", gone, nullptr);
+                own("Packed Kid", packed, ".7z");
+                psp.files.space = rb::spareBytes + 100'000;
+                psp.start();
+                psp.download_one("Large");
+                for (int i = 0; i < games; ++i) psp.press({Key::Ok, Key::Down});
+                psp.press(Key::Downloads);
+                CHECK(psp.view().title == "Delete " + std::to_string(games) + (games == 1 ? " game?" : " games?"));
+                twoHeadings += all_text(psp.view()).find("so gone for good:|||") != std::string::npos && packed > 0;
+                for (int start = 0;; ++start) {
+                    bool last = false;
+                    for (const auto& [key, repeated] : ways) {
+                        psp.press({Key::Back, Key::Downloads});
+                        for (int i = 0; i < start; ++i) psp.press(Key::Down);
+                        last = at_cursor(psp) == "Go back";
+                        for (int i = 0; i < 20; ++i) {
+                            psp.app->key(key, repeated);
+                            if (at_cursor(psp) != "Delete and download") continue;
+                            std::printf("  %d on RomM, %d gone, %d packed, from row %d, %s\n", onRomm, gone, packed, start,
+                                        key == Key::Next ? "R" : key == Key::Down ? "held Down" : "held Right");
+                            CHECK(!"past the safe answer");
+                            break;
+                        }
+                        CHECK(at_cursor(psp) == "Go back");
+                    }
+                    if (last) break;
+                }
+                psp.press(Key::Ok);
+                CHECK(psp.view().kind == Kind::Room);
+                psp.download().download();
+                CHECK(!psp.ticked("Kid") && !psp.ticked("Large") && psp.files.files.size() >= static_cast<size_t>(games));
+            }
+    CHECK(twoHeadings > 10);
+}
+
 TEST(the_question_names_all_games_that_would_be_gone) {
     Psp psp;
     psp.add("Large", 7'000'000);
@@ -414,6 +468,42 @@ TEST(confirmed_games_are_no_room_once_their_download_has_ended) {
         psp.press(Key::Back).download().download();
         CHECK(psp.holds("ms0:/ISO/Own.iso") && !psp.holds("ms0:/ISO/Small.iso"));
     }
+}
+
+// The 64 MB that always stay free are no need of a download that is gone. Own was confirmed for Large.
+TEST(only_unfinished_downloads_need_the_confirmed_games) {
+    enum class Left { Nothing, Large, Beta };  // the download that isn't finished
+    const uint64_t spare = rb::spareBytes;
+    for (const Left left : {Left::Nothing, Left::Large, Left::Beta})
+        for (const uint64_t free : {uint64_t{0}, uint64_t{1}, spare / 2, spare - 100'000, spare - 1, spare, spare + 1, spare + 999,
+                                    spare + 1000, spare + 1001, spare + 100'000, spare + 149'999, spare + 150'000}) {
+            Psp psp;
+            psp.add("Large", 300'000);
+            psp.add("Small", 150'000);
+            psp.put("ms0:/ISO/Own.iso", an_iso("", 70 * MB));
+            psp.start();
+            if (left == Left::Beta) psp.download_one("Beta").press(Key::Select).press({Key::Back, Key::Back, Key::Back});
+            psp.files.freeOn["ms0:"] = free;
+            psp.download_one("Large").press({Key::Ok, Key::Downloads, Key::Right, Key::Ok});
+            CHECK(psp.view().title == "Downloads" && has(row(psp.view(), "Large").text, "Large"));
+            if (left != Left::Large) {
+                psp.downloads.refuses[rb::file_address(origin, 14, 140, "Large.iso")] = FetchEnd::Missing;
+                psp.download().download();
+                CHECK(row(psp.view(), "Large").note.starts_with("Needs attention"));
+            }
+            psp.press({Key::Back, Key::Back});
+            psp.to_game("Small").press({Key::Ok, Key::Ok});
+            const uint64_t needed = left == Left::Large ? 300'000 : left == Left::Beta ? 1000 : 0;  // Beta or Large, still to come
+            const bool fits = free >= spare + needed + 150'000, goesAnyway = needed > 0 && free < spare + needed;
+            const bool asks = !fits && !goesAnyway;
+            if ((psp.view().kind == Kind::Room) != asks)
+                std::printf("  left %d, free: 64 MB %+lld\n", static_cast<int>(left), static_cast<long long>(free - spare));
+            CHECK(psp.view().kind == (asks ? Kind::Room : Kind::Downloads));
+            if (!asks) continue;
+            CHECK(row(psp.view(), "Own").tick == rb::Tick::On);
+            psp.press(Key::Back).download().download();
+            CHECK(psp.holds("ms0:/ISO/Own.iso") && !psp.holds("ms0:/ISO/Small.iso"));
+        }
 }
 
 // Large needs only Rare, which was ticked first.

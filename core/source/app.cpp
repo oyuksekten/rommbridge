@@ -1190,12 +1190,13 @@ private:
         Page& shown = page(Screen::Question);
         const bool pages = key == Key::Previous || key == Key::Next, forward = key == Key::Down || key == Key::Right || key == Key::Next;
         if (!pages && !forward && key != Key::Up && key != Key::Left) return;
-        int by = pages ? listStep : 1;
-        if (forward && (pages || repeated)) {
-            const size_t safe = shown.rows.size() - answers_.size();
-            by = std::min(by, static_cast<int>(safe - std::min(safe, shown.cursor)));
-        }
+        const int by = pages ? listStep : 1;
+        const size_t last = std::max(shown.cursor, shown.rows.size() - answers_.size());
         move_in_list(shown, forward ? by : -by);
+        if (forward && (pages || repeated) && shown.cursor > last) {
+            shown.cursor = last;
+            scroll(shown);
+        }
     }
     void key_on_question(Key key) {
         if (key != Key::Ok && key != Key::Back) return;
