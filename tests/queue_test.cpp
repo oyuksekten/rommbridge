@@ -416,8 +416,8 @@ TEST(time_at_the_drive_is_not_the_servers) {
     };
     world.http.onChunk = [&](size_t sent) {
         if (sent == 0) {
-            quiet(3);
-            CHECK(silent() == 3);  // since the request
+            quiet(4);
+            CHECK(silent() == 4);  // since the request
         } else if (sent == 400) {
             CHECK(silent() == 0);
             quiet(4);
@@ -1921,6 +1921,23 @@ TEST(two_owners) {
     // The app finds what the helper did.
     both.app.run();
     CHECK(both.app.all_ready() && both.app.queue.items().size() == 4);
+}
+
+TEST(the_lease_costs_little) {
+    // Ten minutes of a download, and of waiting for the server.
+    for (const bool waiting : {false, true}) {
+        World world(1 << 20);
+        const Item one = game(world.http, 1, 40 * 600);
+        world->queue.add({one});
+        int writes = 0;
+        world.files.before = [&](std::string_view call, const std::string& path) { writes += call == "write_atomic" && path == leaseFile; };
+        if (waiting) world.http.next = {1000, FetchEnd::Offline};
+        world.http.onChunk = [&](size_t) { ++world.clock; };
+        world->onWait = [&] { world->stop = world->waited >= 600; };
+        world->run();
+        CHECK(waiting ? world->waited == 600 : world.complete(one));
+        CHECK(writes >= 190 && writes <= 205);
+    }
 }
 
 TEST(dead_owner_is_replaced) {

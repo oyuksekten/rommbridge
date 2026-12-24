@@ -451,7 +451,9 @@ TEST(no_late_bytes_after_a_lost_lease) {
     one.console->queue.add({one.item});
     const std::string part = roms + "a.bin.part";
     one.http.onChunk = [&](size_t sent) {
-        if (sent == 80) one.ps3.disk.put(leaseFile, "helper\t" + std::to_string(++one.clock) + "\t99\theld\n");
+        if (sent != 80) return;
+        one.clock += 10;  // blocked for so long that the other program could take it
+        one.ps3.disk.put(leaseFile, "helper\t" + std::to_string(one.clock) + "\t99\theld\n");
     };
     one.console->run();
     CHECK(one.console->state("1") == State::Waiting && one.ps3.disk.handles.empty());

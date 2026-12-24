@@ -763,7 +763,7 @@ struct Way {
         if (shape.replace && shape.keep) old[zipPath] = oldZip;
         item.replace = shape.replace;
         for (const auto& [path, content] : old) world.put(path, content);
-        world.http.onChunk = [this](size_t sent) { world.clock += sent % 400 == 0; };
+        world.http.onChunk = [this](size_t sent) { world.clock += sent % 400 == 0 ? 3 : 0; };
         world.files.before = [this](std::string_view, const std::string&) { look(); };
     }
     void fail(const char* what) {

@@ -15,7 +15,11 @@ const std::string askPath = std::string(dataFolder) + "/queue.ask";
 constexpr uint64_t staleSeconds = 10;
 // The clock can jump between two looks, so one look counts for at most maxStep seconds, and a time written in the file is
 // believed only once the owner has also been silent for longer than one such step.
-constexpr uint64_t maxStep = 3, silentSeconds = 5;
+constexpr uint64_t maxStep = 3, silentSeconds = 6;
+// How often the owner renews. Others then see the same content for less than that, and with a jump in between it counts for
+// less than renewSeconds + maxStep. After the jump the owner renews at once.
+constexpr uint64_t renewSeconds = 3;
+static_assert(renewSeconds + maxStep <= silentSeconds);
 // How long the owner goes on when it can't renew. Shorter than staleSeconds, so nobody else has it yet.
 constexpr uint64_t unsureSeconds = 8;
 
@@ -79,6 +83,7 @@ bool Lease::take() {
         if (asking_) ask();
         return false;
     }
+    const uint64_t begun = now();
     const std::string mine = line(true);
     std::string stored;
     failed_ = !files_.write_atomic(leasePath, mine) || read_line(files_, leasePath, stored) != FileResult::Ok;
@@ -86,8 +91,15 @@ bool Lease::take() {
     if (askThere) files_.remove(askPath);
     asking_ = false;
     held_ = true;
-    renewed_ = now();
+    renewed_ = begun;
     return true;
+}
+
+bool Lease::keep() {
+    const uint64_t time = now();
+    if (!held_ || time == tried_ || distance(time, renewed_) < renewSeconds) return held_;
+    tried_ = time;
+    return renew();
 }
 
 bool Lease::renew() {
@@ -97,8 +109,9 @@ bool Lease::renew() {
         const FileResult result = read_line(files_, leasePath, text);
         const auto record = parse(text);
         if (record && record->owner != owner_) return held_ = false;
+        const uint64_t begun = now();
         if (result != FileResult::Failed && files_.write_atomic(leasePath, line(true))) {
-            renewed_ = now();
+            renewed_ = begun;
             return true;
         }
     } catch (const std::exception&) {

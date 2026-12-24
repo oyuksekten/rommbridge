@@ -244,7 +244,7 @@ public:
             }
             stop_ = &stop;
             leaving_ = broken_ = saveFailed_ = false;
-            renewedAt_ = lastSecond_ = lease_.now();
+            lastSecond_ = lease_.now();
             failures_ = 0;
             const bool loaded = load(), signedOut = loaded && work();
             set_line(signedOut ? Line::SignedOut : Line::Idle);
@@ -505,14 +505,9 @@ private:
 
     // ---- The lease, and when to stop
 
-    // Asked right before every change on the disk, because the call before it may have blocked for long. When the second
-    // is still the same, the lease was renewed less than a second ago.
+    // Asked right before every change on the disk, because the call before it may have blocked for long.
     bool still_ours() {
-        const uint64_t now = lease_.now();
-        if (!broken_ && now != renewedAt_) {
-            renewedAt_ = now;
-            broken_ = !lease_.renew();
-        }
+        broken_ = broken_ || !lease_.keep();
         return !broken_;
     }
 
@@ -521,8 +516,8 @@ private:
     bool going() {
         if (!still_ours()) return false;
         leaving_ = leaving_ || *stop_;
-        if (!leaving_ && lastSecond_ != renewedAt_) {
-            lastSecond_ = renewedAt_;
+        if (const uint64_t now = lease_.now(); !leaving_ && lastSecond_ != now) {
+            lastSecond_ = now;
             leaving_ = lease_.asked();
             try {
                 if (!save_changes()) return false;
@@ -1011,11 +1006,11 @@ private:
         Part& part = entry.parts[i];
         show(entry, State::Checking);
         std::atomic<bool> stop = !going();
-        uint64_t shownAt = renewedAt_;
+        uint64_t shownAt = lastSecond_;
         const auto progress = [&](uint64_t checked) {
             stop = !going();
-            if (shownAt == renewedAt_) return;  // for the player, once a second is enough
-            shownAt = renewedAt_;
+            if (shownAt == lastSecond_) return;  // for the player, once a second is enough
+            shownAt = lastSecond_;
             const std::lock_guard<Lock> guard(lock_);
             entry.item.checked = checked;
         };
@@ -1279,8 +1274,8 @@ private:
         uint64_t shownAt = 0;
         const auto progress = [&](uint64_t bytes) {
             const bool goes = going();
-            if (shownAt == renewedAt_) return goes;
-            shownAt = renewedAt_;
+            if (shownAt == lastSecond_) return goes;
+            shownAt = lastSecond_;
             const std::lock_guard<Lock> guard(lock_);
             entry.item.checked = before + bytes;
             return goes;
@@ -1544,7 +1539,7 @@ private:
     bool resting_ = false;  // all is done but what failed. That waits for pause_ more runs
     int pause_ = 0, failedRuns_ = 0;  // failedRuns_: in a row, up to quickRuns
     Account known_;  // the last one that work or has_news saw
-    uint64_t renewedAt_ = 0, lastSecond_ = 0;
+    uint64_t lastSecond_ = 0;  // when going last looked for changes and at queue.ask
     uint64_t heardAt_ = 0;  // when the server sent the last bytes, later by the time spent at the drive since
     Entry* current_ = nullptr;
     State shown_ = State::Waiting;  // the last state given to show
