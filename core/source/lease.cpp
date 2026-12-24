@@ -81,11 +81,8 @@ bool Lease::take() {
     }
     const std::string mine = line(true);
     std::string stored;
-    if (!files_.write_atomic(leasePath, mine) || read_line(files_, leasePath, stored) != FileResult::Ok ||
-        stored != mine) {
-        failed_ = true;
-        return false;
-    }
+    failed_ = !files_.write_atomic(leasePath, mine) || read_line(files_, leasePath, stored) != FileResult::Ok;
+    if (failed_ || stored != mine) return false;
     if (askThere) files_.remove(askPath);
     asking_ = false;
     held_ = true;

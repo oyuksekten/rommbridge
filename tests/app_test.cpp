@@ -4268,6 +4268,36 @@ TEST(a_left_out_package_counts_also_after_short_memory) {
     CHECK(done && late > 0);
 }
 
+// The server refused the old token, and the first run after the new sign-in has little memory.
+TEST(a_new_sign_in_without_memory_is_not_refused) {
+    bool done = false;
+    for (int good = 0; good < 3000 && !done; ++good) {
+        Ps3 ps3;
+        ps3.downloads.next = {FetchEnd::Unauthorized};
+        start_alpha(ps3).download();
+        CHECK(has(ps3.view().title, "Sign in"));
+        ps3.site.polls = {"approved"};
+        ps3.pass(6);
+        CHECK(ps3.view().kind == Kind::Home);
+        try {
+            const ShortMemory memory(good);
+            ps3.app->work(Worker::Downloads);
+        } catch (const std::bad_alloc&) {
+            // From the test's own tick, in the wait for more memory.
+        }
+        done = !ShortMemory::failed();
+        ps3.pass(2);
+        CHECK(ps3.view().kind == Kind::Home);
+        ps3.download().download();
+        CHECK(ps3.view().kind == Kind::Home && ps3.files.files.contains("/dev_hdd0/ROMS/snes/alpha.sfc"));
+        if (check::failed) {
+            std::printf("  allocation %d\n", good);
+            break;
+        }
+    }
+    CHECK(done);
+}
+
 // ---- With nothing to do
 
 TEST(an_idle_app_leaves_the_drive_alone) {

@@ -142,6 +142,32 @@ TEST(waiting_asker_keeps_its_place) {
     CHECK(!two.files.files.contains(askFile));
 }
 
+TEST(only_the_drive_fails) {
+    Two two;
+    CHECK(two.helper.take() && !two.app.take() && !two.app.failed());
+    two.helper.give();
+    // The other owner writes between this one's write and its look at it.
+    bool written = false;
+    two.files.before = [&](std::string_view call, const std::string& path) {
+        if (path != leaseFile) return;
+        if (written && call == "read") two.files.files[leaseFile].data = "helper\t1700000000\t9\theld\n";
+        written = call == "write_atomic";
+    };
+    CHECK(!two.app.take() && !two.app.failed());
+    two.files.files.erase(leaseFile);
+    for (const std::string broken : {"write_atomic", "read"}) {
+        written = false;
+        two.files.before = [&](std::string_view call, const std::string& path) {
+            if (path != leaseFile) return;
+            if (call == broken && (written || call == "write_atomic")) two.files.failAt = two.files.calls + 1;
+            written = call == "write_atomic";
+        };
+        CHECK(!two.app.take() && two.app.failed());
+    }
+    two.files.before = {};
+    CHECK(two.app.take() && !two.app.failed());
+}
+
 TEST(full_disk) {
     Two two;
     CHECK(two.app.take());

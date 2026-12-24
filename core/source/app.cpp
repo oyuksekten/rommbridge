@@ -433,8 +433,11 @@ private:
     }
     Account account_for_queue() {
         const std::lock_guard<Lock> guard(accountLock_);
-        queueToken_ = account_.token;
-        return account_;
+        // Both or neither: a token that the queue didn't get must not count as refused.
+        Account account = account_;
+        std::string token = account.token;
+        queueToken_.swap(token);
+        return account;
     }
     // The last token that the server refused for a download.
     std::string refused_token() const {
