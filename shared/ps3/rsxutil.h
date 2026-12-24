@@ -26,7 +26,13 @@ void setRenderTarget(u32 index);
 void init_screen(void *host_addr,u32 size);
 /* As init_screen, at `preferred` (a VIDEO_RESOLUTION_*) when the TV takes it; 0 keeps the system's resolution. */
 void init_screen_at(void *host_addr,u32 size,u32 preferred);
-void waitflip();
+/* Waits until the last flip has happened, so that color_buffer[curr_fb] is no longer on the screen. At most FLIP_LIMIT_MS:
+   returns 0 when it didn't happen by then. A second call before the next flip() returns the same at once. */
+#define FLIP_LIMIT_MS	200
+int waitflip();
+/* Calls waitflip() itself when that wasn't done. */
 void flip();
+/* Waits until the RSX has done all it was told, at most `ms`. Returns 0 when it hasn't. */
+int finish_rsx(u32 ms);
 
 #endif

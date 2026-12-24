@@ -18,7 +18,7 @@ Repository `savebridge-ps`, branch `open-source`, commit `e35c47ab2eb7870cb53f98
 | `ps3/build.sh` | same path | rewritten: no keys, secrets, engine or updates; doesn't build the images |
 | `ps3/source/probe.cpp` | `ps3/source/cellos/probe_main.cpp`, `system.cpp` | new program; the text drawing, screen and network start follow the original |
 | `shared/ps3/compat.hpp` | `ps3/source/compat.hpp` | shorter |
-| `shared/ps3/rsxutil.cpp`, `rsxutil.h` | `ps3/source/cellos/` | no; first from PSL1GHT's `samples/graphics/blitting` |
+| `shared/ps3/rsxutil.cpp`, `rsxutil.h` | `ps3/source/cellos/` | `waitflip` ends after 200 ms, says whether the flip happened and can be called before `flip`; `finish_rsx` is new; first from PSL1GHT's `samples/graphics/blitting` |
 | `shared/ps3/keyboard.hpp`, `keyboard.cpp` | `ps3/include/ps3/keyboard.hpp`, `ps3/source/cellos/keyboard.cpp` | the include path; `close` is new |
 | `shared/logo.svg`, `ps3/pkgfiles/ICON0.PNG`, `ps3/assets/logo.png` | `ps3/pkgfiles/ICON0.PNG` | redrawn: only the frame and the bridge are SaveBridge's, the arrow and the tray are new. Both pictures are made from the SVG |
 | `shared/ui/ps/gfx.hpp`, `gfx_sdl.cpp` | `common/sdl/include/ps/gfx.hpp`, `common/sdl/gfx_sdl.cpp` | shorter: no logos, no pictures from files; what allocates isn't `noexcept`, and with little memory nothing leaks and what couldn't be made is tried again |
