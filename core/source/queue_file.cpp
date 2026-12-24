@@ -164,7 +164,9 @@ void write_entry(std::string& text, const Entry& entry) {
     out.add(stages[static_cast<size_t>(entry.stage)]);
     for (const bool flag : {item.replace, item.sizeOnly, entry.removed, entry.clash}) out.add(flag ? "1" : "0");
     out.add(entry.parts.size());
-    if (has_zip(item)) out.add(entry.games.size());
+    const bool top = entry.top && !placed;
+    if (has_zip(item) || top) out.add(entry.games.size());
+    if (top) out.add("1");  // only when it is needed: the first versions don't know it
     for (size_t i = 0; i < entry.parts.size(); ++i)
         write_file(rows, item.place.files[i].first, item.place.files[i].second, entry.parts[i]);
     for (size_t i = 0; i < entry.games.size(); ++i)
@@ -218,14 +220,15 @@ void read_entry(Reader& in, Entry& entry) {
     entry.stage = static_cast<Stage>(in.choice(stages));
     for (bool* flag : {&item.replace, &item.sizeOnly, &entry.removed, &entry.clash}) *flag = in.flag();
     const size_t files = in.number<size_t>();
-    const bool more = in.ok() && !in.line_done();  // only with a zip to unpack
+    const bool more = in.ok() && !in.line_done();  // only with a zip to unpack, or at the top
     const size_t games = more ? in.number<size_t>() : 0;
+    if (in.ok() && !in.line_done()) in.require(entry.top = in.flag());
     in.require(in.line_done() && (item.state == State::Ready) == (entry.stage == Stage::Placed));
     for (size_t i = 0; i < files && in.ok(); ++i) read_file(in, item.place.files, entry.parts);
     for (size_t i = 0; i < games && in.ok(); ++i) read_file(in, entry.games, entry.gameParts);
-    in.require(more == has_zip(item) && usable(item) && usable_games(entry));
+    in.require(more == (has_zip(item) || entry.top) && (games == 0 || has_zip(item)) && usable(item) && usable_games(entry));
     if (entry.stage == Stage::Fetching) return;
-    in.require(!more || games > 0);
+    in.require(!has_zip(item) || games > 0);
     in.require(std::ranges::all_of(entry.gameParts, &Part::checked));
     for (size_t i = 0; i < entry.parts.size(); ++i)
         in.require(entry.parts[i].checked || (entry.stage == Stage::Placed && is_unpacked(item.place.files[i].second)));

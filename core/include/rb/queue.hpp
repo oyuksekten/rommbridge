@@ -136,6 +136,7 @@ public:
     // NeedsAttention with a reason; resume can't repair it. An id that is already queued is ignored, unless that
     // item is Ready or NeedsAttention: then the new one takes over, at the end of the queue. A whole game also takes over
     // from each download of only a licence that is NeedsAttention and is its own or has the same file.
+    // With smallFirst, one under smallBytes goes before the larger ones that haven't started and aren't there by to_top.
     void add(std::vector<Item>);
     void pause(std::string_view id);
     // Until resume_all, nothing starts and unfinished items are shown as Paused. Items paused singly stay paused after it.
@@ -144,6 +145,9 @@ public:
     // For Paused and NeedsAttention. A file that was damaged or changed on the server starts again from zero. When its size
     // changed on the server that fails again: add the game with fresh details from RomM instead, which replaces the item.
     void resume(std::string_view id);
+    // Puts it before all that haven't started; the running one goes on. A restart keeps the place. When the server can't
+    // send it, it goes behind the others all the same. Does nothing for the running one and those that are Ready.
+    void to_top(std::string_view id);
     // Also deletes what was downloaded, but never a finished game.
     void remove(std::string_view id);
     // Takes those of these ids that are Ready off the list, in one change. The games stay, and finished_in still knows them
@@ -153,6 +157,12 @@ public:
     // five when the wait before it ended this way too, and the next waits are short again. It also counts during an attempt,
     // for the wait after it. Call it once each time the network comes back. It does nothing at other times.
     void network_back();
+
+    // With asksWhoFailed: called on run's thread after each third network failure in a row, of whatever games, to join the
+    // network again. Any answer from the server starts the count again. It may call the queue's methods but run, such as
+    // network_back once it has joined. The queue can't end it, so it has to return soon when the app closes.
+    // Call this before the first run.
+    void on_rejoin(std::function<void()>);
 
     // In the order in which they are downloaded, and those that are Ready among them in the order in which they finished.
     // Without rom.files and place.refused, which the queue doesn't keep.

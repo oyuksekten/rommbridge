@@ -16,6 +16,7 @@ namespace rb {
 struct Request {
     std::string method, url, body, bearer;
     size_t maxBytes = 4u << 20;
+    std::function<bool()> keepGoing = nullptr;  // optional, as in Fetch
 };
 struct Reply {
     long status = 0;

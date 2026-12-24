@@ -2321,9 +2321,9 @@ private:
     std::optional<Pairing> pairing_;
 
     std::vector<Console> consoles_;  // all with games, first those that the PS3 can play
-    Remembered showAll_{std::string(data_folder()) + "/consoles.txt", "all\n", "playable\n"};
-    Remembered keepZips_{std::string(data_folder()) + "/keep-zips.txt", "keep\n", "delete\n", false, false,
-                         !canKeepZips};  // without the setting the file is never read, and no zip stays
+    Remembered showAll_{.path = std::string(data_folder()) + "/consoles.txt", .yesLine = "all\n", .noLine = "playable\n"};
+    Remembered keepZips_{.path = std::string(data_folder()) + "/keep-zips.txt", .yesLine = "keep\n", .noLine = "delete\n",
+                         .known = !canKeepZips};  // without the setting the file is never read, and no zip stays
     int homeCursor_ = 0, homeFirst_ = 0;        // places in consoles_
     std::map<std::string, PictureFile> icons_;  // by Console::icon, at most iconsKept
     std::set<std::string> noIcon_;              // those that the server doesn't have. Never written to the drive
@@ -2332,7 +2332,8 @@ private:
     std::vector<int> platformsAsked_;  // the same for the server, chosen when the list was opened: empty for all consoles
     std::string search_;
     GameList games_;
-    Remembered asList_{std::string(data_folder()) + "/view.txt", "list\n", "covers\n"};  // the games of all consoles
+    // The games of all consoles.
+    Remembered asList_{.path = std::string(data_folder()) + "/view.txt", .yesLine = "list\n", .noLine = "covers\n"};
     int listVisit_ = 0;        // another one for each console or search that is opened
     std::string listProblem_;  // why the last part didn't come. Until it is empty again no other one is asked for
     int networkReturns_ = 0;   // how often network_back was called

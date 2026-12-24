@@ -1,5 +1,6 @@
 #include "rb/http.hpp"
 
+#include "rb/console.hpp"
 #include "text.hpp"
 
 #include <curl/curl.h>
@@ -15,7 +16,7 @@ namespace rb {
 namespace {
 
 constexpr long connectTimeoutSeconds = 20;
-constexpr long stallSeconds = 30;
+constexpr long stallSeconds = noDataSeconds;
 constexpr int waitMilliseconds = 50;
 
 bool strong_tag(std::string_view text) { return text.size() > 2 && text.starts_with('"') && text.ends_with('"'); }
@@ -161,6 +162,7 @@ public:
         bool redirected = false, tooLarge = false;
         Transfer transfer;
         transfer.stop = stop_;
+        transfer.keepGoing = request.keepGoing;
         transfer.onHead = [&](const Head& head) {
             reply.status = head.status;
             redirected = head.status >= 300 && head.status < 400;

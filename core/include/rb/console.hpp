@@ -45,6 +45,7 @@ inline constexpr int gamesShown = 7, rowsShown = 7;
 inline constexpr int tileColumns = 4, tilesShown = 8;
 
 inline constexpr bool sideMenu = false, smallFirst = true, canMakeRoom = true, asksWhoFailed = true;
+inline constexpr int noDataSeconds = 20;  // without a byte from the server, a request has failed
 inline constexpr bool remindsPowerOff = false;  // the player has to turn off the automatic power-off
 inline constexpr bool hasLicences = false, hasPs3gba = false;
 inline constexpr bool hasEboots = true;  // games are placed by the id in their EBOOT.PBP
@@ -82,6 +83,7 @@ inline constexpr int gamesShown = 15, rowsShown = 12;  // and the most rows of a
 inline constexpr int tileColumns = 4, tilesShown = 12;
 
 inline constexpr bool sideMenu = true, smallFirst = false, canMakeRoom = false, asksWhoFailed = false;
+inline constexpr int noDataSeconds = 30;  // without a byte from the server, a request has failed
 inline constexpr bool remindsPowerOff = true;
 inline constexpr bool hasLicences = true, hasPs3gba = true, hasEboots = false;
 inline constexpr bool canKeepZips = true;
@@ -90,3 +92,10 @@ inline constexpr uint64_t unpackedZips = 0;
 }  // namespace rb
 
 #endif
+
+namespace rb {
+
+// With smallFirst, a game whose download is smaller goes before the larger ones that haven't started.
+inline constexpr uint64_t smallBytes = 32ull << 20;
+
+}  // namespace rb

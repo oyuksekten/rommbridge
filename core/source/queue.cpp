@@ -22,6 +22,8 @@ constexpr uint64_t maxQueueBytes = 16 << 20;
 constexpr size_t maxCueBytes = 64 << 10;
 constexpr int busyTries = 5;
 constexpr uint64_t mostUnpacked = 4ull << 30;  // bytes of one item
+constexpr int mostTurns = 3;  // of a game that the server can't send
+constexpr int rejoinFailures = 3;  // of the network in a row, before it is joined again
 constexpr int memorySeconds = 5;  // before the next run, when the memory was short
 // What failed is tried again by the next runs, and after that many of them only by every pauseRuns-th.
 constexpr int quickRuns = 5, pauseRuns = 30;
@@ -94,7 +96,7 @@ bool can_have(const Place& place, std::string_view folder, std::string_view name
 }
 
 struct Change {
-    enum Kind { Add, Pause, Resume, Remove, PauseAll, ResumeAll, Clear } kind;
+    enum Kind { Add, Pause, Resume, Remove, Top, PauseAll, ResumeAll, Clear } kind;
     std::string id;
     Item item;  // for Add
     std::set<std::string> ids = {};  // for Clear
@@ -111,8 +113,9 @@ struct Cleared {
 // Which thread uses what:
 //   - Only run's thread uses files_, http_, lease_, the parts and `stage` of the entries, takes entries out of entries_ and
 //     files out of an item, and changes `games`.
-//   - lock_ guards entries_, the items, games and flags in them, Part::replaced, cleared_, changes_, changed_, allPaused_ and
-//     line_. It is never held during a file or network call. run's thread may read without it what no other thread changes.
+//   - lock_ guards entries_, the items, games and flags in them, Part::replaced, cleared_, changes_, changed_, allPaused_,
+//     line_ and current_. It is never held during a file or network call. run's thread may read without it what no other
+//     thread changes.
 class Queue::Work {
 public:
     Work(Files& files, Http& http, Lease& lease, std::function<Account()> account, std::function<void(int)> wait,
@@ -231,6 +234,7 @@ public:
     }
 
     void network_back() { networkBack_ = true; }
+    void on_rejoin(std::function<void()> rejoin) { rejoin_ = std::move(rejoin); }
 
     void run(const std::atomic<bool>& stop) {
         if (stop || rests()) return;
@@ -308,9 +312,9 @@ private:
 
     // The memory is short. The items here may be ahead of the record, so the next run reads that again and goes on from it.
     void leave_for_now() {
-        current_ = nullptr;
         {
             const std::lock_guard<Lock> guard(lock_);
+            current_ = nullptr;
             line_ = Line::Idle;
             for (const auto& entry : entries_) {
                 entry->item.file = -1;
@@ -354,15 +358,18 @@ private:
                 const bool own = game_id(other->item) == change.id && other->item.origin == change.item.origin;
                 if (own || share_a_file(*other, *added)) replaced.push_back(other.get());
             }
-            entries_.push_back(std::move(added));
+            Entry& made = *added;
+            entries_.insert(place_in_line(made), std::move(added));
             for (Entry* other : replaced) other->removed = true;
-            check_clash(*entries_.back(), clashReason);
+            check_clash(made, clashReason);
             return;
         }
         if (!entry) return;
         State& state = entry->item.state;
         if (change.kind == Change::Remove) {
             entry->removed = true;
+        } else if (change.kind == Change::Top) {
+            if (state != State::Ready && entry != current_) move_to_top(found);
         } else if (change.kind == Change::Pause) {
             if (state != State::Ready && state != State::NeedsAttention) state = State::Paused;
         } else if (state == State::Paused || (state == State::NeedsAttention && !entry->item.place.files.empty())) {
@@ -370,6 +377,27 @@ private:
             entry->item.reason.clear();
             check_clash(*entry, clashReason);
         }
+    }
+
+    // The next three need lock_ held, and no memory.
+    bool started(const Entry& entry) const { return &entry == current_ || (entry.item.done > 0 && !entry.behind); }
+    // Where a new one goes.
+    Entries::iterator place_in_line(const Entry& added) {
+        const auto small = [](const Entry& entry) { return entry.item.total < smallBytes; };
+        if (!smallFirst || !small(added)) return entries_.end();
+        const auto unfinished = [](const Entry& entry) { return !entry.removed && entry.item.state != State::Ready; };
+        auto from = entries_.begin();
+        for (auto at = from; at != entries_.end(); ++at)
+            if ((*at)->top && unfinished(**at)) from = at + 1;
+        return std::find_if(from, entries_.end(),
+                            [&](const auto& entry) { return unfinished(*entry) && !small(*entry) && !started(*entry); });
+    }
+    void move_to_top(Entries::iterator at) {
+        (*at)->top = true;
+        const auto to = std::find_if(entries_.begin(), at, [&](const auto& entry) {
+            return !entry->removed && entry->item.state != State::Ready && !started(*entry);
+        });
+        std::rotate(to, at, at + 1);
     }
 
     // Two items with the same file would write to the same .part file. reason: sameFile, made before so that this can't throw.
@@ -591,7 +619,7 @@ private:
             entry.item.reason = reason;
             count(entry);
         }
-        entry.busy = 0;
+        entry.busy = entry.turns = 0;
         entry.movedAt.reset();
         save();
         return false;
@@ -622,14 +650,19 @@ private:
             if (!entry) return false;
             if (signedOut) return true;
             refusedToken_.clear();
-            current_ = entry;
+            set_current(entry);
             if (entry->stage == Stage::Placing || (fetch_all(*entry) && unpack_all(*entry))) place(*entry);
-            current_ = nullptr;
+            set_current(nullptr);
             on_file(*entry, -1);
             const std::lock_guard<Lock> guard(lock_);
             if (is_working(entry->item.state)) entry->item.state = State::Waiting;
         }
         return false;
+    }
+
+    void set_current(Entry* entry) {
+        const std::lock_guard<Lock> guard(lock_);
+        current_ = entry;
     }
 
     // The next item to download from this server. An empty origin stands for any server.
@@ -865,7 +898,7 @@ private:
             }
             received.add(data, size);
             arrived = true;
-            entry.busy = 0;
+            entry.busy = entry.turns = offline_ = 0;
             entry.movedAt.reset();
             if (failures_ > 0) show(entry, State::Downloading);
             failures_ = 0;
@@ -874,6 +907,7 @@ private:
                 const std::lock_guard<Lock> guard(lock_);
                 entry.item.done = others + received.length();
                 entry.item.fileDone[i] = received.length();
+                entry.behind = false;
                 line_ = Line::Running;
             }
             if (received.length() - part.position < saveEvery_) return true;
@@ -897,6 +931,7 @@ private:
             }
             networkBack_ = false;
             left = false;
+            const uint64_t before = received.length();
             FetchEnd end = FetchEnd::SinkFailed;
             // An exception, which means that the memory is short.
             bool threw = false;
@@ -939,6 +974,7 @@ private:
             }
             if (!going()) return false;
 
+            if (end != FetchEnd::Offline && end != FetchEnd::BadCertificate && end != FetchEnd::Stopped) offline_ = 0;
             switch (end) {
                 case FetchEnd::Unauthorized:
                     refusedToken_ = account.token;
@@ -957,13 +993,54 @@ private:
                     wait_to_retry(entry, badCertificate);
                     break;
                 case FetchEnd::Offline:
-                    wait_to_retry(entry, "", true);
+                    if (!asksWhoFailed) wait_to_retry(entry, "", true);
+                    else if (!find_who_failed(entry, place, received.length() > before)) return false;
                     break;
                 default:  // stopped for something that is over by now, such as a pause
                     break;
             }
             if (!going()) return false;
         }
+    }
+
+    enum class Answer { Good, Other, None };
+    // Asks the server for something small, without the token. Takes only a 2xx for Good.
+    Answer ask_server(const std::string& origin) {
+        Net net = Net::NoMemory;
+        Reply reply;
+        try {
+            Request request;
+            request.method = "GET";
+            request.url = origin + "/api/heartbeat";
+            request.keepGoing = [this] { return going(); };
+            net = http_.send(request, reply);
+        } catch (const std::exception&) {
+            // The memory is short, which says nothing about the server.
+        }
+        if (net == Net::Offline || net == Net::BadCertificate) return Answer::None;
+        if (net == Net::Ok || net == Net::Redirected || net == Net::TooLarge) offline_ = 0;
+        return net == Net::Ok && reply.status >= 200 && reply.status < 300 ? Answer::Good : Answer::Other;
+    }
+
+    // After an attempt without an answer, or whose connection was lost. It is the game's fault only when the server answers
+    // something else and no byte of the game came. Waits before the next attempt. False when the item can't go on now.
+    bool find_who_failed(Entry& entry, const Place& place, bool brought) {
+        show(entry, State::Waiting);
+        set_line(Line::WaitingForNetwork);
+        const Answer answer = brought ? Answer::None : ask_server(entry.item.origin);
+        if (!going()) return false;
+        const bool blamed = answer == Answer::Good, offline = answer == Answer::None;
+        if (blamed) {
+            if (++entry.turns >= mostTurns) return needs_attention(entry, about(place, refused));
+            move_to_end(entry);  // not saved: after a restart the turns begin again too
+        }
+        if (offline && ++offline_ == rejoinFailures) {
+            offline_ = 0;
+            if (rejoin_) rejoin_();
+        }
+        // Also before another game: when the server can send none of them, they don't use up their turns within seconds.
+        wait_to_retry(entry, "", offline);
+        return !blamed;
     }
 
     // Records everything received so far. The order matters: the record may only name bytes that are on the disk.
@@ -992,8 +1069,10 @@ private:
         save();
         return false;
     }
-    void move_to_end(const Entry& entry) {
+    void move_to_end(Entry& entry) {
         const std::lock_guard<Lock> guard(lock_);
+        entry.top = false;
+        entry.behind = true;
         const auto at = std::ranges::find_if(entries_, [&](const auto& other) { return other.get() == &entry; });
         std::rotate(at, at + 1, entries_.end());
     }
@@ -1163,7 +1242,7 @@ private:
             for (const Unpacked& game : chosen) {
                 const ZipEntry& one = entries[game.entry];
                 if (one.method != 0 && one.method != 8) return cannot_unpack(entry, one.method == 99 ? lockedZip : otherZip);
-                if (one.size > mostUnpacked - bytes) return cannot_unpack(entry, largeZip);
+                if (one.size > std::min(mostUnpacked - bytes, largestFile)) return cannot_unpack(entry, largeZip);
                 bytes += one.size;
                 Place to{place.gameFolder, game.name, Check::SizeOnly};
                 // The last one has the zip's name. The others are tracks, and keep the names that the .cue has for them.
@@ -1517,6 +1596,7 @@ private:
     const std::function<void(int)> wait_;
     const uint64_t saveEvery_;
     const Unpacking unpacking_;
+    std::function<void()> rejoin_;  // set before the first run
     const std::string queuePath_ = std::string(data_folder()) + "/queue.tsv";
     std::atomic<bool> networkBack_ = false;  // since the last attempt began
     std::atomic<int> silent_ = 0;            // as Item::silent
@@ -1543,6 +1623,7 @@ private:
     State shown_ = State::Waiting;  // the last state given to show
     bool early_ = false;  // the last wait ended because the network was back
     int failures_ = 0;  // in a row, without a byte in between
+    int offline_ = 0;  // those of the network since the server's last answer or the last rejoin_, also over several runs
     uint64_t downloads_ = 0;  // files completed with bytes from the server, not from the disk
     std::string refusedToken_;
 };
@@ -1576,6 +1657,12 @@ void Queue::clear_finished(std::set<std::string> ids) {
 }
 void Queue::network_back() {
     if (ready()) work_->network_back();
+}
+void Queue::to_top(std::string_view id) {
+    if (ready()) work_->change({Change::Top, std::string(id), {}});
+}
+void Queue::on_rejoin(std::function<void()> rejoin) {
+    if (ready()) work_->on_rejoin(std::move(rejoin));
 }
 std::vector<Item> Queue::items() const { return ready() ? work_->items() : std::vector<Item>(); }
 std::vector<Finished> Queue::finished_in([[maybe_unused]] std::string_view folder) const {

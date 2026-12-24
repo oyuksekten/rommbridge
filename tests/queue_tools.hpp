@@ -69,13 +69,16 @@ public:
     std::function<void(size_t sent)> beforeSink;  // before each chunk, after it
 
     std::vector<rb::Fetch> fetches;  // without their pointers and functions
+    std::function<rb::Net(const rb::Request&, rb::Reply&)> onSend;  // answers send. Without it nothing answers
 
     // What the real one does all the time while nothing arrives. Only during a fetch.
     void idle() {
         if (asked_ && asked_->keepGoing) (void)asked_->keepGoing();
     }
 
-    rb::Net send(const rb::Request&, rb::Reply&) override { return rb::Net::Offline; }
+    rb::Net send(const rb::Request& request, rb::Reply& reply) override {
+        return onSend ? onSend(request, reply) : rb::Net::Offline;
+    }
 
     FetchEnd fetch(const rb::Fetch& request, const rb::Sink& sink) override {
         rb::Fetch noted;

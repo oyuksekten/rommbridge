@@ -41,10 +41,13 @@ struct Entry {
     Stage stage = Stage::Fetching;
     bool removed = false;  // hidden, until its files are deleted
     bool clash = false;    // has the same file as an earlier item, so the .part file isn't its own
+    bool top = false;      // the player moved it to the top: small ones that are added later stay behind it
 
     // Not saved.
     int busy = 0;  // tries in a row that the server refused without sending a byte
     std::optional<uint64_t> movedAt;  // the count of downloads when it was moved behind the others for that
+    int turns = 0;  // in a row that brought no byte although the server answered something else
+    bool behind = false;  // was moved behind the others, and has got no byte since
     bool stuck = false;  // removed, but its files couldn't be deleted yet. The next run tries again
 };
 inline bool has_zip(const Item& item) {

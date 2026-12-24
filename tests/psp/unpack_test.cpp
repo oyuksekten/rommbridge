@@ -201,6 +201,20 @@ TEST(a_damaged_zip_or_one_that_lies_about_its_size) {
     }
 }
 
+// FAT32's largest file is one byte smaller than 4 GiB.
+TEST(a_file_too_large_for_the_stick_is_refused_before_it_is_written) {
+    for (const auto& [stated, wanted] : std::vector<std::pair<uint64_t, std::string>>{
+             {0x100000000, "This zip holds more than 4 GB. Unpack it on a PC."}, {0xffffffff, "This zip is damaged on the server"}}) {
+        Psp psp;
+        const std::string zip = zip_of({{"a.gba", alpha, 8, false, false, stated}});
+        bool written = false;
+        psp.files.before = [&](std::string_view call, const std::string& path) {
+            written = written || (call == "append" && path == gameFile + ".part");
+        };
+        CHECK(psp.get(item_of(psp.http, 1, "gba", "Game.zip", zip)) == wanted && written == (stated == 0xffffffff));
+    }
+}
+
 // ---- Space
 
 TEST(a_batch_counts_three_times_a_zips_size) {
