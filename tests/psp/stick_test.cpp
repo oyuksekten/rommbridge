@@ -104,6 +104,13 @@ TEST(all_disc_formats_largest_first) {
     CHECK(games[1].key.stem == "d" && games[1].key.id.empty());
 }
 
+TEST(names_that_start_with_a_dot) {
+    Card card;
+    card.put("ISO/.alpha.iso", "x").put("ISO/.beta Vol. 1/b.cso", "x").put("ISO/._.alpha.iso", "x").put("ISO/._c/c.iso", "x");
+    card.eboot("PSP/GAME/.alpha Vol. 1").eboot("PSP/GAME/._alpha");
+    CHECK(card.paths() == Strings{"ms0:/ISO/.alpha.iso", "ms0:/ISO/.beta Vol. 1/b.cso", "ms0:/PSP/GAME/.alpha Vol. 1"});
+}
+
 TEST(a_known_disc_is_not_read_again) {
     Card card;
     card.put("ISO/a.iso", an_iso("ULUS-10511")).put("ISO/b.iso", an_iso("nothing"));
@@ -201,7 +208,7 @@ TEST(names_that_only_look_like_a_program) {
 TEST(a_downloaded_eboot_is_always_listed) {
     // In the last two the word appears only when the name is cut, in the second of them only to make room for a number.
     const Strings names = {"Alpha ARK", "Alpha ARK (2)", "ARK", "ARK-4", "ARK_01234", "FasterARK", "Parkour", "Parkour ARK",
-                           "SaveBridge", "My savebridge 2", "ROMMBRIDGE", "rommbridgeprobe", "CAT_APPS", "Cat_Games", "update",
+                           "SaveBridge", "My savebridge 2", "ROMMBRIDGE", "rommbridgeprobe", "CAT_APPS", "Cat_Games", "update", ".alpha Vol. 1",
                            std::string(196, 'a') + " arkade", std::string(192, 'a') + " arkade"};
     for (const std::string& name : names) {
         Card card;

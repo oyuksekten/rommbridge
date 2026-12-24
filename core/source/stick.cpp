@@ -22,6 +22,9 @@ constexpr uint64_t largestIndex = 1 << 20;
 // The rule of the folders that games are saved in, so that each of those is listed.
 bool of_a_program(std::string_view name, bool folder) { return program_in(name, folder) != name.npos; }
 
+// The folder itself, the one above it, and what a Mac adds for each file. A game's own name can start with a dot too.
+bool no_name(std::string_view name) { return name == "." || name == ".." || name.starts_with("._"); }
+
 struct Found {
     OnStick kind;
     std::string folder, name;  // of an Eboot: name is its own folder's
@@ -69,7 +72,7 @@ private:
         if (stopped() || !list(folder, names)) return;
         for (const std::string& name : names) {
             if (stopped()) return;
-            if (name.starts_with('.') || of_a_program(name, false)) continue;
+            if (no_name(name) || of_a_program(name, false)) continue;
             const std::string path = folder + "/" + name;
             uint64_t bytes = 0;
             const bool disc = has_word(discEndings, lower(ending_of(name)));
@@ -87,7 +90,7 @@ private:
         for (const std::string& name : names) {
             if (stopped()) return;
             const std::string path = folder + "/" + name;
-            if (name.starts_with('.') || of_a_program(name, true) || !list(path, inside)) continue;
+            if (no_name(name) || of_a_program(name, true) || !list(path, inside)) continue;
             const auto eboot = std::ranges::find_if(inside, [](const std::string& one) { return same_name(one, "EBOOT.PBP"); });
             if (eboot != inside.end()) add_eboot(folder, name, inside, *eboot);
             else if (top) eboots(path, false);
