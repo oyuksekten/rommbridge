@@ -40,6 +40,16 @@ struct Gba : Ps3 {
         start().open_platform(console).press({Key::Ok, Key::Ok}).download();
         return *this;
     }
+    // Only the covers of games other than the first one are `right`.
+    void two_pictures() {
+        site.picture = [](const std::string& url) { return has(url, "/11.png") ? png(450, 300) : png(300, 450); };
+    }
+    // From Home: the Game Boy Color game goes into the queue, to replace what is there.
+    Gba& replace_with_the_second() {
+        open_platform("Game Boy Color").press({Key::Ok, Key::Ok}).go_to("Replace").press(Key::Ok).go_to("Download").press(Key::Ok);
+        CHECK(view().title == "Downloads");
+        return *this;
+    }
     // Games that were finished before the app starts. Their ids are 11, 12 and so on.
     void finished(const std::vector<Old>& games) {
         rb::Entries entries;
@@ -178,6 +188,113 @@ TEST(two_games_with_one_name) {
     CHECK(ps3.covers() == (Names{"Tetra.gb.png", "Tetra.png", "Other.png"}));
 }
 
+// Of two finished downloads with one name, only the last one's game is on the drive.
+TEST(the_newest_game_with_a_name_gets_the_cover) {
+    const Old gb = {"Tetra.gb"}, gbc = {"Tetra.gb", "gbc"}, capital = {"TETRA.gb"};
+    Old away = gb, without = gb;
+    away.from = "https://other.example:443";
+    without.cover = false;
+    const struct {
+        const char* what;
+        std::vector<Old> games;
+        bool missing, covered;
+    } cases[] = {{"both", {gb, gb}, false, true},          {"two consoles", {gb, gbc}, false, true},
+                 {"no cover for the old one", {gb, gb}, true, true}, {"the old one from another server", {away, gb}, false, true},
+                 {"no cover for the new one", {gb, without}, false, false},
+                 {"the new one from another server", {gb, away}, false, false}, {"another case", {capital, gb}, false, true}};
+    for (const auto& one : cases) {
+        Gba ps3;
+        ps3.two_pictures();
+        ps3.finished(one.games);
+        if (one.missing) ps3.site.replies["/covers/11.png"] = {404, ""};
+        for (int i = 0; i < 3; ++i) ps3.start().pass(3);
+        CHECK(one.covered ? ps3.only("Tetra.gb.png") : ps3.covers().empty());
+        CHECK(ps3.site.count("/covers/11") == 0);
+        if (check::failed) return std::printf("  %s\n", one.what), void();
+    }
+}
+
+TEST(a_failed_cover_of_a_game_that_is_replaced) {
+    Gba ps3;
+    ps3.two_pictures();
+    ps3.offer("gb", "Tetra.zip", "inside.gb");
+    ps3.offer("gbc", "Tetra.zip", "inside.gb");
+    ps3.site.replies["/covers/11.png"] = {404, ""};
+    ps3.get("Game Boy");
+    CHECK(ps3.covers().empty());
+    ps3.press({Key::Downloads, Key::Back, Key::Back});
+    ps3.replace_with_the_second().download();
+    CHECK(ps3.only("Tetra.gb.png"));
+}
+
+TEST(a_game_that_is_replaced_while_its_cover_comes) {
+    for (const bool ends : {true, false}) {
+        Gba ps3;
+        ps3.two_pictures();
+        ps3.finished({{"Tetra.gb"}});
+        ps3.offer("gb", "Unused.gb");
+        ps3.offer("gbc", "Tetra.zip", "inside.gb");
+        ps3.site.games.erase(ps3.site.games.begin());
+        ps3.site.nets[addresses] = rb::Net::Offline;
+        ps3.start();
+        ps3.replace_with_the_second();
+        ps3.site.nets.clear();
+        const auto picture = ps3.site.picture;
+        ps3.site.picture = [&, once = ends](const std::string& url) mutable {
+            if (has(url, "/11.png") && std::exchange(once, false)) ps3.app->work(Worker::Downloads);
+            return picture(url);
+        };
+        ps3.app->network_back();
+        ps3.pass(5);
+        CHECK(ends ? ps3.only("Tetra.gb.png") : ps3.covers().empty());
+        ps3.download();
+        CHECK(ps3.only("Tetra.gb.png"));
+    }
+}
+
+TEST(one_refused_cover_holds_up_no_other) {
+    Gba ps3;
+    ps3.finished({{"One.gb"}, {"Two.gb"}, {"Three.gb"}});
+    ps3.site.replies["/covers/11.png"] = {403, ""};
+    ps3.start().pass(30);
+    CHECK(ps3.covers() == (Names{"Two.gb.png", "Three.gb.png"}) && ps3.site.count("/covers/11") <= 2);
+    ps3.site.replies.clear();
+    ps3.start();
+    CHECK(ps3.covers().size() == 3);
+}
+
+TEST(short_memory_for_one_cover_holds_up_no_other) {
+    for (const bool saving : {false, true}) {
+        Gba ps3;
+        ps3.finished({{"One.gb"}, {"Two.gb"}, {"Three.gb"}});
+        if (saving) {
+            ps3.files.before = [](std::string_view name, const std::string& path) {
+                if (name == "append" && path.starts_with(coversHere + "One")) throw std::bad_alloc();
+            };
+        } else {
+            ps3.smallCover = [first = true](std::string_view file) mutable {
+                if (std::exchange(first, false)) throw std::bad_alloc();
+                return small_cover(file);
+            };
+        }
+        ps3.start().pass(30);
+        CHECK(ps3.covers() == (Names{"Two.gb.png", "Three.gb.png"}) && ps3.site.count("/covers/") == 3);
+        ps3.files.before = nullptr;
+        ps3.smallCover = small_cover;
+        ps3.start();
+        CHECK(ps3.covers().size() == 3);
+    }
+}
+
+// Other.png would do for both, but it never comes.
+TEST(a_missing_cover_reserves_no_name) {
+    Gba ps3;
+    ps3.finished({{"Other.gba", "gba"}, {"Other.gb"}});
+    ps3.site.replies["/covers/11.png"] = {404, ""};
+    ps3.start();
+    CHECK(ps3.only("Other.gb.png"));
+}
+
 TEST(removing_a_download_keeps_its_cover) {
     Gba ps3;
     ps3.offer("gb", "Tetra.zip", "inside.gb");
@@ -261,7 +378,7 @@ TEST(without_the_server_all_wait) {
         if (signedOut) ps3.site.replies["/covers/"] = {401, ""};
         else ps3.site.nets[addresses] = rb::Net::Offline;
         ps3.start().pass(30);
-        CHECK(ps3.site.count("/covers/") == 1);
+        CHECK(ps3.site.count("/covers/") == (signedOut ? 2 : 1));  // one refusal can be about that cover only
         ps3.site.replies.clear();
         ps3.site.nets.clear();
         ps3.pass(30);

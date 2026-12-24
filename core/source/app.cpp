@@ -208,7 +208,7 @@ std::optional<Api> read_games(Romm& romm, const WantedPart& part, const std::fun
 //   - lock_ guards everything below it. It is never held during a file or network call.
 //   - accountLock_ guards the account. It may be taken while lock_ is held, not the other way round.
 //   - files_ belongs to the workers' threads and the queue, and each Http to one thread.
-//   - ps3gbaGames_ and ps3gbaDone_ belong to the Covers thread.
+//   - ps3gbaGames_, ps3gbaDone_ and ps3gbaRefused_ belong to the Covers thread.
 // The main thread leaves work for the Jobs thread in jobs_. A job that belongs to what the screen shows keeps the number of
 // that visit, and when the player has gone on meanwhile, its result is dropped.
 // Methods that lock say so, except the public ones, which all do. The others need lock_ held.
@@ -624,32 +624,43 @@ private:
             look = std::exchange(ps3gbaLook_, false);
             account = account_now();
         }
-        if (look) look_for_ps3gba_games();
+        if (look) look_for_ps3gba_games(account.origin);
         if (ps3gbaGames_.empty() || account.token.empty()) return false;
         const Finished game = ps3gbaGames_.back();
-        if (game.origin == account.origin) {  // the path means nothing to another server
-            Rom rom;
-            rom.cover = game.cover;
-            std::string file;
-            const Api api = Romm(*coversHttp_, account).cover(rom, file);
-            if (api == Api::Offline || api == Api::BadCertificate || api == Api::SignedOut) return true;
-            ps3gbaDone_.insert(game.name);
-            ps3gbaGames_.pop_back();
-            const std::string png = api == Api::Ok ? smallCover_(file) : "";
-            if (!png.empty()) save_ps3gba_cover(std::string(ps3gbaCovers) + "/" + ps3gba_covers(game.name).at(0), png);
+        Rom rom;
+        rom.cover = game.cover;
+        std::string file;
+        const bool ours = game.origin == account.origin;  // the path means nothing to another server
+        const Api api = ours ? Romm(*coversHttp_, account).cover(rom, file) : Api::BadReply;
+        if (api == Api::Offline || api == Api::BadCertificate) return true;
+        const bool refusedBefore = std::exchange(ps3gbaRefused_, api == Api::SignedOut);
+        if (api == Api::SignedOut) {
+            // That can be about this cover only, so the next game is asked for too, and this one again after the others.
+            if (refusedBefore || ps3gbaGames_.size() == 1) {
+                ps3gbaRefused_ = false;
+                return true;
+            }
+            std::ranges::rotate(ps3gbaGames_, ps3gbaGames_.end() - 1);
         } else {
             ps3gbaGames_.pop_back();
+            try {
+                ps3gbaDone_.insert(game);
+                const std::string png = api == Api::Ok ? smallCover_(file) : "";
+                if (!png.empty()) save_ps3gba_cover(game, png);
+            } catch (const std::exception&) {
+                // Out of memory. The game is out of the list, so the others go on.
+            }
         }
         const std::lock_guard<Lock> guard(lock_);
         ps3gbaGo_ = true;
         return true;
     }
     // Lists the folders only when a game may need it: they can hold thousands of files.
-    void look_for_ps3gba_games() {
+    void look_for_ps3gba_games(const std::string& origin) {
         ps3gbaGames_.clear();
         std::vector<Finished> games = queue_.finished_in(ps3gbaGames);
         std::erase_if(games, [&](const Finished& game) {
-            return game.cover.empty() || ps3gbaDone_.contains(game.name) || ps3gba_covers(game.name).empty();
+            return game.cover.empty() || game.origin != origin || ps3gbaDone_.contains(game) || ps3gba_covers(game.name).empty();
         });
         if (games.empty()) return;
         std::vector<std::string> names;
@@ -663,17 +674,14 @@ private:
             const std::vector<std::string> wanted = ps3gba_covers(game.name);
             const std::string part = wanted[0] + ".part";
             if (covers.contains(lower(part))) files_.remove(std::string(ps3gbaCovers) + "/" + part);
-            if (std::ranges::any_of(wanted, [&](const std::string& name) { return covers.contains(lower(name)); })) {
-                ps3gbaDone_.insert(game.name);
-                continue;
-            }
-            covers.insert(lower(wanted[0]));  // another game can be shown with the same one
-            ps3gbaGames_.push_back(std::move(game));
+            if (std::ranges::any_of(wanted, [&](const std::string& name) { return covers.contains(lower(name)); }))
+                ps3gbaDone_.insert(std::move(game));
+            else ps3gbaGames_.push_back(std::move(game));
         }
         std::ranges::reverse(ps3gbaGames_);
     }
-    void save_ps3gba_cover(const std::string& path, const std::string& png) {
-        const std::string part = path + ".part";
+    void save_ps3gba_cover(const Finished& game, const std::string& png) {
+        const std::string name = ps3gba_covers(game.name).at(0), path = std::string(ps3gbaCovers) + "/" + name, part = path + ".part";
         bool whole = false;
         for (int tries = 0; !whole && tries < 3; ++tries) {
             if (!files_.remove(part) || !files_.append(part, png) || !files_.flush(part)) break;
@@ -681,7 +689,15 @@ private:
             uint64_t size = 0;
             whole = files_.size(part, size) == FileResult::Ok && size == png.size();
         }
-        if (!whole || !files_.rename(part, path)) files_.remove(part);
+        // Asked last: another game can have come to this name, or be on its way, since the cover was asked for.
+        if (!whole || !std::ranges::contains(queue_.finished_in(ps3gbaGames), game) || !files_.rename(part, path)) {
+            files_.remove(part);
+            return;
+        }
+        // Another game can be shown with the same cover.
+        std::erase_if(ps3gbaGames_, [&](const Finished& other) {
+            return std::ranges::any_of(ps3gba_covers(other.name), [&](const std::string& one) { return lower(one) == lower(name); });
+        });
     }
 
     // The consoles of Home, those whose icons matter most first: on the screen, then the nearest rows. Of rows that are
@@ -1198,7 +1214,7 @@ private:
                     accountToDelete_ = false;
                     if (visit == visit_) {
                         set_account(account);
-                        ps3gbaGo_ = true;
+                        ps3gbaLook_ = ps3gbaGo_ = true;
                         show_home(
                             saved ? "" : "The PS3 couldn't save the sign-in. After closing the app you have to pair again.");
                         return;
@@ -2250,7 +2266,8 @@ private:
     // For the Covers thread. Look: there can be new games for ps3gba. Go: it may ask the server for their covers.
     bool ps3gbaLook_ = false, ps3gbaGo_ = false;
     std::vector<Finished> ps3gbaGames_;  // those that need a cover, the next one last
-    std::set<std::string> ps3gbaDone_;   // names of games that have a cover, or for which one try failed
+    std::set<Finished> ps3gbaDone_;      // those that have a cover, or for which one try failed
+    bool ps3gbaRefused_ = false;         // the last request for a cover
     std::vector<Game> selected_;
     std::map<int, std::set<int>> leftOut_;  // game -> its packages and licences that the player doesn't want
     uint64_t freeBytes_ = 0;                // 0 when it isn't known

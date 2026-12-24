@@ -141,4 +141,25 @@ TEST(what_is_known_of_a_zip_survives) {
 
 TEST(one_damaged_byte_never_starts_a_paused_queue) { damage_every_byte(true); }
 
+TEST(replaced_files) {
+    for (const bool zip : {false, true}) {
+        Entries one;
+        one.push_back(zip ? zip_entry(1) : entry(1, rb::State::Ready, 2));
+        one[0]->item.state = rb::State::Ready;
+        one[0]->stage = rb::Stage::Placed;
+        for (rb::Part& part : one[0]->parts) part = {.position = 1000, .checked = true};
+        const std::string before = rb::to_text(one, false);
+        std::vector<rb::Part>& parts = zip ? one[0]->gameParts : one[0]->parts;
+        parts[0].replaced = true;
+        Entries found;
+        bool paused = true;
+        CHECK(rb::from_text(rb::to_text(one, false), found, paused) == Loaded::All && found.size() == 1);
+        const std::vector<rb::Part>& read = zip ? found.at(0)->gameParts : found.at(0)->parts;
+        CHECK(read.at(0).replaced && !read.at(1).replaced);
+        // Without such a file the text is as it was in the version before.
+        parts[0].replaced = false;
+        CHECK(rb::to_text(one, false) == before && rb::from_text(before, found, paused) == Loaded::All);
+    }
+}
+
 TEST_MAIN

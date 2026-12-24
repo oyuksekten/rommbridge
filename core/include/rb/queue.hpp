@@ -51,8 +51,9 @@ inline std::string game_id(const Item& item) {
 }
 // A file of a finished download.
 struct Finished {
-    std::string name;           // the one that it has on the drive
-    std::string cover, origin;  // as in its Item
+    std::string name;               // the one that it has on the drive
+    std::string id, cover, origin;  // as in its Item
+    auto operator<=>(const Finished&) const = default;
 };
 // WaitingForNetwork also covers a server that is busy or whose certificate is refused.
 enum class Line { Running, WaitingForNetwork, SignedOut, Idle };
@@ -147,7 +148,8 @@ public:
 
     // Without rom.files and place.refused, which the queue doesn't keep.
     std::vector<Item> items() const;
-    // Those that were put into this folder. The player can have deleted some since.
+    // Those that were put into this folder, at most one for each name in any case of its letters: the one that finished last.
+    // Without those that a download in the queue is to replace. The player can have deleted some since.
     std::vector<Finished> finished_in(std::string_view folder) const;
     Line line() const;
 

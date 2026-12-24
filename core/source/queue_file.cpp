@@ -129,6 +129,7 @@ void write_file(Writer& rows, const RomFile& file, const Place& place, const Par
         rows.add(place.gameFolder);
         rows.add(part.again ? "1" : "0");
     }
+    if (part.replaced) rows.add("1");  // a field that the first versions don't know, so only when it is needed
     rows.end_line();
 }
 
@@ -191,6 +192,7 @@ void read_file(Reader& in, std::vector<std::pair<RomFile, Place>>& files, std::v
         part.again = in.flag();
         in.require(is_unpacked(place));
     }
+    if (in.ok() && !in.line_done()) in.require(part.replaced = in.flag());
     in.require(in.line_done() && part.position <= file.size &&
                (!part.checked || part.position == file.size));
 }

@@ -24,6 +24,8 @@ struct Part {
     // Of a licence, only while Placing: the final name is somebody else's file, and this one is being dropped.
     bool hadOld = false;
     bool again = false;  // of a zip: it was damaged once and is being downloaded for the second time
+    // Only while Placed: a download that finished later has put a file with this name there, in any case of its letters.
+    bool replaced = false;
 };
 // Placing: from the moment any file gets another name until all have their final ones.
 enum class Stage { Fetching, Placing, Placed };

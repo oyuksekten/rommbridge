@@ -1025,4 +1025,39 @@ TEST(finished_games_in_a_folder) {
     CHECK(names() == Found{"Other.gba"});
 }
 
+// Each finished download is asked for by its cover, which isn't the same for two games with one name.
+TEST(only_the_download_that_finished_last_has_a_name) {
+    Zips zips;
+    const std::string folder = gbaFolder.substr(0, gbaFolder.size() - 1);
+    using Found = std::vector<std::string>;
+    const auto covers = [&] {
+        Found found;
+        for (const rb::Finished& one : zips->queue.finished_in(folder)) found.push_back(one.cover);
+        return found;
+    };
+    Item one = gb_game(zips.http, 1), two = gb_game(zips.http, 2);
+    one.replace = two.replace = true;
+    one.rom.cover = "/1.png";
+    two.rom.cover = "/2.png";
+    zips->queue.add({one, two});  // the second one has to wait for the player
+    zips->queue.remove("1");
+    zips->queue.add({one});
+    zips->run();
+    CHECK(zips->state("1") == State::Ready && zips->state("2") == State::NeedsAttention);
+    CHECK(covers().empty());  // it can still be replaced
+    zips->queue.resume("2");
+    CHECK(covers().empty());
+    zips->run();
+    // The first in the queue, but the last one that finished.
+    CHECK(zips->queue.items().at(0).id == "2" && covers() == Found{"/2.png"});
+    zips.restart();
+    CHECK(covers() == Found{"/2.png"});
+    zips->queue.remove("2");
+    zips->run();
+    CHECK(zips.restart().queue.items().size() == 1 && covers().empty());  // the game on the drive isn't the first one's
+    zips->queue.add({one});
+    zips->run();
+    CHECK(covers() == Found{"/1.png"});
+}
+
 TEST_MAIN

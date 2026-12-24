@@ -84,6 +84,16 @@ bool among(const std::vector<std::pair<RomFile, Place>>& files, const Place& pla
     return std::ranges::any_of(files, [&](const auto& file) { return same_path(file.second, place); });
 }
 
+bool same_text(std::string_view a, std::string_view b) {
+    return std::ranges::equal(a, b, [](char x, char y) { return lower(x) == lower(y); });
+}
+// Whether this place's file can get the name, in any case of its letters. Of what is in a zip the ending isn't known before.
+bool can_have(const Place& place, std::string_view folder, std::string_view name) {
+    if (!is_unpacked(place)) return place.folder == folder && same_text(place.name, name);
+    const auto stem = [](std::string_view text) { return text.substr(0, text.rfind('.')); };
+    return place.gameFolder == folder && same_text(stem(place.name), stem(name));
+}
+
 struct Change {
     enum Kind { Add, Pause, Resume, Remove, PauseAll, ResumeAll } kind;
     std::string id;
@@ -95,7 +105,7 @@ struct Change {
 // Which thread uses what:
 //   - Only run's thread uses files_, http_, lease_, the parts and `stage` of the entries, takes entries out of entries_ and
 //     files out of an item, and changes `games`.
-//   - lock_ guards entries_, the items, games and flags in them, changes_, allPaused_ and line_. It is never held during a file or
+//   - lock_ guards entries_, the items, games and flags in them, Part::replaced, changes_, allPaused_ and line_. It is never held during a file or
 //     network call. run's thread may read without it what no other thread changes.
 class Queue::Work {
 public:
@@ -164,9 +174,22 @@ public:
         for (const auto& entry : entries_) {
             const Item& item = entry->item;
             if (entry->removed || item.state != State::Ready) continue;
-            for (const auto& [file, place] : has_zip(item) ? entry->games : item.place.files)
-                if (place.folder == folder) result.push_back({place.name, item.rom.cover, item.origin});
+            const auto [files, parts] = targets(*entry);
+            for (size_t i = 0; i < files.size(); ++i) {
+                const Place& place = files[i].second;
+                if (place.folder != folder || parts[i].replaced) continue;
+                // The version before didn't note what was replaced. Of its items the last one in the queue counts.
+                std::erase_if(result, [&](const Finished& other) { return same_text(other.name, place.name); });
+                result.push_back({place.name, item.id, item.rom.cover, item.origin});
+            }
         }
+        std::erase_if(result, [&](const Finished& one) {
+            return std::ranges::any_of(entries_, [&](const auto& entry) {
+                const State state = entry->item.state;
+                return state != State::Ready && (entry->item.replace || is_working(state)) &&
+                       any_place(*entry, [&](const Place& place) { return can_have(place, folder, one.name); });
+            });
+        });
         return result;
     }
 
@@ -1294,6 +1317,7 @@ private:
         // The record says Ready with it. The player sees that only once it is saved: until then the record says Placing, and
         // removing the item would delete the new files. When this fails, the next run tries again.
         entry.stage = Stage::Placed;
+        note_replaced(entry);
         if (!save()) return;
         {
             const std::lock_guard<Lock> guard(lock_);
@@ -1302,6 +1326,23 @@ private:
             count(entry);
         }
         (void)delete_old(entry);
+    }
+
+    // For finished_in: the order of the queue doesn't say which item finished last. Needs no memory.
+    void note_replaced(const Entry& entry) {
+        const std::lock_guard<Lock> guard(lock_);
+        const PlacedFiles& mine = has_zip(entry.item) ? entry.games : entry.item.place.files;
+        for (const auto& other : entries_) {
+            if (other.get() == &entry || other->stage != Stage::Placed) continue;
+            const auto [files, parts] = targets(*other);
+            for (size_t i = 0; i < files.size(); ++i) {
+                const Place& was = files[i].second;
+                if (std::ranges::any_of(mine, [&](const auto& file) {
+                        return file.second.folder == was.folder && same_text(file.second.name, was.name);
+                    }))
+                    parts[i].replaced = true;
+            }
+        }
     }
 
     // Returns the problem, or an empty text. The old files go first and the .cue leaves first and comes last, so a .cue
