@@ -19,11 +19,20 @@ constexpr uint64_t idAt = 0x8373;  // in an .iso: ten bytes such as "ULUS-10511"
 constexpr size_t idBytes = 10;
 constexpr uint64_t largestIndex = 1 << 20;
 
-// Whether a folder or a disc with this name may belong to a program, or is one of a file manager's folders of programs.
+// Whether a folder or a disc with this name is SaveBridge's or this app's, or one of a file manager's folders of programs.
 bool of_a_program(std::string_view name) {
     const std::string small = lower(name);
-    return small.contains("ark") || small.contains("savebridge") || small.contains("rommbridge") ||
+    return small.contains("savebridge") || small.contains("rommbridge") ||
            has_word("cat_apps cat_utilities cat_emulators", small);
+}
+
+// Whether a folder may be the custom firmware ARK's: with ARK as a word of its own, so not "Parkour", or FasterARK.
+bool of_ark(std::string_view folder) {
+    const std::string small = lower(folder);
+    const auto letter = [&](size_t at) { return at < small.size() && small[at] >= 'a' && small[at] <= 'z'; };
+    for (size_t at = small.find("ark"); at != small.npos; at = small.find("ark", at + 1))
+        if ((at == 0 || !letter(at - 1)) && !letter(at + 3)) return true;
+    return small.contains("fasterark");
 }
 
 struct Found {
@@ -61,12 +70,18 @@ private:
         return result == FileResult::Ok;
     }
 
-    // top: also the folders in it. Whether the folder could be read.
-    bool discs(const std::string& folder, bool top) {
+    // After a call for a file failed: when it is no file but a folder, nothing went wrong.
+    void not_read(const std::string& path) {
         std::vector<std::string> names;
-        if (stopped() || !list(folder, names)) return false;
+        if (files_.list(path, names) != FileResult::Ok) whole = false;
+    }
+
+    // top: also the folders in it.
+    void discs(const std::string& folder, bool top) {
+        std::vector<std::string> names;
+        if (stopped() || !list(folder, names)) return;
         for (const std::string& name : names) {
-            if (stopped()) break;
+            if (stopped()) return;
             if (name.starts_with('.') || of_a_program(name)) continue;
             const std::string path = folder + "/" + name;
             uint64_t bytes = 0;
@@ -74,10 +89,9 @@ private:
             const FileResult size = disc ? files_.size(path, bytes) : FileResult::Failed;
             if (size == FileResult::Ok) found.push_back({OnStick::Disc, folder, name, bytes});
             if (size != FileResult::Failed) continue;
-            const bool read = top && !same_name(name, "VIDEO") && discs(path, false);
-            if (disc && !read) whole = false;  // it isn't a folder either
+            if (disc) not_read(path);
+            if (top && !same_name(name, "VIDEO") && !of_ark(name)) discs(path, false);
         }
-        return true;
     }
 
     void eboots(const std::string& folder, bool top) {
@@ -86,7 +100,7 @@ private:
         for (const std::string& name : names) {
             if (stopped()) return;
             const std::string path = folder + "/" + name;
-            if (name.starts_with('.') || of_a_program(name) || !list(path, inside)) continue;
+            if (name.starts_with('.') || of_a_program(name) || of_ark(name) || !list(path, inside)) continue;
             const auto eboot = std::ranges::find_if(inside, [](const std::string& one) { return same_name(one, "EBOOT.PBP"); });
             if (eboot != inside.end()) add_eboot(folder, name, inside, *eboot);
             else if (top) eboots(path, false);
@@ -102,17 +116,13 @@ private:
         start_.resize(pbpStartBytes);
         size_t got = 0;
         const FileResult result = files_.read(path + eboot, 0, start_.data(), start_.size(), got);
-        if (result == FileResult::Failed) whole = false;
+        if (result == FileResult::Failed) not_read(path + eboot);
         if (result != FileResult::Ok) return;
         std::optional<Sfo> sfo = read_sfo(std::string_view(start_).substr(0, got));
         if (!sfo || (sfo->category != "ME" && sfo->category != "EG")) return;
         uint64_t all = 0, bytes = 0;
         for (const std::string& one : inside) {
-            // Also when it is a folder with the name of such a file.
-            if (files_.size(path + one, bytes) != FileResult::Ok) {
-                whole = false;
-                return;
-            }
+            if (files_.size(path + one, bytes) != FileResult::Ok) return not_read(path + one);
             all += bytes;
         }
         found.push_back({OnStick::Eboot, folder, name, all, std::move(*sfo)});
@@ -211,6 +221,8 @@ bool Stick::scan(const Folders& folders, const std::atomic<bool>& stop) {
             } else if (const auto read = id_of_iso(files_, game.path)) {
                 id = *read;
                 known[key] = {one.bytes, id};
+            } else {
+                walk.whole = false;
             }
         }
         if (is_disc_id(id)) game.key.id = id;
@@ -225,17 +237,17 @@ bool Stick::scan(const Folders& folders, const std::atomic<bool>& stop) {
         return a.bytes != b.bytes ? a.bytes > b.bytes : a.path < b.path;
     });
     games_ = std::move(games);
-    return walk.whole;
+    return walk.whole && !stop;
 }
 
 bool Stick::has(const GameKey& key) const {
     return std::ranges::any_of(games_, [&](const Installed& game) { return same_game(game.key, key); });
 }
 
-Folders find_folders(Files& files, std::string_view drive) {
+Folders find_folders(Files& files, std::string_view drive, const std::atomic<bool>* stop) {
     Folders result{{}, std::string(drive)};
-    const std::atomic<bool> stop = false;
-    Walk walk(files, stop);
+    const std::atomic<bool> never = false;
+    Walk walk(files, stop ? *stop : never);
     walk.drive(result.drive);
     // The usual one, unless another has more.
     const auto most = [&](const std::string& usual, OnStick kind, std::string_view category) {

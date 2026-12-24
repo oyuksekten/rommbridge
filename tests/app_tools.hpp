@@ -231,6 +231,7 @@ struct Ps3 {
     std::atomic<uint64_t> clock = 1000;
     std::function<void()> onWait;
     std::function<std::string(std::string_view)> smallCover;
+    std::function<void(const char*, long long)> log;
     std::unique_ptr<App> app;
 
     explicit Ps3(bool paired = true) {
@@ -258,7 +259,7 @@ struct Ps3 {
                                                     app->tick();
                                                     if (onWait) onWait();
                                                 },
-                                                {1, 2, 3}, {}, smallCover});
+                                                {1, 2, 3}, log, smallCover});
         return settle();
     }
     Ps3& settle() {

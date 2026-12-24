@@ -176,17 +176,32 @@ TEST(a_folder_with_anything_else_is_no_game) {
     card.eboot("PSP/GAME/SAVES").put("PSP/GAME/SAVES/save.bin", "x");
     card.eboot("PSP/GAME/PLUGIN").put("PSP/GAME/PLUGIN/sub/file", "x");
     card.eboot("PSP/GAME/OUTER").eboot("PSP/GAME/OUTER/INNER");
-    card.eboot("PSP/GAME/KEYS").put("PSP/GAME/KEYS/KEYS.BIN/file", "x");
-    CHECK(card.paths(false).empty());
+    card.eboot("PSP/GAME/KEYS").put("PSP/GAME/KEYS/KEYS.BIN/file", "x").put("PSP/GAME/FOLDER/EBOOT.PBP/file", "x");
+    CHECK(card.paths().empty());
 }
 
 TEST(programs_are_never_listed) {
     Card card;
-    for (const char* folder : {"CAT_APPS/A", "cat_utilities/B", "CAT_EMULATORS/C", "ARK_01234", "Arkade", "CAT_PSX/xArKx", "SaveBridge",
+    for (const char* folder : {"CAT_APPS/A", "cat_utilities/B", "CAT_EMULATORS/C", "ARK", "ARK_Loader", "ark-4", "CAT_PSX/xx_ARK_01234", "ARK_01234", "FasterARK", "Ark/E",
+                               "Parkour ARK", "SaveBridge",
                                "my savebridge/D", "ROMMBRIDGE", "rommbridgeprobe", "CAT_PSX/RomMBridge"})
         card.eboot(std::string("PSP/GAME/") + folder, "ME", "SCUS94154");
-    for (const char* disc : {"CAT_APPS/a.iso", "ARK/b.iso", "savebridge/c.iso", "ark.iso"}) card.put(std::string("ISO/") + disc, "x");
+    for (const char* disc : {"CAT_APPS/a.iso", "ARK/b.iso", "savebridge/c.iso", "ARK.iso/d.iso"}) card.put(std::string("ISO/") + disc, "x");
     CHECK(card.paths().empty());
+}
+
+TEST(names_that_only_look_like_a_program) {
+    Card card;
+    for (const char* disc : {"Dark Alpha.iso", "ark.iso", "CAT_PSP/ARK_01234.cso"}) card.put(std::string("ISO/") + disc, "x");
+    for (const char* folder : {"Arkade", "Parkour", "CAT_PSX/Dark Alpha"}) card.eboot(std::string("PSP/GAME/") + folder);
+    CHECK(card.paths() == Strings{"ms0:/ISO/CAT_PSP/ARK_01234.cso", "ms0:/ISO/Dark Alpha.iso", "ms0:/ISO/ark.iso",
+                                  "ms0:/PSP/GAME/Arkade", "ms0:/PSP/GAME/CAT_PSX/Dark Alpha", "ms0:/PSP/GAME/Parkour"});
+}
+
+TEST(a_folder_with_the_name_of_a_disc) {
+    Card card;
+    card.put("ISO/CAT_PSP/Alpha.iso/readme.txt", "x").put("ISO/Beta.iso/c.iso", "x").put("ISO/a.iso", "x");
+    CHECK(card.paths() == Strings{"ms0:/ISO/Beta.iso/c.iso", "ms0:/ISO/a.iso"});
 }
 
 TEST(a_scan_that_is_stopped_or_fails) {
@@ -205,18 +220,44 @@ TEST(a_scan_that_is_stopped_or_fails) {
         if (name == "list" && path == isos) card.files.failAt = card.files.calls + 1;
     };
     CHECK(card.paths(false) == (Strings{"ms0:/PSP/GAME/CAT_PSX/TWO", "ms0:/PSP/GAME/ONE"}) && card.files.files[indexFile].data == index);
-    // Any one call that fails never lists what isn't a game, and never hides that something is missing.
     card.files.before = before;
-    card.files.calls = card.files.failAt = 0;
-    const size_t all = card.paths().size();
-    const int calls = card.files.calls;
-    CHECK(all == 4);
-    for (int at = 1; at <= calls; ++at) {
-        card.files.calls = 0;
-        card.files.failAt = at;
-        Stick stick(card.files);
-        const bool whole = stick.scan({}, card.stop);
-        CHECK(stick.games().size() == all || (!whole && stick.games().size() < all));
+    // At each call in turn, with the ids in the index and without it: one that fails, and the player who leaves.
+    const auto by_path = [](const std::vector<Installed>& games) {
+        std::map<std::string, std::string> keys;
+        for (const Installed& game : games) keys[game.path] = game.key.id + "|" + game.key.stem;
+        return keys;
+    };
+    const auto good = by_path(card.games());
+    CHECK(good.size() == 4 && good.at("ms0:/ISO/a.iso") == "ULUS10511|a");
+    for (const bool indexed : {true, false}) {
+        const auto fresh = [&] {
+            card.stop = false;
+            card.files.calls = card.files.failAt = 0;
+            card.files.files.erase(indexFile);
+            if (indexed) card.files.files[indexFile].data = index;
+        };
+        fresh();
+        card.games();
+        const int calls = card.files.calls;
+        for (int at = 1; at <= calls; ++at) {
+            fresh();
+            card.files.failAt = at;
+            Stick stick(card.files);
+            const bool whole = stick.scan({}, card.stop);
+            const auto keys = by_path(stick.games());
+            CHECK(!whole || keys == good);
+            for (const auto& [path, key] : keys) CHECK(good.contains(path));
+
+            fresh();
+            card.files.before = [&](std::string_view name, const std::string& path) {
+                before(name, path);
+                if (card.files.calls + 1 == at) card.stop = true;
+            };
+            CHECK(!stick.scan({}, card.stop));
+            CHECK(card.files.calls <= at + 7);  // the rest of one EBOOT's folder, and the index
+            if (indexed) CHECK(card.files.files[indexFile].data == index);
+            card.files.before = before;
+        }
     }
 }
 
@@ -255,6 +296,15 @@ TEST(folders_that_the_player_uses) {
     CHECK(rb::find_folders(card.files, "ef0:").discs == "ef0:/ISO");
 }
 
+TEST(looking_for_the_folders_can_be_stopped) {
+    Card card;
+    card.put("ISO/CAT_PSP/b.iso", "x");
+    card.stop = true;
+    CHECK(rb::find_folders(card.files, "ms0:", &card.stop).discs == "ms0:/ISO" && card.files.calls == 0);
+    card.stop = false;
+    CHECK(rb::find_folders(card.files, "ms0:", &card.stop).discs == "ms0:/ISO/CAT_PSP");
+}
+
 TEST(sfo_of_an_eboot) {
     const std::string pbp = a_pbp({{"BOOTABLE", "1"}, {"CATEGORY", "ME"}, {"DISC_ID", "SCUS94154"}, {"TITLE", "Alpha\nBeta \xff"}});
     const auto sfo = rb::read_sfo(pbp + "picture");
@@ -262,6 +312,18 @@ TEST(sfo_of_an_eboot) {
     const auto bare = rb::read_sfo(a_pbp({}));
     CHECK(bare && bare->discId.empty() && bare->title.empty() && bare->category.empty());
     for (size_t size = 0; size < pbp.size(); ++size) CHECK(!rb::read_sfo(std::string(pbp, 0, size)));
+}
+
+TEST(an_sfo_that_wants_too_much) {
+    const auto sfo = rb::read_sfo(a_pbp({{"TITLE", std::string(127, 'a') + "\xC3\xA9" + std::string(9000, 'b')}, {"CATEGORY", "ME"}}));
+    CHECK(sfo && sfo->title == std::string(127, 'a') && sfo->category == "ME");
+    const auto broken = rb::read_sfo(a_pbp({{"TITLE", std::string(9000, '\xff')}}));
+    CHECK(broken && broken->title.size() <= 128 && !broken->title.empty() && broken->title.size() % 3 == 0);
+    // Real ones have about ten entries.
+    std::vector<std::pair<std::string, std::string>> many(100, {"OTHER", ""});
+    CHECK(rb::read_sfo(a_pbp(many)));
+    many.resize(1000, {"TITLE", ""});
+    CHECK(!rb::read_sfo(a_pbp(many)));
 }
 
 TEST(damaged_sfo) {
@@ -300,12 +362,23 @@ TEST(a_game_with_the_same_id_or_name_is_there) {
 TEST(a_retro_game_with_the_same_stem_is_there) {
     Card card;
     card.put("ROMs/gba/ALPHA.7z", "x").put("ROMs/gba/Beta.sav", "x").put("ROMs/gba/Gamma/file", "x").put("ROMs/gba/Delta.zip", "x");
-    card.put("ROMs/gb/Epsilon.gb", "x");
+    card.put("ROMs/gb/Epsilon.gb", "x").put("ROMs/gba/Zeta.gba/file", "x").put("ROMs/gba/Eta.7z/file", "x").put("ROMs/gba/Eta.zip", "x");
     const auto there = [&](const char* name, bool keepZips = false) {
         return rb::plan_batch({a_rom("gba", name)}, {}, card.files, {}, false, {}, keepZips).existing.size() == 1;
     };
     CHECK(there("Alpha.gba") && there("Alpha.zip"));
     CHECK(!there("Beta.gba") && !there("Gamma.gba") && !there("Epsilon.gba"));
+    // A folder is no game, whatever its name.
+    CHECK(!there("Zeta.gba") && !there("Zeta.zip") && !there("Eta.zip") && there("Eta.gba"));
+    // What can't be looked at may be one.
+    for (const std::string call : {"list", "size"}) {
+        card.files.before = [&, call](std::string_view name, const std::string& path) {
+            if (name == call && path.starts_with("ms0:/ROMs/gba")) card.files.failAt = card.files.calls + 1;
+        };
+        card.put("ROMs/gba/Theta.gba", "x");
+        CHECK(there("Theta.gba"));
+    }
+    card.files.before = nullptr;
     // A zip counts for a zip only when zips are to stay, as everywhere.
     CHECK(there("Delta.gba") && !there("Delta.zip") && there("Delta.zip", true));
 }
@@ -365,6 +438,45 @@ TEST(the_library_marks_what_is_on_the_stick) {
     psp.files.files["ms0:/PSP/GAME/CAT_PSX/X/EBOOT.PBP"].data = an_eboot("ME", "SCUS94154");  // "x" is every game's name on the server
     psp.start().open_platform("PlayStation");
     CHECK(psp.view().cells.at(0).onThisPs3);
+}
+
+TEST(the_stick_is_scanned_only_for_its_games) {
+    Ps3 psp;
+    psp.site.platforms = R"([{"id":5,"slug":"psx","name":"PlayStation","rom_count":1},{"id":7,"slug":"gba","name":"Game Boy Advance","rom_count":1}])";
+    psp.site.games = {{11, "Alpha", "psx", {{111, "alpha.pbp", 1000}}}, {12, "Beta", "gba", {{121, "beta.gba", 1000}}}};
+    int scans = 0, told = 0;
+    bool broken = true;
+    psp.log = [&](const char* what, long long) { told += has(what, "memory stick"); };
+    psp.files.before = [&](std::string_view name, const std::string& path) {
+        if (name != "list" || path != "ms0:/ISO") return;
+        ++scans;
+        if (broken) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.files.files["ms0:/ISO/a.cso"].data = "x";
+    psp.start().open_platform("Game Boy Advance").press({Key::Ok, Key::Ok});
+    CHECK(scans == 0 && psp.view().title == "Downloads");
+    // Until it was read whole, each part of a list tries again.
+    psp.start();
+    for (const int wanted : {1, 2}) {
+        psp.open_platform("PlayStation").press(Key::Back);
+        CHECK(scans == wanted && told == wanted);
+    }
+    broken = false;
+    for (int i = 0; i < 2; ++i) psp.open_platform("PlayStation").press(Key::Back);
+    CHECK(scans == 3 && told == 2);
+}
+
+TEST(a_server_that_fails_is_asked_for_one_id) {
+    const auto asked = [](FetchEnd end) {
+        Ps3 psp;
+        psp.site.platforms = R"([{"id":5,"slug":"psx","name":"PlayStation","rom_count":1}])";
+        psp.site.games = {{11, "Alpha", "psx", {{111, "a.pbp", 1000}, {112, "b.pbp", 1000}, {113, "c.pbp", 1000}}}};
+        for (const GameFile& file : psp.site.games[0].files) psp.downloads.refuses[rb::file_address(origin, 11, file.id, file.name)] = end;
+        psp.start().open_platform("PlayStation").press({Key::Ok, Key::Ok});
+        return psp.downloads.fetches.size();
+    };
+    for (const FetchEnd end : {FetchEnd::Offline, FetchEnd::BadCertificate, FetchEnd::Unauthorized, FetchEnd::ServerBusy}) CHECK(asked(end) == 1);
+    CHECK(asked(FetchEnd::Missing) == 3);  // that is about one file
 }
 
 TEST_MAIN

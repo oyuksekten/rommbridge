@@ -39,6 +39,7 @@ private:
 };
 
 // For each kind of game the folder on this drive that has the most of them, else the usual one. drive: "ms0:" or "ef0:".
-Folders find_folders(Files&, std::string_view drive);
+// Once stop is set, only what was found until then counts.
+Folders find_folders(Files&, std::string_view drive, const std::atomic<bool>* stop = nullptr);
 
 }  // namespace rb

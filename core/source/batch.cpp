@@ -40,22 +40,36 @@ bool on_stick(const Stick& stick, const Rom& rom) {
 // The games of other consoles in one folder, by their names without ending.
 class RetroFolder {
 public:
-    RetroFolder(Files& files, const std::string& folder) {
+    RetroFolder(Files& files, const std::string& folder) : files_(files), folder_(folder) {
         std::vector<std::string> names;
-        if (files.list(folder, names) != FileResult::Ok) return;
+        read_ = files_.list(folder, names) != FileResult::Failed;
         for (const std::string& name : names) {
             const std::string stem = key_of_name(name).stem;
             // Without a game's ending it is a save, a picture or a folder.
-            if (stem != lower(name)) (same_text(ending_of(name), "zip") ? zips_ : others_).insert(stem);
+            if (stem != lower(name)) games_.emplace(stem, name);
         }
     }
+    // False when the folder couldn't be read.
+    bool read() const { return read_; }
     bool has(const Place& place, bool keepZips) const {
-        const std::string stem = key_of_name(place.name).stem;
-        return others_.contains(stem) || ((keepZips || !is_unpacked(place)) && zips_.contains(stem));
+        const auto [first, last] = games_.equal_range(key_of_name(place.name).stem);
+        return std::any_of(first, last, [&](const auto& game) {
+            const std::string& name = game.second;
+            return (keepZips || !is_unpacked(place) || !same_text(ending_of(name), "zip")) && !is_folder(folder_ + "/" + name);
+        });
     }
 
 private:
-    std::set<std::string> zips_, others_;
+    bool is_folder(const std::string& path) const {
+        uint64_t size = 0;
+        std::vector<std::string> names;
+        return files_.size(path, size) == FileResult::Failed && files_.list(path, names) == FileResult::Ok;
+    }
+
+    Files& files_;
+    std::string folder_;
+    bool read_ = false;
+    std::multimap<std::string, std::string> games_;  // by stem: the names
 };
 #endif
 
@@ -149,11 +163,14 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
     };
 #ifdef RB_PSP
     std::map<std::string, RetroFolder> retro;
-    const auto elsewhere_there = [&](const Rom& rom, const Placement& placed) {
-        if (zip_endings(rom.platformSlug).empty()) return stick && on_stick(*stick, rom);
-        return std::ranges::any_of(placed.files, [&](const auto& file) {
+    // What `there` says, but a game counts also elsewhere or with another ending, and of a retro game's names only files do.
+    const auto on_this_psp = [&](const Rom& rom, const Placement& placed) {
+        const bool isRetro = !zip_endings(rom.platformSlug).empty();
+        return (!isRetro && stick && on_stick(*stick, rom)) || std::ranges::any_of(placed.files, [&](const auto& file) {
             const std::string& folder = file.second.folder;
-            return retro.try_emplace(name_key(folder), files, folder).first->second.has(file.second, keepZips);
+            if (!isRetro) return there(rom, file);
+            const RetroFolder& games = retro.try_emplace(name_key(folder), files, folder).first->second;
+            return games.read() ? games.has(file.second, keepZips) : there(rom, file);
         });
     };
 #endif
@@ -176,11 +193,12 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
             plan.unsupported.emplace_back(rom, why_not(rom, item.place));
             continue;
         }
+#ifdef RB_PSP
+        item.replace = on_this_psp(rom, item.place);
+#else
         item.replace = std::ranges::any_of(item.place.files, [&](const auto& file) {
             return !is_licence(file.second) && there(rom, file);
         });
-#ifdef RB_PSP
-        item.replace = item.replace || elsewhere_there(rom, item.place);
 #endif
         if (item.replace && !replaceExisting) {
             plan.existing.push_back(rom);

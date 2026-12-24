@@ -218,7 +218,11 @@ class App::Work {
 public:
     explicit Work(Outside outside)
         : files_(outside.files), seconds_(std::move(outside.seconds)), jobsHttp_(outside.http()),
-          coversHttp_(outside.http()), queueHttp_(outside.http()), lease_(files_, "app", seconds_),
+          coversHttp_(outside.http()), queueHttp_(outside.http()),
+#ifdef RB_PSP
+          log_(outside.log),
+#endif
+          lease_(files_, "app", seconds_),
           queue_(files_, *queueHttp_, lease_, [this] { return account_for_queue(); }, std::move(outside.wait), saveEvery,
                  {.keepZips = [this] { return keeps_zips_for_queue(); }, .log = std::move(outside.log)}),
           smallCover_(std::move(outside.smallCover)),
@@ -781,25 +785,31 @@ private:
         return found != covers_.end() && !found->second.file.empty();
     }
 
-    // What is on the PSP's memory stick, for jobs. again: the player can have changed it since the last scan.
-    const Stick* stick_now([[maybe_unused]] bool again) {
+    // What is on the PSP's memory stick, for jobs. Nothing when none of these is a game that Stick finds. again: the player
+    // can have changed it since the last scan.
+    const Stick* stick_for([[maybe_unused]] const std::vector<Rom>& roms, [[maybe_unused]] bool again) {
 #ifdef RB_PSP
-        if (again || !stickScanned_) stick_.scan(folders_, stop_);
-        stickScanned_ = true;
+        if (std::ranges::none_of(roms, [](const Rom& rom) { return rom.platformSlug == "psp" || rom.platformSlug == "psx"; }))
+            return nullptr;
+        if (again || !stickScanned_) {
+            stickScanned_ = stick_.scan(folders_, stop_);
+            if (!stickScanned_ && !stop_ && log_)
+                log_("memory stick not read fully, games found:", static_cast<long long>(stick_.games().size()));
+        }
         return &stick_;
 #else
         return nullptr;
 #endif
     }
     // Asks the server for the ids in the game's EBOOTs, which give their folders their names. For jobs, before place. An
-    // EBOOT that can't be asked for keeps the game's name. False when the server doesn't answer: then don't ask for more.
+    // EBOOT that can't be asked for keeps the game's name. False when the next one would fail too.
     bool read_disc_ids(Rom& rom, const Account& account) {
         if (!hasEboots) return true;
         std::string start;
         for (RomFile& file : rom.files) {
             if (stop_ || file.missing || file.leftOut || !lower(file.name).ends_with(".pbp")) continue;
             const Api api = Romm(*jobsHttp_, account).start_of(rom, file, pbpStartBytes, start, &stop_);
-            if (api == Api::Offline) return false;
+            if (api != Api::Ok && api != Api::BadReply) return false;
             if (const auto sfo = read_sfo(start)) file.discId = sfo->discId;  // nothing was read without Ok
         }
         return true;
@@ -810,7 +820,7 @@ private:
         Offer offer{.from = from, .origin = origin};
         const std::vector<Item> queued = queue_.items();
         const bool keepZips = keeps_zips();
-        const Stick* stick = stick_now(true);
+        const Stick* stick = stick_for(roms, true);
         offer.keep = plan_batch(roms, folders_, files_, queued, false, origin, keepZips, stick);
         if (!offer.keep.existing.empty())
             offer.replace = plan_batch(roms, folders_, files_, queued, true, origin, keepZips, stick);
@@ -1483,7 +1493,7 @@ private:
         for (const std::optional<Rom>& rom : read.roms)
             if (rom) roms.push_back(*rom);
         // With an empty queue this only finds out what is on the drive.
-        const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick_now(false));
+        const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick_for(roms, false));
         GamePart loaded{.games = {}, .total = read.total, .letters = {}};
         if (part.letters) loaded.letters = std::move(read.letters);
         for (std::optional<Rom>& rom : read.roms) {
@@ -2274,7 +2284,8 @@ private:
     const Folders folders_;
 #ifdef RB_PSP
     Stick stick_{files_};  // these two are for the Jobs thread
-    bool stickScanned_ = false;
+    bool stickScanned_ = false;  // all of it
+    const std::function<void(const char*, long long)> log_;
 #endif
     std::atomic<bool> stop_ = false;
 

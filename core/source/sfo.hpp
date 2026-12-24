@@ -8,7 +8,8 @@
 namespace rb {
 
 struct Sfo {
-    std::string discId, title, category;  // empty when it doesn't say. title: valid UTF-8 without control characters
+    std::string discId, title, category;  // empty when it doesn't say. Valid UTF-8 without control characters,
+                                        // each at most 128 bytes
 };
 // So many bytes of an EBOOT.PBP are enough for its PARAM.SFO.
 inline constexpr size_t pbpStartBytes = 65536;

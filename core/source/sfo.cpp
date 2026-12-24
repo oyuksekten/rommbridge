@@ -6,6 +6,8 @@ namespace rb {
 namespace {
 
 constexpr size_t pbpHeader = 40, sfoHeader = 20, entryBytes = 16;
+// Real ones have about ten entries. A longer one isn't from a game.
+constexpr size_t mostEntries = 128, longestKey = 16, longestText = 128;
 
 // The caller makes sure that the bytes are there. Both formats are little-endian.
 uint32_t little(std::string_view data, size_t at, size_t bytes) {
@@ -17,6 +19,17 @@ uint32_t little(std::string_view data, size_t at, size_t bytes) {
 // The text at the start of data, up to its zero byte or the end.
 std::string_view text_at(std::string_view data) { return data.substr(0, data.find('\0')); }
 
+// Clean, and cut to longestText without splitting a UTF-8 letter.
+std::string value_of(std::string_view data) {
+    // Of what is looked at, clean leaves at least half: more than is kept.
+    std::string text = clean(text_at(data.substr(0, 4 * longestText)));
+    if (text.size() <= longestText) return text;
+    size_t length = longestText;
+    while (length > 0 && (static_cast<unsigned char>(text[length]) & 0xc0) == 0x80) --length;
+    text.resize(length);
+    return text;
+}
+
 }  // namespace
 
 std::optional<Sfo> read_sfo(std::string_view pbp) {
@@ -26,7 +39,7 @@ std::optional<Sfo> read_sfo(std::string_view pbp) {
     const std::string_view sfo = pbp.substr(start, end - start);
     if (sfo.size() < sfoHeader || !sfo.starts_with(std::string_view("\0PSF", 4))) return {};
     const size_t keys = little(sfo, 8, 4), values = little(sfo, 12, 4), count = little(sfo, 16, 4);
-    if (keys > sfo.size() || values > sfo.size() || count > (sfo.size() - sfoHeader) / entryBytes) return {};
+    if (keys > sfo.size() || values > sfo.size() || count > mostEntries || count > (sfo.size() - sfoHeader) / entryBytes) return {};
 
     Sfo result;
     for (size_t i = 0; i < count; ++i) {
@@ -35,11 +48,10 @@ std::optional<Sfo> read_sfo(std::string_view pbp) {
         const uint32_t format = little(sfo, entry + 2, 2);
         if (key >= sfo.size() - keys || value > sfo.size() - values || length > sfo.size() - values - value) return {};
         if (format != 0x0204 && format != 0x0004) continue;  // a number
-        const std::string_view name = text_at(sfo.substr(keys + key));
-        const std::string text = clean(text_at(sfo.substr(values + value, length)));
-        if (name == "DISC_ID") result.discId = text;
-        if (name == "TITLE") result.title = text;
-        if (name == "CATEGORY") result.category = text;
+        const std::string_view name = text_at(sfo.substr(keys + key, longestKey));
+        std::string* wanted = name == "DISC_ID" ? &result.discId : name == "TITLE" ? &result.title
+                              : name == "CATEGORY" ? &result.category : nullptr;
+        if (wanted) *wanted = value_of(sfo.substr(values + value, length));
     }
     return result;
 }
