@@ -1,0 +1,66 @@
+#include "game_page.hpp"
+
+#ifdef RB_PSP
+#include "app_text.hpp"
+#include "rb/batch.hpp"
+#include "text.hpp"
+
+namespace rb {
+
+void game_page(const Game& game, const Placement& placed, const Item* queued, const Progress& progress, uint64_t bytesPerSecond,
+               std::vector<Row>& rows, std::vector<GameRow>& gameRows) {
+    const auto add = [&](Row row, GameRow::Kind kind, int file = 0) {
+        rows.push_back(std::move(row));
+        gameRows.push_back({kind, file});
+    };
+    const auto fact = [&](std::string text, Tone tone = Tone::Plain) {
+        add({.text = std::move(text), .kind = RowKind::Fact, .tone = tone}, GameRow::Fact);
+    };
+    std::string folder;
+    bool unpacks = false;
+    if (!placed.files.empty()) {
+        const Place& to = placed.files[0].second;
+        unpacks = is_unpacked(to);
+        folder = unpacks ? to.gameFolder : to.folder;
+        if (same_text(to.name, "EBOOT.PBP")) folder.resize(folder.rfind('/'));  // without the game's own one
+    }
+    const auto where_it_goes = [&] { fact((unpacks ? "Unpacked into " : "Goes to ") + folder_text(folder)); };
+    const auto how_to_start = [&] {
+        std::optional<std::string_view> rest = placed.whenReady;
+        while (rest && !rest->empty()) {
+            const size_t end = rest->find(". ");
+            const std::string_view one = rest->substr(0, end);
+            if (one.starts_with("Open") || one.starts_with("Start")) fact(first_sentence(one));
+            else fact(std::string(one) + (one.ends_with('.') ? "" : "."), Tone::Warning);
+            rest = end == rest->npos ? std::nullopt : std::optional(rest->substr(end + 2));
+        }
+    };
+    if (queued) {
+        Row row = download_rows({*queued}, progress)[0];
+        row.text = "In your downloads";
+        add(std::move(row), GameRow::Queued);
+        if (!folder.empty()) where_it_goes();
+        how_to_start();
+    } else if (!game.downloadable) {
+        fact(why_not(game.rom, placed), Tone::Warning);
+    } else if (game.onThisPs3) {
+        fact("On this " RB_DEVICE, Tone::Good);
+        if (game.hereBytes > 0) fact(size_text(game.hereBytes) + " in " + folder_text(game.hereIn));
+        else fact("In " + folder_text(folder));
+        how_to_start();
+        if (!game.hereElsewhere) add({.text = "Download again", .kind = RowKind::Button}, GameRow::Download);
+    } else {
+        fact(size_text(game.bytes) + ", " + about_time(game.bytes, bytesPerSecond));
+        add({.text = "Download", .kind = RowKind::Button}, GameRow::Download);
+        where_it_goes();
+        how_to_start();
+    }
+    if (placed.files.size() > 1)
+        for (const auto& [file, to] : placed.files) add({to.name, size_text(file.size)}, GameRow::File, file.id);
+    // One reason is said already when nothing can be downloaded.
+    if (!placed.files.empty() || placed.refused.size() > 1)
+        for (const auto& [file, why] : placed.refused) add({file.name, why}, GameRow::File, file.id);
+}
+
+}  // namespace rb
+#endif

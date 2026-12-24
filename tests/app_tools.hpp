@@ -41,6 +41,7 @@ struct Game {
     std::string name, slug;
     std::vector<GameFile> files;
     bool cover = true;
+    std::string fsName = "x";  // its file or folder on the server
 };
 
 // An icon file that holds only this PNG.
@@ -150,8 +151,9 @@ private:
                                     : game.slug == "ps2" ? "PlayStation 2"
                                     : game.slug == "psx" ? "PlayStation"
                                     : game.slug == "gb"  ? "Game Boy"
+                                    : game.slug == "psp" ? "PlayStation Portable"
                                                          : "Super Nintendo";
-        return R"({"id":)" + id + R"(,"name":")" + game.name + R"(","fs_name":"x","platform_slug":")" + game.slug +
+        return R"({"id":)" + id + R"(,"name":")" + game.name + R"(","fs_name":")" + game.fsName + R"(","platform_slug":")" + game.slug +
                R"(","platform_display_name":")" + console +
                R"(","full_path":"roms/x/)" + id + R"(","path_cover_small":)" +
                (game.cover ? "\"/covers/" + id + ".png\"" : "null") + R"(,"missing_from_fs":false,"files":[)" + files + "]}";
@@ -171,7 +173,7 @@ private:
         std::set<std::string> slugs;
         for (size_t at = url.find(name); at != url.npos; at = url.find(name, at + 1)) {
             const int id = std::atoi(url.c_str() + at + name.size());
-            slugs.insert(id == 1 ? "ps3" : id == 4 ? "gb" : id == 5 ? "psx" : id == 6 ? "gbc" : id == 7 ? "gba" : id == 8 ? "n64" : id == 9 ? "ps2" : "snes");
+            slugs.insert(id == 1 ? "ps3" : id == 4 ? "gb" : id == 5 ? "psx" : id == 6 ? "gbc" : id == 7 ? "gba" : id == 8 ? "n64" : id == 9 ? "ps2" : id == 10 ? "psp" : "snes");
         }
         const size_t offset = std::stoul(query(url, "offset")), limit = std::stoul(query(url, "limit"));
         std::vector<const Game*> found;
@@ -247,6 +249,11 @@ struct Ps3 {
 
     explicit Ps3(bool paired = true) {
         if (paired) rb::save_account(files, {origin, oldToken, "device-7", std::string(32, 'a'), 40});
+#ifdef RB_PSP
+        // A PSP-3000 whose folders are chosen: the usual ones.
+        files.write_atomic(rb::data_folder() + "/folders.txt", "folders 1\ndrive\t" + rb::games_drive() + "\nend\n");
+        files.noDrives = {rb::games_drive() == "ms0:" ? "ef0:" : "ms0:"};
+#endif
         site.games = {{11, "Alpha", "snes", {{111, "alpha.sfc", 1000}}}, {12, "Beta", "snes", {{121, "beta.sfc", 1000}}}};
         serve();
     }
@@ -346,6 +353,10 @@ struct Ps3 {
     }
     // From the first column of a page with a menu.
     Ps3& open_settings() {
+        if (!rb::sideMenu) {
+            while (view().title != "Settings") press(Key::NextTab);
+            return *this;
+        }
         press(Key::Left);
         for (int i = 0; i < 10 && view().title != "Settings"; ++i) press(Key::Down);
         CHECK(view().inMenu && view().title == "Settings");
@@ -354,7 +365,9 @@ struct Ps3 {
     Ps3& ask_to_disconnect() { return open_settings().go_to("Disconnect").press(Key::Ok); }
     // The setting, from the first column of Home and back to the same tile.
     Ps3& show_all_consoles() {
-        open_settings().go_to("Show all consoles").press({Key::Ok, Key::Left, Key::Up, Key::Up, Key::Right});
+        open_settings().go_to("Show all consoles").press(Key::Ok);
+        if (rb::sideMenu) press({Key::Left, Key::Up, Key::Up, Key::Right});
+        else press(Key::Back);
         CHECK(view().kind == Kind::Home && !view().inMenu);
         return *this;
     }

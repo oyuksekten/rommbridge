@@ -19,6 +19,10 @@ struct Game {
     bool onThisPs3 = false;
     std::map<int, std::string> licences = {};  // where its licence files belong, by their id in RomM
     std::set<int> licencesHere = {};  // its licence files that are on this PS3, by their id in RomM
+    // Of a PSP or PS1 game that is on this PSP, once the memory stick was looked at: the folder it is in, and its size there.
+    std::string hereIn = {};
+    uint64_t hereBytes = 0;
+    bool hereElsewhere = false;  // not where a download would put it, so that would be a second one
 };
 
 struct GamePart {

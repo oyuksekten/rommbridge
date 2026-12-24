@@ -27,10 +27,6 @@ std::string time_left(uint64_t seconds) {
     return std::to_string(minutes / 60) + " h " + std::to_string(minutes % 60) + " min left";
 }
 
-int percent(uint64_t done, uint64_t total) {
-    if (total == 0) return 0;
-    return std::min(100, static_cast<int>(static_cast<double>(done) * 100 / static_cast<double>(total)));
-}
 std::string percent_text(uint64_t done, uint64_t total) { return std::to_string(percent(done, total)) + "%"; }
 
 constexpr const char* units[] = {" B", " KB", " MB", " GB"};
@@ -56,14 +52,6 @@ std::string number_in(size_t unit, uint64_t bytes) {
 // "1.1 of 2.9 GB", both in the unit of the total.
 std::string part_text(uint64_t bytes, uint64_t total) { return number_in(unit_of(total), bytes) + " of " + size_text(total); }
 
-// "2.9 GB", or "1.1 of 2.9 GB" when a part is there or on its way. Empty when the total isn't known.
-std::string progress_size(const Item& item) {
-    if (item.total == 0) return "";
-    const bool part = item.state == State::Downloading || (item.done > 0 && item.done < item.total);
-    if (!part) return size_text(item.total);
-    return part_text(item.done, item.total);
-}
-
 // The file that is being checked, or null.
 const RomFile* checked_file(const Item& item) {
     const bool known = item.state == State::Checking && item.file >= 0 && item.file < static_cast<int>(item.place.files.size());
@@ -71,6 +59,18 @@ const RomFile* checked_file(const Item& item) {
 }
 
 }  // namespace
+
+int percent(uint64_t done, uint64_t total) {
+    if (total == 0) return 0;
+    return std::min(100, static_cast<int>(static_cast<double>(done) * 100 / static_cast<double>(total)));
+}
+
+std::string progress_size(const Item& item) {
+    if (item.total == 0) return "";
+    const bool part = item.state == State::Downloading || (item.done > 0 && item.done < item.total);
+    if (!part) return size_text(item.total);
+    return part_text(item.done, item.total);
+}
 
 std::string size_text(uint64_t bytes) { return number_in(unit_of(bytes), bytes) + units[unit_of(bytes)]; }
 

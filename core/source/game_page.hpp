@@ -1,0 +1,25 @@
+// The rows of a game's own page.
+#pragma once
+#include "library.hpp"
+#include "psp_text.hpp"
+#include "rb/app.hpp"
+#include "rb/places.hpp"
+#include "rb/queue.hpp"
+
+#include <vector>
+
+namespace rb {
+
+// A row of a game's own page. file: its id, for the rows of files.
+struct GameRow {
+    enum Kind { Queued, Licence, Download, Fact, File, Choice } kind;  // Choice: a file that can be left out
+    int file = 0;
+};
+
+#ifdef RB_PSP
+// The page on a PSP. queued: its unfinished download, or null. Each row gets one in gameRows.
+void game_page(const Game&, const Placement&, const Item* queued, const Progress&, uint64_t bytesPerSecond, std::vector<Row>& rows,
+               std::vector<GameRow>& gameRows);
+#endif
+
+}  // namespace rb

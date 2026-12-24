@@ -17,12 +17,14 @@ namespace rb {
 
 // Select is Square, Search is Triangle, Downloads is Start, Previous and Next (a page, or 5 rows of a list) are L1 and R1,
 // PreviousLetter and NextLetter are L2 and R2, ChangeView is the Select button, Sort is R3. View::keys says what each one
-// does now.
+// does now. Without a menu, so on a PSP: L and R are PreviousTab and NextTab where View::keys has NextTab, else Previous and
+// Next. Left and Right go to another letter in a library.
 enum class Key { Up, Down, Left, Right, Ok, Back, Select, Search, Downloads, Previous, Next, PreviousLetter, NextLetter,
-                 ChangeView, Sort };
+                 ChangeView, Sort, PreviousTab, NextTab };
 
 enum class Tick { None, Off, On };
 enum class RowKind { Plain, Heading, Fact, Button };  // the cursor is never on a Heading or Fact
+enum class Tone { Plain, Good, Warning };  // for the colour of a row's text; of its note or `before` when it has one
 // One file of a download, such as "Main.pkg" and "7.8 GB, checking, 45%".
 struct FileLine {
     std::string name, detail;
@@ -39,6 +41,7 @@ struct Row {
     std::string cover = {};  // as in Cell; only in Downloads
     bool coverReady = false;
     std::vector<FileLine> files = {};  // only of the chosen download, when it has several
+    Tone tone = Tone::Plain;           // only on a PSP
     bool operator==(const Row&) const = default;
 };
 inline bool takes_cursor(const Row& row) { return row.kind == RowKind::Plain || row.kind == RowKind::Button; }
@@ -53,6 +56,7 @@ struct Cell {
     std::string state = {};    // only in a list: item_state of its download, "On this PS3", or that it can't be downloaded
     bool inDownloads = false;  // state is that of its download
     bool loaded = true;        // false: the game isn't known yet, and all else here is empty
+    std::string time = {};     // how long the download takes, such as "about 25 min"; only on a PSP
     bool operator==(const Cell&) const = default;
 };
 struct Tile {
@@ -71,8 +75,9 @@ struct Keyboard {
     std::string title, text;  // text: what is already filled in
     bool operator==(const Keyboard&) const = default;
 };
-// How the page is laid out. Card: a panel over the page in View::under, with a title, rows and keys.
-enum class Kind { Rows, Pairing, Home, Library, Game, Downloads, Card };
+// How the page is laid out. Card: a panel over the page in View::under, with a title, rows and keys. Room: the games that may
+// be deleted, only on a PSP.
+enum class Kind { Rows, Pairing, Home, Library, Game, Downloads, Card, Room };
 // All there is to draw. It holds only what fits on the screen, and never the token or the device code.
 struct View {
     Kind kind = Kind::Rows;
@@ -101,6 +106,7 @@ struct View {
     // While it is there, show the on-screen keyboard. Answer with App::text or App::cancel_text.
     std::optional<Keyboard> keyboard;
     std::vector<View> under;  // only of a Card, and always one: the page below it, whose keys do nothing now
+    bool warns = false;        // the message is about something that keeps the app from going on; only on a PSP
     bool operator==(const View&) const = default;
 };
 
@@ -118,6 +124,11 @@ struct Outside {
     // Makes a small PNG of a cover for ps3gba, called by the Covers thread. Empty when the file can't be read. Without it
     // ps3gba gets no covers.
     std::function<std::string(std::string_view file)> smallCover = {};
+    // Only on a PSP, for the row "Wi-Fi connection" in Settings, which is left out without the second one. Both are called by
+    // the main thread, have to return at once and may not call App. networkName: of the one in use, for each View of
+    // Settings. chooseNetwork: the player wants another one, so open the PSP's own window after App::key has returned.
+    std::function<std::string()> networkName = {};
+    std::function<void()> chooseNetwork = {};
 };
 
 // Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures, and saves those
@@ -150,6 +161,17 @@ public:
 
     // Call it once each time the PS3's network works again: a download waiting to reach the server goes on at once.
     void network_back();
+
+    // Stops the queue safely, for a low battery or before the PSP sleeps. why is shown on Downloads, such as "Battery is low.
+    // Connect the charger."; "" lets the queue go on. What the player changes in the queue meanwhile is saved only after that.
+    void hold(std::string why);
+    // The queue has stopped and what has arrived is saved. False when hold wasn't called, or was ended.
+    bool holding() const;
+    // Something was downloaded or tried since the start, nothing is left to do, and Settings says that the PSP sleeps then. It
+    // stays true after that, so sleep once each time it becomes true, and only when no key was pressed for a while.
+    bool should_sleep() const;
+    // Given to Queue::on_rejoin, so it is called by the Downloads thread. Call this before the first work(Worker::Downloads).
+    void rejoin_with(std::function<void()>);
 
     // Does one piece of work, which can take long. After false there was nothing left to do: wait before the next call, about
     // 0.1 seconds for Jobs and Covers, and 1 second for Downloads.

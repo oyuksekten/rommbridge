@@ -35,7 +35,6 @@ constexpr uint64_t retrySeconds = 5;  // after the drive failed: after sleep it 
 constexpr char gone[] = "No longer on the server";
 constexpr char changed[] = "It changed on the server";
 constexpr char damaged[] = "The download was damaged";
-constexpr char noSpace[] = "Not enough space";
 constexpr char alreadyThere[] = "Already on this " RB_DEVICE;
 constexpr char refused[] = "The server couldn't send this game";
 constexpr char otherServer[] = "This game is on another RomM server";
@@ -55,7 +54,6 @@ constexpr char sameInZips[] = "Two files in this game's zips have the same name.
 constexpr char foreignTrack[] = "Another game on this " RB_DEVICE " has a file with the name of one of this disc's tracks";
 constexpr char cannotRead[] = "The " RB_STORAGE " couldn't be read";
 constexpr char cannotWrite[] = "The " RB_STORAGE " couldn't save this game";
-constexpr char driveAway[] = "The " RB_STORAGE " isn't there";
 
 // So that the player knows which file to leave out.
 std::string about(const Place& place, const char* reason) {
@@ -1200,7 +1198,7 @@ private:
             if (canLoseDrive && deletion_started(drive_of(path)) && !std::exchange(entry.failedOnce, true))
                 return !drive_away(entry, true) && try_later(entry);
         }
-        return needs_attention(entry, noSpace);
+        return needs_attention(entry, notEnoughSpace);
     }
 
     bool deletion_started(std::string_view drive) const {

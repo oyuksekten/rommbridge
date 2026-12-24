@@ -93,31 +93,6 @@ std::string numbered_folder(std::string name, int number) {
     return own;
 }
 
-// The folders of a PSP's games, with the usual ones for those that aren't chosen or can't be used.
-Folders folders_of(const Folders& chosen) {
-    Folders result = chosen;
-    if (!std::ranges::contains(gameDrives, result.drive)) result.drive = games_drive();
-    const auto use = [](std::string& folder, const std::string& usual) {
-        std::string good;
-        for (const std::string_view drive : gameDrives)
-            if (good.empty()) good = folder_below(std::string(drive) + "/", folder);
-        folder = good.empty() ? usual : good;
-    };
-    use(result.discs, result.drive + "/ISO");
-    use(result.psOne, result.drive + "/PSP/GAME");
-    use(result.pspEboots, result.drive + "/PSP/GAME");
-    for (auto& [slug, folder] : result.retro) use(folder, "");
-    return result;
-}
-
-std::string retro_folder(const Rom& rom, const Folders& folders) {
-    const auto chosen = folders.retro.find(rom.platformSlug);
-    if (chosen != folders.retro.end() && !chosen->second.empty()) return chosen->second;
-    std::string console = folder_name(rom.consoleFolder);
-    if (console.empty()) console = folder_name(rom.platformSlug);
-    return folders.drive + "/ROMs/" + console;
-}
-
 // The folder of each accepted EBOOT and of the files beside it, by their place in candidates; empty for the others.
 // A file beside goes only with the one EBOOT of its own folder on the server; else it is refused.
 std::vector<std::string> eboot_folders(const Rom& rom, const Folders& folders, std::vector<Candidate>& candidates) {
@@ -173,6 +148,30 @@ std::vector<std::string> eboot_folders(const Rom& rom, const Folders& folders, s
 
 }  // namespace
 
+Folders with_usual_folders(const Folders& chosen) {
+    Folders result = chosen;
+    if (!std::ranges::contains(gameDrives, result.drive)) result.drive = games_drive();
+    const auto use = [](std::string& folder, const std::string& usual) {
+        std::string good;
+        for (const std::string_view drive : gameDrives)
+            if (good.empty()) good = folder_below(std::string(drive) + "/", folder);
+        folder = good.empty() ? usual : good;
+    };
+    use(result.discs, result.drive + "/ISO");
+    use(result.psOne, result.drive + "/PSP/GAME");
+    use(result.pspEboots, result.drive + "/PSP/GAME");
+    for (auto& [slug, folder] : result.retro) use(folder, "");
+    return result;
+}
+
+std::string console_folder(const std::string& slug, const std::string& folder, const Folders& folders) {
+    const auto chosen = folders.retro.find(slug);
+    if (chosen != folders.retro.end() && !chosen->second.empty()) return chosen->second;
+    std::string console = folder_name(folder);
+    if (console.empty()) console = folder_name(slug);
+    return folders.drive + "/ROMs/" + console;
+}
+
 size_t program_in(std::string_view name, bool folder) {
     const std::string small = lower(name);
     for (const std::string_view app : {"savebridge", "rommbridge"})
@@ -212,7 +211,7 @@ Placement place(const Rom& rom, const Folders& chosen) {
         for (const RomFile& file : rom.files) result.refused.emplace_back(file, why);
         return result;
     }
-    const Folders folders = folders_of(chosen);
+    const Folders folders = with_usual_folders(chosen);
     const Row* eboot = row_for(rom.platformSlug, "pbp");
 
     std::vector<Candidate> candidates;
@@ -255,7 +254,7 @@ Placement place(const Rom& rom, const Folders& chosen) {
         Place to{own[i], c.name, check_of(c, Check::RomHash)};
         if (row.kind == Kind::Disc) to.folder = folders.discs;
         if (row.kind == Kind::Retro) {
-            to.folder = retro_folder(rom, folders);
+            to.folder = console_folder(rom.platformSlug, rom.consoleFolder, folders);
             if (c.unpacked()) to.gameFolder = to.folder;
         }
         const std::string_view game = to.folder.starts_with("ef0:") ? "Start it from Game > System Storage."

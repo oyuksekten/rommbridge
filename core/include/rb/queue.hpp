@@ -19,8 +19,10 @@
 namespace rb {
 
 enum class State { Waiting, Downloading, Checking, Unpacking, Ready, Paused, NeedsAttention };
-// One of the texts in Item::reason. The app adds advice to it.
+// Texts in Item::reason that the app does something with, such as adding advice.
 inline constexpr char badCertificate[] = "Check the " RB_DEVICE "'s date and time, then the server's certificate";
+inline constexpr char notEnoughSpace[] = "Not enough space";
+inline constexpr char driveAway[] = "The " RB_STORAGE " isn't there";
 struct Item {
     std::string id;  // see item_id
     Rom rom;

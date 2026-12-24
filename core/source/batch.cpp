@@ -24,19 +24,6 @@ std::string target(const Place& place) { return place.folder + "/" + place.name;
 constexpr char licenceThere[] = "Its licence is already on this " RB_DEVICE;
 
 #ifdef RB_PSP
-// A disc or an EBOOT. The ids in its files say more than its name.
-bool on_stick(const Stick& stick, const Rom& rom) {
-    GameKey key = key_of(rom);
-    bool known = false;
-    for (const RomFile& file : rom.files) {
-        if (file.leftOut || !is_disc_id(file.discId)) continue;
-        known = true;
-        key.id = file.discId;
-        if (stick.has(key)) return true;
-    }
-    return !known && stick.has(key);
-}
-
 // The games of other consoles in one folder, by their names without ending.
 class RetroFolder {
 public:
@@ -95,9 +82,11 @@ std::string why_not(const Rom& rom, const Placement& placed) {
 }
 
 BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files& files, const std::vector<Item>& queued,
-                     bool replaceExisting, const std::string& origin, bool keepZips, [[maybe_unused]] const Stick* stick) {
+                     bool replaceExisting, const std::string& origin, bool keepZips, [[maybe_unused]] const Stick* stick,
+                     bool anySize) {
     BatchPlan plan;
-    const bool spaceKnown = files.free_bytes(games_drive(), plan.freeBytes) == FileResult::Ok;
+    const std::string drive = folders.drive.empty() ? games_drive() : folders.drive;
+    const bool spaceKnown = plan.spaceKnown = files.free_bytes(drive, plan.freeBytes) == FileResult::Ok;
     if (!spaceKnown) plan.freeBytes = 0;
     uint64_t space = plan.freeBytes, needed = spareBytes;
 
@@ -175,7 +164,7 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
     // What `there` says, but a game counts also elsewhere or with another ending, and of a retro game's names only files do.
     const auto on_this_psp = [&](const Rom& rom, const Placement& placed) {
         const bool isRetro = !zip_endings(rom.platformSlug).empty();
-        return (!isRetro && stick && on_stick(*stick, rom)) || std::ranges::any_of(placed.files, [&](const auto& file) {
+        return (!isRetro && stick && stick->find(rom)) || std::ranges::any_of(placed.files, [&](const auto& file) {
             const std::string& folder = file.second.folder;
             if (!isRetro) return there(rom, file);
             const RetroFolder& games = retro.try_emplace(name_key(folder), files, folder).first->second;
@@ -237,7 +226,7 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
         const auto part = parts.find(item.id);
         const uint64_t withPart = part == parts.end() ? space : sum(space, part->second);
         const uint64_t itsSpace = sum(item.total, unpacked_bytes(item));
-        if (spaceKnown && itsSpace > less(withPart, needed)) {
+        if (spaceKnown && !anySize && itsSpace > less(withPart, needed)) {
             plan.noSpace.push_back(rom);
             continue;
         }

@@ -171,7 +171,7 @@ TEST(a_download_on_a_psp) {
     psp.settle();
     CHECK(psp.view().title == "Downloads");  // straight there, without the reminder
     psp.download().download();
-    CHECK(psp.view().rows.at(0).detail.starts_with("Ready"));
+    CHECK(psp.view().rows.at(0).note.starts_with("Ready"));
     CHECK(psp.files.files.contains("ef0:/ROMs/gba/alpha.gba"));
     CHECK(psp.files.files.contains(internal + "/queue.tsv") && !psp.files.files.contains(internal + "/reminded.txt"));
     CHECK(!psp.files.files.contains(usual + "/queue.tsv"));

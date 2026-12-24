@@ -34,7 +34,11 @@ public:
     bool scan(const Folders&, const std::atomic<bool>& stop);
     // Largest first. Empty before the first scan.
     const std::vector<Installed>& games() const { return games_; }
-    bool has(const GameKey&) const;
+    // Null when it isn't there.
+    const Installed* find(const GameKey&) const;
+    // The same for a PSP or PS1 game of the server. The ids in its files say more than its name.
+    const Installed* find(const Rom&) const;
+    bool has(const GameKey& key) const { return find(key) != nullptr; }
 
 private:
     Files& files_;

@@ -1,0 +1,92 @@
+// Making room on a PSP: the player ticks the games that may be deleted, before the queue starts.
+#pragma once
+#ifdef RB_PSP
+#include "own_page.hpp"
+#include "rb/queue.hpp"
+#include "rb/romm.hpp"
+#include "rb/room.hpp"
+
+namespace rb {
+
+// In the order in which the queue takes games that are added together.
+std::vector<Item> in_queue_order(std::vector<Item>);
+// Those that fit, in this order. taken: what has to stay free and what the queue still needs.
+std::vector<Item> that_fit(const std::vector<Item>&, uint64_t taken, uint64_t free);
+
+// What is to be downloaded and doesn't fit.
+struct RoomWish {
+    std::vector<Item> items;     // in the queue's order
+    std::string goesOn = {};     // the id of a failed download among them that goes on. The others are new. Empty without one
+    size_t skipped = 0;          // chosen games that aren't among them, because they are here or can't be downloaded
+};
+struct RoomNow {
+    RoomPlan plan;
+    uint64_t taken;  // of plan.needed, without the wish
+};
+// games: on the drive that the wish is for. queued: the whole queue. freed: what the queue frees when it takes the new ones.
+RoomNow plan_for(const RoomWish&, const std::vector<Installed>& games, const ServerGames&, const std::vector<Item>& queued,
+                 const std::vector<Deletion>& ticked, uint64_t free, std::string_view drive);
+uint64_t taken_by(const std::vector<Item>& queued, const std::string& goesOn, std::string_view drive);
+// What the queue frees when it takes new ones in place of failed ones.
+uint64_t freed_by(const RoomWish&, const std::vector<Item>& queued);
+
+// The one question before games are deleted.
+struct DeleteQuestion {
+    std::string title, detail, message;
+    std::vector<Row> rows;  // the games by name, those that would be gone for good first
+};
+DeleteQuestion question_about(const RoomPlan&);
+
+class RoomPage final : public OwnPage {
+public:
+    // items: those of the wish that are to start now. ticked: the games that may be deleted for them; the player has agreed.
+    using Go = std::function<void(std::vector<Item> items, std::vector<Deletion> ticked)>;
+    using Ask = std::function<void(DeleteQuestion, std::function<void()> yes)>;
+    // Both are called when this page may be gone.
+    RoomPage(RoomWish, RoomNow, Ask, Go);
+
+    const RoomWish& wish() const { return wish_; }
+    std::vector<Deletion> ticked() const { return plan_.deletions(); }
+    // The stick or the queue has changed. The cursor stays on its game.
+    void update(RoomNow);
+    // What is known about the server's games now, each with its path.
+    void update(const std::vector<std::pair<std::string, OnServer>>&);
+
+    Kind kind() const override { return Kind::Room; }
+    std::string bar() const override { return "Saves are kept"; }
+    Keys keys() const override;
+    Action press(Key) override;
+
+private:
+    void list();
+
+    RoomWish wish_;
+    RoomPlan plan_;
+    uint64_t taken_;
+    std::string note_;  // stands over the games
+    Ask ask_;
+    Go go_;
+};
+
+// Fills ServerGames with the PSP's and PS1 games of a server, 100 at a time. For the Jobs thread.
+class ServerCheck {
+public:
+    // Goes on where it was. platforms: the ids of those consoles there. Another server begins from nothing.
+    void begin(const std::string& origin, std::vector<int> platforms);
+    bool complete() const { return complete_; }
+    const ServerGames& games() const { return games_; }
+    // Asks for the next ones. False when the server doesn't give them now: try again later.
+    bool load(Romm&);
+
+private:
+    static constexpr int most = 100;
+    ServerGames games_;
+    std::string origin_;
+    std::vector<int> platforms_;
+    int at_ = 0, limit_ = most;
+    bool skipped_ = false;  // the game before this place couldn't be read
+    bool complete_ = false;
+};
+
+}  // namespace rb
+#endif

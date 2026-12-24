@@ -212,6 +212,10 @@ bool has_own_id(const Found& one) { return one.kind == OnStick::Disc && same_tex
 
 }  // namespace
 
+bool can_hold_games(OnStick kind, std::string_view folder) {
+    return kind == OnStick::Disc ? can_hold_discs(folder) : can_hold_eboots(folder);
+}
+
 bool may_be_deleted(OnStick kind, std::string_view path) {
     const bool disc = kind == OnStick::Disc;
     for (const std::string_view drive : gameDrives) {
@@ -285,8 +289,21 @@ bool Stick::scan(const Folders& folders, const std::atomic<bool>& stop) {
     return walk.whole && !stop;
 }
 
-bool Stick::has(const GameKey& key) const {
-    return std::ranges::any_of(games_, [&](const Installed& game) { return same_game(game.key, key); });
+const Installed* Stick::find(const GameKey& key) const {
+    const auto game = std::ranges::find_if(games_, [&](const Installed& one) { return same_game(one.key, key); });
+    return game == games_.end() ? nullptr : &*game;
+}
+
+const Installed* Stick::find(const Rom& rom) const {
+    GameKey key = key_of(rom);
+    bool known = false;
+    for (const RomFile& file : rom.files) {
+        if (file.leftOut || !is_disc_id(file.discId)) continue;
+        known = true;
+        key.id = file.discId;
+        if (const Installed* game = find(key)) return game;
+    }
+    return known ? nullptr : find(key);
 }
 
 Folders find_folders(Files& files, std::string_view drive, const std::atomic<bool>* stop) {

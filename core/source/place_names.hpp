@@ -41,6 +41,10 @@ std::string folder_below(std::string_view root, std::string_view chosen);
 // Where a name says that it isn't a game's but SaveBridge's, this app's, or one of a file manager's folders of programs; npos
 // when it doesn't. folder: also the custom firmware ARK's. The scan leaves such names out, and no game is saved in such a folder.
 size_t program_in(std::string_view name, bool folder);
+// The folders of a PSP's games, with the usual ones for those that aren't chosen or can't be used.
+Folders with_usual_folders(const Folders& chosen);
+// Where the games of a console go that has a folder of its own. folder: its name in the library. Give it with_usual_folders.
+std::string console_folder(const std::string& slug, const std::string& folder, const Folders&);
 #endif
 
 // A category other than the game itself: DLC, a hack, a manual and so on.

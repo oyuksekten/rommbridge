@@ -414,9 +414,9 @@ TEST(a_retry_of_a_ps1_game_goes_on_where_it_was) {
         if (psp.downloads.fetches.size() == 2) psp.downloads.next = {FetchEnd::Missing};
     };
     psp.download();
-    CHECK(has(row(psp.view(), "Alpha").detail, "No longer on the server"));
+    CHECK(has(row(psp.view(), "Alpha").note, "no longer on the server"));
     psp.downloads.dropAfter = 0;
-    psp.press(Key::Ok).download();
+    psp.press(Key::Ok).go_to("Try again").press(Key::Ok).download();
     CHECK(psp.view().detail == "1 ready" && psp.downloads.fetches.back().offset == 400);
     CHECK(psp.files.files["ms0:/PSP/GAME/SCUS94154/EBOOT.PBP"].data == psp.pbp);
 }
@@ -424,8 +424,26 @@ TEST(a_retry_of_a_ps1_game_goes_on_where_it_was) {
 TEST(a_game_elsewhere_on_the_stick_is_not_downloaded_twice) {
     WithPs1 psp;
     psp.files.files["ms0:/PSP/GAME/CAT_PSX/Mine/EBOOT.PBP"].data = an_eboot("ME", "SCUS94154");
+    // Its id on the server is read only when it is chosen. Then its page offers no second one.
+    const auto stays = [](WithPs1& mine) {
+        CHECK(mine.view().title == "Alpha" && mine.view().message == "This game is already on this PSP.");
+        CHECK(has(all_text(mine.view()), "PSP / GAME / CAT_PSX") && !has(all_text(mine.view()), "Download"));
+        mine.press({Key::Ok, Key::Downloads}).download();
+        CHECK(mine.view().title == "Downloads" && mine.view().rows.empty());
+    };
     psp.open_game().press(Key::Ok);
-    CHECK(psp.view().title == "Nothing to download" && has(all_text(psp.view()), "Already on this PSP"));
+    stays(psp);
+
+    // Moved since the page was opened, which still has its button.
+    WithPs1 moved;
+    moved.files.files["ms0:/PSP/GAME/SCUS94154/EBOOT.PBP"].data = moved.pbp;
+    moved.open_game().press(Key::Ok);
+    CHECK(row(moved.view(), "Download again").kind == RowKind::Button);
+    auto file = moved.files.files.extract("ms0:/PSP/GAME/SCUS94154/EBOOT.PBP");
+    file.key() = "ms0:/PSP/GAME/CAT_PSX/SCUS94154/EBOOT.PBP";
+    moved.files.files.insert(std::move(file));
+    moved.press(Key::Ok);
+    stays(moved);
 }
 
 TEST(the_library_marks_what_is_on_the_stick) {

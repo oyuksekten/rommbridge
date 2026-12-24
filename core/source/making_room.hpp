@@ -12,6 +12,8 @@ namespace rb {
 
 // Whether the scan could list a game at this path, by the names alone.
 bool may_be_deleted(OnStick kind, std::string_view path);
+// Whether a folder with this name, directly in ISO or PSP/GAME, can hold games of this kind.
+bool can_hold_games(OnStick kind, std::string_view folder);
 // Looks for the game at this path as the scan does, and reads its id again. Nothing when the scan wouldn't list it. whole:
 // false when something couldn't be read.
 std::optional<Installed> find_game(Files&, const std::string& path, bool& whole);

@@ -32,6 +32,10 @@ std::string certificate_text(std::string_view origin);
 // What to tell the player when the server at `origin` didn't give what was asked. Not for Ok, SignedOut and TooOld.
 std::string problem_text(Api, std::string_view origin);
 
+int percent(uint64_t done, uint64_t total);  // 0 to 100
+// "2.9 GB", or "1.1 of 2.9 GB" when a part is there or on its way. Empty when the total isn't known.
+std::string progress_size(const Item&);
+
 bool unfinished(const Item&);
 size_t to_go(const std::vector<Item>&);  // those that are waiting or on their way, so without the paused ones
 // The game's name, with "(licence)" for a download of only that: it can stand beside the game itself.

@@ -347,11 +347,11 @@ TEST(the_app_never_keeps_a_zip) {
         psp.site.games = {{11, "Alpha", "gba", {{111, "Game.zip", zip.size()}}}};
         psp.serve_as(psp.site.games[0], zip);
         psp.start().open_settings();
-        CHECK(!has(all_text(psp.view()), "zips") && psp.view().rows.size() == 4);
+        CHECK(!has(all_text(psp.view()), "zips") && psp.view().rows.size() == 6);
         psp.start().open_platform("Game Boy Advance").press(Key::Ok);
         CHECK(row(psp.view(), "Download").text == "Download");
         psp.press(Key::Ok).download().download();
-        CHECK(psp.view().title == "Downloads" && psp.view().rows.at(0).detail.starts_with("Ready"));
+        CHECK(psp.view().title == "Downloads" && psp.view().rows.at(0).note.starts_with("Ready"));
         CHECK(psp.files.files.contains(gameFile) && !psp.files.files.contains(zipFile) && !psp.files.files.contains(zipFile + ".part"));
         // The library knows the game again by the name of the zip.
         psp.start().open_platform("Game Boy Advance").press(Key::Ok);
