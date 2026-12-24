@@ -179,19 +179,59 @@ TEST(every_key_that_does_something_is_named) {
             auto psp = std::make_unique<Psp>();
             psp->add("Mine", 1000);
             psp->add("Large", 300'000);
+            for (const char* more : {"Pi", "Rho", "Sigma", "Tau", "Upsilon"}) psp->add(more, 1000);  // more than one page
             psp->fill_stick({"Mine"}, 100'000);
             psp->start();
             open(*psp);
             return psp;
         };
-        for (const Key key : {Key::Ok, Key::Back, Key::Select, Key::Search, Key::ChangeView, Key::Sort, Key::Downloads, Key::NextTab}) {
+        for (const Key key : {Key::Ok, Key::Back, Key::Select, Key::Search, Key::ChangeView, Key::Sort, Key::Downloads, Key::NextTab, Key::PreviousTab}) {
             const auto psp = fresh();
             const View before = psp->view();
+            // L and R page or change the tab, so a page can have only one of the two.
+            CHECK(label(before, Key::Next).empty() || label(before, Key::NextTab).empty());
             const View after = psp->press(key).view();
             const bool acts = after != before;
-            if (acts && label(before, key).empty()) std::printf("  %s: key %d isn't named\n", name, static_cast<int>(key));
-            CHECK(!acts || !label(before, key).empty());
+            const Key named = key == Key::PreviousTab ? Key::NextTab : key;
+            if (acts && label(before, named).empty()) std::printf("  %s: key %d isn't named\n", name, static_cast<int>(key));
+            CHECK(!acts || !label(before, named).empty());
         }
+    }
+}
+
+TEST(l_and_r_page_in_a_library) {
+    Psp psp;
+    for (const char* name : {"Pi", "Rho", "Sigma", "Tau", "Upsilon", "Xi"}) psp.add(name, 1000);
+    psp.start();
+    const auto stays = [&](const std::string& title) {
+        CHECK(psp.view().title == title && label(psp.view(), Key::NextTab).empty());
+        for (const Key key : {Key::NextTab, Key::PreviousTab}) CHECK(psp.press(key).view().title == title);
+    };
+    psp.open_library();
+    CHECK(label(psp.view(), Key::Next) == "Page");
+    stays("PlayStation Portable");
+    psp.press(Key::Next);
+    CHECK(psp.view().first + psp.view().cursor > 0);
+    psp.press(Key::Previous);
+    psp.press(Key::Ok);
+    stays("Alpha");
+    psp.press(Key::Back).press(Key::Search).type("a");
+    stays("Search: a");
+    // Over it, the tabs still go round.
+    psp.press(Key::Downloads).press(Key::NextTab);
+    CHECK(psp.view().title == "Settings");
+    CHECK(psp.press(Key::NextTab).view().title == "Search: a");
+}
+
+// Settings has them in this order too.
+TEST(the_tabs_are_named_before_the_way_back) {
+    Psp psp;
+    psp.start();
+    for (const char* title : {"Downloads", "Settings"}) {
+        psp.to_tab(title);
+        Strings names;
+        for (const auto& [key, name] : psp.view().keys) names.push_back(name);
+        CHECK(std::ranges::find(names, "Menu") < std::ranges::find(names, "Home") && std::ranges::contains(names, "Home"));
     }
 }
 
@@ -273,6 +313,32 @@ TEST(a_stall_does_not_change_the_expected_time) {
     };
     psp.download();
     CHECK(before.starts_with("about 2 h") && during == before && time_of(psp, "Other") == before);
+}
+
+// Its seconds without bytes leave the average one after another.
+TEST(the_seconds_after_a_stall_count_no_silence) {
+    for (const int endsAfter : {4, 7, 8, 9, 10, 11, 12}) {
+        Psp psp;
+        psp.add("Large", 300'000 + 50'000 * static_cast<uint64_t>(endsAfter));
+        psp.add("Other", 750 * MB);
+        psp.start();
+        psp.download_one("Large").press({Key::Back, Key::Back});
+        const auto second = [&] {
+            ++psp.clock;
+            psp.app->tick();
+        };
+        std::string before;
+        psp.downloads.onChunk = [&](size_t sent) {
+            if (sent == 0 || sent % 50'000 != 0) return;  // 50 000 bytes a second
+            second();
+            if (sent > 300'000) CHECK(time_of(psp, "Other") == before);
+            if (sent != 300'000) return;
+            before = time_of(psp, "Other");
+            for (int i = 0; i < 18; ++i) second();
+        };
+        psp.download();
+        CHECK(before.starts_with("about 4 h") && time_of(psp, "Other") == before);
+    }
 }
 
 // ---- Texts

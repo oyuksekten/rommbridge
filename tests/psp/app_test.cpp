@@ -44,9 +44,12 @@ TEST(home_shows_the_open_library_with_its_selection_again) {
     psp.open_library().select({"Beta"});
     const View before = psp.view();
     CHECK(before.bar.starts_with("1 game"));
-    psp.press({Key::NextTab, Key::NextTab, Key::NextTab});
+    // By the game's page, because in the library START downloads what is selected, and L and R page.
+    psp.press({Key::Ok, Key::Downloads, Key::NextTab, Key::NextTab});
+    CHECK(psp.view().kind == Kind::Game);
+    psp.press(Key::Back);
     CHECK(psp.view() == before);
-    psp.press({Key::PreviousTab, Key::Back, Key::Down});  // Back in Settings goes there too
+    psp.press({Key::Ok, Key::Downloads, Key::NextTab, Key::Back, Key::Back, Key::Down});  // Back in Settings goes there too
     CHECK(psp.view().cells.at(static_cast<size_t>(psp.view().cursor)).name == "Gamma");
 }
 
@@ -924,7 +927,7 @@ TEST(all_threads_on_a_psp) {
         psp.app->hold("");
     }
     until([&](const View&) { return psp.app->should_sleep(); });
-    for (int i = 0; i < 6; ++i) psp.app->key(Key::NextTab);
+    for (int i = 0; i < 3; ++i) for (const Key key : {Key::NextTab, Key::PreviousTab}) psp.app->key(key);
     CHECK(psp.view().detail == "1 ready");
     psp.app->stop();
     over = true;

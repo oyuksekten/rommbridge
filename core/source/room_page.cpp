@@ -107,6 +107,15 @@ RoomNow plan_for(const RoomWish& wish, const std::vector<Installed>& games, cons
     return {plan_room(games, server, all, ticked, sum(free, freed_by(wish, queued))), taken_by(queued, wish.goesOn, drive)};
 }
 
+bool fits_with_confirmed(const RoomNow& now, uint64_t free) {
+    uint64_t bytes = 0;
+    for (const size_t at : now.plan.order) {
+        if (sum(free, bytes) >= now.taken) break;
+        bytes = sum(bytes, now.plan.rows[at].game.bytes);
+    }
+    return sum(now.plan.free, bytes) >= now.plan.needed;
+}
+
 DeleteQuestion question_about(const RoomPlan& plan) {
     std::vector<std::string> names[4];  // by OnServer
     const std::vector<std::string> all = names_of(plan.rows);
@@ -237,10 +246,15 @@ OwnPage::Action RoomPage::press(Key key) {
     return [ask = ask_, question = question_about(plan_), start = std::move(start)] { ask(question, start); };
 }
 
-void ServerCheck::begin(const std::string& origin, std::vector<int> platforms, uint64_t now) {
-    now_ = now;
+void ServerCheck::forget_old(const std::string& origin, uint64_t now) {
     const bool old = complete_ && (now < completed_ || now - completed_ > hour);
-    if (origin == origin_ && platforms == platforms_ && !old) return;
+    if (origin != origin_ || old) *this = ServerCheck();
+}
+
+void ServerCheck::begin(const std::string& origin, std::vector<int> platforms, uint64_t now) {
+    forget_old(origin, now);
+    now_ = now;
+    if (origin == origin_ && platforms == platforms_) return;
     *this = ServerCheck();
     now_ = completed_ = now;
     origin_ = origin;

@@ -55,6 +55,7 @@ struct Psp : Ps3 {
         return *this;
     }
     Psp& to_tab(const std::string& title) {
+        if (view().kind == Kind::Library || view().kind == Kind::Game) press(Key::Downloads);  // L and R page there
         for (int i = 0; i < 4 && view().title != title; ++i) press(Key::NextTab);
         CHECK(view().title == title);
         return *this;

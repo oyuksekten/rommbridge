@@ -270,10 +270,10 @@ public:
         refresh();
     }
 
-    void key(Key key) {
+    void key(Key key, bool repeated) {
         if (!ready()) return;
         const std::lock_guard<Lock> guard(lock_);
-        if (!keyboard_) key_on_page(key);
+        if (!keyboard_) key_on_page(key, repeated);
         else if (key == Key::Back) keyboard_.reset();
         show_waiting_offer();
     }
@@ -969,20 +969,22 @@ private:
     }
 
     // For what is on top, when the keyboard is closed.
-    void key_on_page(Key key) {
+    void key_on_page(Key key, bool repeated) {
         const Screen screen = top();
         if (screen == Screen::Home && !consoles_.empty()) page(Screen::Home).message.clear();  // a notice over the tiles
-        if (key == Key::PreviousTab || key == Key::NextTab) return change_tab(key == Key::NextTab);
+        if (key == Key::PreviousTab || key == Key::NextTab) {
+            if (screen != Screen::Games && screen != Screen::Game) change_tab(key == Key::NextTab);  // there L and R page
+            return;
+        }
         if (screen == Screen::Own) return key_on_own(key);
         if (in_menu()) return key_in_menu(key);
+        if (!sideMenu && screen == Screen::Question && key != Key::Ok && key != Key::Back) return move_in_question(key, repeated);
         const bool leftOrRight = key == Key::Left || key == Key::Right;
         if (key == Key::Up || key == Key::Down || leftOrRight) {
             if (screen == Screen::Games && !sideMenu && leftOrRight)
                 return move_in_games(key == Key::Left ? Key::PreviousLetter : Key::NextLetter);
             if (screen == Screen::Games) return move_in_games(key);
             if (screen == Screen::Home) return move_in_home(key);
-            // Its answers are beside each other on a PSP.
-            if (!sideMenu && leftOrRight && screen == Screen::Question) return move_in_list(page(screen), key == Key::Left ? -1 : 1);
             if (key == Key::Left) return open_menu();
             if (key != Key::Right) move_in_list(page(screen), key == Key::Up ? -1 : 1);
             return;
@@ -1181,6 +1183,19 @@ private:
         fresh.detail = std::move(detail);
         answers_ = std::move(answers);
         page(Screen::Question) = std::move(fresh);
+    }
+    // On a PSP, where the answers are beside each other. A page and a held key stop at the first answer, the safe one: each
+    // of the others takes a press of its own.
+    void move_in_question(Key key, bool repeated) {
+        Page& shown = page(Screen::Question);
+        const bool pages = key == Key::Previous || key == Key::Next, forward = key == Key::Down || key == Key::Right || key == Key::Next;
+        if (!pages && !forward && key != Key::Up && key != Key::Left) return;
+        int by = pages ? listStep : 1;
+        if (forward && (pages || repeated)) {
+            const size_t safe = shown.rows.size() - answers_.size();
+            by = std::min(by, static_cast<int>(safe - std::min(safe, shown.cursor)));
+        }
+        move_in_list(shown, forward ? by : -by);
     }
     void key_on_question(Key key) {
         if (key != Key::Ok && key != Key::Back) return;
@@ -1418,13 +1433,15 @@ private:
     // notice: shown over the consoles, until the next key.
     void show_home(const std::string& notice) {
         std::string title = sideMenu ? "Your consoles" : appName;
-        wait_for(Screen::Home, "Loading the consoles", [this, notice](int visit) {
+        wait_for(Screen::Home, "Loading the consoles", [this, notice, returns = networkReturns_](int visit) {
             if (!is_current(visit)) return;
             std::vector<Platform> found;
             const Api api = Romm(*jobsHttp_, account_now()).platforms(found);
             const std::lock_guard<Lock> guard(lock_);
             if (visit != visit_) return;
             go_to(Screen::Home);
+            // The network came back meanwhile, so another try can work.
+            if (!sideMenu && api != Api::Ok && api != Api::SignedOut && returns != networkReturns_) return show_home(notice);
             if (api != Api::Ok) return show_problem(api);
             list_consoles(std::move(found));
             page(Screen::Home).message = consoles_.empty() ? "RomM shows this " RB_DEVICE " no consoles with games." : notice;
@@ -2193,10 +2210,12 @@ private:
     void measure_sure_speed() {
         const size_t count = samples_.size();
         if (count < 3 || samples_[count - 1].second == samples_[count - 2].second) return;
-        size_t first = 0, came = 0;  // came: the last sample before it with new bytes
+        // came: the last sample before it with new bytes. What was before the first of those can be the end of a stall.
+        const bool begins = samples_[0].first == speedSince_ && samples_[1].second != samples_[0].second;
+        size_t first = 0, came = 0;
         for (size_t i = 1; i < count; ++i) {
             if (samples_[i].second == samples_[i - 1].second) continue;
-            if (samples_[i].first - samples_[came].first > shortGap) first = i;
+            if ((came == 0 && !begins) || samples_[i].first - samples_[came].first > shortGap) first = i;
             came = i;
         }
         const auto [begin, before] = samples_[first];
@@ -2462,7 +2481,6 @@ private:
                 add(Key::Sort, "Sort");
                 if (games_.total() > shape().page()) add(Key::Next, "Page");
                 if (selected_.empty()) add(Key::Downloads, "Downloads");
-                add(Key::NextTab, "Menu");
                 break;
             case Screen::Game:
                 if (at_row()) {
@@ -2473,7 +2491,6 @@ private:
                 if (pages) add(Key::Next, "Page");
                 add(Key::Back, "Back");
                 add(Key::Downloads, "Downloads");
-                add(Key::NextTab, "Menu");
                 break;
             case Screen::Downloads:
                 if (page.cursor < items_.size()) {
@@ -2483,8 +2500,8 @@ private:
                     if (can_go_to_top(item)) add(Key::Search, "To the top");
                 }
                 if (std::ranges::contains(items_, State::Ready, &Item::state)) add(Key::ChangeView, "Clear finished");
-                add(Key::Back, downloads_go_back() ? "Back" : "Home");
                 add(Key::NextTab, "Menu");
+                add(Key::Back, downloads_go_back() ? "Back" : "Home");
                 break;
             case Screen::Settings:
                 if (on_setting(disconnectText)) add(Key::Ok, "Choose");
@@ -2655,9 +2672,9 @@ private:
         scan_stick(false, wish.drive);
         begin_server_check();
         RoomNow now = plan_for(wish, stick_.games(), serverCheck_.games(), queued, queue_.deletions(), free, wish.drive);
-        // What the player has agreed to delete is enough for some more small ones.
+        // What the player has agreed to delete for the downloads before them is enough for some more small ones.
         const bool small = std::ranges::all_of(wish.items, [](const Item& item) { return item.total < smallBytes; });
-        if (small && now.plan.enough()) return {};
+        if (small && fits_with_confirmed(now, free)) return {};
         return std::make_shared<const std::pair<RoomWish, RoomNow>>(std::move(wish), std::move(now));
     }
     // fresh: false when it was planned some time ago. Then it is planned again before the player can choose, with the games
@@ -2741,12 +2758,17 @@ private:
     bool begin_server_check() {
         std::vector<int> platforms;
         uint64_t now = 0;
+        bool unknown = false;
         {
             const std::lock_guard<Lock> guard(lock_);
             now = lastSecond_;
+            unknown = consoles_.empty();
             for (const Console& console : consoles_)
                 if (console.platform.slug == "psp" || console.platform.slug == "psx") platforms.push_back(console.platform.id);
-            if (consoles_.empty()) return false;
+        }
+        if (unknown) {
+            serverCheck_.forget_old(account_now().origin, now);
+            return false;
         }
         std::ranges::sort(platforms);
         serverCheck_.begin(account_now().origin, std::move(platforms), now);
@@ -2802,8 +2824,9 @@ private:
     }
     // The player wants these. The Jobs thread saves them, and looks for the games that are there.
     void use_folders(Folders folders) {
-        later([this, folders] {
-            const bool saved = save_folders(files_, folders);
+        const bool keep = keepFolders_ || foldersUnread_;
+        later([this, folders, keep] {
+            const bool saved = !keep && save_folders(files_, folders);
             {
                 const std::lock_guard<Lock> guard(lock_);
                 folders_ = folders;
@@ -2814,6 +2837,7 @@ private:
             look_at_space();
         });
         chosenFolders_ = std::move(folders);
+        keepFolders_ = keep;
         foldersUnread_ = false;
         list_settings();
     }
@@ -3254,7 +3278,8 @@ private:
 #ifdef RB_PSP
     Folders chosenFolders_;      // what folders_ is or will be
     bool foldersKnown_ = false;  // the player has seen the page about them, or can have
-    bool foldersUnread_ = false; // their file couldn't be read, and the player hasn't chosen others since
+    bool foldersUnread_ = false;  // their file couldn't be read, and the player hasn't chosen others since
+    bool keepFolders_ = false;    // they have, so the file isn't written: the older choices in it would be gone
     bool bothDrives_ = false;    // a drive can be chosen in Settings
     bool roomChecked_ = false;   // the open page for making room knows what the server has
     size_t ticked_ = 0;          // how many games the queue may delete
@@ -3273,7 +3298,7 @@ private:
 
 App::App(Outside outside) : work_(std::make_unique<Work>(std::move(outside))) {}
 App::~App() = default;
-void App::key(Key key) { work_->key(key); }
+void App::key(Key key, bool repeated) { work_->key(key, repeated); }
 void App::text(std::string text) { work_->text(text); }
 void App::cancel_text() { work_->cancel_text(); }
 void App::tick() { work_->tick(); }

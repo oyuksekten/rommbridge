@@ -146,7 +146,8 @@ public:
     explicit App(Outside);
     ~App();
 
-    void key(Key);
+    // repeated: the key is still held down since an earlier call. Only for a PSP: then it stops at the safe answer of a question.
+    void key(Key, bool repeated = false);
     // The answers to View::keyboard. Without one they do nothing: App can have gone on to another screen meanwhile.
     void text(std::string);
     void cancel_text();

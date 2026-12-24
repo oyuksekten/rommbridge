@@ -58,7 +58,7 @@ bool save_folders(Files& files, const Folders& folders) {
     const auto add = [&](const std::string& key, const std::string& value) {
         if (!value.empty() && safe_in_header(key) && safe_in_header(value)) text += key + '\t' + value + '\n';
     };
-    add("drive", folders.drive);
+    add("drive", folders.drive.empty() ? games_drive() : folders.drive);  // without it the file isn't accepted
     add("discs", folders.discs);
     add("ps1", folders.psOne);
     add("eboots", folders.pspEboots);

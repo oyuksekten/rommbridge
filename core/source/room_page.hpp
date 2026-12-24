@@ -31,6 +31,11 @@ uint64_t taken_by(const std::vector<Item>& queued, const std::string& goesOn, st
 // What the queue frees when it takes new ones in place of failed ones.
 uint64_t freed_by(const RoomWish&, const std::vector<Item>& queued);
 
+// Whether all of it fits with the ticked games that the unfinished downloads of the queue still need, in the order in which
+// they go. The others were ticked for downloads that have ended, so only the player can say that they may go for a new one.
+// free: without what the wish frees.
+bool fits_with_confirmed(const RoomNow&, uint64_t free);
+
 // The one question before games are deleted.
 struct DeleteQuestion {
     std::string title, detail, message;
@@ -82,6 +87,8 @@ public:
     // Goes on where it was. platforms: the ids of those consoles there. Another server begins from nothing, and so does what
     // is older than an hour. now: in seconds.
     void begin(const std::string& origin, std::vector<int> platforms, uint64_t now);
+    // For when those ids aren't known.
+    void forget_old(const std::string& origin, uint64_t now);
     bool complete() const { return complete_; }
     const ServerGames& games() const { return games_; }
     // Asks for the next ones. False when the server doesn't give them now: try again later.

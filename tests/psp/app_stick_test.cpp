@@ -120,6 +120,38 @@ TEST(folders_that_can_not_be_read_are_not_asked_for_again) {
     CHECK(row(psp.view(), "Folders").detail == "ISO / CAT_PSP and 2 more");
 }
 
+TEST(a_file_that_can_not_be_read_is_not_replaced) {
+    Psp psp;
+    const std::string chosen = "folders 1\ndrive\tms0:\nps1\tms0:/PSP/GAME/CAT_PSX\nend\n";
+    psp.put(foldersFile, chosen);
+    psp.put("ms0:/ISO/CAT_PSP/Own.iso", an_iso(""));
+    fail_on(psp, "read", foldersFile);
+    psp.start();
+    open_folders(psp);
+    psp.go_to("PSP games").press(Key::Ok).go_to("CAT_PSP").press(Key::Ok);
+    CHECK(psp.view().message == "The folders couldn't be saved. They are used until RomMBridge is closed.");
+    CHECK(row(psp.view(), "PSP games").detail == "ISO / CAT_PSP" && psp.files.files.at(foldersFile).data == chosen);
+    // As it says, also when the file can be read later.
+    psp.files.before = nullptr;
+    psp.press(Key::Back);
+    open_folders(psp);
+    CHECK(row(psp.view(), "PSP games").detail == "ISO / CAT_PSP");
+    psp.go_to("PSP games").press(Key::Ok).go_to("ISO").press(Key::Ok);
+    CHECK(has(psp.view().message, "couldn't be saved") && psp.files.files.at(foldersFile).data == chosen);
+    psp.start();
+    CHECK(psp.view().title == "RomMBridge");
+    open_folders(psp);
+    CHECK(row(psp.view(), "PS1 games").detail == "PSP / GAME / CAT_PSX");
+}
+
+TEST(saved_folders_always_have_their_drive) {
+    MemoryFiles files;
+    bool unread = false;
+    CHECK(rb::save_folders(files, {.retro = {}, .discs = "ms0:/ISO/CAT_PSP"}));
+    const auto read = rb::load_folders(files, unread);
+    CHECK(read && read->drive == "ms0:" && read->discs == "ms0:/ISO/CAT_PSP" && !unread);
+}
+
 TEST(folders_that_can_not_be_saved_are_told) {
     const std::string said = "The folders couldn't be saved. They are used until RomMBridge is closed.";
     Psp psp;
@@ -218,7 +250,77 @@ TEST(what_romm_has_is_asked_again_after_an_hour) {
     CHECK(row(psp.view(), "Own").before == "Also on RomM");
 }
 
+// Nobody can be asked which consoles there are, so nothing is known, and no longer what was known hours ago.
+TEST(old_answers_are_not_shown_without_consoles) {
+    Psp psp;
+    psp.add("Large", 300'000);
+    psp.add("Own", 1000);
+    psp.start();
+    psp.downloads.refuses[rb::file_address(origin, 14, 140, "Large.iso")] = FetchEnd::Missing;
+    psp.download_one("Large").download();
+    psp.downloads.refuses.clear();
+    psp.fill_stick({"Own"}, 100'000);
+    try_again(psp, "Large");
+    CHECK(psp.view().kind == Kind::Room && row(psp.view(), "Own").before == "Also on RomM");
+    psp.press(Key::Back);
+    psp.to_tab("Settings").go_to("Disconnect").press({Key::Ok, Key::Right, Key::Ok});
+    psp.site.nets[origin + "/api/platforms"] = rb::Net::Offline;
+    psp.site.polls = {"approved"};
+    psp.pair_with("romm.example.com").pass(6);
+    CHECK(psp.view().kind == Kind::Home && psp.view().tiles.empty());
+    psp.clock += 7200;
+    psp.app->tick();
+    try_again(psp, "Large");
+    CHECK(psp.view().kind == Kind::Room && row(psp.view(), "Own").before == "Checking RomM");
+}
+
 // ---- The question
+
+namespace {
+
+std::string at_cursor(const Psp& psp) { return psp.view().rows.at(static_cast<size_t>(psp.view().cursor)).text; }
+// The question about so many games that aren't on RomM.
+void ask_about(Psp& psp, int games) {
+    psp.add("Large", 7'000'000);
+    for (int i = 0; i < games; ++i)
+        psp.put("ms0:/ISO/Silver Kid, the long way back " + std::to_string(10 + i) + ".iso", an_iso("", 7'200'000 / static_cast<size_t>(games)));
+    psp.files.space = rb::spareBytes + 100'000;
+    psp.start();
+    psp.download_one("Large");
+    for (int i = 0; i < games; ++i) psp.press({Key::Ok, Key::Down});
+    psp.press(Key::Downloads);
+    CHECK(psp.view().title == "Delete " + std::to_string(games) + (games == 1 ? " game?" : " games?"));
+}
+
+}  // namespace
+
+TEST(paging_and_held_keys_stop_at_go_back) {
+    for (const int games : {12, 2}) {
+        const std::vector<std::function<void(Psp&)>> ways = {
+            [](Psp& psp) { psp.press(Key::Next); },
+            [](Psp& psp) { psp.app->key(Key::Down, true); },
+            [](Psp& psp) { psp.app->key(Key::Right, true); },
+        };
+        for (const auto& go_on : ways) {
+            Psp psp;
+            ask_about(psp, games);
+            for (int i = 0; i < 30; ++i) go_on(psp);
+            CHECK(at_cursor(psp) == "Go back");
+            psp.press(Key::Ok);
+            CHECK(psp.view().kind == Kind::Room);
+            psp.download().download();
+            CHECK(!psp.ticked("Silver Kid") && !psp.ticked("Large") && psp.holds("ms0:/ISO/Silver Kid, the long way back 10.iso"));
+            // A press of its own gets there, and paging goes back from there.
+            psp.press(Key::Downloads);
+            for (int i = 0; i < 30; ++i) go_on(psp);
+            CHECK((psp.press(Key::Down), at_cursor(psp)) == "Delete and download");
+            CHECK((psp.press(Key::Next), at_cursor(psp)) == "Delete and download");
+            CHECK((psp.press(Key::Up), at_cursor(psp)) == "Go back");
+            psp.press({Key::Down, Key::Ok});
+            CHECK(psp.view().title == "Downloads" && psp.view().rows.size() == 1);
+        }
+    }
+}
 
 TEST(the_question_names_all_games_that_would_be_gone) {
     Psp psp;
@@ -289,7 +391,58 @@ TEST(confirmed_games_are_room_for_a_small_one) {
     CHECK(psp.view().detail == "2 ready" && !psp.holds("ms0:/ISO/Own.iso"));
 }
 
+// Own was confirmed for Large only.
+TEST(confirmed_games_are_no_room_once_their_download_has_ended) {
+    for (const bool removed : {false, true}) {
+        Psp psp;
+        psp.add("Large", 300'000);
+        psp.add("Small", 150'000);
+        psp.fill_stick({"Own"}, 100'000);
+        psp.start();
+        psp.download_one("Beta").press(Key::Select).press({Key::Back, Key::Back});  // paused, so that the ticks stay
+        psp.to_game("Large").press({Key::Ok, Key::Ok, Key::Ok, Key::Downloads, Key::Right, Key::Ok});
+        if (!removed) {
+            psp.downloads.refuses[rb::file_address(origin, 14, 140, "Large.iso")] = FetchEnd::Missing;
+            psp.download().download();
+            CHECK(row(psp.view(), "Large").note.starts_with("Needs attention"));
+        } else {
+            psp.go_to("Large").press(Key::Ok).go_to("Remove").press(Key::Ok).download();
+        }
+        psp.press({Key::Back, Key::Back});
+        psp.to_game("Small").press({Key::Ok, Key::Ok});
+        CHECK(psp.view().kind == Kind::Room && row(psp.view(), "Own").tick == rb::Tick::On);
+        psp.press(Key::Back).download().download();
+        CHECK(psp.holds("ms0:/ISO/Own.iso") && !psp.holds("ms0:/ISO/Small.iso"));
+    }
+}
+
+// Large needs only Rare, which was ticked first.
+TEST(only_the_confirmed_games_that_are_needed_are_room) {
+    Psp psp;
+    psp.add("Large", 300'000);
+    psp.add("Small", 250'000);
+    psp.fill_stick({"Own", "Rare"}, 100'000);
+    psp.start();
+    psp.download_one("Large").go_to("Rare").press(Key::Ok).go_to("Own").press({Key::Ok, Key::Downloads, Key::Right, Key::Ok});
+    psp.press({Key::Back, Key::Back});
+    psp.to_game("Small").press({Key::Ok, Key::Ok});
+    CHECK(psp.view().kind == Kind::Room && row(psp.view(), "Own").tick == rb::Tick::On && row(psp.view(), "Rare").tick == rb::Tick::On);
+}
+
 // ---- Home
+
+TEST(home_loads_again_when_the_network_came_back_during_the_load) {
+    Psp psp;
+    psp.site.nets[origin] = rb::Net::Offline;
+    psp.start();
+    psp.app->key(Key::Ok);
+    Held held(psp);
+    psp.app->network_back();
+    held.release();
+    CHECK(psp.view().waiting && psp.view().tiles.empty());
+    psp.site.nets.clear();
+    CHECK(psp.settle().view().tiles.size() == 3);
+}
 
 TEST(home_loads_again_when_the_network_is_back) {
     Psp psp;
