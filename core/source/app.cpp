@@ -46,6 +46,7 @@ constexpr uint64_t saveEvery = 64ull << 20;  // see Queue
 constexpr int listStep = 5;            // rows, for L1 and R1
 constexpr size_t iconsKept = 16;
 constexpr size_t coversKept = sideMenu ? 24 : 6;  // a PSP shows one at a time, and has little memory for them
+constexpr size_t namesShown = 5;        // of a question that is longer than one page, below its message
 constexpr size_t downloadsShown = 5;    // on a PSP, because each has two lines; one less below a message
 constexpr uint64_t speedSeconds = 10;   // the speed shown is the average of this time
 constexpr uint64_t checkSeconds = 3;    // so long the speed of a check says too little
@@ -126,11 +127,12 @@ bool has_choice(const Placement& placed) {
 #endif
 
 // Whether the queue would download the same bytes to the same place again.
-bool same_files(const Placement& a, const Placement& b) {
-    return std::ranges::equal(a.files, b.files, [](const auto& x, const auto& y) {
+// anyFolder: or to another folder, because the player has changed those since.
+bool same_files(const Placement& a, const Placement& b, bool anyFolder) {
+    return std::ranges::equal(a.files, b.files, [anyFolder](const auto& x, const auto& y) {
         return x.first.id == y.first.id && x.first.name == y.first.name && x.first.size == y.first.size &&
-               x.first.updatedAt == y.first.updatedAt && x.second.folder == y.second.folder &&
-               x.second.name == y.second.name && x.second.gameFolder == y.second.gameFolder;
+               x.first.updatedAt == y.first.updatedAt && x.second.name == y.second.name &&
+               (anyFolder || (x.second.folder == y.second.folder && x.second.gameFolder == y.second.gameFolder));
     });
 }
 
@@ -245,10 +247,10 @@ public:
         if (!ready()) return;
         const auto stored = load_account(files_);
 #ifdef RB_PSP
-        if (auto folders = load_folders(files_)) {
-            folders_ = chosenFolders_ = std::move(*folders);
-            foldersKnown_ = true;
-        }
+        // While the file can't be read the usual ones are used, and the player isn't asked: that would replace what it says.
+        if (auto folders = load_folders(files_, foldersUnread_)) folders_ = chosenFolders_ = std::move(*folders);
+        else foldersKnown_ = foldersUnread_;
+        foldersKnown_ = foldersKnown_ || !folders_.drive.empty();
 #endif
         const std::lock_guard<Lock> guard(lock_);
         // First, so before the consoles or a library are there.
@@ -377,6 +379,7 @@ public:
         serverFailed_.reset();
         try_failed_again();
         try_icons_again();
+        if (!sideMenu && screen_ == Screen::Home && consoles_.empty() && !busy_) show_home("");
     }
 
     void stop() {
@@ -828,9 +831,13 @@ private:
 #endif
     }
 #ifdef RB_PSP
-    void scan_stick(bool again) {
-        if (!again && stickScanned_) return;
-        stickScanned_ = stick_.scan(folders_, stop_);
+    // at: the drive, or the one where new games go.
+    void scan_stick(bool again, std::string at = {}) {
+        if (at.empty()) at = drive();
+        if (!again && stickScanned_ && at == stickDrive_) return;
+        Folders folders = folders_;
+        folders.drive = stickDrive_ = std::move(at);
+        stickScanned_ = stick_.scan(folders, stop_);
         if (!stickScanned_ && !stop_ && log_)
             log_("memory stick not read fully, games found:", static_cast<long long>(stick_.games().size()));
     }
@@ -1168,6 +1175,7 @@ private:
     // facts: rows between the message and the answers.
     void ask(std::string title, std::string message, Answers answers, std::string detail = "", std::vector<Row> facts = {}) {
         Page fresh{std::move(title), std::move(message), {}};
+        if (std::ranges::any_of(facts, takes_cursor)) fresh.shown = namesShown;
         for (const auto& [text, action] : answers) facts.push_back({.text = text, .kind = sideMenu ? RowKind::Plain : RowKind::Button});
         set_rows(fresh, std::move(facts));
         fresh.detail = std::move(detail);
@@ -1178,6 +1186,7 @@ private:
         if (key != Key::Ok && key != Key::Back) return;
         const Page& shown = page(Screen::Question);
         const size_t facts = shown.rows.size() - answers_.size();
+        if (key == Key::Ok && shown.cursor < facts) return;  // on a name in a long question
         const auto action = key == Key::Ok ? std::move(answers_[shown.cursor - facts].second) : nullptr;
         answers_.clear();
         if (action) action();
@@ -1583,7 +1592,7 @@ private:
             if (!rom) continue;
             game = Game{.rom = std::move(*rom)};
             game->onThisPs3 = std::ranges::contains(here.existing, game->rom.id, &Rom::id);
-            find_on_stick(*game, stick);
+            find_on_stick(*game, stick, here);
             game->licences = licences_of(game->rom);
             game->licencesHere = licences_here(game->licences);
         }
@@ -1968,7 +1977,7 @@ private:
     Game found_again(const Rom& rom, const Offer& offer) {
         Game here{.rom = rom};
         here.onThisPs3 = canMakeRoom && !offer.keep.existing.empty();
-        find_on_stick(here, canMakeRoom ? stick_for({rom}, false) : nullptr);
+        find_on_stick(here, canMakeRoom ? stick_for({rom}, false) : nullptr, offer.keep);
         return here;
     }
     bool replaceable(const Rom& rom, const Offer& offer) {
@@ -2313,7 +2322,7 @@ private:
                 offer->retried = item.id;
                 offer->replacing = canMakeRoom && item.replace && replaceable(fresh, *offer);
                 const Placement now = place(fresh, folders_);
-                if (same_files(now, item.place) && (item.replace || offer->keep.existing.empty())) offer.reset();
+                if (same_files(now, item.place, canMakeRoom) && (item.replace || offer->keep.existing.empty())) offer.reset();
                 // Its licence is gone or no longer good. Trying again says so.
                 if (is_licence_only(item) && now.files.empty()) offer.reset();
             }
@@ -2493,8 +2502,12 @@ private:
                 if (pages) add(Key::Next, "Page");
                 add(Key::Back, "Back");
                 break;
-            case Screen::Sort:
             case Screen::Question:
+                if (page.cursor + answers_.size() >= page.rows.size()) add(Key::Ok, "Choose");
+                if (pages) add(Key::Next, "Page");
+                add(Key::Back, "Back");
+                break;
+            case Screen::Sort:
                 add(Key::Ok, "Choose");
                 add(Key::Back, "Back");
                 break;
@@ -2511,12 +2524,12 @@ private:
             return same_name(game.path, game.kind == OnStick::Eboot ? to.folder : to.folder + "/" + to.name);
         });
     }
-    // For jobs, after a look at the stick.
-    void find_on_stick(Game& game, const Stick* stick) const {
+    // For jobs, after a look at the stick. plan: what that found.
+    void find_on_stick(Game& game, const Stick* stick, const BatchPlan& plan) const {
         const Installed* found = stick && game.onThisPs3 ? stick->find(game.rom) : nullptr;
         game.hereIn = found ? found->path.substr(0, found->path.rfind('/')) : "";
         game.hereBytes = found ? found->bytes : 0;
-        game.hereElsewhere = found && is_elsewhere(*found, place(game.rom, folders_));
+        game.hereElsewhere = found ? is_elsewhere(*found, place(game.rom, folders_)) : plan.otherEnding.contains(game.rom.id);
     }
 
     void list_game() {
@@ -2547,7 +2560,7 @@ private:
                 const int id = rom.id;
                 Game& game = found[id] = {.rom = std::move(rom)};
                 game.onThisPs3 = std::ranges::contains(here.existing, id, &Rom::id);
-                find_on_stick(game, stick);
+                find_on_stick(game, stick, here);
             }
             const std::lock_guard<Lock> guard(lock_);
             const auto take = [&](Game& game) {
@@ -2623,23 +2636,28 @@ private:
         const BatchPlan& plan = offer.plan();
         const size_t skipped = (offer.replacing ? 0 : plan.existing.size()) + plan.unsupported.size() + plan.nameClash.size() + offer.queued.size();
         if (plan.spaceKnown && !plan.start.empty())
-            offer.room = room_for({.items = in_queue_order(plan.start), .skipped = skipped}, plan.freeBytes);
+            offer.room = room_for({.items = in_queue_order(plan.start), .skipped = skipped, .drive = drive()}, plan.freeBytes);
     }
     // The same for a failed download. Without an offer it goes on as it is, unless it doesn't fit.
     void find_room(std::optional<Offer>& offer, const Item& item) {
         if (offer) return find_room(*offer);
+        // It goes on where it began, which can be the other drive.
+        const std::string at = item.place.files.empty() ? drive() : std::string(drive_of(item.place.files[0].second.folder));
         uint64_t free = 0;
-        if (files_.free_bytes(drive(), free) != FileResult::Ok) return;
-        auto room = room_for({.items = {item}, .goesOn = item.id}, free);
+        if (files_.free_bytes(at, free) != FileResult::Ok) return;
+        auto room = room_for({.items = {item}, .goesOn = item.id, .drive = at}, free);
         if (room) offer = Offer{.from = From::Retry, .origin = item.origin, .retried = item.id, .room = std::move(room)};
     }
     // Null when it fits.
     std::shared_ptr<const std::pair<RoomWish, RoomNow>> room_for(RoomWish wish, uint64_t free) {
         const std::vector<Item> queued = queue_.items();
-        if (that_fit(wish.items, taken_by(queued, wish.goesOn, drive()), free + freed_by(wish, queued)).size() == wish.items.size()) return {};
-        scan_stick(false);
+        if (that_fit(wish.items, taken_by(queued, wish.goesOn, wish.drive), free + freed_by(wish, queued)).size() == wish.items.size()) return {};
+        scan_stick(false, wish.drive);
         begin_server_check();
-        RoomNow now = plan_for(wish, stick_.games(), serverCheck_.games(), queued, queue_.deletions(), free, drive());
+        RoomNow now = plan_for(wish, stick_.games(), serverCheck_.games(), queued, queue_.deletions(), free, wish.drive);
+        // What the player has agreed to delete is enough for some more small ones.
+        const bool small = std::ranges::all_of(wish.items, [](const Item& item) { return item.total < smallBytes; });
+        if (small && now.plan.enough()) return {};
         return std::make_shared<const std::pair<RoomWish, RoomNow>>(std::move(wish), std::move(now));
     }
     // fresh: false when it was planned some time ago. Then it is planned again before the player can choose, with the games
@@ -2651,8 +2669,10 @@ private:
                 ask(std::move(question.title), std::move(question.message),
                     {{"Go back", nullptr}, {"Delete and download", std::move(yes)}}, std::move(question.detail), std::move(question.rows));
             },
-            [this, origin = offer.origin, goesOn = offer.room->first.goesOn, from = offer.from](
-                std::vector<Item> items, std::vector<Deletion> ticked) { start_with_room(std::move(items), std::move(ticked), origin, goesOn, from); });
+            [this, origin = offer.origin, goesOn = offer.room->first.goesOn, at = offer.room->first.drive, from = offer.from](
+                std::vector<Item> items, std::vector<Deletion> ticked) {
+                start_with_room(std::move(items), std::move(ticked), at, origin, goesOn, from);
+            });
         if (!fresh || queue_.deletions() != offer.room->second.plan.deletions()) {
             shown->plan_again();
             later([this] { plan_room_again(); });
@@ -2661,11 +2681,12 @@ private:
         roomChecked_ = false;
         serverFailed_.reset();
     }
-    // The player has agreed to what is ticked.
-    void start_with_room(std::vector<Item> items, std::vector<Deletion> ticked, const std::string& origin, const std::string& goesOn, From from) {
+    // The player has agreed to what is ticked, all on the drive `at`.
+    void start_with_room(std::vector<Item> items, std::vector<Deletion> ticked, const std::string& at, const std::string& origin,
+                         const std::string& goesOn, From from) {
         // The page has only the games of one drive. Those of the other one stay ticked.
         for (const Deletion& one : queue_.deletions())
-            if (drive_of(one.path) != drive()) ticked.push_back(one);
+            if (drive_of(one.path) != at) ticked.push_back(one);
         std::set<int> started;
         for (Item& item : items) {
             item.origin = origin;
@@ -2695,14 +2716,14 @@ private:
                 ticked = ticked_in(*room);
             }
             uint64_t free = 0;
-            if (files_.free_bytes(drive(), free) != FileResult::Ok) {
+            if (files_.free_bytes(wish.drive, free) != FileResult::Ok) {
                 const std::lock_guard<Lock> guard(lock_);
                 RoomPage* room = own_page<RoomPage>();
                 if (room && room->outdated()) room->fail("The " RB_STORAGE " isn't there.");
                 return;
             }
-            scan_stick(false);
-            RoomNow now = plan_for(wish, stick_.games(), serverCheck_.games(), queue_.items(), ticked, free, drive());
+            scan_stick(false, wish.drive);
+            RoomNow now = plan_for(wish, stick_.games(), serverCheck_.games(), queue_.items(), ticked, free, wish.drive);
             const std::lock_guard<Lock> guard(lock_);
             RoomPage* room = own_page<RoomPage>();
             if (!room) return;
@@ -2719,14 +2740,16 @@ private:
     // False when it isn't known which consoles the server has.
     bool begin_server_check() {
         std::vector<int> platforms;
+        uint64_t now = 0;
         {
             const std::lock_guard<Lock> guard(lock_);
+            now = lastSecond_;
             for (const Console& console : consoles_)
                 if (console.platform.slug == "psp" || console.platform.slug == "psx") platforms.push_back(console.platform.id);
             if (consoles_.empty()) return false;
         }
         std::ranges::sort(platforms);
-        serverCheck_.begin(account_now().origin, std::move(platforms));
+        serverCheck_.begin(account_now().origin, std::move(platforms), now);
         return true;
     }
     // The next games of the server. Doesn't throw.
@@ -2736,6 +2759,12 @@ private:
             Romm romm(*jobsHttp_, account_now());
             worked = begin_server_check() && serverCheck_.load(romm);
             if (worked && serverCheck_.complete()) {
+                std::string at;
+                {
+                    const std::lock_guard<Lock> guard(lock_);
+                    if (const RoomPage* room = own_page<RoomPage>()) at = room->wish().drive;
+                }
+                scan_stick(false, at);
                 std::vector<std::pair<std::string, OnServer>> known;
                 for (const Installed& game : stick_.games()) known.emplace_back(game.path, serverCheck_.games().look(game));
                 const std::lock_guard<Lock> guard(lock_);
@@ -2774,17 +2803,41 @@ private:
     // The player wants these. The Jobs thread saves them, and looks for the games that are there.
     void use_folders(Folders folders) {
         later([this, folders] {
-            save_folders(files_, folders);  // after a failure they last until the app closes
+            const bool saved = save_folders(files_, folders);
             {
                 const std::lock_guard<Lock> guard(lock_);
                 folders_ = folders;
                 if (screen_ == Screen::Game) list_files();
+                if (!saved) tell_unsaved_folders();
             }
             look_at_games_again();
             look_at_space();
         });
         chosenFolders_ = std::move(folders);
+        foldersUnread_ = false;
         list_settings();
+    }
+    void tell_unsaved_folders() {
+        std::string message = std::string("The folders couldn't be saved. They are used until ") + appName + " is closed.";
+        if (FoldersPage* shown = own_page<FoldersPage>()) shown->tell(std::move(message));
+        else page(open_screen()).message = std::move(message);
+    }
+    // For jobs: the file couldn't be read at the start. The player's own choice since then comes first.
+    void read_folders_again() {
+        bool unread = false;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!foldersUnread_) return;
+        }
+        const auto found = load_folders(files_, unread);
+        if (!found) return;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!std::exchange(foldersUnread_, false)) return;
+            folders_ = chosenFolders_ = *found;
+            list_settings();
+        }
+        look_at_games_again();
     }
     std::vector<FolderChoice> choices_of_folders(bool bothDrives) const {
         std::vector<Platform> consoles;
@@ -2796,18 +2849,20 @@ private:
         // A look at the drives is needed to know whether there are two.
         later([this, visit = ownVisit_] {
             bothDrives_ = both_drives(files_);
+            read_folders_again();
             update_folders(visit);
         });
         shown->wait();
         own_.push_back(std::move(shown));
     }
-    // For jobs.
-    void update_folders(int visit) {
+    // For jobs. message: what the page says then.
+    void update_folders(int visit, std::string message = "") {
         const std::lock_guard<Lock> guard(lock_);
         FoldersPage* shown = own_page<FoldersPage>();
         if (!shown || visit != ownVisit_) return;
         shown->update(choices_of_folders(bothDrives_));
         shown->done();
+        shown->tell(std::move(message));
     }
     void choose_folder(const FolderChoice& choice) {
         FoldersPage* shown = own_page<FoldersPage>();
@@ -2821,7 +2876,8 @@ private:
                     if (visit != ownVisit_ || !own_page<FoldersPage>()) return;
                     use_folders(std::move(found));
                 }
-                update_folders(visit);
+                update_folders(visit, std::string("The folders were looked up again ") +
+                                          (other == "ef0:" ? "in the system storage." : "on the memory stick."));
             });
         } else {
             later([this, choice, visit = ownVisit_] {
@@ -2842,7 +2898,7 @@ private:
 #else
     static void ask_for_folders() {}
     static void open_folders() {}
-    static void find_on_stick(Game&, const Stick*) {}
+    static void find_on_stick(Game&, const Stick*, const BatchPlan&) {}
     static bool needs_room(const Offer&) { return false; }
     static void find_room(Offer&) {}
     static void find_room(std::optional<Offer>&, const Item&) {}
@@ -3100,6 +3156,7 @@ private:
     // These three are for the Jobs thread.
     Stick stick_{files_};
     bool stickScanned_ = false;  // all of it, and nothing is known to have changed since
+    std::string stickDrive_;     // the drive of the last scan
     ServerCheck serverCheck_;
     const std::function<void(const char*, long long)> log_;
 #endif
@@ -3196,7 +3253,8 @@ private:
     std::optional<uint64_t> serverFailed_;  // the second when the server last didn't give its games for making room
 #ifdef RB_PSP
     Folders chosenFolders_;      // what folders_ is or will be
-    bool foldersKnown_ = false;  // the player has seen the page about them
+    bool foldersKnown_ = false;  // the player has seen the page about them, or can have
+    bool foldersUnread_ = false; // their file couldn't be read, and the player hasn't chosen others since
     bool bothDrives_ = false;    // a drive can be chosen in Settings
     bool roomChecked_ = false;   // the open page for making room knows what the server has
     size_t ticked_ = 0;          // how many games the queue may delete

@@ -18,6 +18,7 @@ struct RoomWish {
     std::vector<Item> items;     // in the queue's order
     std::string goesOn = {};     // the id of a failed download among them that goes on. The others are new. Empty without one
     size_t skipped = 0;          // chosen games that aren't among them, because they are here or can't be downloaded
+    std::string drive = {};      // that they go to
 };
 struct RoomNow {
     RoomPlan plan;
@@ -33,7 +34,9 @@ uint64_t freed_by(const RoomWish&, const std::vector<Item>& queued);
 // The one question before games are deleted.
 struct DeleteQuestion {
     std::string title, detail, message;
-    std::vector<Row> rows;  // the games by name, those that would be gone for good first
+    // The games by name, first those that RomM has. When all that would be gone for good don't fit one page, each of these has
+    // a row that takes the cursor, so that the player can look through them.
+    std::vector<Row> rows;
 };
 DeleteQuestion question_about(const RoomPlan&);
 
@@ -76,8 +79,9 @@ private:
 // Fills ServerGames with the PSP's and PS1 games of a server, 100 at a time. For the Jobs thread.
 class ServerCheck {
 public:
-    // Goes on where it was. platforms: the ids of those consoles there. Another server begins from nothing.
-    void begin(const std::string& origin, std::vector<int> platforms);
+    // Goes on where it was. platforms: the ids of those consoles there. Another server begins from nothing, and so does what
+    // is older than an hour. now: in seconds.
+    void begin(const std::string& origin, std::vector<int> platforms, uint64_t now);
     bool complete() const { return complete_; }
     const ServerGames& games() const { return games_; }
     // Asks for the next ones. False when the server doesn't give them now: try again later.
@@ -89,8 +93,10 @@ private:
     std::string origin_;
     std::vector<int> platforms_;
     int at_ = 0, limit_ = most;
-    bool skipped_ = false;  // the game before this place couldn't be read
+    int skipped_ = 0;         // how many games before this place couldn't be read, in a row
+    int memoryShortAt_ = -1;  // the last place whose game alone was too large for the memory
     bool complete_ = false;
+    uint64_t now_ = 0, completed_ = 0;  // the seconds of the last begin and of the one before the end
 };
 
 }  // namespace rb

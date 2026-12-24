@@ -193,6 +193,9 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
         }
 #ifdef RB_PSP
         item.replace = on_this_psp(rom, item.place);
+        if (item.replace && !zip_endings(rom.platformSlug).empty() &&
+            std::ranges::none_of(item.place.files, [&](const auto& file) { return there(rom, file); }))
+            plan.otherEnding.insert(rom.id);
 #else
         item.replace = std::ranges::any_of(item.place.files, [&](const auto& file) {
             return !is_licence(file.second) && there(rom, file);

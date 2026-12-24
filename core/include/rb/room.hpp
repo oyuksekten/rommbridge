@@ -58,6 +58,7 @@ class ServerGames {
 public:
     void add(const std::vector<Rom>&);  // of any console, also in several parts
     void complete() { complete_ = true; }  // all of them were added
+    void unreadable() { unread_ = true; }  // but for one: a game that isn't found can be that one, so it stays Unknown
     OnServer look(const Installed&) const;
 
 private:
@@ -66,7 +67,7 @@ private:
         bool usable, psp;
     };
     std::vector<Game> games_;
-    bool complete_ = false;
+    bool complete_ = false, unread_ = false;
 };
 
 struct RoomRow {

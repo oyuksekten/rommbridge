@@ -26,10 +26,12 @@ const char* drive_text(std::string_view drive) { return drive == "ef0:" ? "Syste
 
 }  // namespace
 
-std::optional<Folders> load_folders(Files& files) {
+std::optional<Folders> load_folders(Files& files, bool& unread) {
     std::string text(largestFileOfFolders, '\0');
     size_t got = 0;
-    if (files.read(path_of_file(), 0, text.data(), text.size(), got) != FileResult::Ok) return {};
+    const FileResult result = files.read(path_of_file(), 0, text.data(), text.size(), got);
+    unread = result == FileResult::Failed;
+    if (result != FileResult::Ok) return {};
     text.resize(got);
     Folders folders;
     bool whole = false;
@@ -138,7 +140,12 @@ void FirstFoldersPage::fill(const Folders& found) {
     waiting_ = false;
 }
 
-void FirstFoldersPage::fail(std::string) { fill({.retro = {}, .drive = games_drive()}); }
+void FirstFoldersPage::fail(std::string) {
+    std::string message = std::string(games_drive() == "ef0:" ? "The system storage" : "The memory stick") +
+                          " couldn't be looked at. These are the usual folders.";
+    fill({.retro = {}, .drive = games_drive()});
+    page_.message = std::move(message);
+}
 
 OwnPage::Action FirstFoldersPage::press(Key key) {
     if (key != Key::Ok || waiting_) return {};
@@ -156,6 +163,11 @@ void FoldersPage::update(std::vector<FolderChoice> choices) {
     std::vector<Row> rows;
     for (const FolderChoice& choice : choices)
         rows.push_back({.text = choice.text, .detail = choice.what == FolderChoice::Drive ? drive_text(choice.folder) : folder_text(choice.folder)});
+    if (page_.cursor < choices_.size()) {
+        const FolderChoice& before = choices_[page_.cursor];
+        const auto same = std::ranges::find_if(choices, [&](const FolderChoice& one) { return one.what == before.what && one.slug == before.slug; });
+        if (same != choices.end()) page_.cursor = static_cast<size_t>(same - choices.begin());
+    }
     set_rows(page_, std::move(rows));
     choices_ = std::move(choices);
 }

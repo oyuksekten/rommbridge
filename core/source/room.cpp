@@ -108,7 +108,7 @@ void ServerGames::add(const std::vector<Rom>& roms) {
 
 OnServer ServerGames::look(const Installed& game) const {
     if (!complete_) return OnServer::Unknown;
-    OnServer found = OnServer::No;
+    OnServer found = unread_ ? OnServer::Unknown : OnServer::No;
     for (const Game& one : games_) {
         // A disc is always a PSP's, also when a PS1 game has the same name.
         if ((game.kind == OnStick::Disc && !one.psp) || !same_game(one.key, game.key)) continue;

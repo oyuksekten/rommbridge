@@ -8,10 +8,14 @@
 
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <utility>
 
 namespace rb {
 namespace {
+
+constexpr uint64_t hour = 60 * 60;
+constexpr int mostSkipped = 10;  // games in a row that can't be read, before the server gets a pause
 
 constexpr uint64_t most = std::numeric_limits<uint64_t>::max();
 uint64_t sum(uint64_t a, uint64_t b) { return a > most - b ? most : a + b; }
@@ -22,6 +26,18 @@ bool on_drive(const Item& item, std::string_view drive) {
 
 std::string name_of(const Installed& game) {
     return !game.title.empty() ? game.title : game.path.substr(game.path.rfind('/') + 1);
+}
+
+// One for each row. Discs of a game can have the same title: then it has the disc's id too.
+std::vector<std::string> names_of(const std::vector<RoomRow>& rows) {
+    std::map<std::string, int> count;
+    for (const RoomRow& row : rows) ++count[name_of(row.game)];
+    std::vector<std::string> names;
+    for (const RoomRow& row : rows) {
+        names.push_back(name_of(row.game));
+        if (count[names.back()] > 1 && !row.game.key.id.empty()) names.back() += " (" + row.game.key.id + ")";
+    }
+    return names;
 }
 
 const char* server_text(OnServer server) {
@@ -93,22 +109,33 @@ RoomNow plan_for(const RoomWish& wish, const std::vector<Installed>& games, cons
 
 DeleteQuestion question_about(const RoomPlan& plan) {
     std::vector<std::string> names[4];  // by OnServer
-    for (const size_t at : plan.order) names[static_cast<size_t>(plan.rows[at].server)].push_back(name_of(plan.rows[at].game));
+    const std::vector<std::string> all = names_of(plan.rows);
+    for (const size_t at : plan.order) names[static_cast<size_t>(plan.rows[at].server)].push_back(all[at]);
     const size_t count = plan.order.size();
     DeleteQuestion question;
     question.title = "Delete " + games_text(count) + "?";
     question.detail = "frees " + size_text(plan.chosen());
     question.message = std::string(count == 1 ? "It is deleted" : "They are deleted one by one,") +
                        " only when the next download needs the space. This can't be undone. Your saves are kept.";
-    const auto add = [&](OnServer server, const char* text, Tone tone, size_t longest) {
+    // The space is for about seven lines. Only of the games that RomM has may some stay without a name.
+    const auto& onServer = names[static_cast<size_t>(OnServer::Yes)];
+    if (!onServer.empty()) question.rows.push_back({.text = "Also on RomM: " + names_text(onServer, 100), .kind = RowKind::Fact});
+    const struct {
+        OnServer server;
+        const char* text;
+        size_t longest;
+    } gone[] = {{OnServer::No, "Not on RomM, so gone for good:", 180},
+                {OnServer::OtherFormat, "Can't be downloaded again yet:", 100},
+                {OnServer::Unknown, "RomM isn't checked yet, so maybe gone for good:", 100}};
+    const auto text_of = [&](OnServer server) { return names_text(names[static_cast<size_t>(server)], most); };
+    const bool fits = std::ranges::all_of(gone, [&](const auto& one) { return text_of(one.server).size() <= one.longest; });
+    for (const auto& [server, text, longest] : gone) {
         const auto& found = names[static_cast<size_t>(server)];
-        if (!found.empty()) question.rows.push_back({.text = text + names_text(found, longest), .kind = RowKind::Fact, .tone = tone});
-    };
-    // The space is for about seven lines.
-    add(OnServer::Yes, "Also on RomM: ", Tone::Plain, 100);
-    add(OnServer::No, "Not on RomM, so gone for good: ", Tone::Warning, 180);
-    add(OnServer::OtherFormat, "Can't be downloaded again yet: ", Tone::Warning, 100);
-    add(OnServer::Unknown, "RomM isn't checked yet, so maybe gone for good: ", Tone::Warning, 100);
+        if (found.empty()) continue;
+        question.rows.push_back({.text = fits ? text + (" " + text_of(server)) : text, .kind = RowKind::Fact, .tone = Tone::Warning});
+        if (fits) continue;
+        for (const std::string& name : found) question.rows.push_back({.text = name});
+    }
     return question;
 }
 
@@ -166,8 +193,9 @@ void RoomPage::update(const std::vector<std::pair<std::string, OnServer>>& known
 
 void RoomPage::list() {
     std::vector<Row> rows;
+    std::vector<std::string> names = names_of(plan_.rows);
     for (const RoomRow& row : plan_.rows)
-        rows.push_back({.text = name_of(row.game),
+        rows.push_back({.text = std::move(names[rows.size()]),
                         .detail = size_text(row.game.bytes),
                         .before = server_text(row.server),
                         .tick = row.ticked ? Tick::On : Tick::Off,
@@ -209,9 +237,12 @@ OwnPage::Action RoomPage::press(Key key) {
     return [ask = ask_, question = question_about(plan_), start = std::move(start)] { ask(question, start); };
 }
 
-void ServerCheck::begin(const std::string& origin, std::vector<int> platforms) {
-    if (origin == origin_ && platforms == platforms_) return;
+void ServerCheck::begin(const std::string& origin, std::vector<int> platforms, uint64_t now) {
+    now_ = now;
+    const bool old = complete_ && (now < completed_ || now - completed_ > hour);
+    if (origin == origin_ && platforms == platforms_ && !old) return;
     *this = ServerCheck();
+    now_ = completed_ = now;
     origin_ = origin;
     platforms_ = std::move(platforms);
     if (!platforms_.empty()) return;
@@ -226,21 +257,30 @@ bool ServerCheck::load(Romm& romm) {
     if (api == Api::Ok) {
         games_.add(page.items);
         at_ += static_cast<int>(page.items.size());
-        skipped_ = false;
+        skipped_ = 0;
         limit_ = std::min(limit_ * 2, most);
         if (!page.items.empty() && at_ < page.total) return true;
         games_.complete();
         complete_ = true;
+        completed_ = now_;
         return true;
     }
-    if ((api != Api::BadReply && api != Api::NoMemory) || (limit_ == 1 && (skipped_ || api == Api::NoMemory))) return false;
-    // Too large for one reply. A game that can't be read by itself counts as one that the server doesn't have.
+    if (api != Api::BadReply && api != Api::NoMemory) return false;
+    // Too large for one reply.
     if (limit_ > 1) {
         limit_ /= 2;
-    } else {
-        ++at_;
-        skipped_ = true;
+        return true;
     }
+    // One game. It is left out, but not when only the memory may have been short, and not too many at once: then the server can
+    // have another problem.
+    if (api == Api::NoMemory && std::exchange(memoryShortAt_, at_) != at_) return false;
+    if (skipped_ == mostSkipped) {
+        skipped_ = 0;
+        return false;
+    }
+    ++at_;
+    ++skipped_;
+    games_.unreadable();
     return true;
 }
 

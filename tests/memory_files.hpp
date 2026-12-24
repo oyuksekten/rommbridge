@@ -18,6 +18,7 @@ public:
     std::map<std::string, File> files;
     uint64_t space = 1ull << 40;
     std::set<std::string> noDrives;  // free_bytes fails for paths on these, such as "ef0:"
+    std::map<std::string, uint64_t> freeOn;  // by drive: what free_bytes says there, instead of space
 
     int calls = 0;  // every call counts, also the failed ones
     // The number of the call that goes wrong, from 1. 0 is never.
@@ -136,7 +137,8 @@ public:
     rb::FileResult free_bytes(const std::string& path, uint64_t& bytes) override {
         note("free_bytes", path);
         const bool ok = works() && !noDrives.contains(path.substr(0, path.find(':') + 1));
-        bytes = ok ? space : 0;
+        const auto drive = freeOn.find(path.substr(0, path.find(':') + 1));
+        bytes = !ok ? 0 : drive == freeOn.end() ? space : drive->second;
         return ok ? rb::FileResult::Ok : rb::FileResult::Failed;
     }
 

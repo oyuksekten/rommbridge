@@ -11,8 +11,8 @@
 
 namespace rb {
 
-// Nothing when they weren't chosen yet, or when the file is damaged or can't be read.
-std::optional<Folders> load_folders(Files&);
+// Nothing when they weren't chosen yet, or when the file is damaged. unread: it can't be read now, so nobody knows.
+std::optional<Folders> load_folders(Files&, bool& unread);
 bool save_folders(Files&, const Folders&);
 
 // Something that has a folder of its own. Drive stands for the drive of all of them.
@@ -53,9 +53,11 @@ private:
 class FoldersPage final : public OwnPage {
 public:
     FoldersPage(std::vector<FolderChoice>, std::function<void(const FolderChoice&)> choose);
+    // The cursor stays on what it was on.
     void update(std::vector<FolderChoice>);
     void wait();
     void done() { fail(""); }
+    void tell(std::string message) { page_.message = std::move(message); }
 
     Keys keys() const override;
     Action press(Key) override;

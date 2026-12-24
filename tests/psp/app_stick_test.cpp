@@ -1,0 +1,310 @@
+// The PSP's pages about its memory stick: folders, what can be deleted, and what RomM still has. Also a PSP Go's two drives.
+#include "../../core/source/folder_page.hpp"
+#include "app_tools_psp.hpp"
+
+using Strings = std::vector<std::string>;
+
+namespace {
+
+void fail_on(Psp& psp, const std::string& call, const std::string& path) {
+    psp.files.before = [&psp, call, path](std::string_view name, const std::string& at) {
+        if (name == call && at == path) psp.files.failAt = psp.files.calls + 1;
+    };
+}
+// From a page with the tabs.
+void open_folders(Psp& psp) { psp.to_tab("Settings").go_to("Folders").press(Key::Ok); }
+void choose_folder(Psp& psp, const std::string& what, const std::string& folder) {
+    open_folders(psp);
+    psp.go_to(what).press(Key::Ok).go_to(folder).press({Key::Ok, Key::Back, Key::Back});
+}
+// A download that fails after half of its 200 000 bytes.
+void fail_halfway(Psp& psp) {
+    psp.add("Large", 200'000);
+    psp.start();
+    psp.download_one("Large");
+    psp.downloads.dropAfter = 100'000;
+    psp.downloads.onFetch = [&] {
+        if (psp.downloads.fetches.size() == 2) psp.downloads.next = {FetchEnd::Missing};
+    };
+    psp.download();
+    psp.downloads.dropAfter = 0;
+    psp.downloads.onFetch = nullptr;
+    CHECK(row(psp.view(), "Large").note.starts_with("Needs attention"));
+    psp.press({Key::Back, Key::Back, Key::Back});
+}
+void try_again(Psp& psp, const std::string& game) {
+    psp.to_tab("Downloads").go_to(game).press(Key::Ok).go_to("Try again").press(Key::Ok);
+}
+
+}  // namespace
+
+// ---- Games that are there
+
+TEST(a_retro_game_with_another_ending_is_here) {
+    Psp psp;
+    psp.add("Kid", 1000, "snes", ".sfc");
+    psp.put("ms0:/ROMs/snes/Kid.zip", "PKxx");
+    psp.start();
+    psp.open_library("Super Nintendo").press(Key::Ok);
+    CHECK(row(psp.view(), "On this PSP").text == "On this PSP" && label(psp.view(), Key::Ok).empty());
+    for (const Row& row : psp.view().rows) CHECK(row.text != "Download again");
+    psp.press(Key::Ok).download().download();
+    CHECK(!psp.holds("ms0:/ROMs/snes/Kid.sfc"));
+
+    Psp same;
+    same.add("Kid", 1000, "snes", ".sfc");
+    same.put("ms0:/ROMs/snes/Kid.sfc", "old");
+    same.start();
+    same.open_library("Super Nintendo").press(Key::Ok).go_to("Download again").press(Key::Ok).download().download();
+    CHECK(same.files.files.at("ms0:/ROMs/snes/Kid.sfc").data.size() == 1000);
+}
+
+// ---- Trying again after the folders have changed
+
+TEST(a_failed_download_goes_on_in_its_own_folder) {
+    Psp psp;
+    psp.put("ms0:/ISO/CAT_PSP/Own.iso", an_iso(""));
+    fail_halfway(psp);
+    choose_folder(psp, "PSP games", "CAT_PSP");
+    try_again(psp, "Large");
+    CHECK(row(psp.view(), "Large").note == "Waiting, 50% is safe on the stick");
+    const size_t asked = psp.downloads.fetches.size();
+    psp.download().download();
+    CHECK(psp.downloads.fetches.size() > asked && psp.downloads.fetches.at(asked).offset == 100'000);
+    CHECK(psp.holds("ms0:/ISO/Large.iso") && !psp.holds("ms0:/ISO/CAT_PSP/Large.iso"));
+}
+
+TEST(trying_again_looks_at_the_downloads_own_drive) {
+    for (const bool stickIsFull : {true, false}) {
+        Psp psp;
+        psp.files.noDrives.clear();
+        psp.put("ms0:/ISO/Own.iso", an_iso("", 400'000));
+        psp.put("ef0:/ISO/Other.iso", an_iso("", 400'000));
+        fail_halfway(psp);
+        open_folders(psp);
+        psp.go_to("Save games on").press({Key::Ok, Key::Back, Key::Back});
+        psp.files.freeOn[stickIsFull ? "ms0:" : "ef0:"] = rb::spareBytes + 50'000;
+        try_again(psp, "Large");
+        if (!stickIsFull) {
+            CHECK(psp.view().kind == Kind::Downloads);
+            continue;
+        }
+        CHECK(psp.view().kind == Kind::Room && psp.row_texts() == Strings{"Own"} && row(psp.view(), "Own").before == "Not on RomM");
+        psp.press({Key::Ok, Key::Downloads, Key::Right, Key::Ok});
+        CHECK(psp.view().kind == Kind::Downloads && row(psp.view(), "Large").note.starts_with("Waiting, 50%"));
+        // The other pages are still about the drive that was chosen.
+        psp.press(Key::Back);
+        psp.to_tab("RomMBridge").open_library();
+        CHECK(!psp.view().cells.at(0).onThisPs3);
+    }
+}
+
+// ---- The file with the folders
+
+TEST(folders_that_can_not_be_read_are_not_asked_for_again) {
+    Psp psp;
+    const std::string chosen = "folders 1\ndrive\tms0:\ndiscs\tms0:/ISO/CAT_PSP\nend\n";
+    psp.put(foldersFile, chosen);
+    psp.put("ms0:/ISO/CAT_PSP/Own.iso", an_iso(""));
+    fail_on(psp, "read", foldersFile);
+    psp.start();
+    CHECK(psp.view().title == "RomMBridge" && psp.view().tiles.size() == 3);
+    psp.open_library().press(Key::Ok);
+    CHECK(row(psp.view(), "Goes to").text == "Goes to ISO");
+    CHECK(psp.files.files.at(foldersFile).data == chosen);
+    psp.files.before = nullptr;
+    psp.press({Key::Back, Key::Back});
+    open_folders(psp);  // it is read once more
+    CHECK(row(psp.view(), "PSP games").detail == "ISO / CAT_PSP" && psp.files.files.at(foldersFile).data == chosen);
+    psp.press(Key::Back);
+    CHECK(row(psp.view(), "Folders").detail == "ISO / CAT_PSP and 2 more");
+}
+
+TEST(folders_that_can_not_be_saved_are_told) {
+    const std::string said = "The folders couldn't be saved. They are used until RomMBridge is closed.";
+    Psp psp;
+    psp.put("ms0:/ISO/CAT_PSP/Own.iso", an_iso(""));
+    psp.start();
+    fail_on(psp, "write_atomic", foldersFile);
+    open_folders(psp);
+    psp.go_to("PSP games").press(Key::Ok).go_to("CAT_PSP").press(Key::Ok);
+    CHECK(psp.view().title == "Folders" && psp.view().message == said && row(psp.view(), "PSP games").detail == "ISO / CAT_PSP");
+    psp.files.before = nullptr;
+    psp.go_to("PSP games").press(Key::Ok).go_to("CAT_PSP").press(Key::Ok);
+    CHECK(psp.view().title == "Folders" && psp.view().message.empty());
+
+    Psp first;
+    first.files.files.erase(foldersFile);
+    first.start();
+    CHECK(first.view().title == "Where games go");
+    fail_on(first, "write_atomic", foldersFile);
+    first.press(Key::Ok);
+    CHECK(first.view().kind == Kind::Home && first.view().message == said);
+}
+
+TEST(the_first_page_says_when_nothing_was_looked_up) {
+    rb::FirstFoldersPage page([](rb::Folders) {});
+    page.fail("Out of memory");
+    CHECK(page.page().message == "The memory stick couldn't be looked at. These are the usual folders.");
+    CHECK(!page.waiting() && page.page().rows.at(0).detail == "ISO");
+    page.fill({.retro = {}, .drive = "ms0:", .discs = "ms0:/ISO/CAT_PSP"});
+    CHECK(page.page().message == "These folders were found on the memory stick.");
+}
+
+TEST(another_drive_is_told_and_the_cursor_keeps_its_row) {
+    Psp psp;
+    psp.files.noDrives.clear();
+    psp.put("ef0:/ISO/CAT_PSP/Own.iso", an_iso(""));
+    psp.start();
+    psp.to_tab("Settings").go_to("Folders");
+    psp.app->key(Key::Ok);
+    psp.app->key(Key::Down);
+    CHECK(psp.view().rows.at(static_cast<size_t>(psp.view().cursor)).text == "PS1 games");
+    psp.settle();
+    CHECK(psp.view().rows.at(0).text == "Save games on");
+    CHECK(psp.view().rows.at(static_cast<size_t>(psp.view().cursor)).text == "PS1 games" && psp.view().message.empty());
+    psp.go_to("Save games on").press(Key::Ok);
+    CHECK(psp.view().message == "The folders were looked up again in the system storage.");
+    CHECK(psp.view().rows.at(static_cast<size_t>(psp.view().cursor)).text == "Save games on");
+    psp.press(Key::Ok);
+    CHECK(psp.view().message == "The folders were looked up again on the memory stick.");
+}
+
+// ---- What RomM still has
+
+TEST(games_that_can_not_be_read_do_not_stop_the_check) {
+    for (const int unread : {3, 25}) {
+        Psp psp;
+        psp.add("Large", 300'000);
+        std::set<int> lost;
+        for (int i = 0; i < unread; ++i) {
+            lost.insert(11 + static_cast<int>(psp.site.games.size()));
+            psp.add("Lost " + std::to_string(100 + i), 1000);
+        }
+        psp.add("Mine", 1000);
+        psp.fill_stick({"Mine", "Own", "Lost 101"}, 100'000);
+        psp.start();
+        psp.open_library().to_game("Large").press(Key::Ok);
+        psp.site.monsters = lost;
+        psp.press(Key::Ok).pass(60);
+        CHECK(psp.view().kind == Kind::Room);
+        CHECK(row(psp.view(), "Mine").before == "Also on RomM");
+        // One of those could be it.
+        CHECK(row(psp.view(), "Own").before == "Checking RomM" && row(psp.view(), "Lost 101").before == "Checking RomM");
+        const int asked = psp.site.count("/api/roms?");
+        psp.pass(60);
+        CHECK(psp.site.count("/api/roms?") == asked);
+    }
+}
+
+TEST(what_romm_has_is_asked_again_after_an_hour) {
+    Psp psp;
+    psp.add("Large", 300'000);
+    psp.fill_stick({"Own"}, 100'000);
+    psp.start();
+    psp.download_one("Large");
+    CHECK(psp.view().kind == Kind::Room && row(psp.view(), "Own").before == "Not on RomM");
+    psp.press(Key::Back);
+    psp.add("Own", 1000);
+    psp.clock += 1800;
+    CHECK(row(psp.press(Key::Ok).view(), "Own").before == "Not on RomM");
+    psp.press(Key::Back);
+    psp.clock += 1801;
+    psp.app->tick();
+    psp.app->key(Key::Ok);
+    psp.app->work(Worker::Jobs);
+    CHECK(psp.view().kind == Kind::Room && row(psp.view(), "Own").before == "Checking RomM");
+    psp.settle();
+    CHECK(row(psp.view(), "Own").before == "Also on RomM");
+}
+
+// ---- The question
+
+TEST(the_question_names_all_games_that_would_be_gone) {
+    Psp psp;
+    psp.add("Large", 7'000'000);
+    for (int i = 0; i < 12; ++i) {
+        psp.add("Copper Kid, the long journey " + std::to_string(10 + i), 1000);
+        psp.put("ms0:/ISO/Copper Kid, the long journey " + std::to_string(10 + i) + ".iso", an_iso("", 300'000));
+        psp.put("ms0:/ISO/Silver Kid, the way back " + std::to_string(10 + i) + ".iso", an_iso("", 300'000));
+    }
+    psp.files.space = rb::spareBytes + 100'000;
+    psp.start();
+    psp.download_one("Large");
+    for (int i = 0; i < 24; ++i) psp.press({Key::Ok, Key::Down});
+    psp.press(Key::Downloads);
+    CHECK(psp.view().title == "Delete 24 games?" && label(psp.view(), Key::Next) == "Page");
+    CHECK(static_cast<int>(psp.view().rows.size()) < psp.view().total);
+    std::set<std::string> seen;
+    bool more = false;
+    const auto look = [&] {
+        for (const Row& row : psp.view().rows) {
+            seen.insert(row.text);
+            more = more || (row.text.starts_with("Also on RomM: ") && has(row.text, " more"));
+        }
+    };
+    look();
+    // On a name X does nothing, and it isn't offered.
+    CHECK(label(psp.view(), Key::Ok).empty());
+    const View before = psp.view();
+    CHECK(psp.press(Key::Ok).view() == before);
+    for (int i = 0; i < 30 && psp.view().rows.at(static_cast<size_t>(psp.view().cursor)).text != "Go back"; ++i) {
+        psp.press(Key::Down);
+        look();
+    }
+    for (int i = 0; i < 12; ++i) CHECK(seen.contains("Silver Kid, the way back " + std::to_string(10 + i)));
+    CHECK(more && label(psp.view(), Key::Ok) == "Choose");
+    psp.press(Key::Down);
+    CHECK(psp.view().rows.at(static_cast<size_t>(psp.view().cursor)).text == "Delete and download");
+    CHECK(psp.press(Key::Back).view().kind == Kind::Room);
+}
+
+TEST(discs_with_the_same_title_can_be_told_apart) {
+    Psp psp;
+    psp.add("Large", 300'000);
+    for (const char* id : {"SLUS00001", "SLUS00002"})
+        psp.put("ms0:/PSP/GAME/" + std::string(id) + "/EBOOT.PBP", an_eboot("ME", id, "Copper Quest") + std::string(200'000, 'x'));
+    psp.put("ms0:/PSP/GAME/SLUS00009/EBOOT.PBP", an_eboot("ME", "SLUS00009", "Silver Quest") + std::string(200'000, 'x'));
+    psp.files.space = rb::spareBytes + 100'000;
+    psp.start();
+    psp.download_one("Large");
+    CHECK(psp.view().kind == Kind::Room);
+    CHECK((psp.row_texts() == Strings{"Copper Quest (SLUS00001)", "Copper Quest (SLUS00002)", "Silver Quest"}));
+    psp.go_to("SLUS00002").press({Key::Ok, Key::Downloads});
+    CHECK(has(all_text(psp.view()), "Copper Quest (SLUS00002)"));
+}
+
+TEST(confirmed_games_are_room_for_a_small_one) {
+    Psp psp;
+    psp.add("Large", 300'000);
+    psp.fill_stick({"Own"}, 100'000);
+    psp.start();
+    psp.download_one("Large").press({Key::Ok, Key::Downloads, Key::Right, Key::Ok});
+    CHECK(psp.view().title == "Downloads");
+    psp.press({Key::Back, Key::Back});
+    psp.to_game("Alpha").press({Key::Ok, Key::Ok});
+    CHECK(psp.view().title == "Downloads" && psp.view().rows.size() == 2 && psp.view().kind == Kind::Downloads);
+    psp.download().download();
+    psp.download();
+    CHECK(psp.view().detail == "2 ready" && !psp.holds("ms0:/ISO/Own.iso"));
+}
+
+// ---- Home
+
+TEST(home_loads_again_when_the_network_is_back) {
+    Psp psp;
+    psp.site.nets[origin] = rb::Net::Offline;
+    psp.start();
+    CHECK(psp.view().tiles.empty());
+    psp.site.nets.clear();
+    psp.to_tab("Settings");
+    psp.app->network_back();
+    CHECK(psp.settle().view().title == "Settings");
+    CHECK(psp.press(Key::Back).view().tiles.size() == 3);
+    const int asked = psp.site.count("/api/platforms");
+    psp.app->network_back();
+    psp.settle();
+    CHECK(psp.site.count("/api/platforms") == asked);
+}
+
+TEST_MAIN

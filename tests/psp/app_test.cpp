@@ -524,7 +524,8 @@ TEST(earlier_ticks_are_shown_and_can_be_taken_back) {
     Psp psp;
     psp.add("Large", 300'000);
     psp.add("Other", 300'000);
-    psp.fill_stick({"Own", "Rare"}, 100'000, 700'000);
+    psp.fill_stick({"Own"}, 100'000, 400'000);
+    psp.fill_stick({"Rare"}, 100'000, 700'000);
     psp.start();
     psp.download_one("Large").go_to("Own").press({Key::Ok, Key::Downloads, Key::Right, Key::Ok});
     CHECK(psp.view().title == "Downloads");
@@ -819,7 +820,7 @@ TEST(a_drive_is_chosen_only_when_there_are_two) {
     psp.start();
     psp.to_tab("Settings").go_to("Folders").press(Key::Ok);
     CHECK(row(psp.view(), "Save games on").detail == "Memory stick");
-    psp.press(Key::Ok);
+    psp.go_to("Save games on").press(Key::Ok);
     CHECK(row(psp.view(), "Save games on").detail == "System storage" && row(psp.view(), "PSP games").detail == "ISO / CAT_PSP");
     psp.press({Key::Back, Key::Back});
     psp.download_one("Alpha").download();
@@ -833,7 +834,7 @@ TEST(a_changed_folder_changes_the_marks) {
     psp.start();
     psp.open_library();
     CHECK(psp.view().cells[0].onThisPs3);
-    psp.to_tab("Settings").go_to("Folders").press({Key::Ok, Key::Ok, Key::Back, Key::Back});
+    psp.to_tab("Settings").go_to("Folders").press(Key::Ok).go_to("Save games on").press({Key::Ok, Key::Back, Key::Back});
     CHECK(psp.view().kind == Kind::Library && !psp.view().cells[0].onThisPs3);
 }
 

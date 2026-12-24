@@ -2,6 +2,7 @@
 #include "rb/queue.hpp"
 
 #include <cstdint>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,6 +29,8 @@ struct BatchPlan {
     // 0 also when it couldn't be read. Then nothing is in noSpace, and the queue's own check decides for each game.
     uint64_t freeBytes = 0;
     bool spaceKnown = false;  // whether freeBytes was read
+    // On a PSP: ids of games of other consoles that are there only with another ending, so a download wouldn't replace them.
+    std::set<int> otherEnding;
 };
 
 // Only looks at the files. existing stays empty with replaceExisting. origin: the server of the games. It tells a queued

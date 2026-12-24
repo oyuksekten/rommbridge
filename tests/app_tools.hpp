@@ -67,6 +67,7 @@ struct Site {
     std::vector<Game> games;
     size_t mostGames = 1000;  // a longer page is too large
     int monster = 0;          // a game that is too large by itself
+    std::set<int> monsters;   // more of them
     bool charIndex = true;    // false: a RomM that doesn't know with_char_index
     std::function<std::string(const std::string& url)> picture = [](const std::string& url) { return "picture " + url; };
     std::function<rb::Reply(const std::string& url)> icon = [](const std::string&) { return rb::Reply{404, ""}; };
@@ -182,7 +183,7 @@ private:
         sort(found, query(url, "order_by"), query(url, "order_dir") == "desc");
         std::string items;
         for (size_t i = offset; i < std::min(found.size(), offset + limit); ++i) {
-            if (limit > mostGames || found[i]->id == monster) return {200, "[]"};
+            if (limit > mostGames || found[i]->id == monster || monsters.contains(found[i]->id)) return {200, "[]"};
             items += (items.empty() ? "" : ",") + json(*found[i]);
         }
         std::string letters;
