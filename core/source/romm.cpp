@@ -189,6 +189,8 @@ bool read_rom(json_object* from, Rom& rom) {
     if (rom.name.empty()) rom.name = fileName;
     rom.cover = optional_text(from, "path_cover_small");
     rom.console = optional_text(from, "platform_display_name");
+    rom.fsName = std::move(fileName);
+    rom.consoleFolder = optional_text(from, "platform_fs_slug");
     return true;
 }
 

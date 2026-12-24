@@ -122,11 +122,27 @@ TEST(refusals_are_about_a_psp) {
 }
 
 TEST(a_psp_has_no_licences) {
-    const rb::Rom rom{1, "Alpha", "ps3", "",
-                      {{11, "one.pkg", "", "game", 1000, "", "", "", false},
+    const rb::Rom rom{1, "Alpha", "psx", "",
+                      {{11, "one.pbp", "", "game", 1000, "", "", "", false},
                        {12, "UP0001-ABCD00001_00-0000000000000000.rap", "", "game", 16, "", "", "", false}}};
     const rb::Placement placed = rb::place(rom, {});
-    for (const auto& [file, place] : placed.files) CHECK(place.folder != rb::licenceFolder);
+    CHECK(placed.files.size() == 1 && placed.files[0].second.name == "EBOOT.PBP");
+    CHECK(placed.refused.size() == 1 && placed.refused[0].first.id == 12);
+    CHECK(placed.refused[0].second == rb::badType);
+}
+
+// FAT32 takes names that differ in case for one, also where the app compares them itself.
+TEST(a_batch_takes_names_of_any_case_for_one) {
+    const auto rom = [](int id, const char* name, const char* file) {
+        return rb::Rom{id, name, "gba", "", {{id * 10, file, "", "game", 1000, "", "", "", false}}};
+    };
+    MemoryFiles files;
+    rb::BatchPlan plan = rb::plan_batch({rom(1, "Alpha", "same.gba"), rom(2, "Beta", "SAME.gba")}, {}, files, {}, false);
+    CHECK(plan.start.size() == 1 && plan.nameClash == std::vector<std::string>{"Beta"});
+
+    files.files["ms0:/ROMs/gba/GAMMA.GBA"].data = "x";
+    plan = rb::plan_batch({rom(3, "Gamma", "Gamma.zip")}, {}, files, {}, false);
+    CHECK(plan.start.empty() && plan.existing.size() == 1);
 }
 
 TEST(pairs_as_a_psp) {
@@ -156,6 +172,7 @@ TEST(a_download_on_a_psp) {
     CHECK(psp.view().title == "Downloads");  // straight there, without the reminder
     psp.download().download();
     CHECK(psp.view().rows.at(0).detail.starts_with("Ready"));
+    CHECK(psp.files.files.contains("ef0:/ROMs/gba/alpha.gba"));
     CHECK(psp.files.files.contains(internal + "/queue.tsv") && !psp.files.files.contains(internal + "/reminded.txt"));
     CHECK(!psp.files.files.contains(usual + "/queue.tsv"));
     CHECK(!ps3gba);

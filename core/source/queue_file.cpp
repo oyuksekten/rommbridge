@@ -1,5 +1,6 @@
 #include "queue_file.hpp"
 
+#include "rb/console.hpp"
 #include "text.hpp"
 
 #include <algorithm>
@@ -109,7 +110,7 @@ private:
 
 bool safe_place(const Place& place) {
     if (place.name.empty() || place.name == "." || place.name == ".." || place.name.find('/') != place.name.npos ||
-        !place.folder.starts_with('/') || (is_unpacked(place) && !place.gameFolder.starts_with('/')))
+        !on_a_drive(place.folder) || (is_unpacked(place) && !on_a_drive(place.gameFolder)))
         return false;
     return (place.folder + "/" + place.gameFolder + "/").find("/../") == std::string::npos;
 }

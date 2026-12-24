@@ -35,6 +35,11 @@ inline std::string hex(const uint8_t* bytes, size_t size) {
     return text;
 }
 
+// Equal when the case of the letters doesn't count. Needs no memory.
+inline bool same_text(std::string_view a, std::string_view b) {
+    return std::ranges::equal(a, b, [](char x, char y) { return lower(x) == lower(y); });
+}
+
 // Splits text at the first separator. Without one, the second part has no value.
 inline std::pair<std::string_view, std::optional<std::string_view>> split(std::string_view text, char separator) {
     const size_t at = text.find(separator);

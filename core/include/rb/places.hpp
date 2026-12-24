@@ -24,9 +24,17 @@ struct Placement {
     std::vector<std::pair<RomFile, std::string>> refused;  // with the reason, to show the player
     std::string whenReady;  // what the player does next; empty when files is. Of the packages when there are some
 };
+// One for both consoles. The PS3 uses only retro.
 struct Folders {
     std::map<std::string, std::string> retro;  // slug -> folder chosen in Settings
+    // Of a PSP: the drive of the games, "ms0:" or "ef0:", and the folders of disc images, of PS1 games and of PSP EBOOTs.
+    // Empty: games_drive(), <drive>/ISO and <drive>/PSP/GAME.
+    std::string drive = {}, discs = {}, psOne = {}, pspEboots = {};
 };
+#if defined(RB_PSP) && !defined(__psp__)
+// Only for the tests: places the consoles that wait for proof on a PSP too. A PSP build doesn't have it.
+inline bool unprovenForTest = false;
+#endif
 inline bool is_unpacked(const Place& place) { return !place.gameFolder.empty(); }
 // Whether both can end up with the same file. Of what is in a zip only the ending isn't known before. Needs no memory.
 bool same_file(const Place&, const Place&);

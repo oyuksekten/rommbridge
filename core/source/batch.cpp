@@ -1,6 +1,6 @@
 #include "rb/batch.hpp"
 
-#include "text.hpp"
+#include "place_names.hpp"
 
 #include <algorithm>
 #include <limits>
@@ -54,8 +54,8 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
     using Owners = std::map<std::string, std::vector<std::pair<Place, std::string>>>;
     const auto stems = [](const Place& place) {
         const std::string stem = "/" + place.name.substr(0, place.name.rfind('.'));
-        std::set<std::string> all = {place.folder + stem};
-        if (is_unpacked(place)) all.insert(place.gameFolder + stem);
+        std::set<std::string> all = {name_key(place.folder + stem)};
+        if (is_unpacked(place)) all.insert(name_key(place.gameFolder + stem));
         return all;
     };
     // failedLicences: of downloads of only a licence that are NeedsAttention. Queue::add replaces them with a whole game.
@@ -95,7 +95,7 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
         std::vector<std::string> names;
         if (added && files.list(folder, names) != FileResult::Failed) {
             entry->second.emplace();
-            for (const std::string& name : names) entry->second->insert(folder + "/" + with_small_ending(name));
+            for (const std::string& name : names) entry->second->insert(name_key(folder + "/" + with_small_ending(name)));
         }
         return entry->second;
     };
@@ -104,7 +104,7 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
         if (!is_unpacked(place)) return path_there(file, target(place));
         const auto& games = games_in(place.gameFolder);
         return std::ranges::any_of(game_paths(rom.platformSlug, place),
-                                   [&](const std::string& path) { return games ? games->contains(path) : path_there(file, path); }) ||
+                                   [&](const std::string& path) { return games ? games->contains(name_key(path)) : path_there(file, path); }) ||
                (keepZips && path_there(file, target(place)));
     };
     for (const Rom& rom : roms) {

@@ -83,9 +83,6 @@ bool among(const std::vector<std::pair<RomFile, Place>>& files, const Place& pla
     return std::ranges::any_of(files, [&](const auto& file) { return same_path(file.second, place); });
 }
 
-bool same_text(std::string_view a, std::string_view b) {
-    return std::ranges::equal(a, b, [](char x, char y) { return lower(x) == lower(y); });
-}
 // Whether this place's file can get the name, in any case of its letters. Of what is in a zip the ending isn't known before.
 bool can_have(const Place& place, std::string_view folder, std::string_view name) {
     if (!is_unpacked(place)) return place.folder == folder && same_text(place.name, name);

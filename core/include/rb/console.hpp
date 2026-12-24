@@ -26,6 +26,9 @@ inline std::string games_drive() { return data_folder().substr(0, data_folder().
 inline constexpr char pairPlatform[] = "psp";  // what RomM is told at pairing
 inline constexpr uint64_t spareBytes = 64ull << 20;  // kept free on the drive
 inline constexpr uint64_t largestFile = 0xFFFFFFFF;  // FAT32
+inline constexpr bool ignoresCase = true;  // FAT32 takes "Game" and "game" for one name
+// Whether a folder of the queue starts at a drive of games.
+inline bool on_a_drive(std::string_view folder) { return folder.starts_with("ms0:/") || folder.starts_with("ef0:/"); }
 
 // The most games in one View, and the most rows of a list.
 inline constexpr int gamesShown = 7, rowsShown = 7;
@@ -56,6 +59,9 @@ inline std::string games_drive() { return "/dev_hdd0"; }
 inline constexpr char pairPlatform[] = "ps3";
 inline constexpr uint64_t spareBytes = 1ull << 30;  // kept free on the drive
 inline constexpr uint64_t largestFile = UINT64_MAX;
+inline constexpr bool ignoresCase = false;
+// Whether a folder of the queue starts at a drive of games.
+inline bool on_a_drive(std::string_view folder) { return folder.starts_with('/'); }
 
 // The most games in one View: two full rows and the top of the third.
 inline constexpr int gamesShown = 15, rowsShown = 12;  // and the most rows of a list

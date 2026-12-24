@@ -20,7 +20,7 @@ struct Platform {
     int romCount;
     std::string folder = {};  // its name in the library, which can differ from slug. Can be empty
 };
-// Never use name or folder as a path on the disk before cleaning them: both can hold "/" and "..".
+// Never use a name or folder from the server as a path on the disk before cleaning them: both can hold "/" and "..".
 struct RomFile {
     int id;
     std::string name;      // without its folder, so two files of one game can have the same name
@@ -33,12 +33,15 @@ struct RomFile {
     bool missing;
     // The player doesn't want it: it is still a file of the game, but place() leaves it out.
     bool leftOut = false;
+    std::string discId = {};  // of an EBOOT.PBP, such as "ULUS10025". Empty until it is known
 };
 struct Rom {
     int id;
     std::string name, platformSlug, cover;  // cover: as RomM sends it, for Romm::cover; empty without one
     std::vector<RomFile> files;
     std::string console = {};  // the name of its platform, as in Platform::name. Can be empty
+    std::string fsName = {};   // the game's file or folder name on the server
+    std::string consoleFolder = {};  // of its platform, as in Platform::folder. Can be empty
 };
 // Where the games with this first letter begin.
 struct Letter {

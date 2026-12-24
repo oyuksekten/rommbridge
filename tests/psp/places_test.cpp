@@ -1,0 +1,255 @@
+// Where a PSP's games go.
+#include "check.hpp"
+#include "rb/console.hpp"
+#include "rb/places.hpp"
+#include "roms.hpp"
+
+#include <string>
+#include <tuple>
+#include <vector>
+
+using rb::Check;
+using rb::Placement;
+using rb::RomFile;
+using Names = std::vector<std::string>;
+
+namespace {
+
+const rb::Folders usual{{}, "ms0:", "ms0:/ISO/CAT_PSP", "ms0:/PSP/GAME/CAT_PSX", "ms0:/PSP/GAME"};
+const std::string stick = "Start it from Game > Memory Stick.", internal = "Start it from Game > System Storage.";
+const std::string retroArch = "Open it in RetroArch.";
+const std::string slow = "SNES games can run slowly on a PSP.";
+const std::string badType = "This file type can't be downloaded";
+const std::string extra = "Only the game itself can be downloaded, not extras";
+const std::string unsupported = "Not supported on the PSP yet";
+const std::string chd = "PS1 games need to be EBOOT.PBP on a PSP. Converting comes later.";
+const std::string tooLarge = "The memory stick can't hold files of 4 GB or more.";
+
+struct Unproven {
+    Unproven() { rb::unprovenForTest = true; }
+    ~Unproven() { rb::unprovenForTest = false; }
+};
+
+Placement placed(const std::string& slug, std::vector<RomFile> files, const rb::Folders& folders = usual) {
+    return rb::place({1, "A game", slug, "", std::move(files)}, folders);
+}
+// The one place a single file gets, or an empty one when it is refused.
+rb::Place only(const std::string& slug, RomFile one, const rb::Folders& folders = usual) {
+    const Placement result = placed(slug, {std::move(one)}, folders);
+    if (result.files.size() != 1 || !result.refused.empty()) return {"", "", Check::SizeOnly};
+    return result.files[0].second;
+}
+std::string refusal(const std::string& slug, RomFile one) {
+    const Placement result = placed(slug, {std::move(one)});
+    return result.files.empty() && result.refused.size() == 1 ? result.refused[0].second : "";
+}
+Names paths(const Placement& result) {
+    Names all;
+    for (const auto& [from, to] : result.files) all.push_back(to.folder + "/" + to.name);
+    return all;
+}
+RomFile disc_id(RomFile result, std::string id) {
+    result.discId = std::move(id);
+    return result;
+}
+
+}  // namespace
+
+TEST(discs) {
+    for (const char* name : {"Game.ISO", "Game.cso", "Game.zso", "Game.jso", "Game.dax"}) {
+        const Placement result = placed("psp", {file(name)});
+        CHECK(paths(result) == Names{std::string("ms0:/ISO/CAT_PSP/") + name});
+        CHECK(result.whenReady == stick && result.files.at(0).second.check == Check::RomHash);
+    }
+    RomFile unhashed = file("Game.iso");
+    unhashed.sha1 = unhashed.md5 = "";
+    CHECK(only("psp", unhashed).check == Check::SizeOnly);
+    CHECK(refusal("psp", file("Game.zip")) == badType);
+    CHECK(refusal("psp", file("Game.pkg")) == badType);
+    CHECK(refusal("psp", file("Game.iso", "dlc", "dlc")) == extra);
+}
+
+TEST(the_ready_text_says_which_drive) {
+    CHECK(placed("psp", {file("Game.iso")}, rb::Folders{{}, "ef0:"}).whenReady == internal);
+    CHECK(paths(placed("psp", {file("Game.iso")}, rb::Folders{{}, "ef0:"})) == Names{"ef0:/ISO/Game.iso"});
+}
+
+TEST(folders_left_empty_are_the_usual_ones_of_the_drive) {
+    CHECK(paths(placed("psp", {file("Game.iso")}, {})) == Names{"ms0:/ISO/Game.iso"});
+    CHECK(paths(placed("psp", {file("Game.pbp")}, {})) == Names{"ms0:/PSP/GAME/A game/EBOOT.PBP"});
+    CHECK(paths(placed("psx", {file("Game.pbp")}, {})) == Names{"ms0:/PSP/GAME/A game/EBOOT.PBP"});
+    CHECK(paths(placed("gb", {file("Game.gb")}, {})) == Names{"ms0:/ROMs/gb/Game.gb"});
+}
+
+TEST(eboots) {
+    const Placement result = placed("psx", {disc_id(file("Game.pbp"), "SCUS94154")});
+    CHECK(paths(result) == Names{"ms0:/PSP/GAME/CAT_PSX/SCUS94154/EBOOT.PBP"});
+    CHECK(result.whenReady == stick && result.files.at(0).second.check == Check::RomHash);
+    CHECK(paths(placed("psp", {file("Game.PBP")})) == Names{"ms0:/PSP/GAME/A game/EBOOT.PBP"});
+    for (const char* id : {"", "SCUS9415", "SCUS-94154", "../../x", "scus94154"})
+        CHECK(paths(placed("psx", {disc_id(file("Game.pbp"), id)})) == Names{"ms0:/PSP/GAME/CAT_PSX/A game/EBOOT.PBP"});
+}
+
+TEST(a_game_name_becomes_a_folder_that_fat32_takes) {
+    const auto folder = [](const char* name) {
+        return paths(rb::place({1, name, "psx", "", {file("Disc.pbp")}}, usual)).at(0);
+    };
+    CHECK(folder("Alpha: Beta? . ") == "ms0:/PSP/GAME/CAT_PSX/Alpha_ Beta_/EBOOT.PBP");
+    CHECK(folder("..") == "ms0:/PSP/GAME/CAT_PSX/Disc/EBOOT.PBP");
+    CHECK(folder("a/../b") == "ms0:/PSP/GAME/CAT_PSX/a_.._b/EBOOT.PBP");
+    const std::string cut = folder((std::string(199, 'a') + " b").c_str());
+    CHECK(cut == "ms0:/PSP/GAME/CAT_PSX/" + std::string(199, 'a') + "/EBOOT.PBP");
+}
+
+TEST(files_beside_an_eboot) {
+    const Placement result = placed(
+        "psx", {disc_id(file("Game.pbp"), "SCUS94154"), file("KEYS.BIN"), file("document.dat"), file("README.txt")});
+    const std::string folder = "ms0:/PSP/GAME/CAT_PSX/SCUS94154/";
+    CHECK(paths(result) == Names{folder + "EBOOT.PBP", folder + "KEYS.BIN", folder + "DOCUMENT.DAT"});
+    CHECK(result.refused.size() == 1 && result.refused[0].first.name == "README.txt" && result.refused[0].second == badType);
+    // Without an EBOOT they are nothing.
+    CHECK(refusal("psx", file("DOCUMENT.DAT")) == badType);
+    CHECK(refusal("psx", file("KEYS.BIN")) == badType);
+    CHECK(placed("psx", {file("Game.pbp"), file("DOCUMENT.DAT", "manual", "manual")}).refused.at(0).second == extra);
+    CHECK(placed("psx", {file("Game.pbp"), file("KEYS.BIN"), file("keys.bin")}).refused.size() == 1);
+}
+
+TEST(each_eboot_has_a_folder_of_its_own) {
+    const Placement ids = placed(
+        "psx", {disc_id(file("one.pbp", "1"), "SCUS94154"), disc_id(file("two.pbp", "2"), "SCUS94155"),
+                file("KEYS.BIN", "2"), file("KEYS.BIN", "1")});
+    const std::string base = "ms0:/PSP/GAME/CAT_PSX/";
+    CHECK(paths(ids) == Names{base + "SCUS94154/EBOOT.PBP", base + "SCUS94155/EBOOT.PBP", base + "SCUS94155/KEYS.BIN",
+                              base + "SCUS94154/KEYS.BIN"});
+    CHECK(paths(placed("psx", {file("one.pbp"), file("two.pbp")})) ==
+          Names{base + "A game/EBOOT.PBP", base + "A game (2)/EBOOT.PBP"});
+    // With several EBOOTs and none beside it, nobody knows whose it is.
+    CHECK(placed("psx", {file("one.pbp", "1"), file("two.pbp", "2"), file("DOCUMENT.DAT")}).refused.size() == 1);
+}
+
+TEST(other_ps1_formats_wait) {
+    for (const char* name : {"Game.chd", "Game.bin", "Game.cue", "Game.iso"}) CHECK(refusal("psx", file(name)) == chd);
+    CHECK(refusal("psx", file("Game.zip")) == badType);
+}
+
+TEST(retro_games) {
+    const std::vector<std::pair<const char*, const char*>> all = {
+        {"gb", "gb"},          {"gbc", "gbc gb"},       {"gba", "gba"},       {"nes", "nes unf unif"},
+        {"famicom", "nes"},    {"fds", "fds"},          {"snes", "sfc smc fig"}, {"sfam", "sfc"},
+        {"genesis", "md gen smd bin"}, {"sms", "sms"},  {"gamegear", "gg"},   {"sg1000", "sg"},
+        {"wonderswan", "ws wsc"},      {"wonderswan-color", "wsc"},           {"lynx", "lnx"},
+        {"atari7800", "a78"},  {"tg16", "pce"},         {"neo-geo-pocket", "ngp ngc"}, {"neo-geo-pocket-color", "ngc"},
+    };
+    for (const auto& [slug, endings] : all) {
+        std::string rest = std::string(endings) + " zip";
+        while (!rest.empty()) {
+            const std::string ending = rest.substr(0, rest.find(' '));
+            rest.erase(0, ending.size() + 1);
+            const rb::Place to = only(slug, file("Game." + ending));
+            CHECK(to.folder == std::string("ms0:/ROMs/") + slug && to.name == "Game." + ending);
+            CHECK(to.gameFolder == (ending == "zip" ? to.folder : ""));
+            CHECK(to.check == (ending == "zip" ? Check::SizeOnly : Check::RomHash));
+        }
+        std::string why;
+        CHECK(rb::supported(slug, why) && why.empty());
+    }
+    CHECK(placed("gba", {file("Game.gba")}).whenReady == retroArch);
+    CHECK(placed("snes", {file("Game.sfc")}).whenReady == retroArch + " " + slow);
+    CHECK(placed("sfam", {file("Game.zip")}).whenReady == retroArch + " " + slow);
+    CHECK(rb::is_unpacked(only("gba", file("Game.zip"))));
+    CHECK(refusal("gba", file("Game.7z")) == "A .7z file has to be unpacked on a PC first");
+    CHECK(refusal("gba", file("Game.nes")) == badType);
+}
+
+TEST(a_zip_of_a_psp_is_unpacked_with_its_table) {
+    const rb::Place zip = only("gbc", file("The Game.zip"));
+    CHECK(rb::game_paths("gbc", zip) == Names{"ms0:/ROMs/gbc/The Game.gbc", "ms0:/ROMs/gbc/The Game.gb"});
+    std::vector<rb::Unpacked> games;
+    CHECK(rb::choose_games("gbc", zip, {"readme.txt", "rom.GB"}, games).empty());
+    CHECK(games.size() == 1 && games[0].name == "The Game.gb");
+    CHECK(rb::game_paths("psp", zip).empty() && rb::game_paths("arcade", zip).empty());
+}
+
+TEST(the_folder_has_the_name_of_the_console_in_the_library) {
+    const auto folder = [](std::string name) {
+        rb::Rom rom{1, "A game", "genesis", "", {file("Game.md")}};
+        rom.consoleFolder = std::move(name);
+        return paths(rb::place(rom, usual)).at(0);
+    };
+    CHECK(folder("genesis-slash-megadrive") == "ms0:/ROMs/genesis-slash-megadrive/Game.md");
+    CHECK(folder("a/b") == "ms0:/ROMs/a_b/Game.md");
+    for (const char* bad : {"", ".", "..", " . "}) CHECK(folder(bad) == "ms0:/ROMs/genesis/Game.md");
+    CHECK(folder("../..") == "ms0:/ROMs/.._/Game.md");
+}
+
+TEST(names_that_differ_only_in_case_are_one) {
+    const Placement result = placed("gba", {file("Game.gba"), file("game.GBA")});
+    CHECK(paths(result) == Names{"ms0:/ROMs/gba/Game.gba", "ms0:/ROMs/gba/game (2).GBA"});
+    const auto same = [](const char* a, const char* b) {
+        return rb::same_file({"ms0:/ROMs/gba", a, Check::RomHash}, {"ms0:/roms/GBA", b, Check::RomHash});
+    };
+    CHECK(same("Game.gba", "game.GBA") && !same("Game.gba", "Game.gb"));
+}
+
+TEST(files_too_large_for_the_stick) {
+    for (const char* name : {"Game.iso", "Game.pbp"}) {
+        RomFile large = file(name);
+        large.size = 4ull << 30;
+        CHECK(refusal("psp", large) == tooLarge);
+        large.size = rb::largestFile;
+        CHECK(!only("psp", large).name.empty());
+    }
+    RomFile zip = file("Game.zip");
+    zip.size = 4ull << 30;
+    CHECK(refusal("gba", zip) == tooLarge);
+}
+
+TEST(consoles_that_a_psp_has_nothing_for) {
+    for (const char* slug : {"arcade", "nds", "virtualboy", "ps2", "ps3", "atari2600", "n64", "atari5200", "colecovision",
+                             "c64", "segacd"}) {
+        std::string why;
+        CHECK(!rb::supported(slug, why) && why == unsupported);
+        CHECK(refusal(slug, file("Game.zip")) == unsupported);
+    }
+}
+
+TEST(consoles_that_wait_for_proof) {
+    const Unproven unproven;
+    const std::vector<std::tuple<const char*, const char*, std::string>> all = {
+        {"atari2600", "bin", "Open it in PSP2600."}, {"n64", "z64", "Open it in DaedalusX64."},
+        {"n64", "n64", "Open it in DaedalusX64."},   {"n64", "v64", "Open it in DaedalusX64."},
+        {"atari2600", "a26", "Open it in PSP2600."}, {"atari5200", "a52", retroArch},
+        {"atari5200", "bin", retroArch},             {"colecovision", "col", retroArch},
+        {"c64", "d64", "Open it in VICE."},          {"c64", "t64", "Open it in VICE."},
+        {"c64", "crt", "Open it in VICE."},          {"segacd", "chd", retroArch},
+    };
+    for (const auto& [slug, ending, ready] : all) {
+        const Placement result = placed(slug, {file(std::string("Game.") + ending)});
+        CHECK(paths(result) == Names{std::string("ms0:/ROMs/") + slug + "/Game." + ending});
+        CHECK(result.whenReady == ready);
+        CHECK(only(slug, file("Game.zip")).gameFolder == std::string("ms0:/ROMs/") + slug);
+    }
+    CHECK(only("segacd", file("Game.chd")).check == Check::SizeOnly);
+    CHECK(refusal("segacd", file("Game.cue")) == badType);
+    const rb::Folders chosen{{{"n64", "ms0:/PSP/GAME/Daedalus/Roms/"}}, "ms0:"};
+    CHECK(only("n64", file("Game.zip"), chosen).gameFolder == "ms0:/PSP/GAME/Daedalus/Roms");
+}
+
+TEST(chosen_folders) {
+    const auto retro = [](std::string folder) {
+        return only("gba", file("Game.gba"), rb::Folders{{{"gba", std::move(folder)}}, "ms0:"}).folder;
+    };
+    CHECK(retro("ms0:/PSP/GAME/RetroArch/roms") == "ms0:/PSP/GAME/RetroArch/roms");
+    CHECK(retro("ef0:/my games/") == "ef0:/my games");
+    for (const char* bad : {"/dev_hdd0/ROMS", "ms0:", "ms0:/", "ms1:/games", "games", "ms0:/a/../b", "ms0:/..", "ef0:/a/."})
+        CHECK(retro(bad) == "ms0:/ROMs/gba");
+    for (const char* bad : {"/dev_hdd0/PSPISO", "ms0:/ISO/.."}) {
+        const rb::Folders folders{{}, "ms0:", bad, bad, bad};
+        CHECK(paths(placed("psp", {file("Game.iso")}, folders)) == Names{"ms0:/ISO/Game.iso"});
+        CHECK(paths(placed("psp", {file("Game.pbp")}, folders)) == Names{"ms0:/PSP/GAME/A game/EBOOT.PBP"});
+        CHECK(paths(placed("psx", {file("Game.pbp")}, folders)) == Names{"ms0:/PSP/GAME/A game/EBOOT.PBP"});
+    }
+    CHECK(paths(placed("psp", {file("Game.iso")}, rb::Folders{{}, "/dev_hdd0"})) == Names{"ms0:/ISO/Game.iso"});
+}
+
+TEST_MAIN
