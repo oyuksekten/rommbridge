@@ -21,6 +21,14 @@ uint64_t sum(uint64_t a, uint64_t b) { return a > most - b ? most : a + b; }
 uint64_t less(uint64_t a, uint64_t b) { return a > b ? a - b : 0; }
 std::string target(const Place& place) { return place.folder + "/" + place.name; }
 
+// What the games in the item's zips are taken to need, besides the zips.
+uint64_t unpacked_bytes(const Item& item) {
+    uint64_t bytes = 0;
+    for (const auto& [file, place] : item.place.files)
+        if (is_unpacked(place)) bytes = sum(bytes, file.size * unpackedZips);
+    return bytes;
+}
+
 constexpr char licenceThere[] = "Its licence is already on this " RB_DEVICE;
 
 #ifdef RB_PSP
@@ -128,7 +136,7 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
             continue;
         }
         unfinished.insert(key(item));
-        needed = sum(needed, less(item.total, item.done));
+        needed = sum(needed, sum(less(item.total, item.done), unpacked_bytes(item)));
     }
 
     std::set<int> seen;
@@ -227,12 +235,13 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
         for (const auto& [file, to] : item.place.files) item.total = sum(item.total, file.size);
         const auto part = parts.find(item.id);
         const uint64_t withPart = part == parts.end() ? space : sum(space, part->second);
-        if (spaceKnown && item.total > less(withPart, needed)) {
+        const uint64_t itsSpace = sum(item.total, unpacked_bytes(item));
+        if (spaceKnown && itsSpace > less(withPart, needed)) {
             plan.noSpace.push_back(rom);
             continue;
         }
         space = withPart;
-        needed = sum(needed, item.total);
+        needed = sum(needed, itsSpace);
         take(item);
         plan.bytes = sum(plan.bytes, item.total);
         plan.start.push_back(std::move(item));

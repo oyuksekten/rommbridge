@@ -24,7 +24,7 @@ struct BatchPlan {
     // also because the whole game from the same server is NeedsAttention there.
     std::vector<std::string> queued;
     std::vector<std::string> nameClash;  // games that would use the file name of another one that is queued or starting
-    uint64_t bytes = 0;  // of all in start
+    uint64_t bytes = 0;  // to download, of all in start
     // 0 also when it couldn't be read. Then nothing is in noSpace, and the queue's own check decides for each game.
     uint64_t freeBytes = 0;
 };
@@ -32,6 +32,7 @@ struct BatchPlan {
 // Only looks at the files. existing stays empty with replaceExisting. origin: the server of the games. It tells a queued
 // licence, or the game a licence belongs to, from one with the same id on another server; when empty, all are the same.
 // keepZips: a zip that is to stay counts as there too when there is one with its name. Without it only its game counts.
+// On a PSP a zip needs three times its size to fit: for itself and for the game in it.
 // On a PSP a game counts as there too when `stick` has it anywhere, and a game of another console when its folder has a file
 // with the same name and another ending. stick: scanned before; without it only the game's own place counts.
 BatchPlan plan_batch(const std::vector<Rom>&, const Folders&, Files&, const std::vector<Item>& queued,

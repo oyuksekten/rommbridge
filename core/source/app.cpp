@@ -1030,11 +1030,12 @@ private:
     // ---- Settings
 
     std::vector<Row> settings_rows(bool showAll, bool keepZips) const {
-        return {{"RomM server", shown_server(account_now().origin)},
-                {"Version", appVersion},
-                {showAllText, showAll ? "On" : "Off"},
-                {deleteZipsText, keepZips ? "Off" : "On"},
-                {disconnectText}};
+        std::vector<Row> rows = {{"RomM server", shown_server(account_now().origin)},
+                                 {"Version", appVersion},
+                                 {showAllText, showAll ? "On" : "Off"}};
+        if (canKeepZips) rows.push_back({deleteZipsText, keepZips ? "Off" : "On"});
+        rows.push_back({disconnectText});
+        return rows;
     }
     void list_settings() { set_rows(page(Screen::Settings), settings_rows(showAll_.yes, keepZips_.yes)); }
     bool on_setting(std::string_view text) const {
@@ -2321,7 +2322,8 @@ private:
 
     std::vector<Console> consoles_;  // all with games, first those that the PS3 can play
     Remembered showAll_{std::string(data_folder()) + "/consoles.txt", "all\n", "playable\n"};
-    Remembered keepZips_{std::string(data_folder()) + "/keep-zips.txt", "keep\n", "delete\n"};
+    Remembered keepZips_{std::string(data_folder()) + "/keep-zips.txt", "keep\n", "delete\n", false, false,
+                         !canKeepZips};  // without the setting the file is never read, and no zip stays
     int homeCursor_ = 0, homeFirst_ = 0;        // places in consoles_
     std::map<std::string, PictureFile> icons_;  // by Console::icon, at most iconsKept
     std::set<std::string> noIcon_;              // those that the server doesn't have. Never written to the drive
