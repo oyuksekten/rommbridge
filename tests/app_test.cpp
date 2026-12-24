@@ -4268,4 +4268,26 @@ TEST(a_left_out_package_counts_also_after_short_memory) {
     CHECK(done && late > 0);
 }
 
+// ---- With nothing to do
+
+TEST(an_idle_app_leaves_the_drive_alone) {
+    // All of the workers, for ten minutes: without downloads, with a finished one, with all paused, signed out by the server.
+    for (int scene = 0; scene < 4; ++scene) {
+        Ps3 ps3;
+        ps3.start();
+        if (scene > 0) start_alpha(ps3);
+        if (scene == 2) ps3.press(Key::Select);
+        if (scene == 3) ps3.downloads.next = {FetchEnd::Unauthorized};
+        ps3.download().download();
+        CHECK(ps3.downloads.fetches.size() == (scene % 2 == 1 ? 1u : 0u));
+        const int calls = ps3.files.calls;
+        for (int second = 0; second < 600; ++second) ps3.download();
+        CHECK(ps3.files.calls == calls);
+        if (check::failed) {
+            std::printf("  scene %d\n", scene);
+            break;
+        }
+    }
+}
+
 TEST_MAIN

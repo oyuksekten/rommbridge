@@ -63,7 +63,7 @@ std::string Lease::line(bool held) {
 }
 
 bool Lease::take() {
-    held_ = false;
+    held_ = failed_ = false;
     // A file that is damaged or can't be read counts as another owner's, until it has been silent for long enough.
     const auto taken = [&](const std::string& path, Watch& watch, bool& present) {
         std::string text;
@@ -82,8 +82,10 @@ bool Lease::take() {
     const std::string mine = line(true);
     std::string stored;
     if (!files_.write_atomic(leasePath, mine) || read_line(files_, leasePath, stored) != FileResult::Ok ||
-        stored != mine)
+        stored != mine) {
+        failed_ = true;
         return false;
+    }
     if (askThere) files_.remove(askPath);
     asking_ = false;
     held_ = true;
@@ -127,11 +129,13 @@ bool Lease::asked() const {
 void Lease::give() {
     if (!held_) return;
     held_ = false;
+    failed_ = true;
     try {
         std::string text;
-        read_line(files_, leasePath, text);
+        const FileResult result = read_line(files_, leasePath, text);
         const auto record = parse(text);
-        if (record && record->owner == owner_) files_.write_atomic(leasePath, line(false));
+        const bool ours = record && record->owner == owner_;
+        failed_ = ours ? !files_.write_atomic(leasePath, line(false)) : result == FileResult::Failed;
     } catch (const std::exception&) {
         // Then the other owner takes it after some seconds of silence.
     }

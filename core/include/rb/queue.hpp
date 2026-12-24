@@ -77,6 +77,8 @@ public:
     // Whether the other owner has asked for it.
     bool asked() const;
     void give();
+    // Whether the last take or give failed because of the drive or the memory, and not because of the other owner.
+    bool failed() const { return failed_; }
     uint64_t now() const { return seconds_(); }
 
 private:
@@ -91,7 +93,7 @@ private:
     Files& files_;
     std::string owner_;
     std::function<uint64_t()> seconds_;
-    bool held_ = false, asking_ = false;
+    bool held_ = false, asking_ = false, failed_ = false;
     uint64_t renewed_ = 0, count_ = 0;
     Watch lease_, ask_;
 };
@@ -164,7 +166,11 @@ public:
     //   - the player has to sign in again: line() is SignedOut until account returns another token,
     //   - the lease or queue.tsv can't be had or was lost,
     //   - the memory is short: the lease is given back and 5 seconds have passed.
-    // In every case call it again later, about once a second while something is unfinished.
+    // In every case call it again later, about once a second.
+    //
+    // Once all is done that can be done, the next calls use no files and leave the lease free, until the player changes
+    // something or account returns another one. So what another program does to the queue meanwhile is seen only then.
+    // What failed, such as saving or deleting a file, is tried again: a few times at once, then with every 30th call.
     void run(const std::atomic<bool>& stop);
 
 private:
