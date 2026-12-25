@@ -1,6 +1,7 @@
 // Every page of the real App, and the same pages with long texts: nothing overlaps, nothing is outside, and all is there.
 #include "layout.hpp"
 
+#include "notices.hpp"
 #include "pages.hpp"
 #include "shell.hpp"
 #include "../short_memory.hpp"
@@ -283,6 +284,20 @@ TEST(what_the_shell_adds) {
     CHECK(shows(laid_out(downloads, {.battery = 14}), "Battery 14%") && shows(laid_out(downloads, {.battery = 14, .charger = true}), "Charging"));
     CHECK(shows(laid_out(downloads, {.battery = 100, .charger = true}), "Charged") && !shows(laid_out(downloads), "Battery"));
     CHECK(shows(laid_out(home, {.notice = "The keyboard didn't open."}), "The keyboard didn't open."));
+}
+
+// The first hint of a page always stays, and the text has what is left.
+TEST(the_notice_about_the_drive_is_whole_on_all_pages) {
+    const std::string before = rb::data_folder();
+    for (const char* drive : {"ms0:", "ef0:"}) {
+        rb::set_data_folder(std::string(drive) + "/PSP/GAME/ROMMBRIDGE/data");
+        for (const Shot& one : shots()) {
+            const bool whole = shows(laid_out(one.view, {.notice = drive_notice()}), drive_notice());
+            if (!whole) std::printf("  %s: %s\n", one.name.c_str(), drive_notice().c_str());
+            CHECK(whole);
+        }
+    }
+    rb::set_data_folder(before);
 }
 
 TEST(colours_say_what_is_good_and_what_is_not) {

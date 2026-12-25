@@ -31,10 +31,11 @@ inline std::string wifi_notice(Joiner::Trouble trouble) {
     }
     return {};
 }
-// When the drive of the app and its games is gone.
+// When the drive of the app and its games is gone. App keeps the changes until it is back, but only while it runs. No longer than
+// these: beside the widest hint there is no more room.
 inline std::string drive_notice() {
-    return rb::games_drive() == "ef0:" ? "The System Storage can't be read. Changes made now are lost."
-                                       : "The memory stick is out. Changes made now are lost.";
+    return rb::games_drive() == "ef0:" ? "Can't read System Storage. Close now and changes are lost."
+                                       : "Memory stick out: put it back before closing, or lose changes.";
 }
 
 // One text in the bar for a while. A new one takes the place of the last.

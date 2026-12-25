@@ -64,10 +64,10 @@ TEST(notices_fit_the_psp) {
     CHECK(wifi_notice(Trouble::None).empty());
     CHECK(wifi_notice(Trouble::SwitchOff).find("switch") != std::string::npos);
     CHECK(!wifi_notice(Trouble::NothingChosen).empty() && !wifi_notice(Trouble::Failed).empty());
-    CHECK(drive_notice() == "The memory stick is out. Changes made now are lost.");
+    CHECK(drive_notice() == "Memory stick out: put it back before closing, or lose changes.");
     const std::string before = rb::data_folder();
     rb::set_data_folder("ef0:/PSP/GAME/ROMMBRIDGE/data");
-    CHECK(drive_notice() == "The System Storage can't be read. Changes made now are lost.");
+    CHECK(drive_notice() == "Can't read System Storage. Close now and changes are lost.");
     rb::set_data_folder(before);
 }
 
