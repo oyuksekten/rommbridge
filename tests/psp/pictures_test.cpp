@@ -2,6 +2,7 @@
 #include "../short_memory.hpp"
 #include "pages.hpp"
 #include "shell.hpp"
+#include "../../core/source/saved_covers.hpp"
 
 namespace {
 
@@ -18,17 +19,18 @@ std::string with_alpha(uint32_t width, uint32_t height) {
 
 TEST(covers_are_as_large_as_they_are_drawn) {
     bool later = true;
-    const Pictures cover = unpack_cover(pack_cover(png(600, 900), later));
+    const auto shown = [&](const std::string& file) { return unpack_cover(cover_to_show(pack_cover(file, later), later)); };
+    const Pictures cover = shown(png(600, 900));
     CHECK(!later && cover.large.width == 124 && cover.large.height == 186 && cover.small.width == 100 && cover.small.height == 150);
     CHECK(cover.large.pixels.front() == solid(0xFF0000) && cover.large.pixels.back() == solid(0x0000FF));
     CHECK(cover.small.pixels.front() == solid(0xFF0000) && cover.small.pixels.back() == solid(0x0000FF));
     CHECK(decode_cover(png(1000, 1500)).height == 186);
     CHECK(decode_cover(png(200, 100)).width == 124 && decode_cover(png(200, 100)).height == 62);
-    const Pictures wide = unpack_cover(pack_cover(png(200, 100), later));
+    const Pictures wide = shown(png(200, 100));
     CHECK(wide.small == wide.large && wide.large.height == 62);
 }
 
-// What is saved can be read by every later app, so the bytes themselves count.
+// As the app keeps it in memory.
 TEST(packed_covers) {
     const Picture picture{2, 1, {solid(0xFF8000), solid(0x0000FF)}};
     CHECK(packed(picture) == std::string("C1\2\1\x1f\x04\x00\xf8", 8));
@@ -44,6 +46,107 @@ TEST(packed_covers) {
     CHECK(packed(back.large) == file);  // nothing more is lost
     CHECK(!unpack_cover(file.substr(1)).large && !unpack_cover(file.substr(0, 1000)).large && !unpack_cover(file + "x").large);
     CHECK(!unpack_cover("").large && !unpack_cover(std::string("C1\0\0", 4)).large && !unpack_cover(png(20, 30)).large);
+}
+
+// ---- What is saved: a JPEG
+
+TEST(a_saved_cover_is_a_small_jpeg) {
+    bool later = true;
+    const std::string saved = pack_cover(png(600, 900), later);
+    CHECK(!later && saved.starts_with("\xFF\xD8\xFF") && saved.ends_with("\xFF\xD9") && saved.size() < 4000);
+    const Picture back = unpack_cover(cover_to_show(saved, later)).large;
+    CHECK(!later && back.width == 124 && back.height == 186);
+    // It has its colours for each pixel: a line of one pixel stays red on blue.
+    Picture lines{124, 186, {}};
+    for (int i = 0; i < 124 * 186; ++i) lines.pixels.push_back(solid(i % 124 % 8 == 0 ? 0xE02020 : 0x2020C0));
+    const Picture seen = unpack_cover(cover_to_show(compressed(lines), later)).large;
+    for (size_t i = 0; i < seen.pixels.size(); ++i)
+        for (const int shift : {0, 8, 16})
+            CHECK(std::abs(static_cast<int>(seen.pixels[i] >> shift & 255) - static_cast<int>(lines.pixels[i] >> shift & 255)) < 40);
+}
+
+TEST(saved_covers_of_every_shape) {
+    for (const auto& [width, height] : {std::pair{1, 1}, {1, 186}, {124, 1}, {7, 9}, {123, 185}, {124, 186}}) {
+        const Picture plain{width, height, std::vector<Pixel>(static_cast<size_t>(width * height), solid(0x40A060))};
+        bool later = true;
+        const Picture back = unpack_cover(cover_to_show(compressed(plain), later)).large;
+        CHECK(!later && back.width == width && back.height == height);
+        for (const Pixel pixel : back.pixels) CHECK(std::abs(static_cast<int>(pixel >> 8 & 255) - 0xA0) < 8);
+    }
+}
+
+// Whatever a server sends, its cover can be saved.
+TEST(the_largest_saved_cover) {
+    Picture noise{124, 186, {}};
+    uint32_t state = 1;
+    const auto bit = [&] { return (state = state * 1103515245u + 12345u) >> 30 & 1 ? 255u : 0u; };
+    for (int i = 0; i < 124 * 186; ++i) {
+        const uint32_t red = bit(), green = bit(), blue = bit();
+        noise.pixels.push_back(solid(red << 16 | green << 8 | blue));
+    }
+    const std::string saved = compressed(noise);
+    bool later = false;
+    CHECK(saved.size() > 30'000 && saved.size() <= rb::SavedCovers::longestPicture && !cover_to_show(saved, later).empty());
+}
+
+// The checksum finds damage first, but a wrong file must do no harm here either.
+TEST(damaged_saved_covers) {
+    bool later = false;
+    const std::string saved = pack_cover(png(600, 900), later);
+    for (const std::string& file : {std::string(), std::string("x"), saved.substr(0, 3), saved.substr(0, saved.size() / 2), saved.substr(1), saved + "x",
+                                    png(20, 30), packed({2, 1, {0, 0}}), saved + std::string(rb::SavedCovers::longestPicture, '\0') + "\xFF\xD9"})
+        CHECK(cover_to_show(file, later).empty() && !later);
+    for (size_t size = 0; size < saved.size(); ++size) CHECK(cover_to_show(saved.substr(0, size), later).empty());
+    // Sizes that it can't have: larger than a cover, and so large that they would take all of the memory.
+    const size_t frame = saved.find("\xFF\xC0");
+    CHECK(frame != saved.npos);
+    for (const auto& [at, value] : {std::pair{5, 1}, {7, 1}, {5, 255}, {7, 255}}) {
+        std::string file = saved;
+        file[frame + static_cast<size_t>(at)] = static_cast<char>(value);
+        CHECK(cover_to_show(file, later).empty() && !later);
+    }
+    uint32_t state = 7;
+    const auto random = [&](size_t below) { return static_cast<size_t>((state = state * 1103515245u + 12345u) >> 8) % below; };
+    for (int i = 0; i < 5000; ++i) {
+        std::string file = saved;
+        for (size_t changes = 1 + random(4); changes > 0; --changes) file[random(i % 2 ? 640 : file.size())] = static_cast<char>(random(256));
+        const std::string shown = cover_to_show(file, later);
+        CHECK(!later && (shown.empty() || unpack_cover(shown).large));
+    }
+}
+
+TEST(too_little_memory_for_a_saved_cover) {
+    bool later = false;
+    const std::string saved = pack_cover(png(600, 900), later);
+    size_t memory = spareMemory;
+    CHECK(cover_to_show(saved, later, [&] { return memory; }).empty() && later);
+    memory += 200'000;
+    CHECK(!cover_to_show(saved, later, [&] { return memory; }).empty() && !later);
+    for (int works = 0;; ++works) {
+        std::string shown;
+        {
+            const ShortMemory shortMemory(works);
+            shown = cover_to_show(saved, later);
+        }
+        CHECK(shown.empty() == later);
+        if (!later) break;
+        CHECK(works < 100);
+    }
+}
+
+// Jobs opens saved covers while the Covers thread waits for the server, which can end at any time.
+TEST(covers_from_two_threads) {
+    bool later = false;
+    const std::string file = png(300, 450), saved = pack_cover(file, later), shown = cover_to_show(saved, later);
+    std::atomic<int> wrong = 0;
+    std::vector<std::thread> threads;
+    for (const bool opens : {false, true})
+        threads.emplace_back([&, opens] {
+            bool again = false;
+            for (int i = 0; i < 40; ++i) wrong += (opens ? cover_to_show(saved, again) != shown : pack_cover(file, again) != saved) || again;
+        });
+    for (std::thread& thread : threads) thread.join();
+    CHECK(wrong == 0);
 }
 
 TEST(the_small_cover_is_even) {
@@ -162,12 +265,12 @@ TEST(why_a_cover_has_no_picture) {
         return counts_line;
     };
     const std::string start = "covers: 0 fetched, 0 failed, 0 offline; ";
-    CHECK(line(png(240, 360)) == start + "1 opened, 0 not a PNG, 0 too large, 0 damaged or no memory; 0 saved, 0 not saved, 0 read in 0 ms");
-    CHECK(line("RIFF....WEBP") == start + "0 opened, 1 not a PNG, 0 too large, 0 damaged or no memory; 0 saved, 0 not saved, 0 read in 0 ms");
-    CHECK(line(png(1001, 100)) == start + "0 opened, 0 not a PNG, 1 too large, 0 damaged or no memory; 0 saved, 0 not saved, 0 read in 0 ms");
-    CHECK(line(png(60, 90).substr(0, 70)) == start + "0 opened, 0 not a PNG, 0 too large, 1 damaged or no memory; 0 saved, 0 not saved, 0 read in 0 ms");
+    CHECK(line(png(240, 360)) == start + "1 opened, 0 not a PNG, 0 too large, 0 damaged or no memory; 0 saved, 0 not saved");
+    CHECK(line("RIFF....WEBP") == start + "0 opened, 1 not a PNG, 0 too large, 0 damaged or no memory; 0 saved, 0 not saved");
+    CHECK(line(png(1001, 100)) == start + "0 opened, 0 not a PNG, 1 too large, 0 damaged or no memory; 0 saved, 0 not saved");
+    CHECK(line(png(60, 90).substr(0, 70)) == start + "0 opened, 0 not a PNG, 0 too large, 1 damaged or no memory; 0 saved, 0 not saved");
     memory = 1'000'000;
-    CHECK(line(png(240, 360)) == start + "0 opened, 0 not a PNG, 0 too large, 1 damaged or no memory; 0 saved, 0 not saved, 0 read in 0 ms");
+    CHECK(line(png(240, 360)) == start + "0 opened, 0 not a PNG, 0 too large, 1 damaged or no memory; 0 saved, 0 not saved");
 }
 
 // Memory from new runs out as well.

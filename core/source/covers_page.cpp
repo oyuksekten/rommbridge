@@ -3,7 +3,6 @@
 #ifdef RB_PSP
 #include "app_text.hpp"
 #include "rb/console.hpp"
-#include "saved_covers.hpp"
 
 #include <algorithm>
 
@@ -11,17 +10,23 @@ namespace rb {
 
 using Stage = AllCovers::Stage;
 
+namespace {
+
+const std::string spareText = std::to_string(spareBytes >> 20) + " MB";
+
+}  // namespace
+
 std::string covers_text(size_t count) {
     std::string text = games_text(count);  // with its commas
     return text.substr(0, text.find(' ')) + (count == 1 ? " cover" : " covers");
 }
 
-std::string all_covers_question(size_t missing, uint64_t free, std::string_view drive) {
+std::string all_covers_question(size_t missing, uint64_t each, uint64_t free, std::string_view drive) {
     std::string text = "About " + covers_text(missing) + (missing == 1 ? " is missing. It takes " : " are missing. They take ") +
-                       size_text(missing * SavedCovers::coverBytes) + about_drive(" on the memory stick.", drive);
-    const uint64_t fit = free > SavedCovers::room ? (free - SavedCovers::room) / SavedCovers::coverBytes : 0;
+                       size_text(missing * each) + about_drive(" on the memory stick.", drive);
+    const uint64_t fit = free > spareBytes ? (free - spareBytes) / each : 0;
     if (free > 0 && fit < missing)
-        text += fit == 0 ? " There is no room for them now: 256 MB always stay free." : " Only about " + covers_text(fit) + " fit: 256 MB always stay free.";
+        text += (fit == 0 ? " There is no room for them now: " : " Only about " + covers_text(fit) + " fit: ") + spareText + " always stay free.";
     return text + " Games come first.";
 }
 
@@ -59,7 +64,7 @@ std::string CoversPage::message() const {
     if (now_.all == Stage::NoServer) return "It stopped because the server doesn't answer. It goes on when Wi-Fi is back or you choose it again.";
     if (now_.all == Stage::NoSaving) return about_drive("It stopped because nothing can be saved on the memory stick.", drive_);
     if (now_.all == Stage::NoRoom || now_.noRoom)
-        return about_drive("No more covers are saved: 256 MB on the memory stick always stay free.", drive_);
+        return about_drive("No more covers are saved: " + spareText + " on the memory stick always stay free.", drive_);
     return "Saved covers show at once and don't have to be downloaded again.";
 }
 

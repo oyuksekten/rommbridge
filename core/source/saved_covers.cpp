@@ -2,6 +2,7 @@
 
 #ifdef RB_PSP
 #include "place_names.hpp"
+#include "rb/console.hpp"
 #include "rb/sha1.hpp"
 
 #include <zlib.h>
@@ -15,15 +16,14 @@
 namespace rb {
 namespace {
 
-constexpr uint32_t formatVersion = 1;
+constexpr uint32_t formatVersion = 2;  // 1: not compressed
 constexpr size_t sectorBytes = 512, headBytes = 32, listEntryBytes = 10;
 constexpr uint32_t sectorBits = 13;  // of Entry::place: a part has 2^13 sectors
 static_assert(SavedCovers::partBytes == sectorBytes << sectorBits);
 constexpr uint32_t mostCovers = 200;  // in a part, so that its list stays short
 constexpr size_t mostListSectors = (headBytes + mostCovers * listEntryBytes + sectorBytes - 1) / sectorBytes;
-constexpr size_t usualRead = 48 << 10;    // more than a cover takes, so that it comes with one read
+constexpr size_t usualRead = 16 << 10;    // more than nearly every cover takes, so that it comes with one read
 constexpr size_t searchBytes = 16 << 10;  // read at once while looking for the next good head
-constexpr uint32_t longestPicture = 2 << 20;
 constexpr char magic[] = {'R', 'B', 'C', 'V'};
 enum Kind : uint8_t { Start = 1, Picture = 2, NoPicture = 3, List = 4 };
 
@@ -83,7 +83,7 @@ std::optional<SavedCovers::Record> SavedCovers::read_head(const char* sector) {
     const Record record{static_cast<uint8_t>(number_at(sector + 4, 4)),
                         {number_at(sector + 8, 8), static_cast<uint32_t>(number_at(sector + 16, 4))},
                         static_cast<uint32_t>(number_at(sector + 20, 4)), static_cast<uint32_t>(number_at(sector + 24, 4))};
-    if (record.length > longestPicture) return {};
+    if (record.length > (record.kind == List ? mostListSectors * sectorBytes : longestPicture)) return {};
     return record;
 }
 uint32_t SavedCovers::sectors(const Record& record) {
@@ -175,7 +175,7 @@ bool SavedCovers::list_parts(Shelf& shelf) {
         if (found && *found < 1u << (32 - sectorBits) && std::to_string(*found) == digits) parts.push_back({.number = *found});
     }
     std::ranges::sort(parts, {}, &Part::number);
-    shelf.covers.reserve(parts.size() * (partBytes / usualRead + 8));  // about, so that it seldom has to move
+    shelf.covers.reserve(parts.size() * mostCovers);  // so that it doesn't have to move
     shelf.parts = std::move(parts);
     shelf.next = 0;
     return shelf.listed = true;
@@ -195,7 +195,7 @@ bool SavedCovers::read_part(Shelf& shelf, Part& part) {
         shelf.parts.erase(shelf.parts.begin() + static_cast<std::ptrdiff_t>(shelf.next));
         return true;
     }
-    if (start->key.version != formatVersion) {  // another version of the app made it
+    if (start->key.version != formatVersion) {  // another version of the app made it. An older one goes with remove_old
         ++shelf.next;
         return true;
     }
@@ -286,6 +286,7 @@ void SavedCovers::finish(Shelf& shelf) {
     for (size_t i = 0; i < covers.size(); ++i)
         if (!older(i)) covers[kept++] = covers[i];
     covers.resize(kept);
+    if (covers.capacity() > kept + kept / 8 + 32) covers.shrink_to_fit();
     shelf.known = true;
 }
 
@@ -324,13 +325,15 @@ SavedCovers::Read SavedCovers::read(const std::string& origin, const CoverName& 
     bool good = record && record->key == key && (record->kind == Picture || record->kind == NoPicture);
     if (good) {
         const size_t whole = headBytes + record->length;
-        if (whole > got) {
+        const Part* const part = part_of(shelf, number);
+        good = part && at + uint64_t{sectors(*record)} * sectorBytes <= part->size;
+        if (good && whole > got) {
             picture.resize(whole);
             size_t more = 0;
             result = files_.read(path, at + got, picture.data() + got, whole - got, more);
             got += more;
         }
-        good = got >= whole && sum_of(picture.data() + headBytes, record->length) == record->sum;
+        good = good && got >= whole && sum_of(picture.data() + headBytes, record->length) == record->sum;
         if (good) {
             picture.resize(whole);
             picture.erase(0, headBytes);
@@ -342,6 +345,12 @@ SavedCovers::Read SavedCovers::read(const std::string& origin, const CoverName& 
     else if (result == FileResult::Missing) forget_part(shelf, number);  // the player deleted it
     else entry->version = damaged;
     return Read::Failed;
+}
+
+void SavedCovers::spoiled(const std::string& origin, const CoverName& name) {
+    const std::lock_guard<Lock> guard(lock_);
+    const Key key = key_of(name.path);
+    if (Entry* const entry = find(shelf_of(origin, name.console), key); entry && entry->version == key.version) entry->version = damaged;
 }
 
 SavedCovers::Saved SavedCovers::save(const std::string& origin, const CoverName& name, const std::string& picture, From from) {
@@ -358,7 +367,7 @@ SavedCovers::Saved SavedCovers::save(const std::string& origin, const CoverName&
 
     uint64_t free = 0;
     if (files_.free_bytes(folder_, free) != FileResult::Ok) return failed(), Saved::Failed;
-    if (free < room + data.size() + sectorBytes) return Saved::NoRoom;
+    if (free < spareBytes + data.size() + sectorBytes) return Saved::NoRoom;
 
     Shelf& shelf = shelf_of(origin, name.console);
     // The second time after another program changed or deleted what is there.
@@ -455,6 +464,19 @@ uint64_t SavedCovers::used() {
     return used_;
 }
 
+uint64_t SavedCovers::usual_bytes() {
+    constexpr uint32_t enough = 100;
+    const std::lock_guard<Lock> guard(lock_);
+    uint64_t bytes = 0, covers = 0;
+    for (const auto& [name, shelf] : shelves_)
+        for (const Part& part : shelf.parts) {
+            if (part.covers == 0) continue;  // another version's
+            bytes += part.size;
+            covers += part.covers;
+        }
+    return covers < enough ? coverBytes : bytes / covers * 9 / 8;
+}
+
 // Of the app's own. False when they can't be read.
 bool SavedCovers::server_folders(std::vector<std::string>& folders) {
     std::vector<std::string> names;
@@ -473,12 +495,40 @@ bool SavedCovers::files_below(const std::string& folder, std::vector<std::string
     return true;
 }
 
+// All servers' parts. False when they can't be read.
+bool SavedCovers::list_all(std::vector<std::string>& paths) {
+    std::vector<std::string> servers;
+    return server_folders(servers) && std::ranges::all_of(servers, [&](const std::string& server) { return files_below(server, paths); });
+}
+
+bool SavedCovers::remove_old() {
+    const std::lock_guard<Lock> guard(lock_);
+    if (away()) return false;
+    if (!toLookAt_) {
+        std::vector<std::string> paths;
+        if (!list_all(paths)) return failed();
+        toLookAt_ = std::move(paths);
+    }
+    if (toLookAt_->empty()) return false;
+    const std::string& path = toLookAt_->back();
+    char sector[sectorBytes];
+    size_t got = 0;
+    uint64_t size = 0;
+    const FileResult result = files_.read(path, 0, sector, sizeof sector, got);
+    if (result == FileResult::Failed || (result == FileResult::Ok && files_.size(path, size) == FileResult::Failed)) return failed();
+    if (result == FileResult::Ok) {
+        const auto start = got == sectorBytes ? read_head(sector) : std::nullopt;
+        // A console that is being read finds out by itself that it is gone.
+        if ((!start || start->kind != Start || start->key.version < formatVersion) && files_.remove(path)) used_ -= std::min(used_, size);
+    }
+    toLookAt_->pop_back();
+    return true;
+}
+
 bool SavedCovers::count() {
     const std::lock_guard<Lock> guard(lock_);
-    std::vector<std::string> servers, paths;
-    if (!server_folders(servers)) return false;
-    for (const std::string& server : servers)
-        if (!files_below(server, paths)) return false;
+    std::vector<std::string> paths;
+    if (!list_all(paths)) return false;
     uint64_t all = 0;
     for (const std::string& path : paths) {
         uint64_t size = 0;

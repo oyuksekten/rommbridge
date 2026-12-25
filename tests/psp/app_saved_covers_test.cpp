@@ -1,6 +1,10 @@
 // Covers on the memory stick, in the whole app: while browsing, "Download all covers", and what the PSP may do meanwhile.
 #include "app_tools_psp.hpp"
 
+#include "../../core/source/app_text.hpp"
+
+#include <zlib.h>
+
 namespace {
 
 const std::string covers = data + "/covers/", site = "/cover/small.png";
@@ -38,6 +42,16 @@ struct Library : Psp {
         for (const auto& [path, file] : files.files)
             if (path.starts_with(::covers)) return path.substr(0, path.rfind('/'));
         return "none";
+    }
+    // The parts are as an app from before the covers were compressed has written them, with other pictures.
+    void make_old() {
+        for (auto& [path, file] : files.files) {
+            if (!path.starts_with(::covers)) continue;
+            std::string& data = file.data;
+            data[16] = 1;
+            const uint32_t sum = static_cast<uint32_t>(crc32(0, reinterpret_cast<const Bytef*>(data.data()), 28));
+            for (size_t i = 0; i < 4; ++i) data[28 + i] = static_cast<char>(sum >> (8 * i));
+        }
     }
     Row the(const std::string& start) const { return row(view(), start); }
     Library& open_covers() {
@@ -78,7 +92,7 @@ TEST(a_second_visit_asks_for_nothing) {
     CHECK(first.starts_with("packed picture") && psp.asked() == 6 && psp.parts() == 1);
     psp.restart().open_library();
     CHECK(psp.shown() == first && psp.asked() == 6);
-    CHECK(has(psp.counted.take(), "6 saved, 0 not saved, 6 read in "));
+    CHECK(has(psp.counted.take(), "6 saved, 0 not saved; 6 read, average "));
     // Also when only the covers don't come.
     psp.site.nets[origin + "/assets/romm"] = rb::Net::Offline;
     psp.restart().open_library();
@@ -157,7 +171,7 @@ TEST(off_saves_nothing_and_still_shows_what_is_saved) {
 TEST(a_stick_that_is_full_or_out_or_only_reads) {
     for (const int what : {0, 1, 2}) {
         Library psp;
-        if (what == 0) psp.files.space = 256 * MB;
+        if (what == 0) psp.files.space = rb::spareBytes;
         psp.files.before = [&](std::string_view call, const std::string& path) {
             if ((what == 1 && has(path, "/covers")) || (what == 2 && call == "append")) psp.files.failAt = psp.files.calls + 1;
         };
@@ -166,15 +180,15 @@ TEST(a_stick_that_is_full_or_out_or_only_reads) {
         psp.to_game("Game 15");
         CHECK(psp.shown().starts_with("packed"));
         psp.open_covers();
-        CHECK(has(psp.view().message, "256 MB on the memory stick") == (what == 0) && psp.view().warns == (what == 0));
+        CHECK(has(psp.view().message, "64 MB on the memory stick") == (what == 0) && psp.view().warns == (what == 0));
     }
 }
 
 TEST(a_game_has_its_room_before_covers) {
     Library psp;
-    psp.files.space = 256 * MB + 100'000;
+    psp.files.space = rb::spareBytes + 100'000;
     psp.restart().open_library();
-    CHECK(psp.files.space >= 256 * MB && psp.parts() == 1);
+    CHECK(psp.files.space >= rb::spareBytes && psp.parts() == 1);
 }
 
 TEST(each_server_has_its_own_covers) {
@@ -201,6 +215,145 @@ TEST(the_player_deletes_the_covers) {
     CHECK(!psp.view().asks);  // there is nothing
 }
 
+// ---- Compressed
+
+TEST(a_saved_cover_is_unpacked_before_it_is_shown) {
+    Library psp;
+    psp.unpackCover = [](const std::string& file, bool&) { return "shown " + file; };
+    psp.restart().open_library();
+    CHECK(psp.shown().starts_with("shown packed picture"));
+    CHECK(has(psp.counted.take(), "6 saved, 0 not saved; 6 unpacked, average "));
+    CHECK(!has(psp.files.files.rbegin()->second.data, "shown"));
+    psp.restart().open_library();
+    CHECK(psp.shown().starts_with("shown packed picture") && psp.asked() == 6);
+    const std::string line = psp.counted.take();
+    CHECK(has(line, "; 6 read, average ") && has(line, "; 6 unpacked, average ") && has(line, " ms, longest "));
+}
+
+// Only one of all is wrong, though its checksum is right. It comes from the server again, once, and nothing wrong is shown.
+TEST(a_saved_cover_that_can_not_be_unpacked) {
+    Library psp;
+    psp.restart().open_library();
+    bool bad = true;
+    psp.unpackCover = [&](const std::string& file, bool&) { return bad && has(file, "/11/") ? "" : "shown " + file; };
+    psp.restart().open_library();
+    CHECK(psp.shown().empty() && psp.site.count("/11/cover") == 2 && psp.asked() == 7);
+    bad = false;
+    for (int i = 0; i < 2; ++i) {
+        psp.restart().open_library();
+        CHECK(psp.shown().starts_with("shown packed") && psp.asked() == 7);
+    }
+}
+
+TEST(a_saved_cover_that_is_short_of_memory) {
+    Library psp;
+    psp.restart().open_library();
+    bool full = true;
+    int tries = 0;
+    psp.unpackCover = [&](const std::string& file, bool& later) {
+        later = full && has(file, "/11/");
+        tries += later;
+        return later ? "" : "shown " + file;
+    };
+    psp.restart().open_library();
+    CHECK(psp.shown().empty() && tries == 1);
+    psp.pass(5);
+    CHECK(tries == 1 && psp.app->cover(psp.view().cells.at(1).cover).starts_with("shown"));
+    full = false;
+    psp.pass(6);
+    CHECK(psp.shown().starts_with("shown") && psp.asked() == 6);
+}
+
+// Unpacking takes memory and time, so Jobs does it only while the Covers thread waits for the server.
+TEST(who_unpacks_covers) {
+    Library psp;
+    psp.restart().open_library();
+    psp.restart();
+    psp.app->key(Key::Ok);
+    while (psp.view().kind != Kind::Library || psp.view().cells.empty()) psp.app->work(Worker::Jobs);
+    while (psp.app->work(Worker::Jobs)) {}
+    CHECK(psp.shown().empty());
+    const auto picture = psp.site.picture;
+    int during = 0;
+    psp.files.files.erase(psp.files.files.find(psp.first_folder() + "/10-1.covers"));
+    psp.settle();
+    CHECK(psp.shown().starts_with("packed") && psp.asked() == 12);
+    // While one far away comes from the server, the player goes back to a saved one.
+    psp.site.picture = [&](const std::string& url) {
+        if (during++ == 0) {
+            for (int i = 0; i < 25; ++i) psp.app->key(Key::Up);
+            while (psp.app->work(Worker::Jobs)) {}
+            CHECK(psp.shown().starts_with("packed"));
+        }
+        return picture(url);
+    };
+    for (int i = 0; i < 25; ++i) psp.app->key(Key::Down);
+    CHECK(psp.shown().empty());
+    psp.settle();
+    CHECK(during > 0);
+}
+
+// ---- From before they were compressed
+
+TEST(old_covers_go_and_come_again) {
+    Library psp;
+    psp.restart().start_all().settle();
+    CHECK(psp.asked() == 32 && psp.parts() == 3);
+    psp.make_old();
+    psp.packCover = [](const std::string& file, bool&) { return has(file, "not a") ? "" : "new " + file; };
+    psp.restart().open_library();
+    CHECK(psp.shown().starts_with("new picture") && psp.asked() == 38);
+    CHECK(psp.parts() == 1);  // also those of the consoles that weren't opened
+    psp.open_covers();
+    CHECK(psp.the("Delete").detail != "None");
+    psp.go_to("Download all").press(Key::Ok);
+    CHECK(has(psp.view().message, "About 27 covers are missing."));
+}
+
+TEST(old_covers_and_new_ones_are_counted_and_deleted) {
+    Library psp;
+    psp.restart().start_all().settle();
+    psp.make_old();
+    uint64_t old = 0;
+    for (const auto& [path, file] : psp.files.files) old += path.starts_with(covers) ? file.data.size() : 0;
+    // The Covers thread hasn't done anything yet.
+    psp.make();
+    const auto jobs = [&] {
+        while (psp.app->work(Worker::Jobs)) {}
+    };
+    for (int i = 0; i < 3 && psp.view().title != "Settings"; ++i) psp.app->key(Key::NextTab), jobs();
+    for (int i = 0; i < 30 && psp.view().rows.at(static_cast<size_t>(psp.view().cursor)).text != "Covers"; ++i) psp.app->key(Key::Down);
+    psp.app->key(Key::Ok), jobs();
+    CHECK(psp.the("Delete").detail == rb::size_text(old) && psp.parts() == 3);
+    for (int i = 0; i < 20 && psp.parts() == 3; ++i) psp.app->work(Worker::Covers);
+    CHECK(psp.parts() == 2 && psp.the("Delete").detail != rb::size_text(old) && psp.the("Delete").detail != "None");  // one with each step
+    for (int i = 0; i < 2; ++i) psp.app->key(Key::Down);
+    for (const Key key : {Key::Ok, Key::Right, Key::Ok}) psp.app->key(key), jobs();
+    CHECK(psp.parts() == 0 && psp.the("Delete").detail == "None");
+}
+
+TEST(old_covers_wait_for_sleep_and_the_end) {
+    for (const bool sleep : {true, false}) {
+        Library psp;
+        psp.restart().start_all().settle();
+        psp.make_old();
+        psp.make();
+        int removed = 0;
+        psp.files.before = [&](std::string_view call, const std::string& path) {
+            if (call != "remove" || !has(path, ".covers") || ++removed > 1) return;
+            if (sleep) psp.app->hold("Going to sleep.");
+            else psp.app->stop();
+            CHECK(!sleep || !psp.app->holding());
+        };
+        for (int i = 0; i < 20; ++i) psp.app->work(Worker::Covers);
+        CHECK(removed == 1 && psp.parts() == 2 && (!sleep || psp.app->holding()));
+        if (!sleep) continue;
+        psp.app->hold("");
+        for (int i = 0; i < 20; ++i) psp.app->work(Worker::Covers);
+        CHECK(psp.parts() == 0);
+    }
+}
+
 // ---- All of them
 
 TEST(all_covers) {
@@ -208,7 +361,7 @@ TEST(all_covers) {
     psp.restart().open_library();
     psp.open_covers().go_to("Download all").press(Key::Ok);
     // 33 games, 6 of them saved. The console that isn't shown doesn't count.
-    CHECK(psp.view().title == "Download all covers?" && has(psp.view().message, "About 27 covers are missing. They take 1.2 MB on the memory stick."));
+    CHECK(psp.view().title == "Download all covers?" && has(psp.view().message, "About 27 covers are missing. They take 378 KB on the memory stick."));
     psp.press(Key::Back);
     CHECK(psp.view().title == "Covers" && psp.the("Download all").detail.empty() && psp.asked() == 6);
     psp.start_all();
@@ -475,17 +628,17 @@ TEST(all_covers_without_the_server) {
 TEST(all_covers_on_a_stick_that_can_not_take_them) {
     for (const bool full : {true, false}) {
         Library psp;
-        if (full) psp.files.space = 256 * MB + 10'000;
+        if (full) psp.files.space = rb::spareBytes + 10'000;
         psp.restart().open_covers().go_to("Download all").press(Key::Ok);
-        CHECK(has(psp.view().message, "There is no room for them now: 256 MB always stay free.") == full);
+        CHECK(has(psp.view().message, "There is no room for them now: 64 MB always stay free.") == full);
         if (!full)
             psp.files.before = [&](std::string_view call, const std::string&) {
                 if (call == "append") psp.files.failAt = psp.files.calls + 1;
             };
         psp.press({Key::Right, Key::Ok}).pass(300);
         CHECK(psp.the("Download all").detail.starts_with("Stopped, ") && psp.view().warns && !psp.view().working);
-        CHECK(has(psp.view().message, full ? "256 MB on the memory stick" : "nothing can be saved on the memory stick"));
-        CHECK(psp.files.space >= 256 * MB);
+        CHECK(has(psp.view().message, full ? "64 MB on the memory stick" : "nothing can be saved on the memory stick"));
+        CHECK(psp.files.space >= rb::spareBytes);
     }
 }
 

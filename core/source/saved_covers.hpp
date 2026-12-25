@@ -8,7 +8,8 @@
 // All numbers in the files are little-endian, and everything begins at a multiple of 512 bytes. A part starts with a sector
 // that has its version and whether its covers were seen while browsing or came with "Download all". Then each cover has a head
 // with hashes of its name, its length and two checksums. A full part ends with a list of its covers, so that a console with
-// thousands of them opens quickly. No file has an address, a name or a token in it.
+// thousands of them opens quickly. A cover is a JPEG file, and this version of the parts is the second: in the first the covers
+// weren't compressed, so those parts are deleted, see remove_old. No file has an address, a name or a token in it.
 //
 // Nothing here is special to the PSP, but only the PSP uses it.
 #pragma once
@@ -38,8 +39,10 @@ CoverName cover_name(std::string path);
 class SavedCovers {
 public:
     static constexpr uint64_t partBytes = 4 << 20;
-    static constexpr uint64_t room = 256ull << 20;  // stays free on the drive
-    static constexpr uint64_t coverBytes = 91 * 512;  // what a cover of a PSP takes, with its head
+    static constexpr uint32_t longestPicture = 64 << 10;  // more than a PSP's cover can take, even of noise in all colours
+    // What a cover takes, with its head, before enough are saved to tell. 200 made-up ones took 11.8 KB on average, and those with
+    // much writing 13.3 KB.
+    static constexpr uint64_t coverBytes = 28 * 512;
     static constexpr uint64_t pauseSeconds = 10;    // after a failure the stick isn't asked for this long
 
     // Unread: call read_on first. Away: the stick can't be read now.
@@ -62,9 +65,17 @@ public:
     // Uses no files.
     Known look(const std::string& origin, const CoverName&);
     Read read(const std::string& origin, const CoverName&, std::string& picture);
+    // It was read, but it can't be shown: it is Missing from now on, and the next one that is saved takes its place.
+    void spoiled(const std::string& origin, const CoverName&);
     // An empty picture says that there is none.
     Saved save(const std::string& origin, const CoverName&, const std::string& picture, From);
 
+    // About what the next cover will take, rather too much: from those that are saved, as far as their consoles were read.
+    uint64_t usual_bytes();
+
+    // Looks at one part of any server, and deletes it when it is from an older version of the app or damaged at its start. False
+    // when there is nothing left to do until the next start of the app, or the stick is away. Nothing shows a cover of such a part.
+    bool remove_old();
     // What all servers' covers take, as last counted and with the changes since.
     uint64_t used();
     // Looks it up. False when that failed.
@@ -118,6 +129,7 @@ private:
     Shelf& shelf_of(const std::string& origin, const std::string& console);
     bool away() const { return seconds_() < awayUntil_; }
     bool failed();
+    bool list_all(std::vector<std::string>& paths);
     bool read_next(Shelf&);
     bool list_parts(Shelf&);
     bool read_part(Shelf&, Part&);
@@ -149,6 +161,7 @@ private:
     std::map<std::string, Shelf> shelves_;  // by the console's name in the files
     uint64_t awayUntil_ = 0, fullUntil_ = 0;  // seconds: when reading and when writing is tried again
     uint64_t used_ = 0;
+    std::optional<std::vector<std::string>> toLookAt_;  // for remove_old: the parts, once they were listed
 };
 
 }  // namespace rb

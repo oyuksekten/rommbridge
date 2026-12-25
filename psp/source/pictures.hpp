@@ -1,5 +1,5 @@
-// Covers and icons: decoded on another thread, one at a time, and at once made as small as they are drawn. The app keeps and saves
-// covers like that, packed, so the main thread can show them at once.
+// Covers and icons: decoded on another thread, one at a time, and at once made as small as they are drawn. Covers are saved like
+// that as JPEG files, and unpacked on another thread too: the app keeps them so that the main thread can show them at once.
 #pragma once
 #include "../../core/source/lock.hpp"
 #include "canvas.hpp"
@@ -43,12 +43,19 @@ struct Box {
 inline constexpr Box largeCover = {124, 186}, smallCover = {124, 150}, iconBox = {32, 32};
 
 // Only PNG. The picture fills the box as far as its shape allows. Empty when the file is anything else, damaged or too large, or
-// when there is too little memory. One at a time: not from two threads.
+// when there is too little memory. Of two threads one waits for the other.
 // ranOut: set when the memory was the reason, so that it can work later.
 Picture decode_cover(std::string_view file, size_t most = decodingBytes, bool* ranOut = nullptr, const FreeMemory& memory = {});
-// For rb::Outside::packCover. counts: optional, for the log.
+// How good the saved JPEG files are, of 100. Their colours aren't halved, because small red writing would blur.
+inline constexpr int savedQuality = 80;
+// The most that unpacking a saved cover may take at once. It takes about 165 KB.
+inline constexpr size_t unpackingBytes = 200'000;
+// For rb::Outside::packCover: a JPEG file. counts: optional, for the log.
 std::string pack_cover(std::string_view file, bool& later, const FreeMemory& memory = {}, rb::CoverCounts* counts = nullptr);
-// A sign, the width and the height, one byte each, and 16 bits for each pixel: the same on every console, because it is saved.
+std::string compressed(const Picture&, int quality = savedQuality);
+// For rb::Outside::unpackCover: from the saved file to what `packed` gives. Empty when it isn't a cover that pack_cover has made.
+std::string cover_to_show(std::string_view saved, bool& later, const FreeMemory& memory = {});
+// A sign, the width and the height, one byte each, and 16 bits for each pixel.
 std::string packed(const Picture&);
 // Quick. Empty when it isn't a packed cover.
 Pictures unpack_cover(std::string_view);
@@ -69,7 +76,7 @@ public:
     explicit Decoder(std::function<std::string(const std::string&)> file, FreeMemory memory = {})
         : file_(std::move(file)), memory_(std::move(memory)) {}
 
-    bool ready() const { return lock_.ready(); }
+    bool ready() const;
     // For the main thread. What is on the screen and not decoded yet, the most important first. Replaces what was wanted before.
     void want(std::vector<std::string> wanted);
     // What is finished since the last call.

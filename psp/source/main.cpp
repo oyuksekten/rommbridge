@@ -283,6 +283,9 @@ private:
             .covers = &coverCounts_,
             .packCover = [this](const std::string& file, bool& later) {
                 return pack_cover(file, later, [this] { return heap_.free(); }, &coverCounts_);
+            },
+            .unpackCover = [this](const std::string& saved, bool& later) {
+                return cover_to_show(saved, later, [this] { return heap_.free(); });
             }});
         app_->rejoin_with([this] {
             log_.add("Wi-Fi: leaving and joining again");

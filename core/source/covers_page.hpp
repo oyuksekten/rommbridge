@@ -44,8 +44,9 @@ private:
     std::string told_;
 };
 
-// The question before all of them are loaded. missing: over 0. free: bytes on the drive, 0 when it isn't known.
-std::string all_covers_question(size_t missing, uint64_t free, std::string_view drive);
+// The question before all of them are loaded. missing: over 0. each: about what one takes. free: bytes on the drive, 0 when it
+// isn't known.
+std::string all_covers_question(size_t missing, uint64_t each, uint64_t free, std::string_view drive);
 std::string covers_text(size_t count);  // "1 cover"
 
 }  // namespace rb

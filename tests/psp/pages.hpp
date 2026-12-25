@@ -62,6 +62,7 @@ struct Sample : Psp {
     explicit Sample(bool paired = true, bool more = false) : Psp(paired) {
         downloads.chunk = 100'000;
         packCover = [](const std::string& file, bool& later) { return pack_cover(file, later); };
+        unpackCover = [](const std::string& file, bool& later) { return cover_to_show(file, later); };
         files.space = 640 * MB;
         site.icon = [](const std::string& url) -> rb::Reply {
             if (has(url, "lynx")) return {404, ""};
@@ -450,7 +451,7 @@ inline std::vector<Shot> all_shots() {
         psp.start();
         psp.app = std::make_unique<App>(rb::Outside{psp.shared, [&] { return std::make_unique<SiteHttp>(psp.site, psp.downloads); },
                                                     [&] { return psp.clock.load(); }, [&](int) { ++psp.clock; }, {1, 2, 3}, {}, {},
-                                                    [] { return "Home"; }, [] {}, nullptr, psp.packCover});
+                                                    [] { return "Home"; }, [] {}, nullptr, psp.packCover, psp.unpackCover});
         psp.settle();
         psp.to_tab("Settings").go_to("When downloads");
         keep(psp, "settings");
@@ -472,7 +473,7 @@ inline std::vector<Shot> all_shots() {
         psp.open().press(Key::ChangeView).press(Key::ChangeView);
         psp.to_tab("Settings").go_to("Covers").press(Key::Ok);
         keep(psp, "covers");
-        psp.files.space = 400 * MB;
+        psp.files.space = rb::spareBytes + 100 * MB;
         psp.go_to("Download all").press(Key::Ok);
         keep(psp, "question-covers");
         psp.app->key(Key::Right);
@@ -499,7 +500,7 @@ inline std::vector<Shot> all_shots() {
         Sample psp;
         psp.start();
         psp.open_library("Super Nintendo").to_game("Copper Kid 2").press({Key::Ok, Key::Ok});
-        psp.files.space = 240 * MB;
+        psp.files.space = rb::spareBytes - 4 * MB;
         psp.to_tab("Settings").go_to("Covers").press(Key::Ok);
         psp.go_to("Download all").press(Key::Ok);
         keep(psp, "question-covers-no-room");

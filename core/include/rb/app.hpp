@@ -134,14 +134,18 @@ struct Outside {
     std::function<void()> chooseNetwork = {};
     // Counts the covers from the server, on the Covers thread. It has to live as long as App.
     CoverCounts* covers = nullptr;
-    // Only on a PSP: makes a cover from the server as small as it is drawn, for App::cover. Called by the Covers thread. Empty when
-    // it can't be shown. later: the memory was too short, so another try can work. Only with it covers are saved on the drive, and
+    // Only on a PSP: makes a cover from the server as small as it is drawn, in the form that is saved. Called by the Covers thread.
+    // Empty when it can't be shown. later: the memory was too short, so another try can work. Only with it covers are saved on the drive, and
     // Settings has the page about them.
     std::function<std::string(const std::string& file, bool& later)> packCover = {};
+    // From that form to the one that App::cover gives. Called by the Covers and the Jobs thread. Empty when it is no such cover.
+    // later: as above. Without it both forms are the same.
+    std::function<std::string(const std::string& saved, bool& later)> unpackCover = {};
 };
 
 // Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures, and saves those
-// for ps3gba. Downloads runs the queue. On a PSP Jobs also reads saved covers, and Covers saves them
+// for ps3gba. Downloads runs the queue. On a PSP Covers also saves covers, reads and unpacks them, and Jobs reads
+// and unpacks them only while Covers waits for the server. Covers deletes those of an older version of the app
 // and asks for the lists of games for "Download all covers".
 enum class Worker { Jobs, Covers, Downloads };
 

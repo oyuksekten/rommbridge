@@ -1,6 +1,10 @@
 #include "pictures.hpp"
 
+#include "../../core/source/saved_covers.hpp"
+
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -9,6 +13,12 @@
 #include <type_traits>
 
 namespace {
+
+// One at a time. For all below, and so that never two pictures take their memory at once.
+rb::Lock& decoding() {
+    static rb::Lock lock;
+    return lock;
+}
 
 // All that stb_image holds, so that a small file can't unpack to any size. Each block starts with its size.
 constexpr size_t headSize = 16;
@@ -56,12 +66,19 @@ void* counted_realloc(void* old, size_t oldSize, size_t size) {
 #define STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_STATIC
 #define STBI_ONLY_PNG
+#define STBI_ONLY_JPEG
 #define STBI_NO_STDIO
 #define STBI_NO_THREAD_LOCALS
 #define STBI_MALLOC(size) counted_malloc(size)
 #define STBI_REALLOC_SIZED(old, oldSize, size) counted_realloc(old, oldSize, size)
 #define STBI_FREE(data) counted_free(data)
 #include <stb_image.h>
+
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STB_IMAGE_WRITE_STATIC
+#define STBI_WRITE_NO_STDIO
+#define STBIW_JPG_HALVES_COLOUR(quality) false
+#include <stb_image_write.h>
 
 namespace {
 
@@ -121,20 +138,23 @@ Picture scaled(const unsigned char* source, Size size, Box box) {
     return result;
 }
 
+using Decoded8 = std::unique_ptr<unsigned char, void (*)(void*)>;
+
+// Needs decoding() held, also until the result is gone.
 template <int channels>
-std::unique_ptr<unsigned char, void (*)(void*)> decode(std::string_view file, Size size, size_t most, bool* ranOut, const FreeMemory& memory) {
+Decoded8 decode(std::string_view file, Size& size, size_t most, bool* ranOut, const FreeMemory& memory) {
     const size_t pixels = static_cast<size_t>(size.width) * static_cast<size_t>(size.height);
     held = 0;
     mostHeld = most;
     memoryRanOut = false;
     freeMemory = &memory;
-    int width = 0, height = 0, channelsInFile = 0;
+    int channelsInFile = 0;
     // The unpacked file and the picture are there together. With an alpha channel in the file the first two take a third more
     // than here, also when only the colours are wanted. counted_malloc sees to that.
     unsigned char* data = pixels * channels * 2 > most
                               ? nullptr
                               : stbi_load_from_memory(reinterpret_cast<const unsigned char*>(file.data()), static_cast<int>(file.size()),
-                                                      &width, &height, &channelsInFile, channels);
+                                                      &size.width, &size.height, &channelsInFile, channels);
     if (ranOut) *ranOut = !data && memoryRanOut;
     return {data, counted_free};
 }
@@ -142,8 +162,9 @@ std::unique_ptr<unsigned char, void (*)(void*)> decode(std::string_view file, Si
 }  // namespace
 
 Picture decode_cover(std::string_view file, size_t most, bool* ranOut, const FreeMemory& memory) {
-    const auto size = size_of(file);
+    auto size = size_of(file);
     if (!size) return {};
+    const std::lock_guard<rb::Lock> guard(decoding());
     const auto pixels = decode<3>(file, *size, most, ranOut, memory);
     return pixels ? scaled<3>(pixels.get(), *size, largeCover) : Picture{};
 }
@@ -153,7 +174,7 @@ std::string pack_cover(std::string_view file, bool& later, const FreeMemory& mem
     std::string result;
     later = false;
     try {
-        if (const Picture picture = decode_cover(file, decodingBytes, &later, memory)) result = packed(picture);
+        if (const Picture picture = decode_cover(file, decodingBytes, &later, memory)) result = compressed(picture);
     } catch (const std::bad_alloc&) {
         later = true;
     }
@@ -162,10 +183,39 @@ std::string pack_cover(std::string_view file, bool& later, const FreeMemory& mem
     return result;
 }
 
+std::string compressed(const Picture& picture, int quality) {
+    std::string file;
+    file.reserve(20 << 10);  // more than nearly all of them take
+    const auto add = [](void* to, void* data, int size) { static_cast<std::string*>(to)->append(static_cast<const char*>(data), static_cast<size_t>(size)); };
+    static_assert(std::endian::native == std::endian::little);  // so a Pixel has red, green and blue in this order
+    if (!stbi_write_jpg_to_func(add, &file, picture.width, picture.height, 4, picture.pixels.data(), quality)) file.clear();
+    return file;
+}
+
 namespace {
 
 constexpr std::string_view packedSign = "C1";
 constexpr size_t packedStart = 4;
+
+std::string packed_start(int width, int height) {
+    std::string result(packedSign);
+    result.reserve(packedStart + static_cast<size_t>(width) * static_cast<size_t>(height) * 2);
+    result += static_cast<char>(width);
+    result += static_cast<char>(height);
+    return result;
+}
+// The nearest of `most` + 1 steps, for each value of a colour.
+template <uint32_t most>
+constexpr auto steps = [] {
+    std::array<uint8_t, 256> result{};
+    for (uint32_t i = 0; i < 256; ++i) result[i] = static_cast<uint8_t>((i * most + 127) / 255);
+    return result;
+}();
+void add_packed(std::string& to, uint32_t red, uint32_t green, uint32_t blue) {
+    const uint32_t value = uint32_t{steps<31>[red]} | uint32_t{steps<63>[green]} << 5 | uint32_t{steps<31>[blue]} << 11;
+    to += static_cast<char>(value & 255);
+    to += static_cast<char>(value >> 8);
+}
 
 // Each pixel gets all that it covers, by how much: from one size to one that is only a little smaller, whole pixels would show.
 Picture smaller(const Picture& from, Box box) {
@@ -202,17 +252,25 @@ Picture smaller(const Picture& from, Box box) {
 }  // namespace
 
 std::string packed(const Picture& picture) {
-    std::string result(packedSign);
-    result.reserve(packedStart + picture.pixels.size() * 2);
-    result += static_cast<char>(picture.width);
-    result += static_cast<char>(picture.height);
-    for (const Pixel pixel : picture.pixels) {
-        const auto part = [&](int shift, uint32_t most) { return ((pixel >> shift & 255) * most + 127) / 255; };
-        const uint32_t value = part(0, 31) | part(8, 63) << 5 | part(16, 31) << 11;
-        result += static_cast<char>(value & 255);
-        result += static_cast<char>(value >> 8);
-    }
+    std::string result = packed_start(picture.width, picture.height);
+    for (const Pixel pixel : picture.pixels) add_packed(result, pixel & 255, pixel >> 8 & 255, pixel >> 16 & 255);
     return result;
+}
+
+std::string cover_to_show(std::string_view saved, bool& later, const FreeMemory& memory) try {
+    later = false;
+    if (saved.size() > rb::SavedCovers::longestPicture || !saved.starts_with("\xFF\xD8\xFF") || !saved.ends_with("\xFF\xD9")) return {};
+    const std::lock_guard<rb::Lock> guard(decoding());
+    Size size;
+    const Decoded8 pixels = decode<3>(saved, size, unpackingBytes, &later, memory);
+    if (!pixels || size.width > largeCover.w || size.height > largeCover.h) return {};
+    std::string result = packed_start(size.width, size.height);
+    const unsigned char* const end = pixels.get() + static_cast<ptrdiff_t>(size.width * size.height) * 3;
+    for (const unsigned char* at = pixels.get(); at != end; at += 3) add_packed(result, at[0], at[1], at[2]);
+    return result;
+} catch (const std::bad_alloc&) {
+    later = true;
+    return {};
 }
 
 Pictures unpack_cover(std::string_view file) {
@@ -234,11 +292,14 @@ Pictures unpack_cover(std::string_view file) {
 }
 
 Picture decode_icon(std::string_view file, Box box, bool* ranOut, const FreeMemory& memory) {
-    const auto size = size_of(file);
+    auto size = size_of(file);
     if (!size) return {};
+    const std::lock_guard<rb::Lock> guard(decoding());
     const auto pixels = decode<4>(file, *size, decodingBytes, ranOut, memory);
     return pixels ? scaled<4>(pixels.get(), *size, box) : Picture{};
 }
+
+bool Decoder::ready() const { return lock_.ready() && decoding().ready(); }
 
 void Decoder::want(std::vector<std::string> wanted) {
     const std::lock_guard<rb::Lock> guard(lock_);

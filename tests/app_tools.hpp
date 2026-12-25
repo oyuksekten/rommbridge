@@ -261,7 +261,7 @@ struct Ps3 {
     std::function<std::string(std::string_view)> smallCover;
     std::function<void(const char*, long long)> log;
     rb::CoverCounts* covers = nullptr;
-    std::function<std::string(const std::string&, bool&)> packCover;
+    std::function<std::string(const std::string&, bool&)> packCover, unpackCover;
     std::unique_ptr<App> app;
 
     explicit Ps3(bool paired = true) {
@@ -285,7 +285,8 @@ struct Ps3 {
         CHECK(f.size == content.size());
         downloads.served[rb::file_address(origin, game.id, f.id, f.name)] = {content};
     }
-    Ps3& start() {
+    // Only the app, before its threads have done anything.
+    void make() {
         app.reset();
         app = std::make_unique<App>(rb::Outside{shared, [this] { return std::make_unique<SiteHttp>(site, downloads); },
                                                 [this] { return clock.load(); },
@@ -294,7 +295,10 @@ struct Ps3 {
                                                     app->tick();
                                                     if (onWait) onWait();
                                                 },
-                                                {1, 2, 3}, log, smallCover, {}, {}, covers, packCover});
+                                                {1, 2, 3}, log, smallCover, {}, {}, covers, packCover, unpackCover});
+    }
+    Ps3& start() {
+        make();
         return settle();
     }
     Ps3& settle() {

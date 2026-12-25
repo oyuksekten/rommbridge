@@ -82,7 +82,7 @@ TEST(covers_are_counted_for_the_log) {
     psp.site.replies["/covers/11.png"] = {404, ""};
     psp.start();
     psp.open_library();
-    CHECK(counts.take() == "covers: 2 fetched, 1 failed, 0 offline; 0 opened, 0 not a PNG, 0 too large, 0 damaged or no memory; 0 saved, 0 not saved, 0 read in 0 ms");
+    CHECK(counts.take() == "covers: 2 fetched, 1 failed, 0 offline; 0 opened, 0 not a PNG, 0 too large, 0 damaged or no memory; 0 saved, 0 not saved");
     CHECK(counts.take().empty());
     psp.site.nets[origin + "/covers/"] = rb::Net::Offline;
     psp.start();
