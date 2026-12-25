@@ -58,8 +58,12 @@ constexpr int stallSeconds = 10;        // without a byte
 constexpr uint64_t shortGap = 3;      // seconds. Bytes that come further apart mean that the network stalled
 constexpr uint64_t sureSeconds = 3;     // so long a download takes at least until its speed says something about the next ones
 constexpr uint64_t memorySeconds = 10;  // until a cover for which the memory was too short is tried again
+constexpr uint64_t closingSeconds = 5;  // for deleting covers when the app is closed: the PSP waits 20 in all
 constexpr uint64_t serverSeconds = 10;  // between two tries to get the server's games for making room
 
+#ifdef RB_PSP
+static_assert(AllCovers::perPage == GameList::perLoad);  // read_games loads one, and AllCovers goes on after the other
+#endif
 static_assert(gamesShown == coverShape.shown && listShape.shown <= gamesShown);
 
 // The first five are what the menu's Home shows. Downloads and Settings take their place, and Sort, a card over Games,
@@ -186,6 +190,9 @@ struct ReadPart {
     int total = 0;
     std::vector<Letter> letters;
 };
+// Only of a PNG that can't be shown it is remembered that there is no cover. Anything else can be another server's answer.
+bool is_png(std::string_view file) { return file.starts_with("\x89PNG\r\n\x1a\n"); }
+
 // When it is too large for one reply, or for the memory, it comes in smaller ones. One game that can't be read by itself
 // leaves its place empty. No value when stillWanted, asked before each request but the first, says no.
 std::optional<Api> read_games(Romm& romm, const WantedPart& part, const std::function<bool()>& stillWanted, ReadPart& read) {
@@ -506,7 +513,7 @@ private:
                     space = std::exchange(spaceWanted_, false);
                 }
             }
-            if (!job && !part && !server && !space) return next_saved_cover() || next_page_of_all();
+            if (!job && !part && !server && !space) return next_saved_cover() || next_count_of_all();
             begun = true;
             if (part) load(*part);
             else if (server) check_server();
@@ -550,17 +557,18 @@ private:
 
     // Doesn't throw. After stop there is no time to tell the server, but the next start must not be signed in again.
     void finish_disconnect() {
+        bool account = false;
         {
             const std::lock_guard<Lock> guard(lock_);
-            if (!accountToDelete_) return;
-            accountToDelete_ = false;
+            account = std::exchange(accountToDelete_, false);
         }
         try {
-            delete_account(files_);
+            if (account) delete_account(files_);
         } catch (const std::exception&) {
             const std::lock_guard<Lock> guard(lock_);
             accountToDelete_ = true;
         }
+        delete_old_covers(closingSeconds);
     }
 
     // Doesn't throw. The address is only a help, so nobody hears of a failure.
@@ -640,11 +648,11 @@ private:
             drop_far_covers(near);
             const auto wanted = std::ranges::find_if(near, [&](const std::string& cover) {
                 const auto here = covers_.find(cover);
-                return here == covers_.end() || (here->second.again > 0 && seconds_() >= here->second.again);
+                if (here != covers_.end()) return here->second.again > 0 && seconds_() >= here->second.again;
+                return !packCover_ || notSaved_.contains(cover);  // else the Jobs thread is looking for it on the drive
             });
             if (wanted == near.end()) return false;
             rom.cover = *wanted;
-            if (packCover_ && !notSaved_.contains(rom.cover)) return false;  // the Jobs thread is looking for it on the drive
         }
         // Without an answer the picture stays empty, and isn't asked for again while the cursor is near it, or until
         // try_failed_again.
@@ -652,12 +660,13 @@ private:
         const Api api = Romm(*coversHttp_, account).cover(rom, picture.file);
         picture.failed = api != Api::Ok && api != Api::BadReply;
         if (coverCounts_) count_fetched(api);
+        const bool png = is_png(picture.file);
         if (packCover_ && api == Api::Ok) {
             bool later = false;
             picture.file = packCover_(picture.file, later);
             if (later) picture.again = seconds_() + memorySeconds;
         }
-        const bool save = packCover_ && api == Api::Ok && picture.again == 0;
+        const bool save = packCover_ && api == Api::Ok && picture.again == 0 && (png || !picture.file.empty());
         const std::string saved = save ? picture.file : "";
         {
             const std::lock_guard<Lock> guard(lock_);
@@ -799,10 +808,9 @@ private:
         update_covers();
     }
 
-    // These lock. For the Jobs thread, after all else. One step.
-    bool next_page_of_all() {
+    // These lock. For the Jobs thread, after all else: one step of the count and the question before "Download all covers".
+    bool next_count_of_all() {
         std::optional<int> console;
-        std::optional<AllCovers::Page> page;
         Account account;
         int run = 0;
         bool counted = false;
@@ -811,9 +819,8 @@ private:
             if (!held_.empty()) return false;
             account = account_now();
             run = all_.run();
-            console = all_.to_count();
+            console = all_.to_count(seconds_());
             counted = all_.stage() == AllCovers::Stage::Counted;
-            if (covers_go_on()) page = all_.wanted_page(seconds_());
             if (askAll_ != Ask::No && (console || counted) && !own_page<CoversPage>()) {
                 all_.stop();  // the player has gone on
                 return true;
@@ -826,17 +833,26 @@ private:
             }
             if (counted) askAll_ = Ask::Asked;
         }
-        if (console) return count_covers(*console, account.origin, run), true;
-        if (counted) return ask_for_all(run), true;
-        if (page) load_page_of_all(*page, account, run);
-        return page.has_value();
+        if (console) count_covers(*console, account.origin, run);
+        else if (counted) ask_for_all(run);
+        return console || counted;
     }
     void count_covers(int platform, const std::string& origin, int run) {
         const std::string console = std::to_string(platform);
         if (read_about_covers(origin, console)) return;
+        const SavedCovers::Known known = saved_.look(origin, {console, ""});
+        if (known == SavedCovers::Known::Unread) return;  // it came back just now
         const size_t saved = saved_.saved(origin, console);
         const std::lock_guard<Lock> guard(lock_);
-        if (run == all_.run()) all_.counted(saved);
+        if (run != all_.run()) return;
+        if (known != SavedCovers::Known::Away) return all_.counted(saved);
+        if (askAll_ == Ask::No) {
+            all_.count_failed(seconds_());
+            return all_changed();
+        }
+        all_.stop();
+        update_covers();
+        if (CoversPage* shown = own_page<CoversPage>()) shown->tell(about_drive("The memory stick can't be read now. Try again.", games_drive()));
     }
     void ask_for_all(int run) {
         uint64_t free = 0;
@@ -860,13 +876,14 @@ private:
                   }}});
         });
     }
+    // For the Covers thread, as the next one, so that no page keeps the player's own requests on the Jobs thread waiting.
     void load_page_of_all(const AllCovers::Page& page, const Account& account, int run) {
         const auto wanted = [&] {
             const std::lock_guard<Lock> guard(lock_);
             return !stop_ && run == all_.run();
         };
         ReadPart read;
-        Romm romm(*jobsHttp_, account);
+        Romm romm(*coversHttp_, account);
         const std::optional<Api> answer = read_games(romm, {.first = page.first, .query = {.platformIds = {page.platform}, .files = false}}, wanted, read);
         if (!answer) return;
         std::vector<std::string> missing;
@@ -895,16 +912,20 @@ private:
     bool next_of_all() {
         if (!packCover_) return false;
         Rom rom;
+        std::optional<AllCovers::Page> page;
         Account account;
         int run = 0;
         {
             const std::lock_guard<Lock> guard(lock_);
-            const std::string* const cover = held_.empty() && covers_go_on() ? all_.wanted_cover(seconds_()) : nullptr;
-            if (!cover) return false;
-            rom.cover = *cover;
+            if (!held_.empty() || !covers_go_on()) return false;
+            page = all_.wanted_page(seconds_());
+            const std::string* const cover = all_.wanted_cover(seconds_());
+            if (!page && !cover) return false;
+            if (cover) rom.cover = *cover;
             account = account_now();
             run = all_.run();
         }
+        if (page) return load_page_of_all(*page, account, run), true;
         using Failure = AllCovers::Failure;
         std::optional<Failure> failure;
         bool noRoom = false;
@@ -913,6 +934,7 @@ private:
             std::string file;
             const Api api = Romm(*coversHttp_, account).cover(rom, file);
             if (coverCounts_) count_fetched(api);
+            const bool png = is_png(file);
             bool later = false;
             if (api == Api::Ok) {
                 file = packCover_(file, later);
@@ -922,7 +944,8 @@ private:
             } else if (api != Api::BadReply) {
                 failure = Failure::Server;
             }
-            if (api == Api::Ok && !later) {
+            // Without a picture it is done too, and only the next "Download all covers" asks for it again.
+            if (api == Api::Ok && !later && (png || !file.empty())) {
                 const Saving saving(*this, account, run);
                 if (!saving) return true;  // after a sleep it is loaded again
                 const SavedCovers::Saved result = save_cover(account.origin, rom.cover, file, SavedCovers::From::All);
@@ -942,6 +965,23 @@ private:
     void refuse(const std::string& token) {
         const std::lock_guard<Lock> guard(accountLock_);
         refusedToken_ = token;
+    }
+
+    // Doesn't throw. For the Jobs thread, after a disconnect. most: seconds, after which no further file is deleted.
+    void delete_old_covers(uint64_t most = UINT64_MAX) {
+        std::string origin;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            origin.swap(coversToDelete_);
+        }
+        if (origin.empty()) return;
+        bool all = false;
+        try {
+            all = saved_.remove_server(origin, most);
+        } catch (const std::exception&) {
+            // They stay, and "Delete saved covers" finds them.
+        }
+        if (!all && log_) log_("FAIL deleting the server's covers", 0);
     }
 
     // ---- The page about covers. These need lock_ held.
@@ -1011,7 +1051,8 @@ private:
     static bool covers_ready() { return true; }
     static bool next_saved_cover() { return false; }
     static void save_seen_cover(const Account&, const std::string&, const std::string&) {}
-    static bool next_page_of_all() { return false; }
+    static void delete_old_covers(uint64_t = 0) {}
+    static bool next_count_of_all() { return false; }
     static bool next_of_all() { return false; }
     static bool covers_go_on() { return false; }
     static void open_covers() {}
@@ -1799,6 +1840,7 @@ private:
                 {
                     const std::lock_guard<Lock> guard(lock_);
                     accountToDelete_ = false;
+                    if (coversToDelete_ == account.origin) coversToDelete_.clear();
                     if (visit == visit_) {
                         set_account(account);
                         ps3gbaLook_ = ps3gbaGo_ = true;
@@ -1826,15 +1868,13 @@ private:
 
     void disconnect() {
         const Account old = account_now();
-        std::string address = shown_address(old.origin), kept = address;
+        std::string address = shown_address(old.origin), kept = address, origin = old.origin;
         list_address(address);
         wait_for(Screen::Address, "Disconnecting", [this, old](int visit) {
             write_address();
             const Api told = Romm(*jobsHttp_, old).disconnect();
             const bool deleted = delete_account(files_);
-#ifdef RB_PSP
-            saved_.remove_server(old.origin);
-#endif
+            delete_old_covers();
             const std::lock_guard<Lock> guard(lock_);
             accountToDelete_ = false;
             if (visit == visit_) busy_ = false;
@@ -1847,6 +1887,7 @@ private:
         set_account({});
         accountToDelete_ = true;
 #ifdef RB_PSP
+        coversToDelete_ = std::move(origin);
         stop_all();
         coversUsed_.reset();
 #endif
@@ -3680,6 +3721,7 @@ private:
     mutable Lock lock_;
     std::deque<std::function<void()>> jobs_;
     bool accountToDelete_ = false;  // a job is to disconnect, and hasn't deleted the account file yet
+    std::string coversToDelete_;    // the origin of the server whose saved covers go with it; only on a PSP
     int visit_ = 0;
     Screen screen_ = Screen::Address;  // one of the first five
     MenuPlace place_ = MenuPlace::Home;

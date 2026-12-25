@@ -48,18 +48,23 @@ void AllCovers::network_back() {
 
 // ---- Counting
 
-std::optional<int> AllCovers::to_count() const {
-    if (stage_ != Stage::Counting) return {};
+std::optional<int> AllCovers::to_count(uint64_t now) const {
+    if (stage_ != Stage::Counting || now < pauseUntil_) return {};
     return consoles_[at_].platform;
 }
 
 void AllCovers::counted(size_t saved) {
     if (stage_ != Stage::Counting) return;
+    failedRounds_ = 0;
     Console& console = consoles_[at_];
     console.games -= std::min(console.games, saved);
     if (++at_ < consoles_.size()) return;
     at_ = 0;
     stage_ = Stage::Counted;
+}
+
+void AllCovers::count_failed(uint64_t now) {
+    if (stage_ == Stage::Counting) round_failed(Failure::Saving, now);
 }
 
 // ---- Pages

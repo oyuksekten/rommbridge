@@ -17,11 +17,11 @@ std::vector<std::string> names(int from, int count) {
 AllCovers counted() {
     AllCovers all;
     all.start({{4, 30}, {9, 2}});
-    CHECK(all.stage() == Stage::Counting && all.going() && all.to_count() == 4);
+    CHECK(all.stage() == Stage::Counting && all.going() && all.to_count(0) == 4);
     all.counted(5);
-    CHECK(all.to_count() == 9);
+    CHECK(all.to_count(0) == 9);
     all.counted(0);
-    CHECK(all.stage() == Stage::Counted && !all.going() && !all.to_count() && all.left() == 27);
+    CHECK(all.stage() == Stage::Counted && !all.going() && !all.to_count(0) && all.left() == 27);
     return all;
 }
 AllCovers loading() {
@@ -55,6 +55,20 @@ TEST(through_all_consoles) {
     CHECK(all.stage() == Stage::Done && all.left() == 0 && !all.going() && !all.wanted_page(0) && !all.wanted_cover(0));
 }
 
+TEST(a_count_that_fails) {
+    AllCovers all;
+    all.start({{4, 30}, {9, 2}});
+    all.count_failed(100);
+    CHECK(all.going() && !all.to_count(129) && all.to_count(130) == 4);
+    all.counted(5);
+    CHECK(all.to_count(130) == 9);
+    for (const uint64_t now : {200, 230, 350}) {
+        CHECK(all.to_count(now) == 9);
+        all.count_failed(now);
+    }
+    CHECK(all.stage() == Stage::NoSaving && !all.going() && !all.to_count(1000));
+}
+
 TEST(a_library_that_changes) {
     AllCovers all = loading();
     all.page_came(0, {}, 0);  // its games are gone
@@ -67,7 +81,7 @@ TEST(a_library_that_changes) {
 
 TEST(nothing_to_do) {
     AllCovers all;
-    CHECK(all.stage() == Stage::Off && all.left() == 0 && !all.to_count());
+    CHECK(all.stage() == Stage::Off && all.left() == 0 && !all.to_count(0));
     all.go();
     CHECK(all.stage() == Stage::Off);
     all.start({});
@@ -146,7 +160,7 @@ TEST(stopped_and_started_again) {
     all.stop();
     CHECK(all.run() != run && all.stage() == Stage::Off && !all.wanted_cover(0) && all.left() == 0);
     all.start({{4, 30}});
-    CHECK(all.to_count() == 4);
+    CHECK(all.to_count(0) == 4);
     all.counted(100);  // more than the server has now
     CHECK(all.left() == 0 && all.stage() == Stage::Counted);
 }

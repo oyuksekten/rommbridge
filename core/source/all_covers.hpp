@@ -42,8 +42,9 @@ public:
     // The network came back, so what has ended for want of the server goes on, and a pause ends.
     void network_back();
 
-    std::optional<int> to_count() const;  // the platform
+    std::optional<int> to_count(uint64_t now) const;  // the platform
     void counted(size_t saved);
+    void count_failed(uint64_t now);  // the drive can't be read
 
     std::optional<Page> wanted_page(uint64_t now) const;
     // total: how many games the console has. missing: the names of the covers to load. without: how many games have none.

@@ -4,6 +4,7 @@
 namespace {
 
 const std::string covers = data + "/covers/", site = "/cover/small.png";
+const std::string brokenPng = std::string("\x89PNG\r\n\x1a\n", 8) + "not a picture";
 
 // 30 PSP games, 2 for the PS1 and one for the Super Nintendo: 32 covers. Opening the PSP's library shows 6 of them. One has no cover, and one has a cover that can't be opened.
 struct Library : Psp {
@@ -19,7 +20,7 @@ struct Library : Psp {
         site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":30},
             {"id":5,"slug":"psx","name":"PlayStation","rom_count":2},{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":1},
             {"id":8,"slug":"arcade","name":"Arcade","rom_count":70}])";
-        site.picture = [](const std::string& url) { return has(url, "/31/") ? std::string("not a picture") : "picture " + url; };
+        site.picture = [](const std::string& url) { return has(url, "/31/") ? brokenPng : "picture " + url; };
         packCover = [](const std::string& file, bool&) { return has(file, "not a") ? "" : "packed " + file; };
         this->covers = &counted;
     }
@@ -89,6 +90,43 @@ TEST(a_cover_that_can_not_be_opened_is_asked_for_once) {
         psp.restart().open_library();
         psp.to_game("Game 30");
         CHECK(psp.shown().empty() && psp.site.count("/31/cover") == 1);
+    }
+}
+
+// It can be anything on the way that answered, so it says nothing about the cover.
+TEST(an_answer_that_is_no_picture_is_not_remembered) {
+    Library psp;
+    psp.site.picture = [](const std::string& url) { return has(url, "/31/") ? std::string("not a picture") : "picture " + url; };
+    for (int i = 1; i <= 2; ++i) {
+        psp.restart().open_library();
+        psp.to_game("Game 30");
+        CHECK(psp.shown().empty() && psp.site.count("/31/cover") == i);
+    }
+    psp.start_all().settle();
+    CHECK(psp.the("Download all").detail == "Done" && psp.site.count("/31/cover") == 3);
+    psp.site.picture = [](const std::string& url) { return "picture " + url; };
+    psp.restart().open_library();
+    psp.to_game("Game 30");
+    CHECK(psp.shown().starts_with("packed"));
+}
+
+// It is tried again after a while, also when the player looked at the list without covers meanwhile, and no other waits for it.
+TEST(a_cover_that_was_short_of_memory_holds_up_nothing) {
+    for (const bool still : {false, true}) {
+        Library psp;
+        bool full = true;
+        psp.packCover = [&](const std::string& file, bool& later) {
+            later = full && has(file, "/12/");
+            return later ? "" : "packed " + file;
+        };
+        psp.restart().open_library();
+        const auto here = [&](size_t i) { return psp.app->cover(psp.view().cells.at(i).cover).starts_with("packed"); };
+        CHECK(here(0) && !here(1) && here(2));
+        psp.press(Key::ChangeView).pass(11);
+        full = still;
+        psp.press(Key::ChangeView);
+        for (size_t i = 0; i < 6; ++i) CHECK(here(i) == (i != 1 || !still));
+        CHECK(psp.site.count("/12/cover") == 2);
     }
 }
 
@@ -229,6 +267,86 @@ TEST(no_cover_comes_after_deleting_or_disconnecting) {
         psp.settle();
         CHECK(packed == 4 && psp.parts() == 0);
     }
+}
+
+// Then there is no time for the server, but the covers go. A part that can't be deleted is in the log.
+TEST(disconnecting_just_before_the_app_closes) {
+    for (const bool fails : {false, true}) {
+        Library psp;
+        std::vector<std::string> log;
+        psp.log = [&](const char* what, long long) { log.push_back(what); };
+        psp.restart().open_library();
+        psp.to_tab("Settings").go_to("Disconnect").press(Key::Ok);
+        CHECK(psp.parts() == 1);
+        psp.files.before = [&](std::string_view call, const std::string& path) {
+            if (fails && call == "remove" && has(path, ".covers")) psp.files.failAt = psp.files.calls + 1;
+        };
+        psp.app->key(Key::Right);
+        psp.app->key(Key::Ok);
+        psp.app->stop();
+        CHECK(!psp.app->work(Worker::Jobs));
+        CHECK(psp.parts() == (fails ? 1u : 0u) && !psp.files.files.contains(accountFile));
+        CHECK(std::ranges::contains(log, "FAIL deleting the server's covers") == fails);
+    }
+}
+
+// The list of games can take long. What the player does meanwhile doesn't wait for it.
+TEST(a_slow_page_of_all_keeps_nobody_waiting) {
+    Library psp;
+    psp.restart().start_all();
+    std::atomic<bool> over = false;
+    const auto held = [&](int count) {
+        std::unique_lock lock(psp.site.mutex);
+        return psp.site.changed.wait_for(lock, std::chrono::seconds(3), [&] { return psp.site.held == count; });
+    };
+    {
+        const std::lock_guard lock(psp.site.mutex);
+        psp.site.hold = true;
+    }
+    std::vector<std::thread> threads;
+    for (const Worker worker : {Worker::Jobs, Worker::Covers})
+        threads.emplace_back([&, worker] {
+            while (!over)
+                if (!psp.app->work(worker)) std::this_thread::yield();
+        });
+    CHECK(held(1) && psp.site.count("with_files=false") == 1);
+    for (const Key key : {Key::Back, Key::Back, Key::Ok}) psp.app->key(key);
+    CHECK(held(2) && psp.site.count("with_files=true") == 1);
+    {
+        const std::lock_guard lock(psp.site.mutex);
+        psp.site.hold = false;
+        psp.site.changed.notify_all();
+    }
+    over = true;
+    for (std::thread& thread : threads) thread.join();
+    psp.settle();
+    CHECK(psp.asked() == 32);
+}
+
+// Then nobody knows how many are saved.
+TEST(all_covers_when_the_stick_can_not_be_read) {
+    Library psp;
+    bool away = false;
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (away && call == "read" && has(path, ".covers")) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.restart().open_library();
+    away = true;
+    psp.restart().open_covers().go_to("Download all").press(Key::Ok);
+    CHECK(!psp.view().asks && psp.view().message == "The memory stick can't be read now. Try again." && !psp.view().working);
+    away = false;
+    psp.pass(10).press(Key::Ok);
+    CHECK(has(psp.view().message, "About 27 covers are missing"));
+    psp.app->key(Key::Right);
+    psp.app->key(Key::Ok);
+    psp.load(4);
+    // After a restart nobody asked, so it tries again by itself, and not for ever.
+    away = true;
+    psp.restart().pass(5);
+    CHECK(psp.asked() == 10 && psp.view().working);
+    away = false;
+    psp.pass(40);
+    CHECK(psp.asked() == 32);
 }
 
 TEST(leaving_the_page_ends_the_count) {
@@ -411,7 +529,10 @@ TEST(all_threads_with_covers) {
     psp.app->stop();
     over = true;
     for (std::thread& thread : threads) thread.join();
-    CHECK(psp.parts() >= 4);
+    // All are saved, whoever was first with each.
+    const int asked = psp.asked();
+    psp.restart().start_all().settle();
+    CHECK(asked >= 32 && psp.asked() == asked && psp.the("Download all").detail == "Done");
 }
 
 TEST_MAIN
