@@ -2,6 +2,7 @@
 // It never shows or logs the token, or an address's query.
 #include "probe_cover.hpp"
 #include "probe_steps.hpp"
+#include "screen_psp.hpp"
 
 #include <psp/dns.hpp>
 #include <psp/dns_message.hpp>
@@ -276,114 +277,7 @@ private:
     mbedtls_sha1_context state_;
 };
 
-// Turns the screen off and on. Only for the main thread.
-// Both calls are kernel functions, so their addresses come from the list of exports of the display driver.
-class Screen {
-public:
-    using State = probe::ScreenSwitch::State;
-    bool is_off() const { return switch_.state() == State::Off; }
-
-    // False when it can't be done. The screen is on then.
-    bool turn_off() {
-        if (switch_.state() != State::On) return is_off();
-        if (!enable_ && !find()) return false;
-        // The buttons are read with each picture on the screen, and there may be none while it is off. This takes a timer instead.
-        if (const int code = sceCtrlSetSamplingCycle(10000); code < 0) {
-            note(format("screen: the buttons can't be read without it (0x%08x)", static_cast<unsigned>(code)));
-            return false;
-        }
-        const unsigned before = pictures();
-        const bool off = switch_.turn_off([this](bool on) { return call(on); }, now());
-        if (!off) after_turning_on();
-        const unsigned after = pictures();
-        note(format("%sscreen off: call %d, answer 0x%08x; pictures in 0.1 s: %u before, %u after", off ? "" : "FAIL ", offAnswer_.call,
-                    static_cast<unsigned>(offAnswer_.result), before, after));
-        if (!off) note_on();
-        return off;
-    }
-    // Does nothing when the screen is on. Never throws. The log comes last, because it needs memory.
-    void turn_on() {
-        if (switch_.state() == State::On) return;
-        switch_.turn_on([this](bool on) { return call(on); }, now());
-        after_turning_on();
-        try {
-            note_on();
-        } catch (const std::exception&) {
-        }
-    }
-    // For the main loop: turns the screen on, or tries again now and then when it refused.
-    void keep_on() {
-        if (switch_.state() == State::Off || switch_.due(now())) turn_on();
-    }
-
-private:
-    // The PSP counts the pictures it shows. Nobody wrote down what the two calls answer, so this goes into the log beside it.
-    static unsigned pictures() {
-        const unsigned start = sceDisplayGetVcount();
-        sceKernelDelayThread(100000);
-        return sceDisplayGetVcount() - start;
-    }
-    probe::ScreenAnswer call(bool on) {
-        KernelCallArg values = {};
-        const int code = kuKernelCall(on ? enable_ : disable_, &values);
-        return (on ? onAnswer_ : offAnswer_) = {code, static_cast<int32_t>(values.ret1)};
-    }
-    void after_turning_on() {
-        // The timer goes on reading the buttons as long as the screen may be off.
-        if (switch_.state() == State::On) sceCtrlSetSamplingCycle(0);
-        // The PSP's own timer may have turned the light off meanwhile. This turns it on.
-        scePowerTick(PSP_POWER_TICK_ALL);
-    }
-    void note_on() {
-        constexpr int mostLines = 3;
-        const bool on = switch_.state() == State::On;
-        if (switch_.failures() > mostLines) return;
-        note(format("%sscreen on: call %d, answer 0x%08x; pictures in 0.1 s: %u%s", on ? "" : "FAIL ", onAnswer_.call,
-                    static_cast<unsigned>(onAnswer_.result), pictures(),
-                    on ? "" : switch_.failures() == mostLines ? "; trying on without more lines" : "; trying again"));
-    }
-
-    bool find() {
-        // Room for a longer record than the SDK knows.
-        union {
-            SceModule module;
-            char room[1024];
-        } found;
-        memset(&found, 0, sizeof found);
-        char name[] = "sceDisplay_Service";
-        const int code = kuKernelFindModuleByName(name, &found.module);
-        if (code != 0 || strncmp(found.module.modname, name, sizeof name) != 0) {
-            note(format("screen: the display driver was not found (0x%08x)", static_cast<unsigned>(code)));
-            return false;
-        }
-        const auto read = [](uint32_t from, void* into, size_t size) {
-            return kuKernelMemcpy(into, reinterpret_cast<const void*>(from), size) == into;
-        };
-        // The SDK's number of each function, then the one that firmware 6.60 and 6.61 have (ARK-4's nid_660_data.c).
-        constexpr uint32_t enableNumbers[] = {0x432D133F, 0x117C3E2C}, disableNumbers[] = {0x681EE6A7, 0x33B620AF};
-        const auto address_of = [&](std::span<const uint32_t> numbers) {
-            return probe::find_export(read, reinterpret_cast<uint32_t>(found.module.ent_top), found.module.ent_size,
-                                      "sceDisplay_driver", numbers, found.module.text_addr, found.module.text_size);
-        };
-        const auto enable = address_of(enableNumbers), disable = address_of(disableNumbers);
-        if (!enable || !disable || *enable == *disable) {
-            note("screen: " + (!enable ? enable.error() : !disable ? disable.error() : std::string("both functions are the same")) +
-                 format(" (exports 0x%08x, %u bytes, code 0x%08x, %u bytes)", reinterpret_cast<unsigned>(found.module.ent_top),
-                        static_cast<unsigned>(found.module.ent_size), static_cast<unsigned>(found.module.text_addr),
-                        static_cast<unsigned>(found.module.text_size)));
-            return false;
-        }
-        enable_ = reinterpret_cast<void*>(*enable);
-        disable_ = reinterpret_cast<void*>(*disable);
-        note(format("screen: on is at 0x%08x, off at 0x%08x", static_cast<unsigned>(*enable), static_cast<unsigned>(*disable)));
-        return true;
-    }
-
-    void *enable_ = nullptr, *disable_ = nullptr;
-    probe::ScreenSwitch switch_;
-    probe::ScreenAnswer onAnswer_, offAnswer_;
-};
-Screen screen;
+Screen screen(note);
 
 enum class Dark { Waiting, Off, Unavailable };
 // Why the dark part ended early.

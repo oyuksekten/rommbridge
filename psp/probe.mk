@@ -6,7 +6,7 @@ $(error "no appName in core/include/rb/name.hpp")
 endif
 
 TARGET := probe
-OWN    := core/source/http.cpp core/source/url.cpp psp/source/probe.cpp psp/source/probe_cover.cpp
+OWN    := core/source/http.cpp core/source/url.cpp psp/source/probe.cpp psp/source/probe_cover.cpp psp/source/screen_psp.cpp
 COPIED := $(addprefix shared/psp/source/,net.cpp net_plan.cpp dns.cpp dns_message.cpp clock.cpp entropy.cpp ark_stubs.S)
 objname = $(subst /,__,$(basename $(1))).o
 OBJS   := $(foreach f,$(OWN) $(COPIED),$(call objname,$(f)))
