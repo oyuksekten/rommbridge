@@ -110,25 +110,36 @@ struct DeafServer {
     }
 };
 
-// Stops the fetch a moment after `bodyBytes` have arrived, and checks that no others did.
-bool stops_quickly(Fetch request, size_t bodyBytes = 0) {
-    std::atomic<bool> stop = false;
+// Stops the fetch a moment after `bodyBytes` have arrived, and checks that no others did. from: that moment begins only in this
+// step. An https request first reads the certificates' file, and a busy disk can take seconds for that.
+bool stops_quickly(Fetch request, size_t bodyBytes = 0, rb::Step from = rb::Step::None) {
+    constexpr int longestWait = 10'000;  // milliseconds for the step
+    rb::Activity activity;
+    std::atomic<bool> stop = false, over = false;
+    bool begun = false;
     std::atomic<size_t> arrived = 0;
     request.stop = &stop;
     Clock::time_point asked;
     std::thread other([&] {
         for (int i = 0; i < 500 && arrived < bodyBytes; ++i) std::this_thread::sleep_for(10ms);
-        std::this_thread::sleep_for(200ms);
+        for (int i = 0; i < longestWait && !over && activity.now().step < from; ++i) std::this_thread::sleep_for(1ms);
+        begun = activity.now().step >= from;
+        if (begun) std::this_thread::sleep_for(200ms);
         asked = Clock::now();
         stop = true;
     });
-    const FetchEnd end = rb::curl_http(certificate("tls_good"))->fetch(request, [&](const char*, size_t size) {
+    const FetchEnd end = rb::curl_http(certificate("tls_good"), nullptr, &activity)->fetch(request, [&](const char*, size_t size) {
         arrived += size;
         return true;
     });
     const auto ended = Clock::now();
     const bool endedBeforeStop = !stop;
+    over = true;
     other.join();
+    if (!begun) {
+        std::printf("  the request %s step %d\n", endedBeforeStop ? "ended before" : "took more than 10 s to come to", static_cast<int>(from));
+        return false;
+    }
     return end == FetchEnd::Stopped && !endedBeforeStop && ended - asked < 1s && arrived == bodyBytes;
 }
 
@@ -421,7 +432,7 @@ TEST(stop_flag_while_connecting) {
 
 TEST(stop_flag_during_tls_handshake) {
     DeafServer server(8);
-    CHECK(stops_quickly(file("https://" + server.host() + "/", 10)));
+    CHECK(stops_quickly(file("https://" + server.host() + "/", 10), 0, rb::Step::Handshake));
 }
 
 // Every way in which a server can go silent, with the step in which the request then is. PS3 once hung in some of them.
