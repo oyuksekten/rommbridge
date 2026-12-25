@@ -1,4 +1,4 @@
-// "Download all covers": which page of the server's list and which cover come next, how many are left, and when it gives up. It
+// "Store the whole library": which page of the server's list and which cover come next, how many games are left, and when it gives up. It
 // asks nobody and keeps one page of names. All of it needs App's lock; what takes time is App's to do.
 #pragma once
 #ifdef RB_PSP
@@ -43,11 +43,11 @@ public:
     void network_back();
 
     std::optional<int> to_count(uint64_t now) const;  // the platform
-    void counted(size_t saved);
+    void counted(size_t saved);  // games
     void count_failed(uint64_t now);  // the drive can't be read
 
     std::optional<Page> wanted_page(uint64_t now) const;
-    // total: how many games the console has. missing: the names of the covers to load. without: how many games have none.
+    // total: how many games the console has. missing: the names of the covers to load. without: how many games needed none.
     void page_came(int total, std::vector<std::string> missing, size_t without);
     void page_failed(Failure, uint64_t now);
 

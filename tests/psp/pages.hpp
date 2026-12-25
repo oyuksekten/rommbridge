@@ -471,10 +471,10 @@ inline std::vector<Shot> all_shots() {
     {
         Sample psp;
         psp.open().press(Key::ChangeView).press(Key::ChangeView);
-        psp.to_tab("Settings").go_to("Covers").press(Key::Ok);
+        psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
         keep(psp, "covers");
         psp.files.space = rb::spareBytes + 100 * MB;
-        psp.go_to("Download all").press(Key::Ok);
+        psp.go_to("Store the whole").press(Key::Ok);
         keep(psp, "question-covers");
         psp.app->key(Key::Right);
         psp.app->key(Key::Ok);
@@ -501,15 +501,15 @@ inline std::vector<Shot> all_shots() {
         psp.start();
         psp.open_library("Super Nintendo").to_game("Copper Kid 2").press({Key::Ok, Key::Ok});
         psp.files.space = rb::spareBytes - 4 * MB;
-        psp.to_tab("Settings").go_to("Covers").press(Key::Ok);
-        psp.go_to("Download all").press(Key::Ok);
+        psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        psp.go_to("Store the whole").press(Key::Ok);
         keep(psp, "question-covers-no-room");
         psp.press({Key::Right, Key::Ok}).pass(1);
         keep(psp, "covers-after-games");
         psp.press(Key::Back);
         keep(psp, "settings-covers-left");
         psp.press({Key::PreviousTab, Key::Select, Key::NextTab}).pass(3);
-        psp.go_to("Covers").press(Key::Ok);
+        psp.go_to("Lists and covers").press(Key::Ok);
         keep(psp, "covers-no-room");
     }
     return shots;

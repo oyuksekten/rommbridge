@@ -60,6 +60,7 @@ constexpr uint64_t shortGap = 3;      // seconds. Bytes that come further apart 
 constexpr uint64_t sureSeconds = 3;     // so long a download takes at least until its speed says something about the next ones
 constexpr uint64_t memorySeconds = 10;  // until a cover for which the memory was too short is tried again
 constexpr uint64_t closingSeconds = 5;  // for deleting covers once the app is to close: the PSP waits 20 in all
+constexpr uint64_t listBytes = 1024;    // about what a game of one file takes in the saved lists
 constexpr int mostChanges = 100;        // games. More of them aren't loaded at once while the player looks at the list
 constexpr uint64_t serverSeconds = 10;  // between two tries to get the server's games for making room
 
@@ -259,6 +260,7 @@ std::optional<Api> read_these(Romm& romm, const std::vector<int>& ids, const std
 //   - accountLock_ guards the account. It may be taken while lock_ is held, not the other way round.
 //   - files_ belongs to the workers' threads and the queue, and each Http to one thread.
 //   - saved_ and lists_ have their own locks, and hold them while they use files_. So they are never called with lock_ held.
+//   - walk_ belongs to the Covers thread.
 //   - ps3gbaGames_, ps3gbaDone_ and ps3gbaRefused_ belong to the Covers thread.
 // The main thread leaves work for the Jobs thread in jobs_. A job that belongs to what the screen shows keeps the number of
 // that visit, and when the player has gone on meanwhile, its result is dropped.
@@ -817,7 +819,7 @@ private:
     }
 
     // While it exists, holding waits. Not when the PSP is about to sleep, when the player has disconnected, or when the run of
-    // "Download all covers" has ended: the covers can be deleted already.
+    // "Store the whole library" has ended: the covers can be deleted already.
     class Saving {
     public:
         Saving(Work& work, const Account& account, std::optional<int> run = {}) : work_(work) {
@@ -1286,7 +1288,7 @@ private:
         return true;
     }
 
-    // ---- "Download all covers", see all_covers.hpp. The first three need lock_ held.
+    // ---- "Store the whole library", see all_covers.hpp. The first three need lock_ held.
 
     // Not while a game can go on.
     bool covers_go_on() const { return all_.going() && to_go(items_) == 0 && !account_now().token.empty(); }
@@ -1315,7 +1317,7 @@ private:
         update_covers();
     }
 
-    // These lock. For the Jobs thread, after all else: one step of the count and the question before "Download all covers".
+    // These lock. For the Jobs thread, after all else: one step of the count and the question before "Store the whole library".
     bool next_count_of_all() {
         std::optional<int> console;
         Account account;
@@ -1346,12 +1348,15 @@ private:
     }
     void count_covers(int platform, const std::string& origin, int run) {
         const std::string console = std::to_string(platform);
-        if (read_about_covers(origin, console)) return;
+        if (read_about_covers(origin, console) || lists_.read_on(origin, platform)) return;
         const SavedCovers::Known known = saved_.look(origin, {console, ""});
         if (known == SavedCovers::Known::Unread) return;  // it came back just now
-        const size_t saved = saved_.saved(origin, console);
+        const size_t covers = saved_.saved(origin, console);
+        size_t saved = std::min(covers, lists_.count(origin, platform));
+        if (saved > 0 && !lists_.has_all_orders(origin, platform)) --saved;  // so that the console isn't done
         const std::lock_guard<Lock> guard(lock_);
         if (run != all_.run()) return;
+        if (noOrders_) saved = covers;
         if (known != SavedCovers::Known::Away) return all_.counted(saved);
         if (askAll_ == Ask::No) {
             all_.count_failed(seconds_());
@@ -1364,18 +1369,18 @@ private:
     void ask_for_all(int run) {
         uint64_t free = 0;
         if (files_.free_bytes(games_drive(), free) != FileResult::Ok) free = 0;
-        const uint64_t each = saved_.usual_bytes();  // all consoles were read for the count
+        const uint64_t each = saved_.usual_bytes() + listBytes;  // all consoles were read for the count
         const std::lock_guard<Lock> guard(lock_);
         after_question([this, run, each, free] {
             CoversPage* shown = own_page<CoversPage>();
             if (run != all_.run() || !shown) return;
             if (all_.left() == 0) {
                 all_.stop();
-                return shown->tell("All covers are saved already.");
+                return shown->tell("Your whole library is stored already.");
             }
             update_covers();  // it no longer counts
-            ask("Download all covers?", all_covers_question(all_.left(), each, free, games_drive()),
-                {{"Not now", nullptr}, {"Download", [this, run] {
+            ask("Store the whole library?", store_question(all_.left(), each, free, games_drive()),
+                {{"Not now", nullptr}, {"Store", [this, run] {
                       if (run != all_.run()) return;
                       change(wantAll_, true, &Work::want_all);
                       askAll_ = Ask::No;
@@ -1384,38 +1389,130 @@ private:
                   }}});
         });
     }
-    // For the Covers thread, as the next one, so that no page keeps the player's own requests on the Jobs thread waiting.
+    // For the Covers thread, as the next three, so that none of it keeps the player's own requests on the Jobs thread waiting.
     void load_page_of_all(const AllCovers::Page& page, const Account& account, int run) {
         const auto wanted = [&] {
             const std::lock_guard<Lock> guard(lock_);
             return !stop_ && run == all_.run();
         };
-        ReadPart read;
         Romm romm(*coversHttp_, account);
-        const std::optional<Api> answer = ask_for_covers(
-            [&] { return read_games(romm, {.first = page.first, .query = {.platformIds = {page.platform}, .files = false}}, wanted, read); });
+        std::vector<Rom> roms;    // whose covers are looked for
+        size_t games = 0, others = 0;  // others: that needed only what is saved now
+        int total = 0;
+        Parts::Saved saved = Parts::Saved::Ok;
+        const std::optional<Api> answer = ask_for_covers([&]() -> std::optional<Api> {
+            if (page.first == 0 || walk_.run != run || walk_.platform != page.platform) {
+                walk_ = {.run = 0, .platform = page.platform};
+                const std::optional<Api> begun = begin_console(romm, page.platform, account, run, wanted, saved);
+                if (begun != Api::Ok || saved != Parts::Saved::Ok) return begun;
+                walk_.run = run;
+            }
+            if (!walk_.pages) return store_games(romm, page, account, run, wanted, saved, roms, games, others, total);
+            ReadPart read;
+            const std::optional<Api> api = read_games(romm, {.first = page.first, .query = {.platformIds = {page.platform}, .files = false}}, wanted, read);
+            games = read.roms.size();
+            total = read.total;
+            for (std::optional<Rom>& rom : read.roms)
+                if (rom) roms.push_back(std::move(*rom));
+            return api;
+        });
         if (!answer) return;
         std::vector<std::string> missing;
-        size_t without = 0;
-        bool away = false;
-        for (const std::optional<Rom>& rom : read.roms) {
-            if (!rom || rom->cover.empty()) {
+        size_t without = games - roms.size();
+        bool away = saved == Parts::Saved::Failed;
+        for (const Rom& rom : roms) {
+            if (rom.cover.empty()) {
                 ++without;
                 continue;
             }
-            const CoverName name = cover_name(rom->cover);
+            const CoverName name = cover_name(rom.cover);
             while (read_about_covers(account.origin, name.console)) {}
             const SavedCovers::Known known = saved_.look(account.origin, name);
             away = away || known == SavedCovers::Known::Away || known == SavedCovers::Known::Unread;
-            if (known == SavedCovers::Known::Missing) missing.push_back(rom->cover);
+            if (known == SavedCovers::Known::Missing) missing.push_back(rom.cover);
         }
         if (*answer == Api::SignedOut) refuse(account.token);
         const std::lock_guard<Lock> guard(lock_);
         if (run != all_.run()) return;
         if (*answer != Api::Ok) all_.page_failed(AllCovers::Failure::Server, seconds_());
+        else if (saved == Parts::Saved::NoRoom) all_.no_room();
         else if (away) all_.page_failed(AllCovers::Failure::Saving, seconds_());
-        else all_.page_came(read.total, std::move(missing), without);
+        else all_.page_came(total, std::move(missing), without + others);
         all_changed();
+    }
+    // One write of the walk. No value when it is no longer wanted.
+    template <typename Save>
+    bool save_of_all(const Save& save, const Account& account, int run, Parts::Saved& result) {
+        const Saving saving(*this, account, run);
+        if (!saving) return false;
+        const Parts::Saved saved = save();
+        was_saved(saved);
+        if (saved != Parts::Saved::TooLong) result = saved;
+        return true;
+    }
+    // Before the first games of a console: its six orders, and what has changed in the games that are saved.
+    std::optional<Api> begin_console(Romm& romm, int console, const Account& account, int run, const std::function<bool()>& wanted, Parts::Saved& saved) {
+        while (!stop_ && lists_.read_on(account.origin, console)) {}
+        if (!lists_.known(account.origin, console)) return saved = Parts::Saved::Failed, Api::Ok;
+        for (const Sort sort : allSorts) {
+            if (!wanted()) return {};
+            std::optional<RomOrder> order;
+            const Api api = romm.order(console, sort, order);
+            if (!order && (api == Api::Ok || api == Api::BadReply)) {
+                walk_.pages = true;
+                const std::lock_guard<Lock> guard(lock_);
+                noOrders_ = noOrders_ || api == Api::Ok;
+                return Api::Ok;
+            }
+            if (api != Api::Ok) return api;
+            if (sort == Sort::NameUp) lists_.keep_only(account.origin, console, order->ids);
+            if (!save_of_all([&] { return lists_.save_order(account.origin, console, sort, *order); }, account, run, saved)) return {};
+            if (saved != Parts::Saved::Ok) return Api::Ok;
+            if (sort == Sort::NameUp) walk_.ids = std::move(order->ids);
+        }
+        std::string since = lists_.since(account.origin, console);
+        if (!since.empty()) {
+            bool sure = false, goesOn = true;
+            const std::optional<Api> changes = load_changes(romm, console, since, GameList::mostGames, wanted, sure,
+                                                            [&](const std::vector<Rom>& roms, const std::string& now) {
+                goesOn = goesOn && save_of_all([&] { return lists_.save_games(account.origin, console, roms, now); }, account, run, saved);
+                return goesOn && saved == Parts::Saved::Ok;
+            });
+            if (!goesOn) return {};
+            return changes;
+        }
+        if (!wanted()) return {};
+        const Api api = romm.newest_change(console, since);
+        if (api != Api::Ok) return api == Api::BadReply ? Api::Ok : api;
+        walk_.all = lists_.count(account.origin, console) > 0;
+        if (walk_.all) walk_.since = std::move(since);
+        else if (!since.empty() && !save_of_all([&] { return lists_.save_games(account.origin, console, {}, since); }, account, run, saved)) return {};
+        return Api::Ok;
+    }
+    // The games of one page. games: how many it has. others: of those that weren't saved, the ones whose cover is.
+    std::optional<Api> store_games(Romm& romm, const AllCovers::Page& page, const Account& account, int run, const std::function<bool()>& wanted,
+                                   Parts::Saved& saved, std::vector<Rom>& roms, size_t& games, size_t& others, int& total) {
+        while (!stop_ && lists_.read_on(account.origin, page.platform)) {}  // another program can have changed the files
+        total = static_cast<int>(walk_.ids.size());
+        const int first = std::min(page.first, total), end = std::min(first + AllCovers::perPage, total);
+        const std::vector<int> ids(walk_.ids.begin() + first, walk_.ids.begin() + end);
+        games = ids.size();
+        std::vector<std::optional<Rom>> here = lists_.games(account.origin, page.platform, ids);
+        std::vector<int> missing;
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (here[i] && !walk_.all) roms.push_back(std::move(*here[i]));
+            else missing.push_back(ids[i]);
+        }
+        std::vector<Rom> loaded;
+        const std::optional<Api> api = read_these(romm, missing, wanted, loaded);
+        if (api != Api::Ok) return api;
+        const std::string since = end == total ? walk_.since : "";
+        if (!save_of_all([&] { return lists_.save_games(account.origin, page.platform, loaded, since); }, account, run, saved)) return {};
+        for (Rom& rom : loaded) {
+            if (!rom.cover.empty() && saved_.look(account.origin, cover_name(rom.cover)) == SavedCovers::Known::Here) ++others;
+            roms.push_back(std::move(rom));
+        }
+        return Api::Ok;
     }
     // For the Covers thread, after all else.
     bool next_of_all() {
@@ -1455,7 +1552,7 @@ private:
             } else if (api != Api::BadReply) {
                 failure = Failure::Server;
             }
-            // Without a picture it is done too, and only the next "Download all covers" asks for it again.
+            // Without a picture it is done too, and only the next "Store the whole library" asks for it again.
             if (api == Api::Ok && !later && (png || !file.empty())) {
                 const Saving saving(*this, account, run);
                 if (!saving) return true;  // after a sleep it is loaded again
@@ -2105,7 +2202,7 @@ private:
         if (chooseNetwork_) own.push_back({networkText});  // view adds its name
         own.push_back({whenDoneText, stayOn_.value ? "Stay on" : "Sleep"});
         own.push_back({foldersText, folder_text(with_usual_folders(chosenFolders_).discs) + " and 2 more"});
-        if (packCover_) own.push_back({coversText, all_.going() ? covers_text(all_.left()) + " left" : ""});
+        if (packCover_) own.push_back({coversText, all_.going() ? stored_text(all_.left()) : ""});
         own.push_back({showAllText, showAll ? "On" : "Off"});
         own.push_back({disconnectText});
         own.push_back({.text = "Version", .detail = appVersion, .kind = RowKind::Fact});
@@ -3499,7 +3596,7 @@ private:
                 const size_t left = to_go(items_);
                 if (left > 0 && !held_.empty()) return held_;
                 if (left == 0 && !copyNote_.empty()) return copyNote_;
-                if (left == 0 && all_.stage() == AllCovers::Stage::Loading) return covers_text(all_.left()) + " left";
+                if (left == 0 && all_.stage() == AllCovers::Stage::Loading) return stored_text(all_.left());
                 return left == 0 ? "" : std::to_string(left) + (left == 1 ? " download left" : " downloads left");
             }
             case Screen::Games:
@@ -4251,7 +4348,7 @@ private:
     static constexpr char networkText[] = "Wi-Fi connection";
     static constexpr char whenDoneText[] = "When downloads are done";
     static constexpr char foldersText[] = "Folders";
-    static constexpr char coversText[] = "Covers";
+    static constexpr char coversText[] = "Lists and covers";
     static inline const std::string searchAll = "Search all consoles";
 
     Files& files_;
@@ -4367,7 +4464,7 @@ private:
     int ownVisit_ = 0;                           // another one each time that one of them is closed
     std::string held_;                           // why the queue is to stop, see hold
     bool didSomething_ = false;                  // the queue, since the start
-    bool coversEnded_ = false;                   // "Download all covers" has come to an end, also without all of them
+    bool coversEnded_ = false;                   // "Store the whole library" has come to an end, also without all of them
     Remembered<bool> stayOn_{.path = std::string(data_folder()) + "/when-done.txt",
                              .lines = {{false, "sleep\n"}, {true, "stay on\n"}}};
     std::optional<uint64_t> serverFailed_;  // the second when the server last didn't give its games for making room
@@ -4396,7 +4493,15 @@ private:
     bool noOrders_ = false;          // this RomM doesn't give the order of a whole console
     mutable bool homeChanged_ = false;  // another console is under Home's cursor than the player has seen
     AllCovers all_;
-    // "Download all covers" was chosen and hasn't come to its end, also over a restart.
+    // The console that "Store the whole library" is at.
+    struct Walk {
+        int run = 0, platform = 0;
+        std::vector<int> ids = {};  // all of its games
+        bool all = false;           // also those that are saved are asked for, because they can be old
+        std::string since = {};     // to be saved once all are there
+        bool pages = false;         // without the order, so only the covers
+    } walk_;
+    // "Store the whole library" was chosen and hasn't come to its end, also over a restart.
     Remembered<bool> wantAll_{.path = std::string(data_folder()) + "/all-covers.txt", .lines = {{false, "no\n"}, {true, "yes\n"}}};
     enum class Ask { No, Yes, Asked } askAll_ = Ask::No;  // whether the player has to agree first
     std::optional<uint64_t> coversUsed_;  // bytes of the saved covers, once they were counted
