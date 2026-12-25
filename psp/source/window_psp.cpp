@@ -123,6 +123,8 @@ int Display::open(const Window& window) {
     if (!list_) {
         list_ = memalign(64, listBytes);
         if (!list_) return -1;
+        // The list is written past the cache. What the cache still has of this memory's last use must not come over it later.
+        sceKernelDcacheWritebackInvalidateRange(list_, listBytes);
         sceGuInit();
         sceGuStart(GU_DIRECT, list_);
         sceGuDrawBuffer(GU_PSM_8888, nullptr, screenLine);
