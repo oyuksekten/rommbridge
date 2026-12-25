@@ -20,6 +20,7 @@ struct Console {
     std::vector<Connection> saved = {{1, "Home", "one"}, {3, "Home", "two"}, {4, "Phone", ""}};
     Connection joined;
     std::vector<std::string> log;
+    bool logging = true;
     std::unique_ptr<Choice> choice;
 
     Console() { start(); }
@@ -29,12 +30,16 @@ struct Console {
         log.clear();
         choice = std::make_unique<Choice>(*files, path,
                                           Choice::Console{[this] { return saved; }, [this] { return joined; },
-                                                          [this](const char* what, long long) { log.push_back(what); }});
+                                                          [this](const char* what, long long) { if (logging) log.push_back(what); }});
         choice->find();
+    }
+    void close(bool joinedOne) {
+        choice->choose(joinedOne);
+        choice->save();
     }
     void join(std::string name, std::string network) {
         joined = {0, std::move(name), std::move(network)};
-        choice->window_closed(true);
+        close(true);
     }
     bool failed() const {
         return std::ranges::any_of(log, [](const std::string& line) { return line.starts_with("FAIL"); });
@@ -73,7 +78,7 @@ TEST(one_that_was_deleted_on_the_psp) {
     psp.join("Home", "two");
     std::erase_if(psp.saved, [](const Connection& one) { return one.id == 3; });
     // In the window itself, which then closed without another one.
-    psp.choice->window_closed(false);
+    psp.close(false);
     CHECK(psp.choice->id() == 0 && psp.choice->network().empty());
     // Or in the PSP's menu, before the start.
     psp.start();
@@ -85,11 +90,11 @@ TEST(one_that_was_deleted_on_the_psp) {
 
 TEST(the_window_was_cancelled) {
     Console psp;
-    psp.choice->window_closed(false);
+    psp.close(false);
     CHECK(psp.choice->id() == 0 && psp.file() == "none");
     psp.join("Home", "one");
     psp.joined = {0, "Phone", ""};  // what the PSP still says doesn't count
-    psp.choice->window_closed(false);
+    psp.close(false);
     CHECK(psp.choice->id() == 1 && psp.file() == "1\n");
 }
 
@@ -115,6 +120,38 @@ TEST(a_choice_that_can_not_be_saved_counts_until_the_end) {
     // Chosen once more, it is saved.
     psp.join("Home", "two");
     CHECK(psp.file() == "3\n");
+}
+
+// Main tells Joiner of the choice between the two, so that Wi-Fi is joined again also when there is no memory for the save.
+TEST(the_choice_counts_without_memory_for_the_save) {
+    int failures = 0;
+    bool failed = true;
+    for (int works = 0; failed && works < 1000; ++works) {
+        Console psp;
+        psp.join("Home", "one");
+        psp.joined = {0, "Home", "two"};
+        psp.log.reserve(10);
+        psp.choice->choose(true);
+        CHECK(psp.choice->id() == 3 && psp.choice->network() == "two" && psp.file() == "1\n");
+        Joiner joiner;
+        joiner.window_closed(true);
+        joiner.chosen(psp.choice->id() != 0);
+        psp.logging = false;
+        {
+            const ShortMemory shortMemory(works);
+            psp.choice->save();
+        }
+        failed = ShortMemory::failed();
+        psp.logging = true;
+        failures += psp.file() != "3\n";
+        CHECK(psp.choice->id() == 3 && (failed || psp.file() == "3\n"));
+        // Wi-Fi drops.
+        CHECK(joiner.step(1000, {}, true) == Joiner::Do::Leave && joiner.step(1100, {}, true) == Joiner::Do::Join);
+        psp.choice->save();  // with memory, and the player chose it once more
+        psp.start();
+        CHECK(psp.choice->id() == 3 && psp.file() == "3\n" && !psp.failed());
+    }
+    CHECK(!failed && failures > 0);
 }
 
 // The power can go at any call of a save. The next start has the old choice or the new one.

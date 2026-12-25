@@ -335,17 +335,20 @@ private:
         pilot_.wifi().window_closed(joined);  // first, because the rest needs memory
         log_.add("Wi-Fi window closed, result:", display_.result());
         log_.add("Wi-Fi window closed, joined:", joined);
-        choice_.window_closed(joined);
-        pilot_.wifi().chosen(choice_.id() != 0);
+        choice_.choose(joined);
+        pilot_.wifi().chosen(choice_.id() != 0);  // before the save, which needs more memory and the stick
         if (choice_.id() == 0 && !joined) notice_.say(wifi_notice(Joiner::Trouble::NothingChosen), time);
         if (display_.result() < 0) notice_.say("The PSP's Wi-Fi window didn't open. Try again in Settings.", time);
+        choice_.save();
     }
 
     // ---- Each frame
 
     void frame() {
+        bool failed = true;
         try {
             update(now());
+            failed = false;
         } catch (const std::bad_alloc&) {
             // This frame is left out, and with it perhaps a key. The next one draws all again.
             ++shortMemory_;
@@ -355,7 +358,7 @@ private:
             shell_->forget();
         }
         if (screen_.is_off()) sceKernelDelayThread(50'000);  // there may be no pictures to wait for
-        else if (!display_.open()) sceDisplayWaitVblankStart();
+        else if (failed || !display_.open()) sceDisplayWaitVblankStart();  // an open window has waited, but for a frame that failed
     }
 
     void update(int64_t time) {
@@ -590,13 +593,15 @@ private:
             net::stop();
             display_.stop();
         }
-        // Not while that thread hangs in a write: this one would then wait for it, and the app never end.
-        if (threads_.back().ended()) log_.write();
         for (int i = 0; i < 10 && screen_.is_off(); ++i) {
             screen_.turn_on();
             sceKernelDelayThread(20'000);
         }
         lock_switch(false);
+        // Last, and only when no thread can hang in the stick: this one would wait for it too, and the app never end. So the log can
+        // miss these lines.
+        const std::array<bool, 3> workersEnded = {threads_[0].ended(), threads_[1].ended(), threads_[2].ended()};
+        if (threads_.back().ended() && only_the_network_holds(activities_, workersEnded)) log_.write();
         sceKernelExitGame();
     }
 

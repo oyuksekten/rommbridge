@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <new>
 #include <string_view>
 
 void Choice::use(int id) {
@@ -26,7 +27,7 @@ void Choice::find() {
     console_.log("Wi-Fi connection chosen before, 0 is none:", id_);
 }
 
-void Choice::window_closed(bool joined) {
+void Choice::choose(bool joined) {
     int id = id_;
     if (joined) {
         const Connection now = console_.joined();
@@ -34,7 +35,15 @@ void Choice::window_closed(bool joined) {
         else console_.log("Wi-Fi: the joined connection isn't among the saved ones, kept:", id);
     }
     use(id);  // the player can have deleted it there
+}
+
+void Choice::save() noexcept {
     if (id_ == 0 || id_ == inFile_) return;
-    if (files_.write_atomic(path_, connection_file(id_))) inFile_ = id_;
+    bool saved = false;
+    try {
+        saved = files_.write_atomic(path_, connection_file(id_));
+    } catch (const std::bad_alloc&) {
+    }
+    if (saved) inFile_ = id_;
     else console_.log("FAIL the choice of the connection wasn't saved, it was:", id_);
 }

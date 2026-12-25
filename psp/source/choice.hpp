@@ -20,9 +20,10 @@ public:
 
     // At the start: the one of the last time, when it is still saved on the PSP.
     void find();
-    // After the PSP's window. joined: it joined one, and that is the choice from now on. Without a file that keeps it the next
-    // start asks again.
-    void window_closed(bool joined);
+    // After the PSP's window. joined: it joined one, and that is the choice from now on.
+    void choose(bool joined);
+    // Keeps it for the next start, which asks again without that. Never throws: a failure only goes into the log.
+    void save() noexcept;
 
     int id() const { return id_; }                           // 0: none
     const std::string& network() const { return network_; }  // its name, only for the screen
