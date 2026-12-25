@@ -48,6 +48,7 @@ const std::string rootsPath = appFolder + "/assets/roots.pem";
 const std::string logoPath = appFolder + "/assets/logo.png";
 const std::string logPath = std::string(rb::data_folder()) + "/app.log";
 const std::string oldLogPath = std::string(rb::data_folder()) + "/app.old.log";  // of the run before
+const std::string olderLogPath = std::string(rb::data_folder()) + "/app.old2.log";  // trace: and of the one before that
 
 constexpr size_t MiB = 1024 * 1024;
 constexpr int longestText = 200;           // of an address or a search
@@ -57,7 +58,9 @@ constexpr int64_t quitMilliseconds = 2400;
 constexpr int64_t noticeMilliseconds = 6000;
 // The longest wait for the logo's thread, whose drawing takes 1.2 s. After it the console holds that thread, and the app can't start.
 constexpr int64_t logoMilliseconds = 5000;
-constexpr int64_t lastWriteMilliseconds = 250;  // for the log's last lines before the program is ended
+// For the log's last lines before the program is ended: after Quit Game, and after a failure, when nobody waits.
+constexpr int64_t quitWriteMilliseconds = 250;
+constexpr int64_t failureWriteMilliseconds = 3000;
 static_assert(flipMilliseconds == FLIP_LIMIT_MS);
 
 int64_t now() { return static_cast<int64_t>(disk::milliseconds()); }
@@ -325,15 +328,16 @@ private:
 };
 
 // Ends the program after a hang, with the log's last lines when the drive takes them in time: it can be what hangs.
-[[noreturn]] void end_program() {
+[[noreturn]] void end_program(int64_t limit) {
     static Thread thread;  // it can still be running at the end
     static const std::function<void()> write = [] { theLog->write(); };
     static std::atomic<bool> ending{false};
+    if (exitAsked) limit = std::min(limit, quitWriteMilliseconds);
     const int64_t start = now();
     // The main thread and the logo's can both come here.
-    if (ending.exchange(true)) usleep(static_cast<useconds_t>(lastWriteMilliseconds) * 1000);
+    if (ending.exchange(true)) usleep(static_cast<useconds_t>(limit) * 1000);
     else if (thread.start("rb last lines", 1000, write))
-        while (!thread.ended() && now() - start < lastWriteMilliseconds) usleep(5000);
+        while (!thread.ended() && now() - start < limit) usleep(5000);
     sysProcessExit(0);
 }
 
@@ -347,6 +351,16 @@ public:
     // Without memory or a thread the app starts without a logo. Until ready or stop only the logo's thread uses the screen and
     // takes the console's events.
     void start() {
+        // trace: the first events are those of the whole start until here. Taken on this thread, before the logo's is there, so that
+        // the log can say on the drive that this call has returned.
+        log_.step("start, next are the first events:");
+        sysUtilCheckCallback();
+        // Nothing has begun that has to be ended, and without the logo's thread nobody else would see it soon.
+        if (exitAsked) {
+            screen_.stop();
+            end_program(quitWriteMilliseconds);
+        }
+        log_.step("start, next is the logo:");
         try {
             const int unit = startup::mark_unit(static_cast<int>(display_height));
             const size_t side = static_cast<size_t>(unit) * 28;
@@ -358,29 +372,26 @@ public:
                 .unit = unit,
                 .show = [this] { return screen_.show_canvas(); },
                 .quitAsked =
-                    [this] {
+                    [] {
                         sysUtilCheckCallback();
-                        if (!std::exchange(eventsTaken_, true)) log_.event("first events taken:", 1);  // trace
                         return exitAsked ? std::optional<int64_t>(exitAskedAt * 1000) : std::nullopt;  // the same clock
                     },
                 // A step of the start hangs, in the drive or the network.
                 .giveUp =
                     [this] {
                         screen_.stop();
-                        end_program();
+                        end_program(quitWriteMilliseconds);
                     },
                 .quitLimit = quitMilliseconds * 1000,
                 // The console holds the logo's thread. That one may be at the RSX's commands, so nothing more for the screen.
                 .hangs =
                     [this] {
                         log_.event("FAIL the logo's thread hasn't ended, waited ms:", logoMilliseconds);
-                        end_program();
+                        end_program(failureWriteMilliseconds);
                     },
                 .endLimit = logoMilliseconds * 1000,
                 .microseconds = [] { return static_cast<int64_t>(sysGetSystemTime()); },
                 .sleep = [](int milliseconds) { usleep(static_cast<useconds_t>(milliseconds) * 1000); }});
-            // On the main thread: the logo's never waits for the drive, or a drive that hangs would keep it from the events.
-            log_.step("start, next are the logo and the first events:");
             // Before the main thread, as its pictures are due at a time. It mostly waits for the TV.
             player_->start([this](const std::function<void()>& run) { return thread_.start("rb logo", 1000, run); });
         } catch (const std::exception&) {
@@ -410,7 +421,6 @@ private:
     Screen& screen_;
     Log& log_;
     Thread thread_;
-    bool eventsTaken_ = false;  // trace; only for its thread
     std::optional<LogoPlayer> player_;
 };
 
@@ -467,7 +477,7 @@ public:
             logo_.stop();
             log_.event("FAIL the screen or a font:", 0);
             screen_.stop();
-            end_program();
+            end_program(failureWriteMilliseconds);
         }
         screen_.stop();
         // trace: the next run can come right after this one, and the console may still be busy with what this one leaves.
@@ -717,7 +727,7 @@ private:
 #ifndef RB_SPEED_TEST  // speed_ps3.cpp includes this file and has its own
 int main() {
     disk::make_folder(std::string(rb::data_folder()));  // the log is in it
-    static Log log(logPath, oldLogPath);  // end_program can leave a thread at it
+    static Log log(logPath, oldLogPath, olderLogPath);  // end_program can leave a thread at it
     theLog = &log;
     log.add("start, ms since the PS3 was turned on:", log.began());  // trace: with the log before, the time since the run before
     log.step("start, next are the console's events:");
