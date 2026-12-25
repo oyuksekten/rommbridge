@@ -206,7 +206,7 @@ bool SavedCovers::read_part(Shelf& shelf, Part& part) {
         return true;
     }
     const size_t before = shelf.covers.size();
-    if (!read_list(shelf, part, part.covers)) {
+    if (!read_list(shelf, part)) {
         shelf.covers.resize(before);
         if (!scan(shelf, part)) {
             shelf.covers.resize(before);
@@ -224,7 +224,7 @@ bool SavedCovers::read_part(Shelf& shelf, Part& part) {
 }
 
 // The list at the end of a full part. False when there is none.
-bool SavedCovers::read_list(Shelf& shelf, const Part& part, uint32_t& covers) {
+bool SavedCovers::read_list(Shelf& shelf, Part& part) {
     if (part.size % sectorBytes != 0 || part.size > partBytes) return false;
     char end[mostListSectors * sectorBytes];
     const size_t wanted = static_cast<size_t>(std::min<uint64_t>(sizeof end, part.size));
@@ -235,15 +235,19 @@ bool SavedCovers::read_list(Shelf& shelf, const Part& part, uint32_t& covers) {
         const auto head = read_head(at);
         if (!head || head->kind != List || sectors(*head) * sectorBytes != from) continue;
         const char* const list = at + headBytes;
-        make_room(shelf, head->length / listEntryBytes);
+        const uint32_t entries = head->length / listEntryBytes, all = head->key.version;
         if (head->length % listEntryBytes != 0 || sum_of(list, head->length) != head->sum) return false;
+        // Each cover takes a sector or more.
+        if (all > mostCovers || all < entries || all > part.size / sectorBytes || head->key.name > all) return false;
+        make_room(shelf, entries);
         for (size_t i = 0; i < head->length; i += listEntryBytes) {
             const auto sector = static_cast<uint32_t>(number_at(list + i + 8, 2));
             if (sector >= part.size / sectorBytes) return false;
             shelf.covers.push_back({static_cast<uint32_t>(number_at(list + i, 4)), static_cast<uint32_t>(number_at(list + i + 4, 4)),
                                     part.number << sectorBits | sector});
         }
-        covers = head->key.version;
+        part.covers = all;
+        part.none = static_cast<uint32_t>(head->key.name);
         return true;
     }
     return false;
@@ -257,7 +261,7 @@ bool SavedCovers::scan(Shelf& shelf, Part& part) {
     std::string window(searchBytes, '\0');
     uint64_t from = 0;
     size_t held = 0;
-    part.covers = 0;
+    part.covers = part.none = 0;
     for (uint64_t at = sectorBytes; at + sectorBytes <= size;) {
         if (at < from || at + sectorBytes > from + held) {
             from = at;
@@ -274,6 +278,7 @@ bool SavedCovers::scan(Shelf& shelf, Part& part) {
             make_room(shelf, 1);
             shelf.covers.push_back({record->key.index(), record->key.version, part.number << sectorBits | static_cast<uint32_t>(at / sectorBytes)});
             ++part.covers;
+            if (record->kind == NoPicture) ++part.none;
         } else {
             good = false;  // its list is damaged
         }
@@ -418,6 +423,7 @@ SavedCovers::Saved SavedCovers::save(const std::string& origin, const CoverName&
             return Saved::Failed;
         }
         ++part->covers;
+        if (picture.empty()) ++part->none;
         put(shelf, {key.index(), key.version, number << sectorBits | sector});
         if (oldPart != 0 && oldPart != number) remove_worn(shelf, oldPart);
         return Saved::Ok;
@@ -442,7 +448,7 @@ bool SavedCovers::add(Shelf& shelf, Part& part, const std::string& data) {
     return false;
 }
 
-// With the list of its covers. Without it, when that fails, it is only slower to read.
+// With the list of its covers, and in its head how many were added and how many of those have no picture. Without it, when that fails, it is only slower to read.
 void SavedCovers::close_part(Shelf& shelf, Part& part) {
     std::string list;
     for (const Entry& entry : shelf.covers) {
@@ -451,7 +457,7 @@ void SavedCovers::close_part(Shelf& shelf, Part& part) {
         put_number(list, entry.version, 4);
         put_number(list, entry.place & ((1u << sectorBits) - 1), 2);
     }
-    std::string data = head_of({List, {0, part.covers}, static_cast<uint32_t>(list.size()), sum_of(list.data(), list.size())}) + list;
+    std::string data = head_of({List, {part.none, part.covers}, static_cast<uint32_t>(list.size()), sum_of(list.data(), list.size())}) + list;
     fill_sector(data);
     add(shelf, part, data);
     part.open.reset();
@@ -477,10 +483,11 @@ uint64_t SavedCovers::usual_bytes() {
     for (const auto& [name, shelf] : shelves_)
         for (const Part& part : shelf.parts) {
             if (part.covers == 0) continue;  // another version's
-            bytes += part.size;
-            covers += part.covers;
+            const uint64_t none = uint64_t{part.none} * sectorBytes;  // they say nothing about what a picture takes
+            bytes += part.size - std::min(part.size, none);
+            covers += part.covers - part.none;
         }
-    return covers < enough ? coverBytes : bytes / covers * 9 / 8;
+    return covers < enough ? coverBytes : std::max<uint64_t>(bytes / covers * 9 / 8, sectorBytes);
 }
 
 // Of the app's own. False when they can't be read.

@@ -70,7 +70,7 @@ public:
     // An empty picture says that there is none.
     Saved save(const std::string& origin, const CoverName&, const std::string& picture, From);
 
-    // About what the next cover will take, rather too much: from those that are saved, as far as their consoles were read.
+    // About what the next cover will take, rather too much: from the pictures that are saved, as far as their consoles were read. Never 0.
     uint64_t usual_bytes();
 
     // Looks at one part of any server, and deletes it when it is from an older version of the app or damaged at its start. False
@@ -104,6 +104,7 @@ private:
         uint32_t number = 0;
         uint64_t size = 0;
         uint32_t covers = 0;  // also those that were replaced since
+        uint32_t none = 0;    // so many of them say that there is no picture
         std::optional<From> open = {};  // more can be added
     };
     // What is known of one console.
@@ -135,7 +136,7 @@ private:
     bool read_next(Shelf&);
     bool list_parts(Shelf&);
     bool read_part(Shelf&, Part&);
-    bool read_list(Shelf&, const Part&, uint32_t& covers);
+    bool read_list(Shelf&, Part&);
     bool scan(Shelf&, Part&);
     static void finish(Shelf&);
     static Entry* find(Shelf&, const Key&);

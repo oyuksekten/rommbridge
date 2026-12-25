@@ -488,6 +488,40 @@ TEST(small_covers) {
     CHECK(covers.saved->save(home, cover(301), picture(301, SavedCovers::longestPicture + 1), From::All) == Saved::Failed);
 }
 
+// Games without a picture take 512 bytes each. They say nothing about what a picture takes.
+TEST(what_a_cover_takes_without_those_that_have_none) {
+    Covers covers;
+    for (int i = 1; i <= 700; ++i)
+        CHECK(covers.saved->save(home, cover(i), i % 3 == 0 ? picture(i, 20'000) : "", From::Browsing) == Saved::Ok);
+    CHECK(covers.paths().size() == 4);  // three of them with a list
+    for (int i = 0; i < 2; ++i, covers.start()) {
+        covers.read_all();
+        const uint64_t usual = covers.saved->usual_bytes();
+        CHECK(usual > 20'480 && usual < 20'480 * 5 / 4);
+    }
+    // Too few pictures to tell.
+    Covers few;
+    for (int i = 1; i <= 150; ++i) few.saved->save(home, cover(i), i <= 50 ? picture(i, 20'000) : "", From::Browsing);
+    CHECK(few.saved->usual_bytes() == SavedCovers::coverBytes);
+}
+
+// The number of covers at the head of a full part's list can't be right: the covers are looked up one by one.
+TEST(a_wrong_count_in_a_list) {
+    for (const uint32_t count : {uint32_t{0xffffffff}, uint32_t{0x01000000}, uint32_t{201}, uint32_t{5}, uint32_t{0}}) {
+        Covers covers;
+        for (int i = 1; i <= 230; ++i) covers.saved->save(home, cover(i), picture(i, 5'000), From::Browsing);
+        std::string& data = covers.part(0);
+        const size_t head = data.rfind("RBCV");
+        CHECK(data[head + 4] == 4);
+        for (size_t i = 0; i < 4; ++i) data[head + 16 + i] = static_cast<char>(count >> (8 * i));
+        set_sum(data, head);
+        covers.start();
+        for (int i = 1; i <= 230; ++i) CHECK(covers.shown(cover(i)) == picture(i, 5'000));
+        const uint64_t usual = covers.saved->usual_bytes();
+        CHECK(usual > 5'120 && usual < 5'120 * 5 / 4);
+    }
+}
+
 // A length that can't be, with a right checksum of the head: nothing is taken for it, and the others stay.
 TEST(a_wrong_length) {
     for (const uint32_t length : {uint32_t{SavedCovers::longestPicture + 1}, uint32_t{0x7fffffff}, uint32_t{0xffffffff}, uint32_t{60'000}}) {
