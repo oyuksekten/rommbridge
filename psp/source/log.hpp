@@ -22,6 +22,9 @@ public:
     void add(const char* what, long long value);
     void add(const std::string& text) { add(text.c_str()); }
     void add(const char* text);
+    // A slow step of the start, counted. On the stick when this returns: when the step hangs, the log ends with it. For the start only,
+    // because it waits for the stick.
+    void step(const char* what);
 
     // For a thread of its own, because a stick can take seconds. Writes what waits. A stick that is out gets it later.
     void write();
@@ -39,6 +42,7 @@ private:
     rb::Lock lock_, fileLock_;
     std::string waiting_;  // under lock_
     int leftOut_ = 0;      // under lock_: lines
+    int steps_ = 0;        // only the start's thread uses it
     // Under fileLock_:
     bool paused_ = false;
     bool begun_ = false;   // this run has its file

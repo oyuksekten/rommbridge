@@ -32,6 +32,11 @@ void Log::add(const char* text) {
     }
 }
 
+void Log::step(const char* what) {
+    add(what, ++steps_);
+    write();
+}
+
 // Makes room for a new file, and keeps the one that is there.
 bool Log::start_file() {
     disk::Info info;

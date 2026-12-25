@@ -207,11 +207,12 @@ public:
         if (callbacks_.power < 0) log_.add("FAIL the callback for power, so the switch isn't locked:", callbacks_.power);
         note_memory();
         full_speed();
+        log_.step("start, next is the screen:");
         bool screen = display_.start();
         // Until ready or stop only the logo's thread uses the picture and the screen.
         if (screen) logo_.start(display_.picture());
+        log_.step("start, next are the fonts:");
         screen = screen && shell_start();
-        log_.write();
         if (screen) {
             if (!logo_.plays()) {
                 log_.add("no memory or no thread for the logo");
@@ -219,6 +220,7 @@ public:
             }
             start_app();
             note_memory();
+            log_.step("start, next is the end of the logo:");
             logo_.ready();
             log_.write();
             while (!exitAsked) frame();
@@ -272,14 +274,18 @@ private:
     }
 
     void start_app() {
+        log_.step("start, next are the certificates:");
         problem_ = problem();
         if (!problem_.empty()) return;
+        log_.step("start, next is the network:");
         log_.add("network start, 0 is good:", net::start());
         psp::dns_set_stop(&stopping_);
+        log_.step("start, next is the Wi-Fi connection:");
         choice_.find();
         pilot_.wifi().chosen(choice_.id() != 0);
         if (choice_.id() == 0) choose_network();
         lock_switch(true);  // it only tells the app now, which saves first
+        log_.step("start, next are the account and the queue:");
         app_ = std::make_unique<rb::App>(rb::Outside{
             .files = files_,
             .http =
@@ -304,6 +310,7 @@ private:
             pilot_.wifi().rejoin([] { sceKernelDelayThread(100'000); });
         });
         pilot_.set_app(app_.get());
+        log_.step("start, next are the threads:");
         if (!start_threads()) problem_ = no_room();
     }
 

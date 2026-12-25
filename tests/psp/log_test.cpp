@@ -38,6 +38,17 @@ TEST(lines_have_a_time_and_a_number) {
     CHECK(stick.now().ends_with("more: 1\n") && std::ranges::count(stick.now(), '\n') == 3 && stick.disk.handles.empty());
 }
 
+// A step that hangs is the last line, also after the program was ended by force.
+TEST(each_step_of_the_start_is_on_the_stick_before_it_begins) {
+    Stick stick;
+    stick.log->add("free memory in KB:", 1);
+    stick.log->step("start, next is one:");
+    CHECK(stick.now().ends_with("free memory in KB: 1\n      0.000  start, next is one: 1\n") && stick.disk.handles.empty());
+    stick.log->add("one says:", 5);
+    stick.log->step("start, next is two:");
+    CHECK(stick.now().ends_with("one says: 5\n      0.000  start, next is two: 2\n"));
+}
+
 TEST(the_log_of_the_run_before_is_kept) {
     Stick stick;
     for (const char* run : {"first:", "second:", "third:"}) {
