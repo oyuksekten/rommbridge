@@ -482,14 +482,29 @@ inline std::vector<Shot> all_shots() {
         keep(psp, "order-not-saved");
     }
 
-    // ---- Covers
+    // ---- Lists and covers
+    for (const bool room : {true, false}) {
+        Sample psp;
+        psp.open().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        psp.files.space = rb::spareBytes + (room ? 400 : 20) * MB;
+        psp.press(Key::Ok);
+        keep(psp, room ? "question-both" : "question-both-only-lists-fit");
+        if (!room) continue;
+        psp.app->key(Key::Right);
+        psp.app->key(Key::Ok);
+        ++psp.clock;
+        psp.app->tick();
+        keep(psp, "both-going");
+        psp.app->key(Key::Ok);
+        keep(psp, "question-stop-both");
+    }
     {
         Sample psp;
         psp.open().press(Key::ChangeView).press(Key::ChangeView);
         psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
         keep(psp, "covers");
         psp.files.space = rb::spareBytes + 100 * MB;
-        psp.go_to("Store the whole").press(Key::Ok);
+        psp.go_to("Download all covers").press(Key::Ok);
         keep(psp, "question-covers");
         psp.app->key(Key::Right);
         psp.app->key(Key::Ok);
@@ -508,7 +523,7 @@ inline std::vector<Shot> all_shots() {
         keep(psp, "covers-no-server");
         psp.pass(200);
         keep(psp, "covers-stopped");
-        psp.go_to("Delete").press(Key::Ok);
+        psp.go_to("Delete saved covers").press(Key::Ok);
         keep(psp, "question-covers-delete");
     }
     {
@@ -517,7 +532,7 @@ inline std::vector<Shot> all_shots() {
         psp.open_library("Super Nintendo").to_game("Copper Kid 2").press({Key::Ok, Key::Ok});
         psp.files.space = rb::spareBytes - 4 * MB;
         psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
-        psp.go_to("Store the whole").press(Key::Ok);
+        psp.go_to("Download all covers").press(Key::Ok);
         keep(psp, "question-covers-no-room");
         psp.press({Key::Right, Key::Ok}).pass(1);
         keep(psp, "covers-after-games");

@@ -402,14 +402,14 @@ TEST(nothing_is_written_or_asked_while_idle) {
 
 TEST(off_saves_no_list_and_shows_what_is_saved) {
     Shelves psp;
-    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Save lists and covers").press(Key::Ok);
+    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Save game lists").press(Key::Ok);
     const size_t home = psp.saved();
     psp.visit();
     CHECK(psp.name() == "Game 1000" && psp.saved() == home);
-    psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Save lists and covers").press(Key::Ok);
+    psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Save game lists").press(Key::Ok);
     psp.visit();
     CHECK(psp.saved() > home);
-    psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Save lists and covers").press(Key::Ok);
+    psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Save game lists").press(Key::Ok);
     psp.go_offline();
     psp.visit();
     CHECK(psp.name() == "Game 1000" && psp.view().bar == noAnswer);
@@ -488,14 +488,14 @@ TEST(a_sign_in_that_was_refused) {
     CHECK(psp.saved() == before && psp.view().kind != Kind::Library);
 }
 
-// ---- The whole library
+// ---- All of them
 
-TEST(the_whole_library_works_without_the_server) {
+TEST(all_lists_work_without_the_server) {
     Shelves psp;
     psp.site.coverTime = "1";
-    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Store the whole").press({Key::Ok, Key::Right, Key::Ok});
-    CHECK(row(psp.view(), "Store the whole").detail == "Done");
-    CHECK(psp.site.count(orders) == 12);
+    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press({Key::Ok, Key::Right, Key::Ok});
+    CHECK(row(psp.view(), "Download all game lists").detail == "Done" && row(psp.view(), "Download all covers").detail.empty());
+    CHECK(psp.site.count(orders) == 12 && psp.site.count("/cover/small") == 0);
     psp.go_offline();
     psp.visit();
     for (int i = 0; i < 6; ++i) {
@@ -505,45 +505,38 @@ TEST(the_whole_library_works_without_the_server) {
         psp.press(Key::Ok);
         CHECK(psp.view().total == 60 && !psp.name().empty() && psp.view().bar == noAnswer);
         psp.down(15);
-        CHECK(!psp.name().empty() && !psp.app->cover(psp.view().cells.at(static_cast<size_t>(psp.view().cursor)).cover).empty());
+        CHECK(!psp.name().empty());
     }
-    // Another run finds nothing to load.
-    psp.site.nets.clear();
-    const int ids = psp.site.count(byIds), pictures = psp.site.count("/cover/small");
-    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Store the whole").press(Key::Ok);
-    CHECK(!psp.view().asks && has(psp.view().message, "stored already"));
-    CHECK(psp.site.count(byIds) == ids && psp.site.count("/cover/small") == pictures);
 }
 
-TEST(a_romm_without_the_order_stores_the_covers) {
+TEST(a_romm_without_the_order_can_not_give_all_lists) {
     Shelves psp;
-    psp.site.coverTime = "1";
     psp.site.idIndex = false;
-    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Store the whole").press({Key::Ok, Key::Right, Key::Ok});
-    CHECK(row(psp.view(), "Store the whole").detail == "Done" && psp.site.count("/cover/small") == 61);
-    psp.press(Key::Ok);
-    CHECK(!psp.view().asks && has(psp.view().message, "stored already"));
+    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press({Key::Ok, Key::Right, Key::Ok});
+    CHECK(has(psp.view().message, "This RomM can't give whole game lists") && psp.view().warns && !psp.view().working);
 }
 
 // What was changed on the server, or is new or gone, is all that the next run loads.
 TEST(another_run_brings_only_what_is_new) {
     Shelves psp;
-    psp.site.coverTime = "1";
     const auto store = [&] {
-        psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Store the whole").press({Key::Ok, Key::Right, Key::Ok});
+        psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press(Key::Ok);
+        CHECK(psp.view().asks);
+        const std::string question = psp.view().message;
+        psp.press({Key::Right, Key::Ok});
+        CHECK(row(psp.view(), "Download all game lists").detail == "Done");
+        return question;
     };
-    store();
+    CHECK(has(store(), "About 61 games aren't in the saved lists. They take 38 KB on the memory stick."));
     psp.add("Game 2000", 1000);
     psp.change(11, "Game 1000b");
-    const int ids = psp.site.count(byIds), pictures = psp.site.count("/cover/small");
-    psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":61},{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":1}])";
-    store();
-    CHECK(row(psp.view(), "Store the whole").detail == "Done");
-    CHECK(psp.site.count(byIds) == ids + 1 && psp.site.count("/cover/small") == pictures + 1);
+    const int ids = psp.site.count(byIds);
+    // The count is the same, and still what has changed is found.
+    CHECK(has(store(), "All games are in the saved lists. They are compared with the server's once more."));
+    CHECK(psp.site.count(byIds) <= ids + 1);
     psp.go_offline();
     psp.visit();
     CHECK(psp.view().total == 61 && psp.name() == "Game 1000b");
-    psp.to_game("Game 1000b");
 }
 
 // ---- Memory and threads
@@ -577,7 +570,7 @@ TEST(a_list_that_is_short_of_memory) {
 TEST(all_threads_with_lists) {
     Shelves psp(200);
     psp.site.coverTime = "1";
-    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Store the whole").press(Key::Ok);
+    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press(Key::Ok);
     std::atomic<bool> over = false;
     std::vector<std::thread> threads;
     for (const Worker worker : {Worker::Jobs, Worker::Covers, Worker::Downloads})

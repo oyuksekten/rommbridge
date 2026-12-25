@@ -1,5 +1,6 @@
-// "Store the whole library": which page of the server's list and which cover come next, how many games are left, and when it gives up. It
-// asks nobody and keeps one page of names. All of it needs App's lock; what takes time is App's to do.
+// "Download all covers" and "Download all game lists", one object for each: which page of the server's list comes next, for the covers
+// which of them, how many are left, and when it gives up. It asks nobody and keeps one page of names. All of it needs App's lock;
+// what takes time is App's to do.
 #pragma once
 #ifdef RB_PSP
 #include <cstddef>
@@ -13,8 +14,9 @@ namespace rb {
 
 class AllCovers {
 public:
-    // Counting: looks up how many are saved. Counted: waits for go. The last three have ended without all of them.
-    enum class Stage { Off, Counting, Counted, Loading, Done, NoServer, NoSaving, NoRoom };
+    // Counting: looks up how many are saved. Counted: waits for go. The last four have ended without all of them. NoOrders: this RomM
+    // doesn't give whole lists.
+    enum class Stage { Off, Counting, Counted, Loading, Done, NoServer, NoSaving, NoRoom, NoOrders };
     // Server: it can't be asked now. Own: it, or the memory, had a problem that can be about this cover only.
     enum class Failure { Server, Own, Saving };
     struct Console {
@@ -43,11 +45,12 @@ public:
     void network_back();
 
     std::optional<int> to_count(uint64_t now) const;  // the platform
-    void counted(size_t saved);  // games
+    void counted(size_t saved);
     void count_failed(uint64_t now);  // the drive can't be read
 
     std::optional<Page> wanted_page(uint64_t now) const;
-    // total: how many games the console has. missing: the names of the covers to load. without: how many games needed none.
+    // total: how many games the console has. missing: the names of the covers to load. without: how many games are done
+    // without one, for the lists all.
     void page_came(int total, std::vector<std::string> missing, size_t without);
     void page_failed(Failure, uint64_t now);
 
@@ -57,6 +60,7 @@ public:
     void cover_missing() { cover_done(); }  // the server has none, or none that can be shown
     void cover_failed(Failure, uint64_t now);
     void no_room() { end(Stage::NoRoom); }
+    void no_orders() { end(Stage::NoOrders); }
 
 private:
     struct Cover {
