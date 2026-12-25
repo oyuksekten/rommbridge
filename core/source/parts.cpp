@@ -9,6 +9,8 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <iterator>
+#include <ranges>
 #include <tuple>
 #include <utility>
 
@@ -19,6 +21,7 @@ constexpr size_t sectorBytes = Parts::sectorBytes, headBytes = 32, listEntryByte
 constexpr size_t usualRead = 16 << 10;    // more than nearly every record takes, so that it comes with one read
 constexpr size_t searchBytes = 16 << 10;  // read at once while looking for the next good head
 constexpr size_t magicBytes = 4;
+constexpr size_t atOnce = 64 << 10;       // read or written with one call, for many small records
 enum Kind : uint8_t { Start = 1, Full = 2, Empty = 3, List = 4 };
 
 void put_number(std::string& to, uint64_t value, size_t bytes) {
@@ -38,7 +41,8 @@ uint64_t hash_of(std::string_view text) {
     const auto bytes = hash.done();
     return number_at(reinterpret_cast<const char*>(bytes.data()), 8);
 }
-void fill_sector(std::string& data) { data.resize((data.size() + sectorBytes - 1) / sectorBytes * sectorBytes); }
+size_t padded(size_t bytes) { return (bytes + sectorBytes - 1) / sectorBytes * sectorBytes; }
+void fill_sector(std::string& data) { data.resize(padded(data.size())); }
 
 }  // namespace
 
@@ -197,6 +201,7 @@ bool Parts::read_part(Shelf& shelf, Part& part) {
     if (result == FileResult::Failed) return skip_part(shelf);
     const auto start = got == sectorBytes ? read_head(sector) : std::nullopt;
     if (!start || start->kind != Start) {
+        shelf.gaps = shelf.gaps || shelf.next + 1 < shelf.parts.size();
         // It was begun and never finished, or it is damaged. Without its start nobody can say what it holds.
         files_.remove(path);
         shelf.parts.erase(shelf.parts.begin() + static_cast<std::ptrdiff_t>(shelf.next));
@@ -231,6 +236,7 @@ bool Parts::skip_part(Shelf& shelf) {
     if (away()) return false;
     Part& part = shelf.parts[shelf.next++];
     part.records = part.empty = 0;
+    shelf.gaps = true;
     for (Part& one : shelf.parts) one.open.reset();
     return true;
 }
@@ -270,22 +276,25 @@ bool Parts::scan(Shelf& shelf, Part& part) {
     const std::string path = path_of(shelf, part.number);
     const uint64_t size = std::min(part.size, format_.partBytes);
     bool good = part.size % sectorBytes == 0 && part.size <= format_.partBytes;
-    std::string window(searchBytes, '\0');
+    bool skipped = false;  // something that wasn't a good head
+    std::string window(std::max(searchBytes, format_.readBytes), '\0');
     uint64_t from = 0;
     size_t held = 0;
     part.records = part.empty = 0;
     for (uint64_t at = sectorBytes; at + sectorBytes <= size;) {
         if (at < from || at + sectorBytes > from + held) {
             from = at;
-            if (read_file(path, at, window.data(), good ? sectorBytes : searchBytes, held) != FileResult::Ok) return false;
+            if (read_file(path, at, window.data(), good ? format_.readBytes : window.size(), held) != FileResult::Ok) return false;
             if (held < sectorBytes) break;  // it became shorter
         }
         const auto record = read_head(window.data() + (at - from));
         if (!record || at + uint64_t{sectors(*record)} * sectorBytes > size) {
             good = false;
+            skipped = true;
             at += sectorBytes;
             continue;
         }
+        shelf.gaps = shelf.gaps || skipped;
         if (record->kind == Full || record->kind == Empty) {
             make_room(shelf, 1);
             shelf.records.push_back({record->key.index(), record->key.version, part.number << sectorBits_ | static_cast<uint32_t>(at / sectorBytes)});
@@ -369,62 +378,162 @@ void Parts::spoiled(const std::string& origin, const std::string& name, const Ke
     if (Entry* const entry = find(shelf_of(origin, name), key); entry && entry->version == key.version) entry->version = damaged;
 }
 
+uint32_t Parts::version_of(const std::string& origin, const std::string& name, uint32_t record) {
+    const Entry* const entry = find(shelf_of(origin, name), {record, 0});
+    return entry ? entry->version : damaged;
+}
+
+std::vector<std::optional<std::string>> Parts::read_all(const std::string& origin, const std::string& name,
+                                                        const std::vector<uint32_t>& records) {
+    std::vector<std::optional<std::string>> all(records.size());
+    Shelf& shelf = shelf_of(origin, name);
+    if (away() || !shelf.known) return all;
+    std::vector<std::pair<uint32_t, size_t>> places;  // and which one of `records` it is
+    for (size_t i = 0; i < records.size(); ++i)
+        if (const Entry* const entry = find(shelf, {records[i], 0}); entry && entry->version != damaged) places.emplace_back(entry->place, i);
+    std::ranges::sort(places);
+    std::string window;
+    uint32_t number = 0;
+    uint64_t from = 0;
+    size_t held = 0;
+    for (const auto& [place, i] : places) {
+        const Key key{records[i], version_of(origin, name, records[i])};
+        if (key.version == damaged) continue;  // its part has gone just now
+        const uint64_t at = uint64_t{sector_at({.place = place})} * sectorBytes;
+        const auto whole = [&]() -> std::optional<Head> {
+            if (number != part_at({.place = place}) || at < from || at + headBytes > from + held) return {};
+            auto head = read_head(window.data() + (at - from));
+            return head && at + headBytes + head->length <= from + held ? head : std::nullopt;
+        };
+        std::optional<Head> head = whole();
+        if (!head) {
+            // From here to the last one that is near.
+            const auto last = std::ranges::find_if(places | std::views::reverse, [&](const auto& other) {
+                return part_at({.place = other.first}) == part_at({.place = place}) &&
+                       (other.first - place) * sectorBytes + usualRead <= atOnce;
+            });
+            const size_t wanted = last == places.rend() || last->first < place ? usualRead : (last->first - place) * sectorBytes + usualRead;
+            window.resize(std::max(window.size(), wanted));
+            number = part_at({.place = place});
+            from = at;
+            if (read_file(path_of(shelf, number), at, window.data(), wanted, held) != FileResult::Ok) held = 0;
+            if (away()) return all;
+            head = whole();
+        }
+        const char* const data = window.data() + (at - from) + headBytes;
+        if (head && head->key.index() == key.index() && head->key.version == key.version && head->kind == Full && sum_of(data, head->length) == head->sum) {
+            all[i].emplace(data, head->length);
+        } else if (std::string one; read(origin, name, key, one) == Read::Ok) {  // a long one. When it is damaged, this notes it
+            all[i] = std::move(one);
+        }
+    }
+    return all;
+}
+
+void Parts::keep_only(const std::string& origin, const std::string& name, const std::function<bool(uint32_t record)>& keeps) {
+    Shelf& shelf = shelf_of(origin, name);
+    if (shelf.known) std::erase_if(shelf.records, [&](const Entry& entry) { return !keeps(entry.name); });
+}
+
 Parts::Saved Parts::save(const std::string& origin, const std::string& name, const Key& key, std::string_view data, int row) {
     if (data.size() > format_.longest) return Saved::TooLong;
+    return save_all(origin, name, {{key, std::string(data)}}, row);
+}
+
+Parts::Saved Parts::save_all(const std::string& origin, const std::string& name, const std::vector<Record>& records, int row) {
+    if (std::ranges::any_of(records, [&](const Record& record) { return record.data.size() > format_.longest; })) return Saved::TooLong;
     const uint64_t now = seconds_();
     if (away() || (now < fullUntil_ && fullUntil_ - now <= pauseSeconds)) return Saved::Failed;
-    std::string added = head_of({data.empty() ? Empty : Full, key, static_cast<uint32_t>(data.size()), sum_of(data.data(), data.size())});
-    added.reserve(2 * sectorBytes + added.size() + data.size());
-    added += data;
-    fill_sector(added);
-
-    uint64_t free = 0;
-    if (files_.free_bytes(folder_, free) != FileResult::Ok) return failed(), Saved::Failed;
-    if (free < spareBytes + added.size() + sectorBytes) return Saved::NoRoom;
-
     Shelf& shelf = shelf_of(origin, name);
+    const auto is_here = [&](const Record& record) {
+        const Entry* const old = shelf.known ? find(shelf, record.key) : nullptr;
+        return old && old->version == record.key.version;
+    };
+    if (std::ranges::all_of(records, is_here)) return Saved::Ok;
+    uint64_t bytes = sectorBytes, free = 0;
+    for (const Record& record : records)
+        if (!is_here(record)) bytes += padded(headBytes + record.data.size());
+    if (files_.free_bytes(folder_, free) != FileResult::Ok) return failed(), Saved::Failed;
+    if (free < spareBytes + bytes) return Saved::NoRoom;
     if (!shelf.known) return Saved::Failed;
-    const Entry* const old = find(shelf, key);
-    if (old && old->version == key.version) return Saved::Ok;
-    const uint32_t oldPart = old ? part_at(*old) : 0;
+
+    std::vector<uint32_t> oldParts;
+    for (const Record& record : records)
+        if (const Entry* const old = find(shelf, record.key); old && old->version != record.key.version && !std::ranges::contains(oldParts, part_at(*old)))
+            oldParts.push_back(part_at(*old));
+    const Saved result = add_records(shelf, records, row);
+    if (result == Saved::Ok)
+        for (const uint32_t part : oldParts) remove_worn(shelf, part, row);
+    return result;
+}
+
+// The one that this row goes on in, when it is as it was left. Null without one. When it isn't, the shelf is Unread again.
+Parts::Part* Parts::open_part(Shelf& shelf, int row) {
     const auto open = std::ranges::find(shelf.parts, std::optional(row), &Part::open);
-    Part* part = open == shelf.parts.end() ? nullptr : &*open;
-    if (part) {
-        uint64_t size = 0;
-        const FileResult result = size_of(path_of(shelf, part->number), size);
-        if (away()) return Saved::Failed;
-        if (result != FileResult::Ok || size != part->size) {  // another program has changed or deleted it
-            shelf = Shelf{.start = shelf.start};
+    if (open == shelf.parts.end()) return nullptr;
+    uint64_t size = 0;
+    const FileResult result = size_of(path_of(shelf, open->number), size);
+    if (away()) return nullptr;
+    if (result == FileResult::Ok && size == open->size && size > 0) return &*open;
+    shelf = Shelf{.start = shelf.start};  // another program has changed or deleted it, or it was only begun when the memory ran out
+    return nullptr;
+}
+
+// Those that aren't here. There is room for them.
+Parts::Saved Parts::add_records(Shelf& shelf, const std::vector<Record>& records, int row) {
+    Part* part = open_part(shelf, row);
+    if (away() || !shelf.known) return Saved::Failed;
+    make_room(shelf, records.size());  // so that nothing can throw once they are saved
+    std::vector<Entry> added;
+    added.reserve(records.size());
+    for (size_t next = 0; next < records.size();) {
+        std::string data;
+        uint32_t number = part ? part->number : 0, empty = 0;
+        uint64_t size = part ? part->size : 0;
+        added.clear();
+        const size_t first = next;
+        for (; next < records.size() && data.size() < atOnce; ++next) {
+            const auto& [key, content] = records[next];
+            const Entry* const old = find(shelf, key);
+            if (old && old->version == key.version) continue;
+            const size_t bytes = padded(headBytes + content.size());
+            // The newer one of two records has to be in the later part.
+            const bool fits = size + bytes + listSectors_ * sectorBytes <= format_.partBytes &&
+                              (part ? part->records : 0) + added.size() < format_.mostRecords && (!old || part_at(*old) <= number);
+            if (part && !fits) break;
+            if (!part) {
+                number = shelf.parts.empty() ? 1 : shelf.parts.back().number + 1;
+                if (number >= 1u << (32 - sectorBits_)) return Saved::NoRoom;
+                shelf.parts.push_back({.number = number, .open = row});
+                part = &shelf.parts.back();
+                data = head_of({Start, {static_cast<uint64_t>(row), format_.version}, 0, sum_of("", 0)});
+                fill_sector(data);
+                size = data.size();
+            }
+            if (data.empty()) data.reserve(sectorBytes + bytes);
+            added.push_back({key.index(), key.version, number << sectorBits_ | static_cast<uint32_t>(size / sectorBytes)});
+            data += head_of({content.empty() ? Empty : Full, key, static_cast<uint32_t>(content.size()), sum_of(content.data(), content.size())});
+            data += content;
+            fill_sector(data);
+            size += bytes;
+            empty += content.empty();
+        }
+        if (added.empty()) {
+            if (next < records.size() && next == first) {  // full
+                close_part(shelf, *part);
+                part = nullptr;
+            }
+            continue;
+        }
+        if (!add(shelf, *part, data)) {
+            fullUntil_ = seconds_() + pauseSeconds;
+            if (part->size == 0) shelf.parts.pop_back();
             return Saved::Failed;
         }
-        // The newer one of two records has to be in the later part.
-        if (part->size + added.size() + listSectors_ * sectorBytes > format_.partBytes || part->records >= format_.mostRecords || oldPart > part->number) {
-            close_part(shelf, *part);
-            part = nullptr;
-        }
+        part->records += static_cast<uint32_t>(added.size());
+        part->empty += empty;
+        for (const Entry& entry : added) put(shelf, entry);
     }
-    make_room(shelf, 1);  // so that nothing can throw once it is saved
-    if (!part) {
-        const uint32_t number = shelf.parts.empty() ? 1 : shelf.parts.back().number + 1;
-        if (number >= 1u << (32 - sectorBits_)) return Saved::NoRoom;
-        std::string start = head_of({Start, {static_cast<uint64_t>(row), format_.version}, 0, sum_of("", 0)});
-        fill_sector(start);
-        added.insert(0, start);
-        shelf.parts.push_back({.number = number, .open = row});
-        part = &shelf.parts.back();
-    }
-    const bool isNew = part->size == 0;
-    const uint32_t number = part->number;
-    const auto sector = static_cast<uint32_t>(part->size / sectorBytes + (isNew ? 1 : 0));
-    if (!add(shelf, *part, added)) {
-        fullUntil_ = now + pauseSeconds;
-        if (part->size == 0) shelf.parts.pop_back();
-        return Saved::Failed;
-    }
-    ++part->records;
-    if (data.empty()) ++part->empty;
-    put(shelf, {key.index(), key.version, number << sectorBits_ | sector});
-    if (oldPart != 0 && oldPart != number) remove_worn(shelf, oldPart);
     return Saved::Ok;
 }
 
@@ -461,10 +570,57 @@ void Parts::close_part(Shelf& shelf, Part& part) {
     part.open.reset();
 }
 
-// Deletes a part of which hardly anything is left. Those few records are loaded again.
-void Parts::remove_worn(Shelf& shelf, uint32_t number) {
+// Deletes a part of which hardly anything is left. Without movesLast those few records are loaded again.
+void Parts::remove_worn(Shelf& shelf, uint32_t number, int row) {
     const Part* const part = part_of(shelf, number);
-    if (part && !part->open && live(shelf, number) * 4 < part->records && files_.remove(path_of(shelf, number))) forget_part(shelf, number);
+    if (!part || part->open || live(shelf, number) * 4 >= part->records) return;
+    if (format_.movesLast && !move_last(shelf, number, row)) return;
+    if (files_.remove(path_of(shelf, number))) forget_part(shelf, number);
+}
+
+// Saves what is left in this part once more, in the open one. False when it has to stay.
+bool Parts::move_last(Shelf& shelf, uint32_t number, int row) {
+    uint64_t free = 0;
+    if (files_.free_bytes(folder_, free) != FileResult::Ok || free < spareBytes + format_.partBytes) return false;
+    std::vector<Entry> left;
+    std::ranges::copy_if(shelf.records, std::back_inserter(left), [&](const Entry& entry) { return part_at(entry) == number && entry.version != damaged; });
+    std::ranges::sort(left, {}, &Entry::place);
+    // Those that aren't in the open part yet, when it ends early.
+    struct Undo {
+        Shelf& shelf;
+        const std::vector<Entry>& left;
+        ~Undo() {
+            for (const Entry& entry : left)
+                if (Entry* const now = find(shelf, {entry.name, 0}); now && now->place == entry.place) now->version = entry.version;
+        }
+    } const undo{shelf, left};
+    const std::string path = path_of(shelf, number);
+    std::string data;
+    for (size_t next = 0; next < left.size();) {
+        std::vector<Record> records;
+        for (size_t bytes = 0; next < left.size() && bytes < atOnce; ++next) {
+            const Entry& entry = left[next];
+            size_t got = 0;
+            data.resize(headBytes + format_.longest);
+            if (read_file(path, uint64_t{sector_at(entry)} * sectorBytes, data.data(), usualRead, got) != FileResult::Ok) return false;
+            const auto head = got >= headBytes ? read_head(data.data()) : std::nullopt;
+            const size_t whole = head ? headBytes + head->length : 0;
+            if (whole > got) {
+                size_t more = 0;
+                if (read_file(path, uint64_t{sector_at(entry)} * sectorBytes + got, data.data() + got, whole - got, more) != FileResult::Ok) return false;
+                got += more;
+            }
+            Entry* const now = find(shelf, {entry.name, 0});
+            if (!now) continue;
+            const bool good = head && got >= whole && head->key.index() == entry.name && head->key.version == entry.version &&
+                              sum_of(data.data() + headBytes, head->length) == head->sum;
+            if (good) records.push_back({head->key, data.substr(headBytes, head->length)});
+            now->version = damaged;  // so that it is saved again
+            bytes += whole;
+        }
+        if (add_records(shelf, records, row) != Saved::Ok) return false;
+    }
+    return true;
 }
 
 // ---- All of them
@@ -491,18 +647,19 @@ bool Parts::server_folders(std::vector<std::string>& folders) {
 }
 
 // The parts in a server's folder. False when it can't be read.
-bool Parts::files_below(const std::string& folder, std::vector<std::string>& paths) {
+// others: and what Format::others names.
+bool Parts::files_below(const std::string& folder, std::vector<std::string>& paths, bool others) {
     std::vector<std::string> names;
     if (files_.list(folder, names) == FileResult::Failed) return false;
     for (const std::string& name : names)
-        if (lower(name).ends_with(format_.ending)) paths.push_back(folder + "/" + name);
+        if (lower(name).ends_with(format_.ending) || (others && format_.others && format_.others(lower(name)))) paths.push_back(folder + "/" + name);
     return true;
 }
 
 // All servers' parts. False when they can't be read.
 bool Parts::list_all(std::vector<std::string>& paths) {
     std::vector<std::string> servers;
-    return server_folders(servers) && std::ranges::all_of(servers, [&](const std::string& server) { return files_below(server, paths); });
+    return server_folders(servers) && std::ranges::all_of(servers, [&](const std::string& server) { return files_below(server, paths, true); });
 }
 
 bool Parts::remove_old() {
@@ -511,7 +668,7 @@ bool Parts::remove_old() {
         std::vector<std::string> servers, paths;
         if (!server_folders(servers)) return failed();
         for (const std::string& server : servers)
-            if (!files_below(server, paths) && !drive_answers()) return failed();
+            if (!files_below(server, paths, false) && !drive_answers()) return failed();
         toLookAt_ = std::move(paths);
     }
     if (toLookAt_->empty()) return false;
@@ -546,7 +703,7 @@ bool Parts::count() {
 
 bool Parts::remove_folder(const std::string& folder, const std::function<bool()>& goesOn) {
     std::vector<std::string> paths;
-    bool all = files_below(folder, paths);
+    bool all = files_below(folder, paths, true);
     for (const std::string& path : paths) {
         if (!goesOn()) return false;
         uint64_t size = 0;

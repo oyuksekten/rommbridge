@@ -13,6 +13,7 @@
 #pragma once
 #include "rb/files.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -36,6 +37,14 @@ public:
         uint64_t partBytes;       // the most of a part: a power of 2, at most 32 MB
         uint32_t mostRecords;     // in a part. Its list takes 10 bytes for each
         uint32_t longest;         // of a record
+        // How much is read at once while a part without a list is looked through: a sector when its records are large, so that they
+        // are skipped, and much more when they are small.
+        size_t readBytes = sectorBytes;
+        // What is left in a part that is nearly all old is saved once more before that part is deleted. Else it is lost with it.
+        bool movesLast = false;
+        // Whether another file in a server's folder, by its name in small letters, is of the same owner: then it is counted and
+        // deleted with the parts.
+        bool (*others)(std::string_view name) = nullptr;
     };
     struct Key {
         uint64_t name = 0;     // in one shelf the lower 32 bits have to be enough to tell two records apart
@@ -68,6 +77,27 @@ public:
     void spoiled(const std::string& origin, const std::string& name, const Key&);
     // row: 0 or 1. Records of different rows are never in one part.
     Saved save(const std::string& origin, const std::string& name, const Key&, std::string_view data, int row);
+
+    struct Record {
+        Key key;
+        std::string data;
+    };
+    // The same for many, with as few writes as there can be. The names differ. They are saved in this order, so that after a power
+    // loss, or after Failed, the first ones are there. TooLong: one of them is, and none was saved.
+    Saved save_all(const std::string& origin, const std::string& name, const std::vector<Record>&, int row);
+    // The version of the record that is saved with this name, `damaged` when there is none. Uses no files.
+    uint32_t version_of(const std::string& origin, const std::string& name, uint32_t record);
+    // Reads those that are saved, in whichever version, with as few reads as there can be. In the same order.
+    std::vector<std::optional<std::string>> read_all(const std::string& origin, const std::string& name, const std::vector<uint32_t>& records);
+    // Whether some record may be missing while an older one of the same name is still here, because a part is damaged or can't be
+    // read. Not for the end of a part that a power loss has cut: what came later isn't there either.
+    bool has_gaps(const std::string& origin, const std::string& name) { return shelf_of(origin, name).gaps; }
+    // Only those that `keeps` wants stay known. The others go with their part once hardly anything is left of it.
+    void keep_only(const std::string& origin, const std::string& name, const std::function<bool(uint32_t record)>& keeps);
+    // The folder for a server's files. For the owner's other files, whose changes it tells with other_changed.
+    std::string server_folder(const std::string& origin) const;
+    void other_changed(uint64_t before, uint64_t now) { used_ = used_ - std::min(used_, before) + now; }
+    bool away() const { return seconds_() < awayUntil_; }
 
     // What the records of the shelves that were read take, without the empty ones.
     struct Taken {
@@ -108,6 +138,7 @@ private:
         std::vector<Part> parts = {};     // by number
         size_t next = 0;            // the part to read next
         bool listed = false, known = false;
+        bool gaps = false;  // see has_gaps
     };
     struct Head {
         uint8_t kind = 0;
@@ -122,9 +153,7 @@ private:
     uint32_t part_at(const Entry& entry) const { return entry.place >> sectorBits_; }
     uint32_t sector_at(const Entry& entry) const { return entry.place & ((1u << sectorBits_) - 1); }
 
-    std::string server_folder(const std::string& origin) const;
     Shelf& shelf_of(const std::string& origin, const std::string& name);
-    bool away() const { return seconds_() < awayUntil_; }
     bool failed();
     bool drive_answers();
     template <typename Call>
@@ -147,9 +176,12 @@ private:
     void forget_part(Shelf&, uint32_t number);
     bool add(Shelf&, Part&, const std::string& data);
     void close_part(Shelf&, Part&);
-    void remove_worn(Shelf&, uint32_t number);
+    Part* open_part(Shelf&, int row);
+    Saved add_records(Shelf&, const std::vector<Record>&, int row);
+    void remove_worn(Shelf&, uint32_t number, int row);
+    bool move_last(Shelf&, uint32_t number, int row);
     bool server_folders(std::vector<std::string>& folders);
-    bool files_below(const std::string& folder, std::vector<std::string>& paths);
+    bool files_below(const std::string& folder, std::vector<std::string>& paths, bool others);
     bool remove_folder(const std::string& folder, const std::function<bool()>& goesOn);
 
     Files& files_;
