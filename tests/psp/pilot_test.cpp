@@ -1,6 +1,7 @@
 // Sleep, Wi-Fi and the queue together, on a made-up PSP with the real App.
 #include "pilot.hpp"
 
+#include "../short_memory.hpp"
 #include "app_tools_psp.hpp"
 
 namespace {
@@ -244,6 +245,31 @@ TEST(a_low_battery_holds_the_queue_and_does_not_sleep) {
     machine.sensors.charger = true;
     machine.run(20'000);
     CHECK(machine.psp.holds("ms0:/ISO/Alpha.iso"));
+}
+
+// The memory can run out in any step. The queue is held all the same, a step later.
+TEST(a_hold_that_failed_is_said_again) {
+    bool failed = true;
+    for (int works = 0; failed; ++works) {
+        CHECK(works < 2000);
+        if (works >= 2000) return;
+        Machine machine;
+        machine.run(9000);
+        machine.goesOn = false;
+        machine.psp.download_one("Alpha");
+        machine.sensors.battery = 10;
+        try {
+            const ShortMemory shortMemory(works);
+            machine.step();
+        } catch (const std::bad_alloc&) {
+        }
+        failed = ShortMemory::failed();
+        machine.run(300);
+        CHECK(machine.psp.app->holding() && machine.online());
+        machine.sensors.charger = true;
+        machine.run(300);
+        CHECK(!machine.psp.app->holding());
+    }
 }
 
 TEST(closing_waits_for_nothing) {

@@ -54,7 +54,10 @@ void Pilot::step(const Sensors& sensors) {
                                                   .working = sensors.working,
                                                   .holding = app_->holding(),
                                                   .shouldSleep = app_->should_sleep()});
-    if (decision.hold != hold_) app_->hold(hold_ = decision.hold);
+    if (decision.hold != hold_) {
+        app_->hold(decision.hold);  // without memory it throws, and the next step says it again
+        hold_ = decision.hold;
+    }
     joiner_.let_go(!hold_.empty());
     const bool cameOnline = joiner_.came_online();
     if (decision.networkBack || cameOnline) app_->network_back();
