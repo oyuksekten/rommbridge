@@ -84,7 +84,8 @@ private:
 
 // One round of the Covers thread. False when there was nothing to do, so that it waits a moment. Both have their turn in each
 // round: App fetches the pictures around the cursor for a long time, and the one at the cursor is there first.
-bool covers_round(rb::App& app, Decoder& decoder);
+// stopping: the app ends, so nobody looks at a picture any more.
+bool covers_round(rb::App& app, Decoder& decoder, bool stopping);
 
 // Keeps those that were used last.
 class Recent {

@@ -196,7 +196,7 @@ bool Decoder::work() try {
     return false;
 }
 
-bool covers_round(rb::App& app, Decoder& decoder) {
-    const bool decoded = decoder.work(), fetched = app.work(rb::Worker::Covers);
+bool covers_round(rb::App& app, Decoder& decoder, bool stopping) {
+    const bool decoded = !stopping && decoder.work(), fetched = app.work(rb::Worker::Covers);
     return decoded || fetched;
 }

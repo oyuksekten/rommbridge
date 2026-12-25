@@ -1,6 +1,7 @@
 // RomMBridge for PSP: starts the console's parts, reads the buttons, shows App's View and runs App's threads. What it decides
 // is in the files beside it, which the PC tests cover.
 #include "../../ps3/source/request_log.hpp"
+#include "choice.hpp"
 #include "disk.hpp"
 #include "files_psp.hpp"
 #include "input.hpp"
@@ -9,6 +10,7 @@
 #include "notices.hpp"
 #include "osk_text.hpp"
 #include "pilot.hpp"
+#include "rb/worker_loop.hpp"
 #include "screen_psp.hpp"
 #include "shell.hpp"
 #include "window_psp.hpp"
@@ -31,6 +33,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <ctime>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -70,11 +73,33 @@ int power_changed(int, int events, void*) {
     powerEvents |= static_cast<uint32_t>(events);
     return 0;
 }
-int callback_thread(SceSize, void*) {
-    sceKernelRegisterExitCallback(sceKernelCreateCallback("rb-exit", exit_asked, nullptr));
-    scePowerRegisterCallback(0, sceKernelCreateCallback("rb-power", power_changed, nullptr));
-    sceKernelSleepThreadCB();
-    return 0;
+
+// What the PSP said to each of the two. Below 0 it is an error's number.
+struct Callbacks {
+    int exit = -1, power = -1;
+    std::atomic<bool> known{false};
+};
+int callback_thread(SceSize, void* argument) {
+    Callbacks& callbacks = **static_cast<Callbacks**>(argument);
+    const SceUID exit = sceKernelCreateCallback("rb-exit", exit_asked, nullptr);
+    callbacks.exit = exit < 0 ? exit : sceKernelRegisterExitCallback(exit);
+    const SceUID power = sceKernelCreateCallback("rb-power", power_changed, nullptr);
+    callbacks.power = power < 0 ? power : scePowerRegisterCallback(-1, power);  // -1: any free place, and its number comes back
+    callbacks.known = true;
+    for (;;) sceKernelSleepThreadCB();
+}
+// Returns when both are known: main locks the power switch only when somebody hears of it.
+const Callbacks& register_callbacks() {
+    static Callbacks callbacks;  // the thread stays until the end
+    Callbacks* const argument = &callbacks;
+    const SceUID thread = sceKernelCreateThread("rb-callbacks", callback_thread, 0x11, 0x1000, THREAD_ATTR_USER, nullptr);
+    const int started = thread < 0 ? thread : sceKernelStartThread(thread, sizeof argument, const_cast<Callbacks**>(&argument));
+    if (started < 0) {
+        callbacks.exit = callbacks.power = started;
+        return callbacks;
+    }
+    while (!callbacks.known) sceKernelDelayThread(1000);
+    return callbacks;
 }
 
 // ---- Memory
@@ -169,11 +194,13 @@ void full_speed() { scePowerSetClockFrequency(333, 333, 166); }
 
 class Program {
 public:
-    explicit Program(std::string folder) : folder_(std::move(folder)) {}
+    Program(std::string folder, const Callbacks& callbacks) : folder_(std::move(folder)), callbacks_(callbacks) {}
 
     void run() {
         heap_.measure();
         log_.add("---- start, PSP model, 0 is 1000, 1 is 2000, 2 is 3000, 4 is Go:", kuKernelGetModel());
+        if (callbacks_.exit < 0) log_.add("FAIL the callback for the end:", callbacks_.exit);
+        if (callbacks_.power < 0) log_.add("FAIL the callback for power, so the switch isn't locked:", callbacks_.power);
         note_memory();
         full_speed();
         const bool screen = display_.start() && shell_start();
@@ -237,7 +264,9 @@ private:
         if (!problem_.empty()) return;
         log_.add("network start, 0 is good:", net::start());
         psp::dns_set_stop(&stopping_);
-        find_connection_of_before();
+        choice_.find();
+        pilot_.wifi().chosen(choice_.id() != 0);
+        if (choice_.id() == 0) choose_network();
         lock_switch(true);  // it only tells the app now, which saves first
         app_ = std::make_unique<rb::App>(rb::Outside{
             .files = files_,
@@ -249,7 +278,7 @@ private:
             .wait = [](int seconds) { sceKernelDelayThread(static_cast<SceUInt>(seconds) * 1'000'000); },
             .random = random_,
             .log = [this](const char* what, long long value) { log_.add(what, value); },
-            .networkName = [this] { return networkName_; },
+            .networkName = [this] { return choice_.network(); },
             .chooseNetwork = [this] { choose_network(); }});
         app_->rejoin_with([this] {
             log_.add("Wi-Fi: leaving and joining again");
@@ -260,25 +289,27 @@ private:
     }
 
     bool start_threads() {
-        // After stopping_ each goes on until nothing is left, because App finishes something then.
         const auto until_stopped = [this](std::function<bool()> work, int pauses) {
             return [this, work = std::move(work), pauses] {
-                for (;;) {
-                    const bool last = stopping_;
-                    bool more = false;
-                    try {
-                        more = work();
-                    } catch (const std::bad_alloc&) {
-                        ++shortMemory_;  // the next round tries again
-                    }
-                    if (more) continue;
-                    if (last) return;
-                    for (int i = 0; i < pauses && !stopping_; ++i) sceKernelDelayThread(100'000);
-                }
+                rb::work_until_stopped(
+                    [&] {
+                        try {
+                            return work();
+                        } catch (const std::bad_alloc&) {
+                            ++shortMemory_;
+                        } catch (const std::exception&) {
+                            ++threadErrors_;
+                        }
+                        return false;  // the next round tries again
+                    },
+                    [&] { return stopping_.load(); },
+                    [&] {
+                        for (int i = 0; i < pauses && !stopping_; ++i) sceKernelDelayThread(100'000);
+                    });
             };
         };
         runs_ = {until_stopped([this] { return app_->work(rb::Worker::Jobs); }, 1),
-                 until_stopped([this] { return covers_round(*app_, decoder_); }, 1),
+                 until_stopped([this] { return covers_round(*app_, decoder_, stopping_); }, 1),
                  until_stopped([this] { return app_->work(rb::Worker::Downloads); }, 10),
                  until_stopped(
                      [this] {
@@ -295,24 +326,6 @@ private:
 
     // ---- The connection that the player has chosen
 
-    std::string connection_path() const { return rb::data_folder() + "/wifi.txt"; }
-
-    void find_connection_of_before() {
-        const int id = connection_in(small_file(connection_path(), 16));
-        use_connection(id);
-        log_.add("Wi-Fi connection chosen before, 0 is none:", connection_);
-        if (connection_ == 0) choose_network();
-    }
-    void use_connection(int id) {
-        connection_ = 0;
-        networkName_.clear();
-        for (const Connection& one : net::saved()) {
-            if (one.id != id) continue;
-            connection_ = id;
-            networkName_ = one.network.empty() ? one.name : one.network;
-        }
-        pilot_.wifi().chosen(connection_ != 0);
-    }
     void choose_network() {
         choosing_ = true;
         pilot_.wifi().make_way();
@@ -322,17 +335,9 @@ private:
         pilot_.wifi().window_closed(joined);  // first, because the rest needs memory
         log_.add("Wi-Fi window closed, result:", display_.result());
         log_.add("Wi-Fi window closed, joined:", joined);
-        int id = connection_;
-        if (joined) {
-            const Connection one = net::joined();
-            if (const int found = find_connection(net::saved(), one.name, one.network); found != 0) id = found;
-            else log_.add("Wi-Fi: the joined connection isn't among the saved ones");
-        }
-        const bool isNew = id != connection_;
-        use_connection(id);  // the player can have deleted it there
-        if (isNew && connection_ != 0 && !files_.write_atomic(connection_path(), connection_file(connection_)))
-            log_.add("FAIL the choice of the connection wasn't saved");
-        if (connection_ == 0 && !joined) notice_.say(wifi_notice(Joiner::Trouble::NothingChosen), time);
+        choice_.window_closed(joined);
+        pilot_.wifi().chosen(choice_.id() != 0);
+        if (choice_.id() == 0 && !joined) notice_.say(wifi_notice(Joiner::Trouble::NothingChosen), time);
         if (display_.result() < 0) notice_.say("The PSP's Wi-Fi window didn't open. Try again in Settings.", time);
     }
 
@@ -344,6 +349,9 @@ private:
         } catch (const std::bad_alloc&) {
             // This frame is left out, and with it perhaps a key. The next one draws all again.
             ++shortMemory_;
+            shell_->forget();
+        } catch (const std::exception&) {
+            ++frameErrors_;
             shell_->forget();
         }
         if (screen_.is_off()) sceKernelDelayThread(50'000);  // there may be no pictures to wait for
@@ -508,19 +516,26 @@ private:
         note_memory();
         log_.add("slowest drawing in ms:", std::exchange(slowestDrawing_, 0));
         log_.add("battery in percent, -1 is none:", battery_);
+        note_errors();
+    }
+    // Without the errors' own texts, because those can have something from the server.
+    void note_errors() {
         if (const int count = shortMemory_.exchange(0); count > 0) log_.add("too little memory, times:", count);
+        if (const int count = threadErrors_.exchange(0); count > 0) log_.add("FAIL other errors in the threads, times:", count);
+        if (const int count = std::exchange(frameErrors_, 0); count > 0) log_.add("FAIL other errors in a frame, times:", count);
     }
 
     // ---- Sleep, for pilot.hpp
 
     void lock_switch(bool on) {
-        if (std::exchange(switchLocked_, on) == on) return;
+        if (switchLocked_ == on || (on && callbacks_.power < 0)) return;
         const int code = on ? scePowerLock(0) : scePowerUnlock(0);
         if (code < 0) log_.add(on ? "FAIL locking the power switch:" : "FAIL unlocking the power switch:", code);
+        else switchLocked_ = on;
     }
     bool join() {
         log_.add("Wi-Fi: joining");
-        return net::join(connection_);
+        return net::join(choice_.id());
     }
     // The PSP's own window has the network while it is open.
     void leave() {
@@ -560,7 +575,10 @@ private:
             }
         }
         const bool ended = all_ended();
-        log_.add(ended ? "ended after ms:" : "ended without all threads after ms:", now() - start);
+        log_.add(ended ? "ended after ms:" : "FAIL ended without all threads after ms:", now() - start);
+        for (size_t i = 0; i < threads_.size(); ++i)
+            if (!threads_[i].ended()) log_.add("still running, 0 jobs, 1 covers, 2 downloads, 3 log:", static_cast<long long>(i));
+        note_errors();
         // A thread that still runs has App, the network and perhaps the stick, so those are left to the PSP then.
         if (ended) {
             for (Thread& thread : threads_) thread.join();
@@ -571,8 +589,9 @@ private:
             psp::dns_set_stop(nullptr);
             net::stop();
             display_.stop();
-            log_.write();
         }
+        // Not while that thread hangs in a write: this one would then wait for it, and the app never end.
+        if (threads_.back().ended()) log_.write();
         for (int i = 0; i < 10 && screen_.is_off(); ++i) {
             screen_.turn_on();
             sceKernelDelayThread(20'000);
@@ -582,6 +601,7 @@ private:
     }
 
     const std::string folder_;
+    const Callbacks& callbacks_;
     Heap heap_;
     Log log_{rb::data_folder() + "/app.log", rb::data_folder() + "/app.old.log", now};
     std::array<rb::Activity, 3> activities_;  // in the order of rb::Worker
@@ -590,7 +610,8 @@ private:
     Screen screen_{[this](const std::string& line) { log_.add(line); }};
     PspFiles files_;
     std::atomic<bool> stopping_{false};
-    std::atomic<int> shortMemory_{0};
+    std::atomic<int> shortMemory_{0}, threadErrors_{0};  // since the last report
+    int frameErrors_ = 0;
     std::array<uint8_t, 16> random_ = {};
     std::unique_ptr<rb::App> app_;
     std::string problem_;
@@ -611,8 +632,8 @@ private:
     rb::View view_;
     Notice notice_;
 
-    int connection_ = 0;       // that the player has chosen; 0: none
-    std::string networkName_;  // its name, only for the screen
+    Choice choice_{files_, rb::data_folder() + "/wifi.txt",
+                   {.saved = net::saved, .joined = net::joined, .log = [this](const char* what, long long value) { log_.add(what, value); }}};
     bool choosing_ = false;    // the PSP's Wi-Fi window comes as soon as Wi-Fi was left
     bool online_ = false;      // these two as in the log
     Joiner::Trouble trouble_ = Joiner::Trouble::None;
@@ -631,8 +652,7 @@ private:
 
 int main(int argc, char* argv[]) {
     now();
-    const SceUID callbacks = sceKernelCreateThread("rb-callbacks", callback_thread, 0x11, 0x1000, THREAD_ATTR_USER, nullptr);
-    if (callbacks >= 0) sceKernelStartThread(callbacks, 0, nullptr);
+    const Callbacks& callbacks = register_callbacks();
     sceCtrlSetSamplingCycle(0);
     sceCtrlSetSamplingMode(PSP_CTRL_MODE_ANALOG);
 
@@ -644,6 +664,6 @@ int main(int argc, char* argv[]) {
     disk::make_folder(rb::data_folder());
 
     // Never deleted: a thread that didn't end in time still uses it.
-    (new Program(folder))->run();
+    (new Program(folder, callbacks))->run();
     return 0;
 }

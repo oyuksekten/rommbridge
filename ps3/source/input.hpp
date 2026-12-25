@@ -1,6 +1,7 @@
 // What the buttons mean, and when. Without anything of the console, so that the PC tests cover it.
 #pragma once
 #include "rb/app.hpp"
+#include "rb/worker_loop.hpp"
 
 #include <cstdint>
 #include <optional>
@@ -94,14 +95,4 @@ private:
     int64_t next_ = 0;
 };
 
-// What each thread does: work() until there is nothing left, then wait(). After stopping() it goes on until work() has
-// nothing left, because App finishes something then.
-template <typename Work, typename Stopping, typename Wait>
-void work_until_stopped(Work work, Stopping stopping, Wait wait) {
-    for (;;) {
-        const bool last = stopping();
-        if (work()) continue;
-        if (last) return;
-        wait();
-    }
-}
+using rb::work_until_stopped;  // what each thread does

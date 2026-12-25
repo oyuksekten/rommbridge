@@ -83,7 +83,7 @@ build() {
   core=(core/source/*.cpp shared/ui/sbui/nav.cpp)
   # The parts of the console's app that use nothing of the console.
   if [ "$console" = ps3 ]; then core+=(ps3/source/{covers,files_ps3,input,layout,speed,speed_wraps,startup_mark}.cpp); fi
-  if [ "$console" = psp ]; then core+=(psp/source/{files_psp,canvas,glyphs,input,layout,log,pictures,pilot,power,shell,wifi}.cpp
+  if [ "$console" = psp ]; then core+=(psp/source/{choice,files_psp,canvas,glyphs,input,layout,log,pictures,pilot,power,shell,wifi}.cpp
     shared/qrcodegen/qrcodegen.c shared/ui/ps/keyboard_text.cpp); fi
   printf '%s\n' "${core[@]}" "${tests[@]}" | in_parallel "compile $console"
   for source in "${core[@]}"; do echo "$out/$console/$(basename "${source%.*}").o"; done | xargs ar rcs "$out/$console/core.a"

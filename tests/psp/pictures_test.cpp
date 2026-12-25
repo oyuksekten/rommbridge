@@ -188,14 +188,29 @@ TEST(the_chosen_cover_does_not_wait_for_the_others) {
         const View view = psp.view();
         const Cell& cell = view.cells.at(static_cast<size_t>(view.cursor));
         if (cell.coverReady) decoder.want({{cell.cover, false}});
-        CHECK(covers_round(*psp.app, decoder));
+        CHECK(covers_round(*psp.app, decoder, false));
         const std::list<Decoded> done = decoder.take();
         if (done.empty()) continue;
         CHECK(done.front().wanted.name == cell.cover && done.front().pictures.large);
         break;
     }
     CHECK(rounds < 5 && psp.app->work(Worker::Covers));  // the others still come
-    while (covers_round(*psp.app, decoder)) {}
+    while (covers_round(*psp.app, decoder, false)) {}
+}
+
+// App ends what it has begun, but nobody looks at a picture any more, and each takes a part of a second.
+TEST(no_picture_is_decoded_after_the_end_was_asked_for) {
+    Sample psp;
+    psp.start();
+    psp.app->key(Key::Ok);
+    while (psp.app->work(Worker::Jobs)) {}
+    int decoded = 0;
+    Decoder decoder([&](const Wanted&) { return ++decoded, std::string(); });
+    decoder.want({{"a", false}, {"b", false}});
+    CHECK(covers_round(*psp.app, decoder, true) && decoded == 0);
+    psp.app->stop();
+    while (covers_round(*psp.app, decoder, true)) {}
+    CHECK(decoded == 0 && covers_round(*psp.app, decoder, false) && decoded == 1);
 }
 
 TEST_MAIN
