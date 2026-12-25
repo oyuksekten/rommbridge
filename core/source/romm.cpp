@@ -164,6 +164,7 @@ bool read_rom(json_object* from, Rom& rom) {
     rom.console = optional_text(from, "platform_display_name");
     rom.fsName = std::move(fileName);
     rom.consoleFolder = optional_text(from, "platform_fs_slug");
+    rom.updatedAt = optional_text(from, "updated_at");
     return true;
 }
 
@@ -199,6 +200,98 @@ std::vector<Letter> read_letters(json_object* index, int total, bool fromZ) {
     }
     if (others >= 0) letters.push_back({'#', others});
     return letters;
+}
+
+constexpr std::string_view blanks = " \t\r\n";
+
+// Where the list with this name is in the outermost object, from its "[" to behind its "]". json-c would need 60 bytes for each of the
+// numbers in it, so it doesn't get to see them. The list has no strings and no lists in it, or read_ids refuses it.
+std::optional<std::pair<size_t, size_t>> find_list(std::string_view json, std::string_view name) {
+    int depth = 0;
+    for (size_t at = 0; at < json.size(); ++at) {
+        const char c = json[at];
+        if (c == '{' || c == '[') ++depth;
+        if (c == '}' || c == ']') --depth;
+        if (c != '"') continue;
+        const size_t start = ++at;
+        while (at < json.size() && json[at] != '"') at += json[at] == '\\' ? 2 : 1;
+        if (depth != 1 || at >= json.size() || json.substr(start, at - start) != name) continue;
+        const size_t colon = json.find_first_not_of(blanks, at + 1);
+        if (colon == json.npos || json[colon] != ':') continue;  // it is a value
+        const size_t list = json.find_first_not_of(blanks, colon + 1);
+        const size_t end = json.find(']', colon);
+        if (list == json.npos || json[list] != '[' || end == json.npos) return {};
+        return std::pair(list, end + 1);
+    }
+    return {};
+}
+// Of "[1, 2]". False for anything else than whole numbers from 1 on.
+bool read_ids(std::string_view list, std::vector<int>& ids) {
+    const auto skip_blanks = [&] { list.remove_prefix(std::min(list.find_first_not_of(blanks), list.size())); };
+    list.remove_prefix(1);
+    skip_blanks();
+    if (list == "]") return true;
+    ids.reserve(std::min<size_t>(static_cast<size_t>(std::ranges::count(list, ',')) + 1, Romm::mostIds));
+    for (;;) {
+        int id = 0;
+        const auto [end, error] = std::from_chars(list.data(), list.data() + list.size(), id);
+        if (error != std::errc() || id < 1 || list[0] == '0' || ids.size() == Romm::mostIds) return false;
+        ids.push_back(id);
+        list.remove_prefix(static_cast<size_t>(end - list.data()));
+        skip_blanks();
+        if (list == "]") return true;
+        if (!list.starts_with(',')) return false;
+        list.remove_prefix(1);
+        skip_blanks();
+    }
+}
+bool each_once(const std::vector<int>& ids) {
+    std::vector<int> sorted = ids;
+    std::ranges::sort(sorted);
+    return std::ranges::adjacent_find(sorted) == sorted.end();
+}
+
+// "2026-01-02T03:04:05", with any fraction of a second and time zone behind it. Those of the zone stay and the fraction goes. Empty
+// when it is something else.
+std::string second_before(std::string_view time) {
+    constexpr std::string_view form = "0000-00-00T00:00:00";
+    if (time.size() < form.size()) return {};
+    for (size_t i = 0; i < form.size(); ++i)
+        if (form[i] == '0' ? time[i] < '0' || time[i] > '9' : time[i] != form[i] && !(form[i] == 'T' && time[i] == ' ')) return {};
+    std::string_view zone = time.substr(form.size());
+    if (zone.starts_with('.')) zone.remove_prefix(std::min(zone.find_first_not_of("0123456789", 1), zone.size()));
+    if (zone.find_first_not_of("+-:Z0123456789") != zone.npos) return {};
+
+    std::string result(time.substr(0, form.size()));
+    result[10] = 'T';
+    const auto part = [&](size_t at, size_t length) {
+        int value = 0;
+        std::from_chars(result.data() + at, result.data() + at + length, value);
+        return value;
+    };
+    const auto put = [&](size_t at, size_t length, int value) {
+        for (size_t i = length; i-- > 0; value /= 10) result[at + i] = static_cast<char>('0' + value % 10);
+    };
+    // Takes one, and one of the next larger ones when there is none left.
+    for (const auto& [at, last] : {std::pair(17, 59), std::pair(14, 59), std::pair(11, 23)}) {
+        const int value = part(static_cast<size_t>(at), 2);
+        put(static_cast<size_t>(at), 2, value > 0 ? value - 1 : last);
+        if (value > 0) return result + std::string(zone);
+    }
+    int year = part(0, 4), month = part(5, 2), day = part(8, 2) - 1;
+    if (day < 1) {
+        if (--month < 1) {
+            month = 12;
+            --year;
+        }
+        constexpr int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+        if (month > 12 || year < 0) return {};
+        day = days[month - 1] + (month == 2 && year % 4 == 0 && (year % 100 != 0 || year % 400 == 0));
+    }
+    put(0, 4, year);
+    put(5, 2, month);
+    put(8, 2, day);
+    return result + std::string(zone);
 }
 
 // How RomM is asked for this order.
@@ -377,25 +470,111 @@ Api Romm::platforms(std::vector<Platform>& result) {
     });
 }
 
+// query: the rest of it.
+Api Romm::read_page(const std::string& query, RomPage& page) {
+    Reply reply;
+    const Api api = send({"GET", account_.origin + "/api/roms?" + query, "", account_.token, maxRomsBytes}, reply);
+    if (api != Api::Ok) return api;
+    const Json root = parse(reply.body);
+    if (!number(root.get(), "total", 0, page.total) || !items(member(root.get(), "items", json_type_array), page.items, read_rom))
+        return Api::BadReply;
+    page.letters = read_letters(member(root.get(), "char_index", json_type_object), page.total, query.find("&order_by=name&order_dir=desc") != query.npos);
+    return Api::Ok;
+}
+
 Api Romm::roms(const RomQuery& query, int offset, int limit, RomPage& page) {
     page = {};
     return guarded(Api::BadReply, [&] {
-        std::string url = account_.origin + "/api/roms?with_files=" + (query.files ? "true" : "false") + "&with_char_index=" + (query.letters ? "true" : "false") +
+        std::string url = std::string("with_files=") + (query.files ? "true" : "false") + "&with_char_index=" + (query.letters ? "true" : "false") +
                           "&with_rom_id_index=false&with_provider_metadata=false&order_by=" + std::string(order_of(query.sort)) +
                           "&offset=" + std::to_string(offset) + "&limit=" + std::to_string(limit);
         for (const int id : query.platformIds) url += "&platform_ids=" + std::to_string(id);
         if (!query.search.empty()) url += "&search_term=" + percent_encode(query.search);
+        RomPage read{};
+        const Api api = read_page(url, read);
+        if (api != Api::Ok) return api;
+        if (!query.letters) read.letters.clear();
+        page = std::move(read);
+        return Api::Ok;
+    });
+}
+
+Api Romm::order(int platform, Sort sort, std::optional<RomOrder>& order) {
+    order.reset();
+    return guarded(Api::BadReply, [&] {
+        const bool letters = sort == Sort::NameUp || sort == Sort::NameDown;
+        Reply reply;
+        const std::string url = account_.origin + "/api/roms?with_files=false&with_char_index=" + (letters ? "true" : "false") +
+                                "&with_rom_id_index=true&with_provider_metadata=false&order_by=" + std::string(order_of(sort)) +
+                                "&offset=0&limit=1&platform_ids=" + std::to_string(platform);
+        const Api api = send({"GET", url, "", account_.token, maxRomsBytes}, reply);
+        if (api != Api::Ok) return api;
+        RomOrder read;
+        const auto list = find_list(reply.body, "rom_id_index");
+        if (list) {
+            if (!read_ids(std::string_view(reply.body).substr(list->first, list->second - list->first), read.ids)) return Api::BadReply;
+            reply.body.erase(list->first + 1, list->second - list->first - 2);
+        }
+        const Json root = parse(reply.body);  // so that all else of the reply has to be right too
+        int total = 0;
+        if (!number(root.get(), "total", 0, total)) return Api::BadReply;
+        if (!list || (read.ids.empty() && total > 0)) return Api::Ok;
+        if (read.ids.size() != static_cast<size_t>(total) || !each_once(read.ids)) return Api::BadReply;
+        if (letters) read.letters = read_letters(member(root.get(), "char_index", json_type_object), total, sort == Sort::NameDown);
+        order = std::move(read);
+        return Api::Ok;
+    });
+}
+
+Api Romm::newest_change(int platform, std::string& time) {
+    time.clear();
+    return guarded(Api::BadReply, [&] {
+        RomPage page{};
+        const Api api = read_page("with_files=false&with_char_index=false&with_rom_id_index=false&with_provider_metadata=false&order_by=updated_at"
+                                  "&order_dir=desc&offset=0&limit=1&platform_ids=" + std::to_string(platform), page);
+        if (api != Api::Ok || page.total == 0) return api;
+        if (page.items.empty() || second_before(page.items[0].updatedAt).empty()) return Api::BadReply;
+        time = std::move(page.items[0].updatedAt);
+        return Api::Ok;
+    });
+}
+
+Api Romm::changed(int platform, const std::string& since, int offset, int limit, RomPage& page) {
+    page = {};
+    return guarded(Api::BadReply, [&] {
+        const std::string from = second_before(since);
+        if (from.empty()) return Api::BadReply;
+        RomPage read{};
+        const Api api = read_page("with_files=true&with_char_index=false&with_rom_id_index=false&with_provider_metadata=false&order_by=updated_at"
+                                  "&order_dir=asc&offset=" + std::to_string(offset) + "&limit=" + std::to_string(limit) + "&platform_ids=" +
+                                  std::to_string(platform) + "&updated_after=" + percent_encode(from), read);
+        if (api != Api::Ok) return api;
+        if (std::ranges::any_of(read.items, [](const Rom& rom) { return second_before(rom.updatedAt).empty(); })) return Api::BadReply;
+        read.letters.clear();
+        page = std::move(read);
+        return Api::Ok;
+    });
+}
+
+Api Romm::games(const std::vector<int>& ids, std::vector<Rom>& roms) {
+    roms.clear();
+    if (ids.empty()) return Api::Ok;
+    return guarded(Api::BadReply, [&] {
+        std::string url = account_.origin + "/api/roms?with_files=true&with_char_index=false&with_rom_id_index=false&with_provider_metadata=false"
+                                            "&offset=0&limit=" + std::to_string(ids.size());
+        for (const int id : ids) url += "&rom_ids=" + std::to_string(id);
         Reply reply;
         const Api api = send({"GET", url, "", account_.token, maxRomsBytes}, reply);
         if (api != Api::Ok) return api;
-        const Json root = parse(reply.body);
-        RomPage read{};
-        if (!number(root.get(), "total", 0, read.total) ||
-            !items(member(root.get(), "items", json_type_array), read.items, read_rom))
-            return Api::BadReply;
-        if (query.letters)
-            read.letters = read_letters(member(root.get(), "char_index", json_type_object), read.total, query.sort == Sort::NameDown);
-        page = std::move(read);
+        std::vector<Rom> read;  // without a total
+        if (!items(member(parse(reply.body).get(), "items", json_type_array), read, read_rom)) return Api::BadReply;
+        // A server that doesn't know rom_ids gives any others.
+        std::vector<int> found;
+        for (const Rom& rom : read) {
+            if (!std::ranges::contains(ids, rom.id) || std::ranges::contains(found, rom.id)) return Api::BadReply;
+            found.push_back(rom.id);
+        }
+        roms = std::move(read);
         return Api::Ok;
     });
 }

@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from itertools import count
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -309,7 +310,7 @@ def a_file(id, name, size, folder="roms/ps3", top=True, category="game", sha1=No
         "chd_sha1_hash": None, "archive_members": None, "category": category, "track_meta": None, "doc_meta": None}
 
 
-def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False, created=WHEN, released=None, rated=None, webp=False):
+def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False, created=WHEN, released=None, rated=None, webp=False, updated=WHEN):
     empty = ("igdb_id", "sgdb_id", "moby_id", "ss_id", "ra_id", "launchbox_id", "hasheous_id", "tgdb_id", "flashpoint_id",
              "hltb_id", "demozoo_id", "pouet_id", "csdb_id", "steam_id", "gamelist_id", "libretro_id",
              "platform_custom_name", "slug", "summary", "youtube_video_id", "igdb_metadata", "moby_metadata",
@@ -336,7 +337,7 @@ def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False, created=
         "path_cover_small": cover and cover % "small", "path_cover_large": cover and cover % "big",
         "url_cover": "https://covers.example.com/1.jpg", "is_identified": True,
         "has_simple_single_file": len(files) == 1, "has_multiple_files": len(files) > 1,
-        "full_path": f"{folder}/{fs_name}", "created_at": created, "updated_at": WHEN, "missing_from_fs": missing,
+        "full_path": f"{folder}/{fs_name}", "created_at": created, "updated_at": updated, "missing_from_fs": missing,
         "has_file_on_disk": not missing, "rom_user": {"id": -1, "user_id": -1, "rom_id": -1, "status": None},
         "files": [f | {"rom_id": id} for f in files]}
 
@@ -353,7 +354,7 @@ ROMS = [
         a_file(106, "guide.pdf", 50, "roms/ps3/Folder Game/manual", False, "manual"),
         a_file(107, "track.bin", 60, "roms/ps3/Folder Game/discs/1", False),
         a_file(108, "track.bin", 70, "roms/ps3/Folder Game/discs/2", False)],
-          released=1_300_000_000_000, rated=8.0),
+          released=1_300_000_000_000, rated=8.0, updated="2026-02-01T00:00:00.250000+00:00"),
     a_rom(13, None, "unmatched.iso", [a_file(105, "unmatched.iso", 10)], missing=True,
           created="2026-01-05T00:00:00+00:00"),
     a_rom(21, "Small Game", "small.sfc", [a_file(201, "small.sfc", 512, "roms/super nes")], platform=(2, "snes"), webp=True,
@@ -362,6 +363,7 @@ ROMS = [
 ORDERS = {
     "name": lambda rom: rom["name_sort_key"] or "",
     "created_at": lambda rom: rom["created_at"],
+    "updated_at": lambda rom: rom["updated_at"],
     "fs_size_bytes": lambda rom: rom["fs_size_bytes"],
     "first_release_date": lambda rom: rom["metadatum"]["first_release_date"],
     "average_rating": lambda rom: rom["metadatum"]["average_rating"],
@@ -392,11 +394,19 @@ def pair_token(answer, sent):
         send_json(answer, {"detail": "authorization_pending" if state == "pending" else "expired_token"}, 400)
 
 
-def rom_list(answer, query, platforms):
+def rom_list(answer, query, platforms, ids):
     def on(name):
         return query.get(name, "true") == "true"
+    if ids:  # in their order, and without a total
+        by_id = {str(rom["id"]): rom for rom in ROMS}
+        send_json(answer, {"items": [by_id[id] for id in ids if id in by_id], "total": None, "limit": 50, "offset": 0,
+                           "char_index": {}, "rom_id_index": []})
+        return
     found = [rom for rom in ROMS if (not platforms or str(rom["platform_id"]) in platforms)
              and query.get("search_term", "").lower() in (rom["name"] or rom["fs_name"]).lower()]
+    if "updated_after" in query:
+        after = datetime.fromisoformat(query["updated_after"])
+        found = [rom for rom in found if datetime.fromisoformat(rom["updated_at"]) > after]
     order_by = query.get("order_by", "name")
     value = ORDERS[order_by]
     # Games of the same value are ordered by id, in the same direction. Those without one come last in both.
@@ -447,7 +457,7 @@ def api(answer, *parts):
         case "GET", ("platforms",):
             send_json(answer, PLATFORMS)
         case "GET", ("roms",):
-            rom_list(answer, query, parse_qs(address.query).get("platform_ids"))
+            rom_list(answer, query, parse_qs(address.query).get("platform_ids"), parse_qs(address.query).get("rom_ids"))
         case "GET", ("roms", rom_id):
             found = [rom for rom in ROMS if str(rom["id"]) == rom_id]
             send_json(answer, found[0] if found else {"detail": f"Rom {rom_id} not found"}, 200 if found else 404)

@@ -6,6 +6,7 @@
 #include <json-c/json.h>
 
 #include <cstdlib>
+#include <optional>
 #include <stdexcept>
 
 using rb::Account;
@@ -382,6 +383,128 @@ TEST(sorts) {
         CHECK(found == ids);
         CHECK(page.letters.empty() == (by != "name"));
     }
+}
+
+// ---- For a copy of the lists
+
+TEST(whole_orders) {
+    FakeServer http;
+    rb::Romm romm(http, paired());
+    std::optional<rb::RomOrder> order;
+    CHECK(romm.order(1, rb::Sort::NameUp, order) == Api::Ok && order);
+    CHECK(order->ids == std::vector{13, 11, 12} && order->letters == std::vector<rb::Letter>{{'E', 1}, {'F', 2}});
+    CHECK(has(http.last().url, "with_files=false&") && has(http.last().url, "&limit=1&") && http.last().url.ends_with("&platform_ids=1"));
+    CHECK(romm.order(1, rb::Sort::NameDown, order) == Api::Ok && order->ids == std::vector{12, 11, 13} && order->letters.at(0).name == 'F');
+    CHECK(romm.order(1, rb::Sort::Largest, order) == Api::Ok && order->ids == std::vector{11, 12, 13} && order->letters.empty());
+    CHECK(romm.order(7, rb::Sort::Rated, order) == Api::Ok && order && order->ids.empty());  // no games
+}
+
+namespace {
+Api read_order(const std::string& body, std::optional<rb::RomOrder>& order) {
+    order = rb::RomOrder{{1}};
+    Canned http(body);
+    return rb::Romm(http, paired(publicOrigin)).order(1, rb::Sort::NameUp, order);
+}
+}  // namespace
+
+TEST(an_order_is_found_by_its_name) {
+    std::optional<rb::RomOrder> order;
+    for (const char* body : {R"({"rom_id_index":[3,1,2],"total":3,"items":[]})", R"({"total":3,"items":[],"rom_id_index":[3,1,2]})",
+                             " {\n\"total\" : 3 , \"rom_id_index\" :\t[ 3 ,\r\n1,2 ] }\n",
+                             // The same name further down, in a text, as a value and behind an escaped quote.
+                             R"({"items":[{"rom_id_index":[9]}],"a":"rom_id_index","b":"\"rom_id_index\":[8]","rom_id_index":[3,1,2],"total":3})",
+                             R"({"x":{"rom_id_index":[9]},"é\\":"\\\"","rom_id_index":[3,1,2],"total":3})"}) {
+        CHECK(read_order(body, order) == Api::Ok && order && order->ids == std::vector{3, 1, 2});
+    }
+    CHECK(read_order(R"({"rom_id_index":[2147483647],"total":1})", order) == Api::Ok && order->ids.at(0) == 2147483647);
+    CHECK(read_order(R"({"rom_id_index":[],"total":0,"items":[]})", order) == Api::Ok && order && order->ids.empty());
+}
+
+// A RomM that doesn't have it says nothing wrong.
+TEST(no_order) {
+    std::optional<rb::RomOrder> order;
+    for (const char* body : {R"({"total":3,"items":[]})", R"({"total":3,"rom_id_index":[]})", R"({"total":3,"rom_id_index":null,"a":[1,2,3]})",
+                             R"({"total":3,"x":{"rom_id_index":[1,2,3]}})", R"({"total":3,"rom_id_index":{"a":[1,2,3]}})"})
+        CHECK(read_order(body, order) == Api::Ok && !order);
+}
+
+TEST(an_order_that_is_not_whole) {
+    std::optional<rb::RomOrder> order;
+    const std::string good = R"({"items":[{"id":1}],"total":4,"rom_id_index":[14,2,30,401],"char_index":{"a":0},"limit":1})";
+    CHECK(read_order(good, order) == Api::Ok && order && order->ids.size() == 4);
+    for (size_t size = 0; size < good.size(); ++size) CHECK(read_order(good.substr(0, size), order) == Api::BadReply && !order);
+    for (const char* list : {"[14,2,30]", "[14,2,30,401,5]", "[14,2,30,14]", "[14,2,30,-1]", "[14,2,30,0]", "[14,2,30,04]", "[14,2,30,4.0]", "[14,2,30,4e1]",
+                             "[14,2,30,2147483648]", "[14,2,30,99999999999999999999]", "[14,2,30,\"4\"]", "[14,2,30,]", "[,14,2,30]", "[14,2,,30]", "[14 2,30,4]",
+                             "[14,2,30,null]", "[14,2,30,[4]]", "[14,2,30,+4]", "[14,2;30,4]"}) {
+        const bool refused = read_order(with(good, "[14,2,30,401]", list), order) == Api::BadReply && !order;
+        if (!refused) std::printf("  accepted: %s\n", list);
+        CHECK(refused);
+    }
+    // One changed byte: never another order than the server's, and never the same with another number of games.
+    for (size_t at = good.find("[14"); at < good.find("],\"char"); ++at)
+        for (const char c : {'x', ']', '[', '"', '}', ' ', ',', '\0'}) {
+            std::string bad = good;
+            bad[at] = c;
+            if (bad != good) CHECK(read_order(bad, order) != Api::Ok || !order || order->ids.size() == 4);
+        }
+    for (const char* page : {"<html>Sign in</html>", "", "[]", "null", "{}"}) CHECK(read_order(page, order) == Api::BadReply && !order);
+}
+
+TEST(answers_without_an_order) {
+    std::optional<rb::RomOrder> order = rb::RomOrder{{1}};
+    for (const auto& [status, api] : {std::pair(401L, Api::SignedOut), std::pair(503L, Api::Busy), std::pair(404L, Api::BadReply)}) {
+        Canned http(R"({"rom_id_index":[],"total":0})", status);
+        CHECK(rb::Romm(http, paired(publicOrigin)).order(1, rb::Sort::NameUp, order) == api && !order);
+    }
+    Canned none(Net::Offline);
+    CHECK(rb::Romm(none, paired(publicOrigin)).order(1, rb::Sort::NameUp, order) == Api::Offline && !order);
+}
+
+TEST(what_has_changed) {
+    FakeServer http;
+    rb::Romm romm(http, paired());
+    std::string newest;
+    CHECK(romm.newest_change(1, newest) == Api::Ok && newest == "2026-02-01T00:00:00.250000+00:00");
+    CHECK(has(http.last().url, "with_files=false&"));
+    CHECK(romm.newest_change(7, newest) == Api::Ok && newest.empty());
+    rb::RomPage page{};
+    // From the same second on.
+    CHECK(romm.changed(1, "2026-02-01T00:00:00.250000+00:00", 0, 25, page) == Api::Ok && page.total == 1);
+    CHECK(page.items.at(0).id == 12 && page.items.at(0).files.size() == 6 && page.items.at(0).updatedAt == "2026-02-01T00:00:00.250000+00:00");
+    CHECK(has(http.last().url, "&updated_after=2026-01-31T23%3A59%3A59%2B00%3A00"));
+    CHECK(romm.changed(1, "2026-01-02T03:04:05+00:00", 0, 25, page) == Api::Ok && page.total == 3 && page.items.at(2).id == 12);
+    CHECK(romm.changed(1, "2026-01-02T03:04:05+00:00", 2, 25, page) == Api::Ok && page.total == 3 && page.items.size() == 1);
+    CHECK(romm.changed(1, "2026-02-01T00:00:02+00:00", 0, 25, page) == Api::Ok && page.total == 0);
+}
+
+TEST(a_second_earlier) {
+    const auto asked = [](const std::string& since) {
+        Canned http(R"({"items":[],"total":0})");
+        rb::RomPage page{};
+        if (rb::Romm(http, paired(publicOrigin)).changed(1, since, 0, 25, page) != Api::Ok) return std::string(http.asked.empty() ? "refused" : "asked");
+        const std::string& url = http.asked.at(0).url;
+        return url.substr(url.find("after=") + 6);
+    };
+    CHECK(asked("2026-01-02T03:04:05Z") == "2026-01-02T03%3A04%3A04Z" && asked("2026-01-02 03:04:05") == "2026-01-02T03%3A04%3A04");
+    CHECK(asked("2026-01-02T03:04:00.999-05:30") == "2026-01-02T03%3A03%3A59-05%3A30");
+    CHECK(asked("2026-01-02T03:00:00Z") == "2026-01-02T02%3A59%3A59Z" && asked("2026-01-02T00:00:00Z") == "2026-01-01T23%3A59%3A59Z");
+    CHECK(asked("2026-01-01T00:00:00Z") == "2025-12-31T23%3A59%3A59Z" && asked("2026-05-01T00:00:00Z") == "2026-04-30T23%3A59%3A59Z");
+    CHECK(asked("2026-03-01T00:00:00Z") == "2026-02-28T23%3A59%3A59Z" && asked("2028-03-01T00:00:00Z") == "2028-02-29T23%3A59%3A59Z");
+    for (const char* bad : {"", "yesterday", "2026-01-02", "2026-01-02T03:04", "2026-01-02T03:04:05&limit=9", "2026-01-02T0a:04:05Z"}) CHECK(asked(bad) == "refused");
+}
+
+TEST(games_by_their_ids) {
+    FakeServer http;
+    rb::Romm romm(http, paired());
+    std::vector<rb::Rom> roms;
+    CHECK(romm.games({12, 99, 11}, roms) == Api::Ok && roms.size() == 2 && roms.at(0).id == 12 && roms.at(0).files.size() == 6 && roms.at(1).id == 11);
+    CHECK(has(http.last().url, "&limit=3&rom_ids=12&rom_ids=99&rom_ids=11"));
+    CHECK(romm.games({99}, roms) == Api::Ok && roms.empty());
+    const size_t asked = http.asked.size();
+    CHECK(romm.games({}, roms) == Api::Ok && http.asked.size() == asked);
+    Canned others(pageReply);
+    CHECK(rb::Romm(others, paired(publicOrigin)).games({8}, roms) == Api::BadReply && roms.empty());
+    CHECK(rb::Romm(others, paired(publicOrigin)).games({8, 7}, roms) == Api::Ok && roms.size() == 1);
 }
 
 TEST(letters_that_nobody_asked_for) {
@@ -766,6 +889,10 @@ TEST(nothing_is_thrown) {
     CHECK(romm.pair_poll(code, account) == PairState::Offline);
     CHECK(romm.platforms(platforms) == Api::NoMemory);
     CHECK(romm.roms({.platformIds = {1}}, 0, 50, page) == Api::NoMemory);
+    std::optional<rb::RomOrder> order;
+    std::vector<rb::Rom> roms;
+    CHECK(romm.order(1, rb::Sort::NameUp, order) == Api::NoMemory && romm.newest_change(1, text) == Api::NoMemory);
+    CHECK(romm.changed(1, "2026-01-02T03:04:05Z", 0, 25, page) == Api::NoMemory && romm.games({1}, roms) == Api::NoMemory);
     CHECK(romm.cover({1, "", "", "/a", {}}, text) == Api::NoMemory);
     CHECK(romm.icon(ps3, text) == Api::NoMemory);
     CHECK(romm.disconnect() == Api::NoMemory);

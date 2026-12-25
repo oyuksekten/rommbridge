@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -43,6 +44,7 @@ struct Rom {
     std::string console = {};  // the name of its platform, as in Platform::name. Can be empty
     std::string fsName = {};   // the game's file or folder name on the server
     std::string consoleFolder = {};  // of its platform, as in Platform::folder. Can be empty
+    std::string updatedAt = {};      // by the server's clock, as RomM sends it. Can be empty
 };
 // Where the games with this first letter begin.
 struct Letter {
@@ -52,6 +54,7 @@ struct Letter {
 };
 // Name A-Z, name Z-A, newest added, largest, newest released and best rated first.
 enum class Sort { NameUp, NameDown, Added, Largest, Released, Rated };
+inline constexpr Sort allSorts[] = {Sort::NameUp, Sort::NameDown, Sort::Added, Sort::Largest, Sort::Released, Sort::Rated};
 struct RomQuery {
     std::vector<int> platformIds = {};  // empty: all consoles
     std::string search = {};
@@ -63,6 +66,12 @@ struct RomPage {
     std::vector<Rom> items;
     int total;
     std::vector<Letter> letters = {};  // in the order of the list
+};
+// All games of a console in one of the orders.
+struct RomOrder {
+    std::vector<int> ids;  // of the games, each once
+    std::vector<Letter> letters = {};
+    bool operator==(const RomOrder&) const = default;
 };
 
 // SignedOut also covers a missing permission: the player can allow fewer than the two that are asked for.
@@ -102,6 +111,18 @@ public:
     Api roms(const RomQuery&, int offset, int limit, RomPage&);
     // One game with fresh details. BadReply also when it is no longer on the server.
     Api rom(int id, Rom&);
+    // For a copy of the lists, all without a search:
+    static constexpr size_t mostIds = 1000000;
+    // The order of all games of the console, in one short answer. Nothing when this RomM doesn't give it. It is whole: a reply that
+    // has another number of games than it says, or one of them twice, is a BadReply.
+    Api order(int platform, Sort, std::optional<RomOrder>&);
+    // When a game of the console was last changed, as Rom::updatedAt. Empty for a console without games.
+    Api newest_change(int platform, std::string& time);
+    // Those that were changed after a second before this time, the last changed one last, with their files. since: an updatedAt.
+    // The second is for what was still being written then.
+    Api changed(int platform, const std::string& since, int offset, int limit, RomPage&);
+    // These, with their files and in no certain order. Those that are no longer on the server are left out.
+    Api games(const std::vector<int>& ids, std::vector<Rom>&);
     // The picture file as it is, at most 1 MB. A PNG when RomM made it, but not surely.
     Api cover(const Rom&, std::string& png);
     // The console's picture as a PNG, at most 1 MB. Asked for without the token.
@@ -120,6 +141,7 @@ public:
 
 private:
     Api send(Request, Reply&);
+    Api read_page(const std::string& query, RomPage&);
 
     Http& http_;
     Account account_;
