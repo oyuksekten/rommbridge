@@ -15,6 +15,14 @@ namespace rb {
 
 // "4.7 GB". A GB is 1024 MB, as in the PS3's own menu.
 std::string size_text(uint64_t bytes);
+
+// For texts with decimals, in place of printf's: on the PSP all threads share the memory that printf and strtod use for a double,
+// and the main thread can come in between.
+// value * times / 2^shift, rounded as printf does. times: at most 100, shift: at most 40.
+uint64_t rounded(uint64_t value, uint64_t times, size_t shift);
+// 1234 with 2 places is "12.34".
+std::string decimals(uint64_t number, size_t places);
+
 std::string games_text(size_t count);     // "1 game", "1,241 games"
 std::string consoles_text(size_t count);  // "1 console"
 // "12 games, 38 GB, 120 GB free", without the parts that aren't there.

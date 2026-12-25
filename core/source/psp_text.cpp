@@ -6,7 +6,6 @@
 #include "text.hpp"
 
 #include <algorithm>
-#include <cstdio>
 #include <utility>
 
 namespace rb {
@@ -116,9 +115,7 @@ std::string downloads_text(const std::vector<Item>& items, const Progress& progr
         uint64_t bytes = 0;
         for (const Item& item : items)
             if (unfinished(item) && item.state != State::Paused) bytes += left_of(item);
-        char speed[32];
-        std::snprintf(speed, sizeof speed, "%.2f MB/s, ", static_cast<double>(progress.speed) / (1 << 20));
-        return speed + about_time(bytes, progress.speed) + " left";
+        return decimals(rounded(progress.speed, 100, 20), 2) + " MB/s, " + about_time(bytes, progress.speed) + " left";
     }
     std::string text = queue_text(items);
     const size_t left = to_go(items);

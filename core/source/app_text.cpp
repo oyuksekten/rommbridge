@@ -1,7 +1,6 @@
 #include "app_text.hpp"
 
 #include <algorithm>
-#include <cstdio>
 
 namespace rb {
 namespace {
@@ -39,14 +38,12 @@ size_t unit_of(uint64_t bytes) {
 
 // Without the unit's name.
 std::string number_in(size_t unit, uint64_t bytes) {
-    double size = static_cast<double>(bytes);
-    for (size_t i = 0; i < unit; ++i) size /= 1024;
-    char text[32];
     // One decimal below 10, unless it is a zero.
-    const double tenths = static_cast<double>(static_cast<uint64_t>(size * 10 + 0.5));
-    const bool decimal = tenths < 100 && static_cast<uint64_t>(tenths) % 10 != 0;
-    std::snprintf(text, sizeof text, decimal ? "%.1f" : "%.0f", decimal ? tenths / 10 : size);
-    return text;
+    const uint64_t half = unit == 0 ? 0 : uint64_t{1} << (10 * unit - 1);
+    const uint64_t whole = bytes >> (10 * unit), rest = bytes - (whole << (10 * unit));
+    const uint64_t tenths = whole * 10 + ((rest * 10 + half) >> (10 * unit));
+    if (tenths < 100 && tenths % 10 != 0) return decimals(tenths, 1);
+    return std::to_string(rounded(bytes, 1, 10 * unit));
 }
 
 // "1.1 of 2.9 GB", both in the unit of the total.
@@ -292,6 +289,19 @@ std::vector<Row> summary_rows(const BatchPlan& plan, const std::vector<std::stri
     for (const Item& item : plan.start)
         rows.push_back({item_name(item), item.replace ? "Replaces the one on this " RB_DEVICE : size_text(item.total)});
     return rows;
+}
+
+uint64_t rounded(uint64_t value, uint64_t times, size_t shift) {
+    const uint64_t whole = value >> shift, rest = (value - (whole << shift)) * times;
+    const uint64_t down = whole * times + (rest >> shift), left = rest - (rest >> shift << shift);
+    const uint64_t half = shift == 0 ? 1 : uint64_t{1} << (shift - 1);
+    return down + (left > half || (left == half && down % 2 != 0));
+}
+
+std::string decimals(uint64_t number, size_t places) {
+    std::string text = std::to_string(number);
+    if (text.size() <= places) text.insert(0, places + 1 - text.size(), '0');
+    return text.insert(text.size() - places, ".");
 }
 
 }  // namespace rb
