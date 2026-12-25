@@ -227,7 +227,7 @@ public:
                 now.silent = silent_;
                 if (const uint32_t more = uncounted_; more > 0) {
                     now.done += more;
-                    now.behind -= std::min<uint64_t>(now.behind, more);
+                    now.oldBytes -= std::min<uint64_t>(now.oldBytes, more);
                     now.fileDone[static_cast<size_t>(file)] += more;
                 }
             }
@@ -664,21 +664,23 @@ private:
         if (loaded == Loaded::None) return Read::Damaged;
         for (const auto& entry : entries) {
             count(*entry);
-            if constexpr (!canShorten) look_behind(*entry);
+            if constexpr (!canShorten) entry->item.oldBytes = old_bytes(*entry);
         }
         return loaded == Loaded::All ? Read::Ok : Read::SomeLost;
     }
 
     // Of an unfinished item, for the space that it still needs. prepare looks again at the file that goes on.
-    void look_behind(Entry& entry) {
-        if (entry.stage != Stage::Fetching || entry.clash) return;
+    uint64_t old_bytes(const Entry& entry) {
+        uint64_t all = 0;
+        if (entry.stage != Stage::Fetching || entry.clash) return all;
         for (size_t i = 0; i < entry.parts.size(); ++i) {
             const auto& [file, place] = entry.item.place.files[i];
             const Part& part = entry.parts[i];
             uint64_t size = 0;
             if (part.position == 0 || part.checked || files_.size(part_path(place), size) != FileResult::Ok) continue;
-            entry.item.behind += std::max(std::min(size, file.size), part.position) - part.position;
+            all += std::max(std::min(size, file.size), part.position) - part.position;
         }
+        return all;
     }
 
     // Another owner may have worked on the queue since the last time.
@@ -900,9 +902,11 @@ private:
         {
             const auto& files = entry.item.place.files;
             std::string text = about_drive(std::string(reason), files.empty() ? "" : files[0].second.folder);
+            const uint64_t old = canShorten ? 0 : old_bytes(entry);
             const std::lock_guard<Lock> guard(lock_);
             entry.item.state = State::NeedsAttention;
             entry.item.reason = std::move(text);
+            entry.item.oldBytes = old;
             count(entry);
         }
         entry.busy = entry.turns = 0;
@@ -1207,7 +1211,8 @@ private:
         }
         if constexpr (!canShorten) {
             const std::lock_guard<Lock> guard(lock_);
-            entry.item.behind = goesOn ? size - part.position : 0;
+            count(entry);  // after a failure it still has what had arrived
+            entry.item.oldBytes = goesOn ? size - part.position : 0;
         }
 
         return part.position == file.size || room_for(entry, i, &full);
@@ -1215,7 +1220,7 @@ private:
     // For the rest of this file. later: as in make_room.
     bool room_for(Entry& entry, size_t i, bool* later) {
         const auto rest = [&](size_t at) {
-            return entry.item.place.files[at].first.size - entry.parts[at].position - (at == i ? entry.item.behind : 0);
+            return entry.item.place.files[at].first.size - entry.parts[at].position - (at == i ? entry.item.oldBytes : 0);
         };
         uint64_t all = unpacked_bytes(entry.item);
         for (size_t at = i; at < entry.parts.size(); ++at) all = all > UINT64_MAX - rest(at) ? UINT64_MAX : all + rest(at);
@@ -1385,14 +1390,14 @@ private:
         const std::string path = part_path(place);
         Part& part = entry.parts[i];
         recount(entry);
-        const uint64_t others = entry.item.done - part.position, old = part.position + entry.item.behind;
+        const uint64_t others = entry.item.done - part.position, old = part.position + entry.item.oldBytes;
         bool diskFailed = false, arrived = false, left = false, sends = false;
         bool started = false;  // some of this request's bytes are in the item
         const auto count_received = [&] {
             const std::lock_guard<Lock> guard(lock_);
             entry.item.done = others + received.length();
             entry.item.fileDone[i] = received.length();
-            entry.item.behind = std::max(old, received.length()) - received.length();
+            entry.item.oldBytes = std::max(old, received.length()) - received.length();
             uncounted_ = 0;
         };
         // An empty file is never given to the sink.

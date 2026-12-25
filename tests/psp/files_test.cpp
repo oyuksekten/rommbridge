@@ -577,6 +577,30 @@ TEST(sleep_just_before_a_file_with_old_bytes_is_closed) {
     }
 }
 
+// The file under the new name could be empty then, and the one before it would be gone.
+TEST(sleep_just_before_a_new_file_is_closed) {
+    for (const bool sized : {false, true}) {
+        Psp psp;
+        CHECK(psp.files->write_atomic(queuePath, "old"));
+        psp.disk.sleepBeforeClose = sized;
+        CHECK(!psp.files->write_atomic(queuePath, "new") && !psp.disk.sleepBeforeClose && psp.content(queuePath) == "old");
+        CHECK(psp.files->write_atomic(queuePath, "new") && psp.content(queuePath) == "new");
+    }
+}
+
+// Without old bytes the size tells whether all is there, so the download can go on.
+TEST(sleep_just_before_an_appended_file_is_closed) {
+    for (const bool sized : {false, true}) {
+        Psp psp;
+        const std::string path = "ms0:/d/a", block = bytes(64 << 10, 1);
+        CHECK(psp.files->append(path, "abc") && psp.files->flush(path) && psp.files->append(path, block));
+        psp.disk.sleepBeforeClose = sized;
+        CHECK(psp.files->flush(path) == sized && !psp.disk.sleepBeforeClose);
+        if (!sized) CHECK(!psp.files->flush(path) && psp.files->append_at(path, 3, block) && psp.files->flush(path));
+        CHECK(psp.disk.content(path) == "abc" + block);
+    }
+}
+
 // After true, a power loss takes nothing back, not even the change of a name.
 TEST(what_returned_true_stays) {
     for (int act = 0; act < 5; ++act) {

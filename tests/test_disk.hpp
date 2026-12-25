@@ -131,6 +131,7 @@ struct TestDisk {
     int synced = 0;
     std::map<int, uint64_t> writing;  // with the size that the file had when it was opened: the new one comes with close
     std::set<int> dead;
+    std::optional<bool> sleepBeforeClose;  // once, just before the next file is closed. The value: as sleep's `sized`
     std::vector<std::function<void()>> undo;
 
     // The stick is taken out, now or during a call by setting losePowerAt: the app sees both in the same way.
@@ -333,7 +334,13 @@ Error open_at(const std::string& path, uint64_t position, int& handle) {
         return ::lseek(handle, static_cast<off_t>(position), SEEK_SET) == static_cast<off_t>(position);
     });
 }
-bool close(int handle) {
+bool still_open(int handle) {
+    TestDisk& disk = *TestDisk::now();
+    const std::lock_guard lock(disk.mutex);
+    if (const auto sized = std::exchange(disk.sleepBeforeClose, std::nullopt)) disk.sleep(*sized);
+    return disk.next(false).act && !disk.dead.contains(handle);
+}
+bool close_only(int handle) {
     const ShortMemory::Enough enough;
     TestDisk& disk = *TestDisk::now();
     const std::lock_guard lock(disk.mutex);
@@ -342,7 +349,8 @@ bool close(int handle) {
     disk.writing.erase(handle);
     ::close(handle);
     disk.done(fate);
-    return disk.dead.erase(handle) == 0 && fate.say;
+    // The PSP says yes also for a dead one.
+    return disk.dead.erase(handle) > 0 || fate.say;
 }
 bool write(int handle, const char* data, size_t size) {
     if (size > 64 << 10 || reinterpret_cast<uintptr_t>(data) % 64 != 0) throw std::logic_error("not a block");

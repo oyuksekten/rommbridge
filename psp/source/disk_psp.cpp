@@ -41,7 +41,8 @@ Error open_at(const std::string& path, uint64_t position, int& handle) {
     return Error::Other;
 }
 
-bool close(int handle) { return sceIoClose(handle) >= 0; }
+bool still_open(int handle) { return sceIoLseek(handle, 0, PSP_SEEK_CUR) >= 0; }
+bool close_only(int handle) { return sceIoClose(handle) >= 0; }
 
 bool write(int handle, const char* data, size_t size) {
     while (size > 0) {

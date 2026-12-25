@@ -311,13 +311,16 @@ TEST(the_app_closes_while_covers_are_deleted) {
         CHECK(psp.view().asks);
         psp.app->key(Key::Right);
         psp.app->key(Key::Ok);
+        std::string last;  // call for the covers
         psp.files.before = [&, first = true](std::string_view call, const std::string& path) mutable {
+            if (has(path, "/covers")) last = call;
             if (call != "remove" || !has(path, ".covers")) return;
             if (!std::exchange(first, false)) psp.app->stop();  // during the second one
             psp.clock += 4;
         };
         while (psp.app->work(Worker::Jobs)) {}
         CHECK(parts >= 5 && psp.parts() == parts - 4 && psp.files.files.contains(accountFile) == all);
+        CHECK(last == "remove");  // what is left isn't counted: nobody sees that any more
     }
 }
 

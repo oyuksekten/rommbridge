@@ -172,6 +172,20 @@ TEST(open_files_die_while_old_bytes_are_written_over) {
     CHECK(wrong == 0);
 }
 
+// All blocks are written, and nothing but closing the file is left. The record may not name what went with the sleep.
+TEST(sleep_just_before_a_record_over_old_bytes) {
+    for (const bool sized : {false, true})
+        for (const size_t sent : {0 * KB, 64 * KB, 128 * KB, 192 * KB, 256 * KB}) {
+            Interrupted one(1 * MB, 128 * KB, 512 * KB, 128 * KB, 64 * KB);
+            one.http.onChunk = [&, done = false](size_t now) mutable {
+                if (now == sent && !std::exchange(done, true)) one.psp.disk.sleepBeforeClose = sized;
+            };
+            one.seconds(12);
+            CHECK(!one.psp.disk.sleepBeforeClose && one.finished() && one.http.fetches.size() <= 3);
+            for (size_t i = 1; i < one.http.fetches.size(); ++i) CHECK(one.http.fetches[i].offset >= 128 * KB);
+        }
+}
+
 // It costs nothing that is recorded: after one failure it is tried again, and after more the player can resume it.
 TEST(a_stick_that_can_not_be_written_there) {
     for (const bool once : {true, false}) {
@@ -214,7 +228,7 @@ TEST(old_bytes_are_not_asked_for_twice) {
         };
         one.seconds(1);
         CHECK(enough ? one.finished() : one.attention == std::set<std::string>{"Not enough space"} && one.http.fetches.size() == 1);
-        if (enough) CHECK(one.console->item("1").behind == 0);
+        if (enough) CHECK(one.console->item("1").oldBytes == 0);
     }
 }
 
@@ -249,7 +263,13 @@ TEST(the_shown_amount_is_right) {
         CHECK(now.done == record + sent && now.fileDone[0] == now.done);
         CHECK(rb::bytes_needed(now) == size - std::max(now.done, record + more));
     };
+    int asked = 0;
     one.psp.disk.before = [&](std::string_view call) {
+        // The second attempt asks for space before it has the server's first bytes.
+        if (call == "free_bytes" && one.console->waited == 5 && one.http.fetches.size() == 2) {
+            const Item now = one.console->item("1");
+            CHECK(++asked > 0 && now.done == record && rb::bytes_needed(now) == size - record - more);
+        }
         one.psp.disk.failAt = fails && writing && last >= 1'500'000 && call == "write" ? one.psp.disk.calls + 1 : 0;
     };
     // After the first failure it is tried again. What had arrived is shown until then.
@@ -260,11 +280,51 @@ TEST(the_shown_amount_is_right) {
     one.console->run();
     CHECK(one.console->waited == 5 && one.http.fetches.size() == 3 && one.http.fetches.back().offset == record);
     const Item failed = one.console->item("1");
-    CHECK(failed.state == State::NeedsAttention && failed.done == record && failed.fileDone[0] == record);
+    CHECK(asked > 0 && failed.state == State::NeedsAttention && failed.done == record && failed.fileDone[0] == record);
+    CHECK(rb::bytes_needed(failed) == size - record - more);
     fails = false;
     one.console->queue.resume("1");
     one.seconds(1);
     CHECK(one.finished() && one.console->item("1").done == size && one.http.fetches.back().offset == record);
+}
+
+// Only the second file of three was interrupted. firstGone: the first one has to come again before that.
+TEST(a_game_with_several_files) {
+    constexpr uint64_t a = 200'000, b = 500'000, c = 100'000, all = a + b + c, record = 120'000, more = 230'000;
+    for (const bool firstGone : {false, true}) {
+        Interrupted one(100'000, 40'000, 0);
+        one.seconds(1);
+        CHECK(one.finished());
+        const std::vector<Made> files = {{"a.cue.bin", bytes(a, 2)}, {"b.bin", bytes(b, 3)}, {"c.bin", bytes(c, 4)}};
+        one.console->queue.add({game(one.http, 2, files, games)});
+        const size_t before = one.http.fetches.size();
+        const auto fetched = [&] { return one.http.fetches.size() - before; };
+        one.http.onChunk = [&](size_t sent) {
+            if (fetched() == 2 && sent >= record) one.console->stop = true;
+        };
+        one.console->run();
+        one.console->stop = false;
+        const std::string second = games + "b.bin.part";
+        CHECK(fetched() == 2 && one.console->item("2").done == a + record && one.psp.disk.content(second).size() == record);
+        one.psp.disk.put(second, files[1].content.substr(0, record) + std::string(more, 'x'));
+        one.restart();
+        CHECK(rb::bytes_needed(one.console->item("2")) == all - a - record - more);
+        if (firstGone) std::filesystem::remove(one.psp.disk.real(games + "a.cue.bin.part"));
+
+        one.http.onChunk = [&](size_t sent) {
+            const Item now = one.console->item("2");
+            const uint64_t first = now.file == 0 ? sent : a, third = now.file == 2 ? sent : 0;
+            const uint64_t middle = now.file == 0 ? record : now.file == 1 ? record + sent : b;
+            CHECK(now.done == first + middle + third && now.fileDone == (std::vector<uint64_t>{first, middle, third}));
+            const uint64_t needed = all - first - third - std::max(middle, record + more);
+            // While the first one comes again, what the second one has is not known yet. Then it is too much, never too little.
+            CHECK(now.file == 0 ? rb::bytes_needed(now) >= needed : rb::bytes_needed(now) == needed);
+        };
+        one.seconds(2);
+        CHECK(one.console->all_ready() && one.attention.empty() && fetched() == (firstGone ? 5 : 4));
+        CHECK(one.http.fetches.at(one.http.fetches.size() - 2).offset == record);
+        for (const Made& file : files) CHECK(one.psp.disk.content(games + file.name) == file.content);
+    }
 }
 
 TEST(the_game_changed_on_the_server) {

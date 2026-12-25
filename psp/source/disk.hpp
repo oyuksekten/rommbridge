@@ -23,8 +23,15 @@ Error info(const std::string& path, Info& info);
 Error open(const std::string& path, Mode mode, int& handle);
 // To write from this position on, which the file must reach. What is there stays until it is written over. Creates nothing.
 Error open_at(const std::string& path, uint64_t position, int& handle);
+// Whether it is still the file that was opened.
+bool still_open(int handle);
+// The PSP says yes also for a handle that no longer works.
+bool close_only(int handle);
 // The size of a written file only reaches the stick here. False when that isn't sure.
-bool close(int handle);
+inline bool close(int handle) {
+    const bool works = still_open(handle);
+    return close_only(handle) && works;
+}
 // All of it, or false. Fast from memory that is aligned to 64 bytes, and in blocks of 64 KB.
 bool write(int handle, const char* data, size_t size);
 bool read(int handle, uint64_t offset, char* data, size_t size, size_t& got);

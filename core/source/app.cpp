@@ -1047,6 +1047,7 @@ private:
             {{"Keep them", nullptr}, {"Delete", [this] {
                   later([this] {
                       const bool all = saved_.remove_all(until_closed());
+                      if (stop_) return;  // counting them can take a moment, and nobody would see it
                       count_used();
                       const std::lock_guard<Lock> guard(lock_);
                       if (CoversPage* page = own_page<CoversPage>()) page->tell(all ? "The saved covers are deleted." : "Some covers couldn't be deleted.");

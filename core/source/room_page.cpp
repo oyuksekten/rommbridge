@@ -91,7 +91,7 @@ uint64_t freed_by(const RoomWish& wish, const std::vector<Item>& queued) {
     uint64_t bytes = 0;
     for (const Item& item : queued)
         if (item.state == State::NeedsAttention && item.id != wish.goesOn && std::ranges::contains(wish.items, item.id, &Item::id))
-            bytes = sum(bytes, sum(item.done, item.behind));
+            bytes = sum(bytes, sum(item.done, item.oldBytes));
     return bytes;
 }
 
