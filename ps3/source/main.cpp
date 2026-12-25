@@ -1,9 +1,11 @@
 // RomMBridge for PS3: starts the console's parts, reads the pad, shows App's View and runs App's threads.
 #include "covers.hpp"
 #include "disk.hpp"
+#include "fade.hpp"
 #include "files_ps3.hpp"
 #include "input.hpp"
 #include "keyboard.hpp"
+#include "logo_player.hpp"
 #include "lookup.hpp"
 #include "old_log.hpp"
 #include "overlay.hpp"
@@ -34,6 +36,7 @@
 #include <cstdio>
 #include <cstring>
 #include <optional>
+#include <utility>
 
 SYS_PROCESS_PARAM(1001, 0x100000);
 
@@ -124,15 +127,18 @@ long long free_kilobytes() {
     return info.available / 1024;
 }
 
-// ---- The console's events. They come during sysUtilCheckCallback, on the main thread.
+// ---- The console's events. They come during sysUtilCheckCallback, on the thread that calls it: the logo's while that plays, else
+// the main thread.
 
 ps3::Keyboard keyboard;
 Overlay overlay;
-bool exitAsked = false;
+std::atomic<bool> exitAsked{false};
+int64_t exitAskedAt = 0;  // written before exitAsked
 
 void system_event(u64 status, u64, void*) {
     switch (status) {
         case SYSUTIL_EXIT_GAME:
+            if (!exitAsked) exitAskedAt = now();
             exitAsked = true;
             theLog->event("quit asked:", 1);
             break;
@@ -160,7 +166,8 @@ void system_event(u64 status, u64, void*) {
 class Screen {
 public:
     explicit Screen(Log& log) : log_(log) {}
-    bool start() {
+    // shown: called when the ground is on the screen, before the fonts are read.
+    bool start(const std::function<void()>& shown = [] {}) {
         if (SDL_Init(SDL_INIT_EVENTS) != 0) return false;
         void* host = memalign(MiB, HOST_SIZE);
         if (!host) return false;
@@ -178,17 +185,32 @@ public:
         SDL_SetRenderDrawColor(renderer_, 0x11, 0x15, 0x1B, 255);  // SaveBridge's ground colour
         SDL_RenderClear(renderer_);
         show(now());
+        shown();
         return ps::gfx::fonts_start((appFolder + "/fonts/IBMPlexSans-Regular.ttf").c_str(),
                                     (appFolder + "/fonts/IBMPlexSans-SemiBold.ttf").c_str());
     }
     // Call it before drawing.
-    void drawing() { pictures_.drawing(); }
+    void drawing() {
+        if (fromLogo_) fade_.keep(canvas(), canvas_pixels());
+        pictures_.drawing();
+    }
     // Shows what was drawn. Waits for the screen's next picture. time: when this frame began.
     void show(int64_t time) {
         SDL_RenderPresent(renderer_);
+        if (std::exchange(fromLogo_, false)) fade_in();
         pictures_.drawn();
         next_picture(time);
     }
+    // Shows the canvas as it is, without SDL. For the start-up logo, on its thread, and the fade after it.
+    bool show_canvas() {
+        pictures_.drawn();
+        next_picture(now());
+        return !late_;
+    }
+    uint32_t* canvas() { return static_cast<uint32_t*>(canvas_->pixels); }
+    size_t row_pixels() const { return static_cast<size_t>(canvas_->pitch) / 4; }
+    // The canvas has the logo's last picture: the next drawing fades in from it.
+    void fade_from_logo() { fromLogo_ = true; }
     // The last whole picture again: what the system draws over the app needs that. Also after a drawing was given up halfway.
     void show_again(int64_t time) { next_picture(time); }
     // The last flip hadn't come when a frame waited for it.
@@ -202,6 +224,15 @@ public:
 
 private:
     friend class ::Pictures;  // calls the next three
+
+    size_t canvas_pixels() const { return row_pixels() * static_cast<size_t>(canvas_->h); }
+    void fade_in() {
+        const int frames = fade_.run(canvas(), [] { return static_cast<int64_t>(sysGetSystemTime()); }, [this] {
+            sysUtilCheckCallback();
+            return !exitAsked && !overlay.open() && show_canvas();
+        });
+        log_.event("logo, pictures of the fade:", frames);
+    }
 
     bool wait() { return waitflip() != 0; }
     void copy(Copy what) {
@@ -253,6 +284,8 @@ private:
     bool started_ = false;
     Pictures pictures_;
     bool late_ = false;
+    Fade fade_;
+    bool fromLogo_ = false;
 
     // For the log
     Log& log_;
@@ -337,6 +370,72 @@ private:
     std::atomic<bool> ended_{true};
 };
 
+// ---- The logo while the app starts (logo_player.hpp)
+
+class StartLogo {
+public:
+    StartLogo(Screen& screen, Log& log) : screen_(screen), log_(log) {}
+    ~StartLogo() { stop(); }
+
+    // Without memory or a thread the app starts without a logo. Until ready or stop only the logo's thread uses the screen and
+    // takes the console's events.
+    void start() {
+        try {
+            const int unit = startup::mark_unit(static_cast<int>(display_height));
+            const size_t side = static_cast<size_t>(unit) * 28;
+            if (side > display_width) return;
+            uint32_t* const corner = screen_.canvas() + (display_height - side) / 2 * screen_.row_pixels() + (display_width - side) / 2;
+            player_.emplace(LogoPlayer::Screen{
+                .pixels = corner,
+                .rowPixels = screen_.row_pixels(),
+                .unit = unit,
+                .show = [this] { return screen_.show_canvas(); },
+                .quitAsked =
+                    [] {
+                        sysUtilCheckCallback();
+                        return exitAsked ? std::optional<int64_t>(exitAskedAt * 1000) : std::nullopt;  // the same clock
+                    },
+                // A step of the start hangs, in the drive or the network.
+                .giveUp =
+                    [this] {
+                        screen_.stop();
+                        sysProcessExit(0);
+                    },
+                .quitLimit = quitMilliseconds * 1000,
+                .microseconds = [] { return static_cast<int64_t>(sysGetSystemTime()); },
+                .sleep = [](int milliseconds) { usleep(static_cast<useconds_t>(milliseconds) * 1000); }});
+            // Before the main thread, as its pictures are due at a time. It mostly waits for the TV.
+            player_->start([this](const std::function<void()>& run) { return thread_.start("rb logo", 1000, run); });
+        } catch (const std::exception&) {
+            player_.reset();
+        }
+    }
+    // The app is ready: the first page can be drawn after this.
+    void ready() {
+        if (!player_) return;
+        player_->ready();
+        thread_.join();
+        log_.event("logo, pictures:", player_->frames());
+        log_.event("logo, longest time between two in ms:", player_->longest_gap() / 1000);
+        log_.event("logo, longest drawing in us:", player_->longest_drawing());
+        log_.event("logo, app ready after ms:", player_->ready_after() / 1000);
+        if (player_->frames() > 0) screen_.fade_from_logo();
+        player_.reset();
+    }
+    void stop() {
+        if (!player_) return;
+        player_->stop();
+        thread_.join();
+        player_.reset();
+    }
+
+private:
+    Screen& screen_;
+    Log& log_;
+    Thread thread_;
+    std::optional<LogoPlayer> player_;
+};
+
 // ---- What has to be right before anything else. Each gives the problem, or nothing.
 
 std::string certificates_problem() {
@@ -365,7 +464,7 @@ public:
     void run() {
         theLog = &log_;
         ps3::Keyboard::set_log([](const char* line) { theLog->add(line); });
-        const bool screen = screen_.start();
+        const bool screen = screen_.start([this] { logo_.start(); });
         log_.add("free memory in KB:", free_kilobytes());
         if (screen) {
             sysModuleLoad(SYSMODULE_FS);
@@ -374,11 +473,13 @@ public:
             shell_.set_logo(small_file(logoPath));
             start_app();
             log_.add("started, free memory in KB:", free_kilobytes());
+            logo_.ready();
             while (!exitAsked) frame();
             quit();
             netCtlTerm();
             netDeinitialize();
         } else {
+            logo_.stop();
             log_.add("FAIL the screen or a font:", 0);
             log_.write();
         }
@@ -546,7 +647,7 @@ private:
 
     // The console waits for this after Quit Game, so it ends soon after quitMilliseconds whatever the threads are doing.
     void quit() {
-        const int64_t start = now();
+        const int64_t start = exitAskedAt;
         keyboard.abort();
         stopping_ = true;
         stopLookups = true;
@@ -590,6 +691,7 @@ private:
     std::array<rb::Activity, 3> activities_;  // in the order of rb::Worker
     RequestLog requests_{activities_};
     Screen screen_{log_};
+    StartLogo logo_{screen_, log_};
     Ps3Files files_;
     std::atomic<bool> stopping_{false};
     std::unique_ptr<rb::App> app_;

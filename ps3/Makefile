@@ -20,7 +20,7 @@ TARGET := RomMBridgeProbe
 TITLE  := $(NAME) Probe
 else ifneq ($(filter $(APP),app test speed),)
 SRCS := $(wildcard $(REPO)/core/source/*.cpp) \
-        $(addprefix $(ROOT)/source/,covers.cpp disk_ps3.cpp files_ps3.cpp input.cpp layout.cpp lookup_ps3.cpp main.cpp shell.cpp) \
+        $(addprefix $(ROOT)/source/,covers.cpp disk_ps3.cpp files_ps3.cpp input.cpp layout.cpp lookup_ps3.cpp main.cpp shell.cpp startup_mark.cpp) \
         $(addprefix $(REPO)/shared/,ps3/rsxutil.cpp ps3/keyboard.cpp ui/ps/bar_glyph.cpp ui/ps/gfx_sdl.cpp \
             ui/ps/keyboard_text.cpp ui/ps/texture_pixels.cpp ui/sbui/nav.cpp ui/sbui/qr.cpp ui/sbui/widgets.cpp \
             qrcodegen/qrcodegen.c)

@@ -37,6 +37,14 @@ From the same repository, commit `75be6d91`:
 | --- | --- | --- |
 | `shared/ps3/socket_flags.c` | `ps3/source/cellos/socket_flags.c` | no |
 
+From the same repository, commit `98a96612`:
+
+| Here | There | Changed |
+| --- | --- | --- |
+| `ps3/source/startup_mark.hpp`, `startup_mark.cpp` | `common/include/ps/startup_mark.hpp`, `common/source/startup_mark.cpp` | rewritten: only the timing, the colours and the light are SaveBridge's; the mark is that of `shared/logo.svg` |
+| `ps3/source/logo_player.hpp`, `tests/logo_player_test.cpp` | `ps3/include/ps3/logo_player.hpp`, `tests/ps3_logo_player_test.cpp` | a late flip ends it, it takes the console's events, and quitting works while the start hangs |
+| `ps3/source/fade.hpp`, `tests/fade_test.cpp` | `ps3/include/ps3/picture.hpp`, `fade_in` in `ps3/source/cellos/main.cpp`, `tests/ps3_picture_test.cpp` | only the fade, as a class of its own |
+
 ## SaveBridge for Switch
 
 SaveBridge's repository for Switch, branch `open-source`, commit `a301819cba051c603624449d37a73886288a2b4e`.
