@@ -75,6 +75,7 @@ public:
 
     // Looks at one part of any server, and deletes it when it is from an older version of the app or damaged at its start. False
     // when there is nothing left to do until the next start of the app, or the stick is away. Nothing shows a cover of such a part.
+    // One that can't be read is left alone until the next start.
     bool remove_old();
     // What all servers' covers take, as last counted and with the changes since.
     uint64_t used();
@@ -129,6 +130,7 @@ private:
     Shelf& shelf_of(const std::string& origin, const std::string& console);
     bool away() const { return seconds_() < awayUntil_; }
     bool failed();
+    bool stick_answers();
     bool list_all(std::vector<std::string>& paths);
     bool read_next(Shelf&);
     bool list_parts(Shelf&);

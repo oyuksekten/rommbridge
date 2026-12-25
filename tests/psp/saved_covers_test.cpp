@@ -413,6 +413,57 @@ TEST(old_parts_on_a_stick_with_problems) {
     CHECK(covers.paths().empty());
 }
 
+// One file that can never be read is no stick that is out: all else goes on.
+TEST(an_old_part_that_can_not_be_read) {
+    for (const std::string_view broken : {"read", "size", "list"}) {
+        Covers covers;
+        covers.saved->save(other, cover(1), picture(1), From::Browsing);
+        const std::string server = covers.paths()[0].substr(0, covers.paths()[0].rfind('/'));
+        for (const char* console : {"gb", "nes", "snes", "psx"}) covers.saved->save(home, cover(1, "1", console), picture(1), From::Browsing);
+        std::string bad;
+        for (const std::string& path : covers.paths()) {
+            if (path.contains("/snes-") && !path.starts_with(server)) continue;
+            set_version(covers.files.files.at(path).data, 1);
+            if (path.contains("/nes-")) bad = path;
+        }
+        if (broken == "list") bad = server;
+        covers.start();
+        covers.files.before = [&](std::string_view call, const std::string& path) {
+            if (call == broken && path == bad) covers.files.failAt = covers.files.calls + 1;
+        };
+        for (int calls = 0; covers.saved->remove_old(); ++calls) {
+            CHECK(calls < 20);
+            CHECK(covers.here(1));
+        }
+        CHECK(covers.here(1) && covers.save(2) == Saved::Ok && covers.here(2));
+        CHECK(covers.paths().size() == 2);  // the one that is shown, and the one that can't be read
+        const int calls = covers.files.calls;
+        CHECK(!covers.saved->remove_old() && covers.files.calls == calls);
+        // The next start of the app tries it again.
+        covers.files.before = nullptr;
+        covers.start();
+        while (covers.saved->remove_old()) {}
+        CHECK(covers.paths().size() == 1 && covers.here(1) && covers.here(2));
+    }
+}
+
+// The stick goes while a part is looked at: that part is looked at again when it is back.
+TEST(the_stick_goes_while_old_parts_are_looked_at) {
+    Covers covers;
+    covers.save(1);
+    set_version(covers.part(0), 1);
+    covers.start();
+    covers.files.before = [&](std::string_view call, const std::string&) {
+        if (call == "read") covers.files.losePowerAt = covers.files.calls + 1;
+    };
+    CHECK(!covers.saved->remove_old() && covers.saved->look(home, cover(1)) == Known::Away);
+    covers.files.before = nullptr;
+    covers.files.restart();
+    covers.now += SavedCovers::pauseSeconds;
+    while (covers.saved->remove_old()) {}
+    CHECK(covers.paths().empty());
+}
+
 // ---- What a cover takes
 
 TEST(small_covers) {

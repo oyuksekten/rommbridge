@@ -117,6 +117,12 @@ bool SavedCovers::failed() {
     return false;
 }
 
+// After one file has failed: whether it is only that file.
+bool SavedCovers::stick_answers() {
+    uint64_t free = 0;
+    return files_.free_bytes(folder_, free) == FileResult::Ok;
+}
+
 SavedCovers::Entry* SavedCovers::find(Shelf& shelf, const Key& key) {
     const auto at = std::ranges::lower_bound(shelf.covers, key.index(), {}, &Entry::name);
     return at != shelf.covers.end() && at->name == key.index() ? &*at : nullptr;
@@ -505,8 +511,10 @@ bool SavedCovers::remove_old() {
     const std::lock_guard<Lock> guard(lock_);
     if (away()) return false;
     if (!toLookAt_) {
-        std::vector<std::string> paths;
-        if (!list_all(paths)) return failed();
+        std::vector<std::string> servers, paths;
+        if (!server_folders(servers)) return failed();
+        for (const std::string& server : servers)
+            if (!files_below(server, paths) && !stick_answers()) return failed();
         toLookAt_ = std::move(paths);
     }
     if (toLookAt_->empty()) return false;
@@ -514,8 +522,9 @@ bool SavedCovers::remove_old() {
     char sector[sectorBytes];
     size_t got = 0;
     uint64_t size = 0;
-    const FileResult result = files_.read(path, 0, sector, sizeof sector, got);
-    if (result == FileResult::Failed || (result == FileResult::Ok && files_.size(path, size) == FileResult::Failed)) return failed();
+    FileResult result = files_.read(path, 0, sector, sizeof sector, got);
+    if (result == FileResult::Ok) result = files_.size(path, size);
+    if (result == FileResult::Failed && !stick_answers()) return failed();
     if (result == FileResult::Ok) {
         const auto start = got == sectorBytes ? read_head(sector) : std::nullopt;
         // A console that is being read finds out by itself that it is gone.
