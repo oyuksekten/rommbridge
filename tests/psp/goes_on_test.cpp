@@ -22,6 +22,7 @@ struct Interrupted {
     std::string content;
     Item item;
     std::unique_ptr<Console> console;
+    std::vector<std::pair<std::string, long long>> log;
     std::set<std::string> attention;  // the reasons that the player saw at some time
 
     Interrupted(size_t size, uint64_t record, uint64_t more, uint64_t save = 100 * MB, size_t chunk = 40'000)
@@ -34,7 +35,10 @@ struct Interrupted {
         CHECK(psp.disk.content(part) == content.substr(0, record) && console->item("1").done == record);
         longer(record, more);
     }
-    void start() { console = std::make_unique<Console>(*psp.files, http, clock, saveEvery); }
+    void start() {
+        console = std::make_unique<Console>(*psp.files, http, clock, saveEvery, "app",
+                                            rb::Unpacking{.log = [this](const char* what, long long value) { log.emplace_back(what, value); }});
+    }
     void restart() {
         console = nullptr;
         psp.restart();
@@ -83,6 +87,17 @@ TEST(more_bytes_than_the_record) {
             CHECK(one.finished() && one.console->waited == 0 && shown == record);
             CHECK(one.http.fetches.size() == 2 && one.http.fetches.back().offset == record);
         }
+}
+
+// After a power cut the log proves that the download went on.
+TEST(the_log_says_where_a_request_starts) {
+    using Lines = std::vector<std::pair<std::string, long long>>;
+    Interrupted one(4 * MB + 123, 1 * MB, 100'000, 100 * MB, 1 * MB);
+    CHECK(one.log == Lines{{"download request goes on from KB:", 0}, {"of a file of KB:", 4096}});
+    one.log.clear();
+    one.restart();
+    one.seconds(3);
+    CHECK(one.finished() && one.log == Lines{{"download request goes on from KB:", 1024}, {"of a file of KB:", 4096}});
 }
 
 // It can't be made shorter, so it never becomes the game.

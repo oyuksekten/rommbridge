@@ -181,7 +181,8 @@ TEST(romms_hash_never_refuses_a_whole_zip) {
         Psp psp;
         Item item = item_of(psp.http, 1, "gba", "Game.zip", content);
         item.place.files[0].first.sha1 = sha1;
-        CHECK(psp.get(item) == "ready" && psp.drive() == (Drive{{gameFile, alpha}}) && psp.log.size() == lines);
+        CHECK(psp.get(item) == "ready" && psp.drive() == (Drive{{gameFile, alpha}}));
+        CHECK(static_cast<size_t>(std::ranges::count(psp.log, "CRC right but not RomM's hash, unpacked files:")) == lines);
     }
 }
 

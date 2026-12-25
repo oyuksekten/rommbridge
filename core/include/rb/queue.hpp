@@ -114,7 +114,7 @@ private:
 struct Unpacking {
     // Asked when a game has been unpacked: whether its zip is to stay, under its own name in its own folder. Without it, no.
     std::function<bool()> keepZips = {};
-    // Gets a short text for the log, without anything of the player's.
+    // Gets a short text for the log, without anything of the player's. On a PSP also where each request for a file starts.
     std::function<void(const char* what, long long value)> log = {};
 };
 

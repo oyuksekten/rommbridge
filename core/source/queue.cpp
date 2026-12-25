@@ -1464,6 +1464,7 @@ private:
                 request.expectedSize = file.size;
                 request.validator = &part.validator;
                 request.keepGoing = [this] { return going_in_silence(); };
+                note_start(request);
                 heardAt_ = lease_.now();
                 heard_ = false;
                 silent_ = 0;
@@ -1700,6 +1701,14 @@ private:
         bool largest;  // of all in the zip, so the one that RomM's hashes are of
     };
 
+    // Only on a PSP: so that after a power cut its log shows whether the download went on from the record.
+    void note_start([[maybe_unused]] const Fetch& request) const {
+#ifdef RB_PSP
+        if (!unpacking_.log) return;
+        unpacking_.log("download request goes on from KB:", static_cast<long long>(request.offset / 1024));
+        unpacking_.log("of a file of KB:", static_cast<long long>(request.expectedSize / 1024));
+#endif
+    }
     bool keep_zips() const { return unpacking_.keepZips && unpacking_.keepZips(); }
 
     bool unpack_all(Entry& entry) {
