@@ -13,10 +13,6 @@ std::string with_alpha(uint32_t width, uint32_t height) {
     for (uint32_t y = 0; y < height; ++y) rows += row;
     return png(width, height, rows, rgba);
 }
-struct LittleMemory {
-    explicit LittleMemory(size_t bytes) { memoryForTest = bytes; }
-    ~LittleMemory() { memoryForTest = SIZE_MAX; }
-};
 
 }  // namespace
 
@@ -80,17 +76,16 @@ TEST(too_little_memory_is_not_a_bad_picture) {
     bool ranOut = false;
     CHECK(!decode_cover("no picture", decodingBytes, &ranOut).large && !ranOut);
     CHECK(!decode_cover(file, 3'000'000, &ranOut).large && !ranOut);  // more than a picture may ever take
-    // 600 x 900 takes 3.2 MB, and the rest of the app needs some meanwhile.
-    for (const size_t bytes : {size_t{0}, size_t{1'000'000}, size_t{2'500'000}, size_t{4'500'000}, 3'300'000 + spareMemory / 2}) {
-        const LittleMemory little(bytes);
+    // Its largest block takes 1.6 MB, and the rest of the app needs some meanwhile.
+    for (const size_t bytes : {size_t{0}, size_t{1'000'000}, spareMemory, spareMemory + 1'500'000}) {
+        int asked = 0;
         ranOut = false;
-        CHECK(!decode_cover(file, decodingBytes, &ranOut).large && ranOut);
+        CHECK(!decode_cover(file, decodingBytes, &ranOut, [&] { return ++asked, bytes; }).large && ranOut && asked > 0);
+        ranOut = false;
+        CHECK(!decode_icon(file, iconBox, &ranOut, [&] { return bytes; }) && ranOut);
     }
-    largestLookForTest = 0;
     ranOut = false;
-    const LittleMemory enough(3'400'000 + spareMemory);
-    CHECK(decode_cover(file, decodingBytes, &ranOut).large && !ranOut);
-    CHECK(largestLookForTest > 0 && largestLookForTest <= 64 << 10);
+    CHECK(decode_cover(file, decodingBytes, &ranOut, [] { return spareMemory + 1'800'000; }).large && !ranOut);
 }
 
 // Neither forgotten nor tried in every frame.
@@ -102,11 +97,14 @@ TEST(a_cover_that_had_too_little_memory_comes_later) {
     const std::string& name = shot.view.cells.at(0).cover;
     std::vector<Pixel> pixels(screenLine * screenHeight);
     int files = 0;
-    Decoder decoder([&](const Wanted& wanted) {
-        ++files;
-        CHECK(wanted.name == name);
-        return shot.files.at(wanted.name);
-    });
+    size_t memory = 1'000'000;
+    Decoder decoder(
+        [&](const Wanted& wanted) {
+            ++files;
+            CHECK(wanted.name == name);
+            return shot.files.at(wanted.name);
+        },
+        [&] { return memory; });
     Shell shell(pixels.data(), decoder);
     CHECK(shell.start(file_text("shared/fonts/IBMPlexSans-Regular.ttf"), file_text("shared/fonts/IBMPlexSans-SemiBold.ttf")));
     int64_t ms = 0;
@@ -117,18 +115,15 @@ TEST(a_cover_that_had_too_little_memory_comes_later) {
         }
     };
     const auto picture = [&] { return pixels[100 * screenLine + 60]; };
-    Pixel name_only = 0;
-    {
-        const LittleMemory little(1'000'000);
-        run(400);
-        name_only = picture();
-        CHECK(files == 1);
-        run(5000);
-        CHECK(files == 1);
-        run(60'000);
-        CHECK(files > 2 && files < 10 && picture() == name_only);
-    }
+    run(400);
+    const Pixel name_only = picture();
+    CHECK(files == 1);
+    run(5000);
+    CHECK(files == 1);
+    run(60'000);
+    CHECK(files > 2 && files < 10 && picture() == name_only);
     const int before = files;
+    memory = 10'000'000;
     run(80'000);
     CHECK(files == before + 1 && picture() != name_only);
 }

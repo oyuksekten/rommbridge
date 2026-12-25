@@ -19,6 +19,8 @@ inline constexpr int coverWidth = 1000, coverHeight = 1500;
 // The most that decoding may take at once, without the file. 1000 x 1500 takes 8.8 MB, 600 x 900 takes 3.2. With an alpha channel
 // it is a third more, so of those files the largest, from about 1000 x 1100, aren't opened.
 inline constexpr size_t decodingBytes = 9'500'000;
+// How much memory is free. It is asked before each large block of decoding. An empty one means that there is enough.
+using FreeMemory = std::function<size_t()>;
 // What has to stay free for the rest of the app while a picture is decoded.
 inline constexpr size_t spareMemory = 3 << 20;
 inline constexpr size_t coversKept = 2, iconsKept = 8;
@@ -41,13 +43,9 @@ inline constexpr Box largeCover = {124, 186}, smallCover = {124, 150}, iconBox =
 // Only PNG. The picture fills the box as far as its shape allows. Empty when the file is anything else, damaged or too large, or
 // when there is too little memory. One at a time: not from two threads.
 // ranOut: set when the memory was the reason, so that it can work later.
-Pictures decode_cover(std::string_view file, size_t most = decodingBytes, bool* ranOut = nullptr);
+Pictures decode_cover(std::string_view file, size_t most = decodingBytes, bool* ranOut = nullptr, const FreeMemory& memory = {});
 // Keeps transparency.
-Picture decode_icon(std::string_view file, Box box = iconBox, bool* ranOut = nullptr);
-#ifndef __psp__
-inline size_t memoryForTest = SIZE_MAX;  // what malloc has for decoding
-inline size_t largestLookForTest = 0;    // the largest block that was taken only to see whether there is one
-#endif
+Picture decode_icon(std::string_view file, Box box = iconBox, bool* ranOut = nullptr, const FreeMemory& memory = {});
 
 struct Wanted {
     std::string name;  // App's Cell::cover, or Tile::icon
@@ -63,8 +61,9 @@ struct Decoded {
 
 class Decoder {
 public:
-    // file gives the picture's file, on the thread that calls work. When it is empty, the picture can be asked for again.
-    explicit Decoder(std::function<std::string(const Wanted&)> file) : file_(std::move(file)) {}
+    // file gives the picture's file. When it is empty, the picture can be asked for again. Both are called by the thread that
+    // calls work.
+    explicit Decoder(std::function<std::string(const Wanted&)> file, FreeMemory memory = {}) : file_(std::move(file)), memory_(std::move(memory)) {}
 
     bool ready() const { return lock_.ready(); }
     // For the main thread. What is on the screen and not decoded yet, the most important first. Replaces what was wanted before.
@@ -76,6 +75,7 @@ public:
 
 private:
     const std::function<std::string(const Wanted&)> file_;
+    const FreeMemory memory_;
     rb::Lock lock_;
     std::vector<Wanted> wanted_;
     std::optional<Wanted> current_;

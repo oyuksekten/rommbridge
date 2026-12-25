@@ -13,25 +13,33 @@ PowerDecision Power::decide(const PowerState& state) {
         stage_ = stage;
         since_ = state.now;
     };
-    if (state.woke || state.switched) quietFrom_ = state.now;
-    const bool quiet = state.now - std::max(state.lastButton, quietFrom_) >= quietTime;
+    if (!quietFrom_ || state.woke || state.switched) quietFrom_ = state.now;
+    const bool quiet = state.now - std::max(state.lastButton, *quietFrom_) >= quietTime;
+    // Nobody is there, and no Wi-Fi either: don't use up the battery.
+    const auto in_vain = [&](int64_t since) { return !state.online && !state.charger && quiet && state.now - since >= longestJoining; };
+    const auto fall_asleep = [&](Why why) {
+        why_ = why;
+        go_to(Stage::Stopping);
+    };
+    if (stage_ != Stage::Awake || state.online) goneSince_.reset();
+    else if (!goneSince_) goneSince_ = state.now;
     PowerDecision decision;
     if (state.woke) {
         offline_ = true;
         go_to(Stage::Joining);
     } else if (state.switched && stage_ != Stage::Falling) {
-        bySwitch_ = true;
-        if (stage_ != Stage::Stopping) go_to(Stage::Stopping);
+        if (stage_ == Stage::Stopping) why_ = Why::Switch;
+        else fall_asleep(Why::Switch);
     } else {
         switch (stage_) {
             case Stage::Awake:
-                if (!state.shouldSleep || slept_ || !quiet) break;
-                bySwitch_ = false;
-                go_to(Stage::Stopping);
+                if (state.shouldSleep && !slept_ && quiet) fall_asleep(Why::Done);
+                else if (goneSince_ && in_vain(*goneSince_)) fall_asleep(Why::NoWifi);
                 break;
             case Stage::Stopping:
-                if (!bySwitch_ && state.lastButton > since_) {
-                    go_to(offline_ ? Stage::Joining : Stage::Awake);  // somebody is there
+                // Somebody is there, or there is no reason any more.
+                if ((why_ != Why::Switch && state.lastButton > since_) || (why_ == Why::NoWifi && (state.online || state.charger))) {
+                    go_to(offline_ ? Stage::Joining : Stage::Awake);
                     break;
                 }
                 if (!state.holding && state.now - since_ < longestStop) break;
@@ -42,10 +50,7 @@ PowerDecision Power::decide(const PowerState& state) {
                 if (state.now - since_ >= longestFalling) go_to(Stage::Joining);
                 break;
             case Stage::Joining:
-                // Nobody is there, and no Wi-Fi either: don't use up the battery.
-                if (state.online || state.charger || !quiet || state.now - since_ < longestJoining) break;
-                bySwitch_ = false;
-                go_to(Stage::Stopping);
+                if (in_vain(since_)) fall_asleep(Why::NoWifi);
                 break;
         }
     }

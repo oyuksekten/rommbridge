@@ -13,7 +13,8 @@ namespace {
 // All that stb_image holds, so that a small file can't unpack to any size. Each block starts with its size.
 constexpr size_t headSize = 16;
 size_t held = 0, mostHeld = 0;
-bool memoryRanOut = false;  // malloc had too little, which can be better later
+bool memoryRanOut = false;  // there was too little, which can be better later
+const FreeMemory* freeMemory = nullptr;  // of the picture that is being decoded
 
 void give_back(void* data) {
     char* block = static_cast<char*>(data) - headSize;
@@ -23,37 +24,11 @@ void give_back(void* data) {
     std::free(block);
 }
 void* take(size_t size) {
-#ifndef __psp__
-    if (held + size > memoryForTest) return nullptr;
-#endif
     char* block = static_cast<char*>(std::malloc(size + headSize));
     if (!block) return nullptr;
     std::memcpy(block, &size, sizeof size);
     held += size;
     return block + headSize;
-}
-
-// Whether the rest of the app still has enough. In small pieces, because the free memory needn't be in one, and given back at once.
-bool enough_is_left() {
-    constexpr size_t piece = 32 << 10;
-#ifndef __psp__
-    largestLookForTest = piece;
-#endif
-    void* pieces = nullptr;  // each one starts with the place of the one before
-    size_t found = 0;
-    for (; found < spareMemory; found += piece) {
-        void* more = take(piece);
-        if (!more) break;
-        std::memcpy(more, &pieces, sizeof pieces);
-        pieces = more;
-    }
-    while (pieces) {
-        void* before;
-        std::memcpy(&before, pieces, sizeof before);
-        give_back(pieces);
-        pieces = before;
-    }
-    return found >= spareMemory;
 }
 
 void counted_free(void* data) {
@@ -62,11 +37,11 @@ void counted_free(void* data) {
 void* counted_malloc(size_t size) {
     constexpr size_t large = 64 << 10;  // the few blocks that count
     if (size > mostHeld || held > mostHeld - size) return nullptr;
-    void* data = take(size);
-    if (data && (size < large || enough_is_left())) return data;
-    counted_free(data);
-    memoryRanOut = true;
-    return nullptr;
+    // The other threads need memory meanwhile.
+    const bool fits = size < large || !*freeMemory || (*freeMemory)() >= size + spareMemory;
+    void* data = fits ? take(size) : nullptr;
+    memoryRanOut |= !data;
+    return data;
 }
 void* counted_realloc(void* old, size_t oldSize, size_t size) {
     void* data = counted_malloc(size);
@@ -143,11 +118,12 @@ Picture scaled(const unsigned char* source, Size size, Box box) {
 }
 
 template <int channels>
-std::unique_ptr<unsigned char, void (*)(void*)> decode(std::string_view file, Size size, size_t most, bool* ranOut) {
+std::unique_ptr<unsigned char, void (*)(void*)> decode(std::string_view file, Size size, size_t most, bool* ranOut, const FreeMemory& memory) {
     const size_t pixels = static_cast<size_t>(size.width) * static_cast<size_t>(size.height);
     held = 0;
     mostHeld = most;
     memoryRanOut = false;
+    freeMemory = &memory;
     int width = 0, height = 0, channelsInFile = 0;
     // The unpacked file and the picture are there together. With an alpha channel in the file the first two take a third more
     // than here, also when only the colours are wanted. counted_malloc sees to that.
@@ -161,18 +137,18 @@ std::unique_ptr<unsigned char, void (*)(void*)> decode(std::string_view file, Si
 
 }  // namespace
 
-Pictures decode_cover(std::string_view file, size_t most, bool* ranOut) {
+Pictures decode_cover(std::string_view file, size_t most, bool* ranOut, const FreeMemory& memory) {
     const auto size = size_of(file);
     if (!size) return {};
-    const auto pixels = decode<3>(file, *size, most, ranOut);
+    const auto pixels = decode<3>(file, *size, most, ranOut, memory);
     if (!pixels) return {};
     return {scaled<3>(pixels.get(), *size, largeCover), scaled<3>(pixels.get(), *size, smallCover)};
 }
 
-Picture decode_icon(std::string_view file, Box box, bool* ranOut) {
+Picture decode_icon(std::string_view file, Box box, bool* ranOut, const FreeMemory& memory) {
     const auto size = size_of(file);
     if (!size) return {};
-    const auto pixels = decode<4>(file, *size, decodingBytes, ranOut);
+    const auto pixels = decode<4>(file, *size, decodingBytes, ranOut, memory);
     return pixels ? scaled<4>(pixels.get(), *size, box) : Picture{};
 }
 
@@ -203,8 +179,8 @@ bool Decoder::work() try {
     try {
         const std::string file = file_(now.wanted);
         gone = file.empty();
-        if (now.wanted.icon) now.pictures.small = decode_icon(file, iconBox, &now.later);
-        else now.pictures = decode_cover(file, decodingBytes, &now.later);
+        if (now.wanted.icon) now.pictures.small = decode_icon(file, iconBox, &now.later, memory_);
+        else now.pictures = decode_cover(file, decodingBytes, &now.later, memory_);
     } catch (const std::bad_alloc&) {
         now.pictures = {};
         now.later = true;
