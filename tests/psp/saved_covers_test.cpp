@@ -652,11 +652,90 @@ TEST(a_stick_that_is_out) {
     CHECK(covers.here(1) && covers.save(2) == Saved::Ok);
     // Out while a cover is read: it is still known afterwards.
     std::string found;
-    covers.files.failAt = covers.files.calls + 1;
+    covers.files.losePowerAt = covers.files.calls + 1;
     CHECK(covers.saved->read(home, cover(1), found) == Read::Failed && found.empty());
     CHECK(covers.saved->look(home, cover(1)) == Known::Away);
+    covers.files.restart();
     covers.now += SavedCovers::pauseSeconds;
     CHECK(covers.here(1));
+}
+
+// One part can never be read: at its start, its size, or only further on. The stick isn't out, so all else goes on.
+TEST(a_part_that_can_not_be_read) {
+    for (const std::string_view broken : {"start", "size", "middle"}) {
+        Covers covers;
+        for (int i = 1; i <= 95; ++i) covers.save(i);  // two parts
+        for (int i = 1; i <= 3; ++i) covers.saved->save(home, cover(i, "1", "nes"), picture(i), From::Browsing);
+        const std::string bad = covers.paths().at(2);
+        CHECK(bad.ends_with("snes-2.covers"));
+        const std::string before = covers.files.files.at(bad).data;
+        covers.start();
+        int reads = 0;
+        covers.files.before = [&](std::string_view call, const std::string& path) {
+            if (path != bad) return;
+            CHECK(call == "read" || call == "size" || call == "remove");
+            // The start is read first, and then its end for a list.
+            reads += call == "read";
+            if (broken == "size" ? call == "size" : call == "read" && (broken == "start" || reads > 1)) covers.files.failAt = covers.files.calls + 1;
+        };
+        for (int i = 0; i < 2; ++i) {
+            reads = 0;
+            CHECK(covers.here(1) && covers.here(80) && covers.gone(94));
+            CHECK(covers.saved->look(home, cover(94)) == Known::Missing);
+            CHECK(covers.shown(cover(2, "1", "nes")) == picture(2));
+            // The rest is saved again, in a part of its own, which the next start goes on with.
+            const int number = 95 + i;
+            CHECK(covers.save(number) == Saved::Ok && covers.here(number) && covers.paths().size() == 4);
+            CHECK(covers.files.files.at(bad).data == before);
+            covers.start();
+            reads = 0;
+            CHECK(covers.here(number) && covers.here(1));
+            covers.start();
+        }
+        // It can be read again: nothing is lost, and the later one of two counts.
+        const auto fails = covers.files.before;
+        covers.files.before = nullptr;
+        covers.start();
+        for (int i = 1; i <= 96; ++i) CHECK(covers.here(i));
+        covers.files.before = fails;
+        covers.start();
+        reads = 0;
+        CHECK(covers.here(1) && covers.saved->remove_all() && covers.paths().empty());
+    }
+}
+
+// The stick is out for a moment while its parts are read, at any call. Whether it is back at once or later, all covers show.
+TEST(a_stick_that_comes_back) {
+    for (const bool atOnce : {true, false}) {
+        for (int at = 1; at < 40; ++at) {
+            Covers covers;
+            for (int i = 1; i <= 95; ++i) covers.save(i);
+            covers.start();
+            const int call = covers.files.calls + at;
+            (atOnce ? covers.files.failAt : covers.files.losePowerAt) = call;
+            covers.read_all();
+            covers.files.restart();
+            covers.now += SavedCovers::pauseSeconds;
+            CHECK(covers.here(1) && covers.here(80) && covers.here(95));
+            if (covers.files.calls < call) break;
+        }
+    }
+}
+
+// Only this one can't be read, though the part is known.
+TEST(a_cover_that_can_not_be_read) {
+    Covers covers;
+    for (int i = 1; i <= 3; ++i) covers.save(i);
+    covers.read_all();
+    bool broken = false;
+    covers.files.before = [&](std::string_view call, const std::string&) {
+        if (call == "read" && broken) covers.files.failAt = covers.files.calls + 1;
+    };
+    broken = true;
+    CHECK(covers.gone(2));
+    broken = false;
+    CHECK(covers.saved->look(home, cover(2)) == Known::Missing && covers.here(1) && covers.here(3));
+    CHECK(covers.save(2) == Saved::Ok && covers.here(2) && covers.start().here(2));
 }
 
 TEST(a_stick_that_only_reads) {

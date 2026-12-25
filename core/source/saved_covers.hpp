@@ -133,10 +133,13 @@ private:
     bool away() const { return seconds_() < awayUntil_; }
     bool failed();
     bool stick_answers();
+    FileResult size_of(const std::string& path, uint64_t& bytes);
+    FileResult read_file(const std::string& path, uint64_t at, char* buffer, size_t length, size_t& got);
     bool list_all(std::vector<std::string>& paths);
     bool read_next(Shelf&);
     bool list_parts(Shelf&);
     bool read_part(Shelf&, Part&);
+    bool skip_part(Shelf&);
     bool read_list(Shelf&, Part&);
     bool scan(Shelf&, Part&);
     static void finish(Shelf&);

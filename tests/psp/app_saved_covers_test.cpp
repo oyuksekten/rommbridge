@@ -552,7 +552,7 @@ TEST(all_covers_when_the_stick_can_not_be_read) {
     Library psp;
     bool away = false;
     psp.files.before = [&](std::string_view call, const std::string& path) {
-        if (away && call == "read" && has(path, ".covers")) psp.files.failAt = psp.files.calls + 1;
+        if (away && ((call == "read" && has(path, ".covers")) || (call == "free_bytes" && has(path, "/covers")))) psp.files.failAt = psp.files.calls + 1;
     };
     psp.restart().open_library();
     away = true;
@@ -660,6 +660,26 @@ TEST(all_covers_on_a_stick_that_can_not_take_them) {
         CHECK(has(psp.view().message, full ? "64 MB on the memory stick" : "nothing can be saved on the memory stick"));
         CHECK(psp.files.space >= rb::spareBytes);
     }
+}
+
+// A part of the PSP's covers can't be read: they come from the server, and the other consoles' from the stick.
+TEST(all_covers_past_a_part_that_can_not_be_read) {
+    Library psp;
+    psp.restart().start_all().settle();
+    CHECK(psp.the("Download all").detail == "Done" && psp.asked() == 32 && psp.parts() == 3);
+    const std::string bad = psp.first_folder() + "/10-1.covers";
+    CHECK(psp.files.files.contains(bad));
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "read" && path == bad) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.restart().open_library();
+    CHECK(psp.shown().starts_with("packed picture") && psp.asked() == 38 && psp.parts() == 4);
+    psp.start_all().settle();
+    CHECK(psp.the("Download all").detail == "Done" && !psp.view().warns && psp.asked() == 61);
+    psp.restart().open_library();
+    CHECK(psp.shown().starts_with("packed picture") && psp.asked() == 61);
+    psp.open_covers().go_to("Delete").press({Key::Ok, Key::Right, Key::Ok});
+    CHECK(psp.parts() == 0);
 }
 
 TEST(all_covers_with_one_that_is_too_long) {
