@@ -210,6 +210,27 @@ TEST(all_covers_can_be_stopped) {
     CHECK(psp.asked() == 32);
 }
 
+// Even one that was on its way isn't written to the stick afterwards.
+TEST(no_cover_comes_after_deleting_or_disconnecting) {
+    for (const bool disconnect : {false, true}) {
+        Library psp;
+        int packed = 0;
+        psp.packCover = [&](const std::string& file, bool&) {
+            if (++packed != 4) return file;
+            if (disconnect) psp.app->key(Key::Back);
+            for (int i = 0; i < (disconnect ? 2 : 1); ++i) psp.app->key(Key::Down);
+            for (const Key key : {Key::Ok, Key::Right, Key::Ok}) psp.app->key(key);
+            while (psp.app->work(Worker::Jobs)) {}
+            CHECK(psp.parts() == 0);
+            return file;
+        };
+        psp.restart().start_all().load(3);
+        CHECK(psp.parts() == 1);
+        psp.settle();
+        CHECK(packed == 4 && psp.parts() == 0);
+    }
+}
+
 TEST(leaving_the_page_ends_the_count) {
     Library psp;
     psp.restart().open_covers().go_to("Download all");

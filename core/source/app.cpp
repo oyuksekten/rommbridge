@@ -664,7 +664,7 @@ private:
             if ((picture.failed && returns != networkReturns_) || account.token != account_now().token) return true;
             if (std::ranges::contains(covers_near(), rom.cover)) covers_[rom.cover] = std::move(picture);
         }
-        if (save) save_seen_cover(account.origin, rom.cover, saved);
+        if (save) save_seen_cover(account, rom.cover, saved);
         return true;
     }
 
@@ -731,12 +731,14 @@ private:
         return true;
     }
 
-    // While it exists, holding waits. Not when the PSP is about to sleep.
+    // While it exists, holding waits. Not when the PSP is about to sleep, when the player has disconnected, or when the run of
+    // "Download all covers" has ended: the covers can be deleted already.
     class Saving {
     public:
-        explicit Saving(Work& work) : work_(work) {
+        Saving(Work& work, const Account& account, std::optional<int> run = {}) : work_(work) {
             const std::lock_guard<Lock> guard(work_.lock_);
-            if (work_.held_.empty()) allowed_ = work_.savesCover_ = true;
+            if (work_.held_.empty() && account.token == work_.account_now().token && run.value_or(work_.all_.run()) == work_.all_.run())
+                allowed_ = work_.savesCover_ = true;
         }
         ~Saving() { work_.savesCover_ = false; }
         explicit operator bool() const { return allowed_; }
@@ -760,12 +762,12 @@ private:
         noRoomForCovers_ = result == SavedCovers::Saved::NoRoom;
         return result;
     }
-    void save_seen_cover(const std::string& origin, const std::string& cover, const std::string& picture) {
+    void save_seen_cover(const Account& account, const std::string& cover, const std::string& picture) {
         {
             const std::lock_guard<Lock> guard(lock_);
             if (!saveCovers_.value) return;
         }
-        if (const Saving saving(*this); saving) save_cover(origin, cover, picture, SavedCovers::From::Browsing);
+        if (const Saving saving(*this, account); saving) save_cover(account.origin, cover, picture, SavedCovers::From::Browsing);
     }
 
     // ---- "Download all covers", see all_covers.hpp. The first three need lock_ held.
@@ -921,8 +923,8 @@ private:
                 failure = Failure::Server;
             }
             if (api == Api::Ok && !later) {
-                const Saving saving(*this);
-                if (!saving) return true;  // after the sleep it is loaded again
+                const Saving saving(*this, account, run);
+                if (!saving) return true;  // after a sleep it is loaded again
                 const SavedCovers::Saved result = save_cover(account.origin, rom.cover, file, SavedCovers::From::All);
                 noRoom = result == SavedCovers::Saved::NoRoom;
                 if (result == SavedCovers::Saved::Failed) failure = Failure::Saving;
@@ -1008,7 +1010,7 @@ private:
 #else
     static bool covers_ready() { return true; }
     static bool next_saved_cover() { return false; }
-    static void save_seen_cover(const std::string&, const std::string&, const std::string&) {}
+    static void save_seen_cover(const Account&, const std::string&, const std::string&) {}
     static bool next_page_of_all() { return false; }
     static bool next_of_all() { return false; }
     static bool covers_go_on() { return false; }
