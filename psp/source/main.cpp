@@ -272,7 +272,7 @@ private:
             .files = files_,
             .http =
                 [this, next = size_t{0}]() mutable {
-                    return rb::curl_http(folder_ + "/assets/roots.pem", &stopping_, &activities_.at(next++));
+                    return rb::curl_http(folder_ + "/assets/roots.pem", &stopping_, &activities_.at(next++), psp::dns_name_missing);
                 },
             .seconds = [] { return static_cast<uint64_t>(time(nullptr)); },
             .wait = [](int seconds) { sceKernelDelayThread(static_cast<SceUInt>(seconds) * 1'000'000); },

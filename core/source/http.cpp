@@ -158,8 +158,8 @@ struct Free {
 
 class CurlHttp final : public Http {
 public:
-    CurlHttp(std::string caFile, const std::atomic<bool>* stop, Activity* activity)
-        : caFile_(std::move(caFile)), stop_(stop), activity_(activity) {
+    CurlHttp(std::string caFile, const std::atomic<bool>* stop, Activity* activity, std::function<bool(const std::string&)> nameMissing)
+        : caFile_(std::move(caFile)), stop_(stop), activity_(activity), nameMissing_(std::move(nameMissing)) {
         static const CURLcode ready = curl_global_init(CURL_GLOBAL_DEFAULT);
         if (ready == CURLE_OK) multi_ = curl_multi_init();
     }
@@ -207,6 +207,7 @@ public:
         if (transfer.threw) return Net::NoMemory;
         if (transfer.stopped) return Net::Stopped;
         if (certificate_error(code)) return Net::BadCertificate;
+        if (code == CURLE_COULDNT_RESOLVE_HOST && nameMissing_) reply.nameMissing = nameMissing_(name_of(request.url));
         if (code != CURLE_OK) return Net::Offline;
         reply.body = std::move(body);
         return Net::Ok;
@@ -310,6 +311,13 @@ private:
         return {};
     }
 
+    // "https://romm.example.com:443" without the rest.
+    static std::string name_of(const std::string& url) {
+        const std::string origin = origin_of(url);
+        const size_t start = origin.find("://") + 3;
+        return origin.substr(start, origin.rfind(':') - start);
+    }
+
     // Checked before connecting, so a missing file is never reported as a server that is offline.
     bool ca_file_readable() const { return std::ifstream(caFile_, std::ios::binary).peek() != EOF; }
 
@@ -383,13 +391,15 @@ private:
     std::string caFile_;
     const std::atomic<bool>* const stop_;  // for send
     Activity* const activity_;
+    const std::function<bool(const std::string&)> nameMissing_;
     CURLM* multi_ = nullptr;
 };
 
 }  // namespace
 
-std::unique_ptr<Http> curl_http(std::string caFile, const std::atomic<bool>* stop, Activity* activity) {
-    return std::make_unique<CurlHttp>(std::move(caFile), stop, activity);
+std::unique_ptr<Http> curl_http(std::string caFile, const std::atomic<bool>* stop, Activity* activity,
+                                std::function<bool(const std::string& name)> nameMissing) {
+    return std::make_unique<CurlHttp>(std::move(caFile), stop, activity, std::move(nameMissing));
 }
 
 }  // namespace rb

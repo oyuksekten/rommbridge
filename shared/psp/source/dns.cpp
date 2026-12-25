@@ -59,7 +59,7 @@ namespace
     /// answer within `most` ms (or the stop came). TCP, not UDP: from the plugin on hardware no UDP reply ever arrived (plugin.log:
     /// the query sent whole 6 times to 1.1.1.1 and 8.8.8.8, bound, polled 60 times, nothing), while the same bytes from the
     /// PC were answered in 5 ms, and curl's TCP connections work.
-    std::optional<psp::Ipv4> ask(const psp::Ipv4 &server, const std::vector<uint8_t> &query, uint16_t id, int most)
+    std::optional<psp::Ipv4> ask(const psp::Ipv4 &server, const std::vector<uint8_t> &query, uint16_t id, int most, psp::DnsVerdict *verdict)
     {
         const uint64_t start = sceKernelGetSystemTimeWide();
         const int s          = socket(AF_INET, SOCK_STREAM, 0);
@@ -149,6 +149,7 @@ namespace
             {
                 error = 0;
                 found = psp::dns_first_a(reply + 2, want - 2, id);
+                if (verdict) { verdict->add(psp::dns_name_state(reply + 2, want - 2, id)); }
             }
         }
         if (!found)
@@ -166,10 +167,12 @@ namespace
             char *addresses[2]{};
             char *aliases[1]{};
             char name[256]{};
+            psp::DnsVerdict verdict;
     };
     psp::PerThread<Answer, 8> g_answers;
 
-    struct hostent *answer(const char *name, const psp::Ipv4 &address)
+    /// The calling thread's; nullptr when too many threads ask.
+    Answer *own_answer()
     {
         const auto gone = [](int thread)
         {
@@ -177,7 +180,12 @@ namespace
             info.size                = sizeof(info);
             return sceKernelReferThreadStatus(thread, &info) < 0;
         };
-        Answer *const mine = g_answers.of(sceKernelGetThreadId(), gone);
+        return g_answers.of(sceKernelGetThreadId(), gone);
+    }
+
+    struct hostent *answer(const char *name, const psp::Ipv4 &address)
+    {
+        Answer *const mine = own_answer();
         if (!mine) { return nullptr; }
         std::snprintf(mine->name, sizeof(mine->name), "%s", name);
         std::memcpy(&mine->address, address.data(), 4);
@@ -197,12 +205,21 @@ void psp::dns_set_log(void (*log)(const char *line)) { g_log = log; }
 
 void psp::dns_set_stop(const std::atomic<bool> *stop) { g_stop = stop; }
 
+bool psp::dns_name_missing(const std::string &name)
+{
+    const Answer *const mine = own_answer();
+    return mine && mine->verdict.missing(name);
+}
+
 // curl's lookup (libcurl's hostip4.c calls gethostbyname: the build has no threaded resolver and no getaddrinfo), and anything else in
 // these programs that calls gethostbyname, lands here instead of in sceNetResolver. Several
 // threads can ask at once: each one keeps its answer until it asks again.
 extern "C" struct hostent *__wrap_gethostbyname(const char *name)
 {
     if (!name || !*name) { return nullptr; }
+    Answer *const mine         = own_answer();
+    psp::DnsVerdict *const verdict = mine ? &mine->verdict : nullptr;
+    if (verdict) { verdict->begin(name); }
     if (const std::optional<psp::Ipv4> literal = psp::parse_ipv4(name)) { return answer(name, *literal); }
     static std::atomic<unsigned> counter{0};
     const uint16_t id = static_cast<uint16_t>(sceKernelGetSystemTimeLow() ^ ((++counter) * 0x9E37u));
@@ -227,7 +244,7 @@ extern "C" struct hostent *__wrap_gethostbyname(const char *name)
     {
         const int most = psp::dns_wait_ms(static_cast<int>(ms_since(start)), psp::DNS_SERVER_MS);
         if (stopped() || most == 0) { break; }
-        if (const std::optional<psp::Ipv4> found = ask(server, query, id, most))
+        if (const std::optional<psp::Ipv4> found = ask(server, query, id, most, verdict))
         {
             say("lookup %.80s = %s (server %s, %u ms)", name, psp::ipv4_text(*found).c_str(), psp::ipv4_text(server).c_str(), ms_since(start));
             return answer(name, *found);

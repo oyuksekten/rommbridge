@@ -81,6 +81,13 @@ std::optional<psp::Ipv4> psp::dns_first_a(const uint8_t *data, size_t size, uint
     return std::nullopt;
 }
 
+psp::DnsName psp::dns_name_state(const uint8_t *data, size_t size, uint16_t id)
+{
+    if (!data || size < HEADER || read16(data) != id || (read16(data + 2) & 0x8000) == 0) { return DnsName::Nothing; }
+    const int code = read16(data + 2) & 0x000F;
+    return code == 3 ? DnsName::Missing : code == 0 ? DnsName::Exists : DnsName::Nothing;
+}
+
 std::optional<psp::Ipv4> psp::parse_ipv4(const std::string &text)
 {
     Ipv4 out{};

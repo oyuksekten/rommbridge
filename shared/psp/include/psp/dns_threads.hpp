@@ -1,9 +1,13 @@
 // What psp/source/dns.cpp needs so that several threads can look names up at once. Without anything of the PSP, so that the PC
 // tests cover it. RomMBridge's own.
 #pragma once
+#include "psp/dns_message.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdio>
+#include <string>
 
 namespace psp
 {
@@ -32,6 +36,29 @@ namespace psp
         private:
             std::array<std::atomic<int>, count> m_owners{};
             std::array<T, count> m_values{};
+    };
+
+    /// @brief What the servers of a thread's last lookup said together. A name is missing when one of them said so and none
+    /// knows it. One that stays silent counts for nothing.
+    class DnsVerdict
+    {
+        public:
+            void begin(const char *name) // curl calls it, so it may not throw
+            {
+                std::snprintf(m_name, sizeof(m_name), "%s", name);
+                m_missing = m_exists = false;
+            }
+            void add(DnsName said)
+            {
+                m_missing |= said == DnsName::Missing;
+                m_exists  |= said == DnsName::Exists;
+            }
+            bool missing(const std::string &name) const { return m_missing && !m_exists && name == m_name; }
+
+        private:
+            char m_name[256]{};
+            bool m_missing = false;
+            bool m_exists  = false;
     };
 
     /// @brief All servers of one lookup together get this long.

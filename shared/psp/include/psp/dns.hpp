@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <string>
 
 namespace psp
 {
@@ -15,4 +16,8 @@ namespace psp
 
     /// @brief A lookup gives up, unanswered, as soon as this is raised (the plugin's halt: USB, a sleep, the XMB going away).
     void dns_set_stop(const std::atomic<bool> *stop);
+
+    /// @brief Whether the calling thread's last lookup was for this name and got the clear answer that it doesn't exist. False when
+    /// no server answered.
+    bool dns_name_missing(const std::string &name);
 } // namespace psp

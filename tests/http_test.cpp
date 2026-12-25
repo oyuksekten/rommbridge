@@ -419,6 +419,24 @@ TEST(proxy_settings_are_ignored) {
     CHECK(has(requests("/file/10/direct"), "GET /file/10/direct\n"));
 }
 
+// A name that can't be looked up, without asking the network.
+TEST(a_missing_name_is_told_apart) {
+    const std::string name = std::string(64, 'a') + ".example";
+    std::vector<std::string> asked;
+    bool missing = true;
+    const auto http = rb::curl_http("", nullptr, nullptr, [&](const std::string& one) { return asked.push_back(one), missing; });
+    rb::Reply reply;
+    CHECK(http->send({"GET", "http://" + name + ":8080/x", "", ""}, reply) == Net::Offline && reply.nameMissing);
+    missing = false;
+    CHECK(http->send({"GET", "http://" + name + "/", "", ""}, reply) == Net::Offline && !reply.nameMissing);
+    CHECK((asked == std::vector<std::string>{name, name}));
+    // Another reason, and an answer.
+    missing = true;
+    CHECK(http->send({"GET", "http://127.0.0.1:1/", "", ""}, reply) == Net::Offline && !reply.nameMissing);
+    CHECK(http->send({"GET", at("/file/10/named"), "", ""}, reply) == Net::Ok && !reply.nameMissing && asked.size() == 2);
+    CHECK(rb::curl_http("")->send({"GET", "http://" + name + "/", "", ""}, reply) == Net::Offline && !reply.nameMissing);
+}
+
 TEST(stop_flag) { CHECK(stops_quickly(file(at("/silent/file/10/a"), 10))); }
 TEST(stop_flag_mid_body) { CHECK(stops_quickly(file(at("/stall/400/file/1000/a"), 1000), 400)); }
 

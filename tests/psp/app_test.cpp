@@ -16,6 +16,36 @@ std::string size_of_file(const Psp& psp, const std::string& path) {
 
 }  // namespace
 
+// ---- The address
+
+TEST(a_name_that_does_not_exist) {
+    const std::string wrong = "This address doesn't exist. Check the spelling.";
+    for (const char* address : {"rom.example.com", "https://rom.example.com", "http://rom.example.com:8080"}) {
+        Psp psp(false);
+        psp.site.missingNames = {"rom.example.com"};
+        psp.start().pair_with(address);
+        // No question about HTTP: that has the same name.
+        CHECK(psp.view().title == "Your RomM server" && psp.view().message == wrong && !psp.view().waiting && psp.site.asked.size() == 1);
+        CHECK(psp.press(Key::Ok).view().keyboard->text == address);
+        psp.type("romm.example.com");
+        CHECK(!psp.view().qr.empty() && psp.view().message != wrong);
+    }
+    // Without a clear answer all is as before.
+    Psp psp(false);
+    psp.site.nets["https://"] = rb::Net::Offline;
+    psp.start().pair_with("https://rom.example.com");
+    CHECK(has(psp.view().message, "can't be reached"));
+    psp.pair_with("rom.example.com");
+    CHECK(psp.view().title == "Use HTTP?");
+}
+
+// The address was right once, so the network is at fault, or the server's name has ended.
+TEST(a_name_that_is_gone_after_pairing) {
+    Psp psp;
+    psp.site.missingNames = {"romm.example.com"};
+    CHECK(psp.start().view().message == "The server can't be reached. Check the network and the server.");
+}
+
 // ---- Tabs
 
 TEST(tabs_go_round_and_there_is_no_menu) {

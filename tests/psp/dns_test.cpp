@@ -64,4 +64,33 @@ TEST(all_servers_together_have_a_limit) {
     CHECK(psp::dns_wait_ms(12000, 3000) == 0 && psp::dns_wait_ms(0, 3000) == 3000);
 }
 
+// The first bytes of an answer: its id, the flags with the code, one question, and no records.
+TEST(what_an_answer_says_of_the_name) {
+    using psp::DnsName;
+    const auto says = [](int flags, int id = 7, size_t size = 12) {
+        const std::vector<uint8_t> bytes = {0, static_cast<uint8_t>(id), static_cast<uint8_t>(flags >> 8), static_cast<uint8_t>(flags), 0, 0, 0, 0, 0, 0, 0, 0};
+        return psp::dns_name_state(bytes.data(), size, 7);
+    };
+    CHECK(says(0x8183) == DnsName::Missing && says(0x8180) == DnsName::Exists);
+    for (const int code : {1, 2, 4, 5}) CHECK(says(0x8180 + code) == DnsName::Nothing);
+    CHECK(says(0x0103) == DnsName::Nothing);  // a question
+    CHECK(says(0x8183, 8) == DnsName::Nothing && says(0x8183, 7, 11) == DnsName::Nothing && psp::dns_name_state(nullptr, 0, 7) == DnsName::Nothing);
+}
+
+TEST(a_name_is_missing_only_after_a_clear_answer) {
+    using psp::DnsName;
+    const auto missing = [](std::initializer_list<DnsName> answers) {
+        psp::DnsVerdict verdict;
+        verdict.begin("before.example.com");
+        verdict.add(DnsName::Missing);
+        verdict.begin("rom.example.com");
+        for (const DnsName one : answers) verdict.add(one);
+        CHECK(!verdict.missing("before.example.com") && !verdict.missing(""));
+        return verdict.missing("rom.example.com");
+    };
+    CHECK(!missing({}) && !missing({DnsName::Nothing, DnsName::Nothing}));
+    CHECK(missing({DnsName::Missing}) && missing({DnsName::Nothing, DnsName::Missing}) && missing({DnsName::Missing, DnsName::Nothing}));
+    CHECK(!missing({DnsName::Missing, DnsName::Exists}) && !missing({DnsName::Exists, DnsName::Missing}));
+}
+
 TEST_MAIN

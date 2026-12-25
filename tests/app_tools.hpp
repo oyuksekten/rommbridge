@@ -58,6 +58,7 @@ struct Site {
     std::condition_variable changed;
     std::vector<rb::Request> asked;
     std::map<std::string, rb::Net> nets;       // by the start of the address, for what doesn't answer
+    std::set<std::string> missingNames;        // parts of addresses whose name is known not to exist
     std::map<std::string, rb::Reply> replies;  // by part of the address: answers that replace the normal ones
     std::string version = "5.5.2";
     std::deque<std::string> polls;  // RomM's words, "approved", or "offline"; pending when empty
@@ -84,6 +85,8 @@ struct Site {
         changed.wait(lock, [&] { return !hold; });
         --held;
         if (!noMemoryFor.empty() && has(request.url, noMemoryFor)) throw std::bad_alloc();
+        for (const std::string& name : missingNames)
+            if (has(request.url, name)) return reply.nameMissing = true, rb::Net::Offline;
         for (const auto& [start, net] : nets)
             if (request.url.starts_with(start)) return net;
         for (const auto& [part, other] : replies)

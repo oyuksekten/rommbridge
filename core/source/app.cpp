@@ -1321,6 +1321,8 @@ private:
             std::string& message = page(screen_).message;
             if (api == Api::Ok)
                 show_code(origin, std::move(code));
+            else if (api == Api::Offline && romm.name_missing())
+                message = "This address doesn't exist. Check the spelling.";  // over HTTP it doesn't either
             else if (api == Api::Offline && !httpOrigin.empty())
                 after_question([this, origin, httpOrigin] { ask_for_http(origin, httpOrigin); });
             else if (api == Api::TooOld)

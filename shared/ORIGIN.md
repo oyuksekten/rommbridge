@@ -51,11 +51,12 @@ From the branch `save-sharing`, commit `2ba2eb9c889847779481b6d4aa1b0df630e652c5
 
 | Here | There | Changed |
 | --- | --- | --- |
-| `shared/psp/include/psp/net.hpp`, `net_plan.hpp`, `dns.hpp`, `dns_message.hpp`, `clock.hpp` | `psp/include/psp/` | only a comment in `dns.hpp` |
+| `shared/psp/include/psp/net.hpp`, `net_plan.hpp`, `dns.hpp`, `dns_message.hpp`, `clock.hpp` | `psp/include/psp/` | a comment and `dns_name_missing` in `dns.hpp`, `dns_name_state` in `dns_message.hpp` |
 | `shared/psp/source/net.cpp` | `psp/source/pspos/net.cpp` | the network's memory is 256 KB, not 128 |
-| `shared/psp/source/dns.cpp` | `psp/source/pspos/dns.cpp` | each thread has its own answer, and a lookup has a time limit for all servers together; `dns_threads.hpp` beside `dns.hpp` is new |
+| `shared/psp/source/dns.cpp` | `psp/source/pspos/dns.cpp` | each thread has its own answer, and a lookup has a time limit for all servers together and keeps whether the name is missing; `dns_threads.hpp` beside `dns.hpp` is new |
 | `shared/psp/source/clock.cpp`, `entropy.cpp` | `psp/source/pspos/` | no |
-| `shared/psp/source/net_plan.cpp`, `dns_message.cpp` | `psp/source/` | no |
+| `shared/psp/source/net_plan.cpp` | `psp/source/` | no |
+| `shared/psp/source/dns_message.cpp` | `psp/source/` | `dns_name_state` |
 | `shared/psp/source/ark_stubs.S` | `psp/plugin/ark_stubs.S` | no |
 | `licenses/pspsdk.txt` | same path | no |
 | `psp/app.mk` | same path | rewritten: other sources, no SDL, warnings are errors |

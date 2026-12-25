@@ -113,11 +113,15 @@ public:
     Api disconnect();
     std::string file_url(const Rom&, const RomFile&) const;
 
+    // Whether the last answer was Offline because no server has the address's name. False when that isn't sure.
+    bool name_missing() const { return nameMissing_; }
+
 private:
     Api send(Request, Reply&);
 
     Http& http_;
     Account account_;
+    bool nameMissing_ = false;
     Api disconnected_ = Api::Ok;  // what the first disconnect returned
 };
 

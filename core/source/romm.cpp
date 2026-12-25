@@ -251,8 +251,11 @@ Romm::Romm(Http& http, Account account) : http_(http), account_(std::move(accoun
 // Everything is sent from here, except what start_of asks for.
 Api Romm::send(Request request, Reply& reply) {
     reply = {};
+    nameMissing_ = false;
     if (account_.origin.empty() || origin_of(request.url) != account_.origin) return Api::BadReply;
-    switch (http_.send(request, reply)) {
+    const Net net = http_.send(request, reply);
+    nameMissing_ = net == Net::Offline && reply.nameMissing;
+    switch (net) {
         case Net::Ok: break;
         case Net::Offline:
         case Net::Stopped: return Api::Offline;
