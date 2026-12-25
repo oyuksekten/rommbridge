@@ -126,6 +126,28 @@ TEST(appends_keep_the_file_open) {
     CHECK(ps3.disk.opened <= 3);
 }
 
+// Larger writes make the PS3's drive slower: 1 MB at a time took 45 to 50 ms for each MB, 256 KB at a time 10 to 18.
+TEST(appended_data_is_written_256_kb_at_a_time) {
+    Ps3 ps3;
+    const std::string path = "/dev_hdd0/ROMS/snes/a.part";
+    constexpr size_t piece = 2150, each = 256 << 10;
+    std::string whole;
+    CHECK(ps3.files->append(path, ""));
+    const int before = ps3.disk.calls;
+    while (whole.size() < 1'200'000) {
+        const std::string part = bytes(piece, static_cast<int>(whole.size() / piece));
+        CHECK(ps3.files->append(path, part));
+        whole += part;
+        CHECK(std::filesystem::file_size(ps3.disk.root + path) == whole.size() / each * each);
+        CHECK(ps3.disk.calls - before == static_cast<int>(whole.size() / each));
+    }
+    CHECK(ps3.disk.unsynced.contains(path));  // only a flush puts it there for sure
+    CHECK(ps3.files->flush(path) && ps3.disk.content(path) == whole && !ps3.disk.unsynced.contains(path));
+    // One that is larger than the buffer.
+    const std::string large = bytes(700'000, 5);
+    CHECK(ps3.files->append(path, large) && ps3.files->flush(path) && ps3.disk.content(path) == whole + large);
+}
+
 TEST(appended_data_is_seen_at_once) {
     Ps3 ps3;
     const std::string path = "/dev_hdd0/d/a";

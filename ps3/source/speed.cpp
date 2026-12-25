@@ -162,7 +162,7 @@ const std::vector<Setup>& Test::candidates() {
     static const std::vector<Setup> setups = {{"SCREEN", "a quieter screen", Screen::Quiet},
                                               {"RCVBUF", "a larger network buffer", Screen::Today, true, true, with_receive_buffer(256 << 10)},
                                               {"READON", "fewer waits", Screen::Today, true, true, reading_on()},
-                                              {"WRITE", "smaller writes", Screen::Today, true, true, writing(256 << 10)},
+                                              {"WRITE", "larger writes", Screen::Today, true, true, writing(1 << 20)},
                                               {"CIPHER", "another cipher", Screen::Today, true, true, only_chacha()}};
     return setups;
 }
@@ -359,7 +359,7 @@ void Test::run() {
 }
 
 void Test::all() {
-    log("speed test, version 1");
+    log("speed test, version 2");
     clean();
     log(format("free memory %lld KB", out_.freeKilobytes()));
     measure_clock();

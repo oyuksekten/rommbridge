@@ -78,7 +78,7 @@ struct Bench {
     speed::Status status;
     std::vector<speed::Screen> screens;
     std::vector<std::string> shown;
-    bool menu = false;
+    bool menu = false, clockStands = false;
     int slept = 0, clockAsked = 0;
     speed::Sizes sizes{.fetch = 8'000'000,
                        .mark = 2'000'000,
@@ -96,7 +96,7 @@ struct Bench {
                             .seconds =
                                 [this] {
                                     ++clockAsked;
-                                    return static_cast<uint64_t>(time(nullptr));
+                                    return clockStands ? 1000 : static_cast<uint64_t>(time(nullptr));
                                 },
                             .screen = [this](speed::Screen screen) { screens.push_back(screen); },
                             .frames = [] { return speed::Frames{2, 180000, 10, 1000}; },
@@ -173,9 +173,9 @@ TEST(a_run_saves_as_the_queue_does) {
     CHECK(result.bytes == 8'000'000 && bench.position == 8'000'000);
     CHECK(bench.disk.content(speed::testPath) == std::string(8'000'000, 'x'));
     CHECK(bench.disk.opened == 0 || bench.disk.handles.empty());
-    // One at 4 MiB and one at the end. With 1 MiB for each write: 8 MB are 7 whole ones and a rest.
+    // One at 4 MiB and one at the end. With 256 KiB for each write: 8 MB are 30 whole ones and a rest.
     CHECK(result.meter.calls(Column::Flush) == 2);
-    CHECK(result.meter.calls(Column::Write) == 9 || result.meter.calls(Column::Write) == 8);
+    CHECK(result.meter.calls(Column::Write) == 31);
     CHECK(result.meter.calls(Column::Small) >= 2);  // the record; the lease comes every 3 seconds
     CHECK(result.marks.size() == 4);
     CHECK(bench.clockAsked == 2 * 489);  // for each block a round comes before it
@@ -205,6 +205,7 @@ TEST(a_slow_write_is_in_write) {
 TEST(a_slow_flush_is_in_flush) {
     Bench bench;
     bench.disk.syncMilliseconds = 400;
+    bench.clockStands = true;  // the lease is not renewed: with this drive that is a long silence of its own
     const Result result = bench.measure(today());
     CHECK(result.ok && largest(result) != Column::Write && spent(result, Column::Flush) >= 800 && spent(result, Column::Write) < 600);
 }
@@ -215,7 +216,7 @@ TEST(a_silent_server_is_in_wait) {
     const std::string base = "https://localhost:" + server("TLS_GOOD");
     const Result quick = bench.measure(today(), base + "/file/20000000/a");
     CHECK(quick.ok && quick.bytes == 8'000'000);
-    const Result silent = bench.measure(today(), base + "/pause/3000000/900/file/20000000/a");
+    const Result silent = bench.measure(today(), base + "/pause/3000000/1500/file/20000000/a");
     CHECK(!silent.ok && silent.again && std::string(silent.end) == "silence" && silent.bytes == 8'000'000);
     CHECK(silent.longestSilence >= 800 && spent(silent, Column::Wait) >= 700);
     CHECK(spent(silent, Column::Write) < 700 && largest(silent) == Column::Wait);
