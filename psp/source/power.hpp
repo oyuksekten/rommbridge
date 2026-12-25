@@ -12,6 +12,8 @@ inline constexpr int64_t longestStop = 8'000;    // for the downloads to stop be
 inline constexpr int64_t longestFalling = 10'000;  // for it to fall asleep
 inline constexpr int64_t longestJoining = 600'000;  // on battery without Wi-Fi, before it sleeps
 
+inline constexpr char goingToSleep[] = "Going to sleep.";  // the hold before it sleeps
+
 // What decide needs to know now.
 struct PowerState {
     int64_t now = 0;         // milliseconds

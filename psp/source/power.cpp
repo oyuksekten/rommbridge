@@ -61,7 +61,7 @@ PowerDecision Power::decide(const PowerState& state) {
     }
 
     const bool tooLow = low_ && state.working;
-    if (stage_ == Stage::Stopping || stage_ == Stage::Falling) decision.hold = "Going to sleep.";
+    if (stage_ == Stage::Stopping || stage_ == Stage::Falling) decision.hold = goingToSleep;
     else if (tooLow) decision.hold = "Battery is low. Connect the charger.";
     else if (stage_ == Stage::Joining) decision.hold = "Joining Wi-Fi.";
     decision.join = stage_ == Stage::Joining;
