@@ -18,7 +18,8 @@ struct Rig {
     std::atomic<int> shown = 0, waits = 0;
     std::atomic<bool> late = false;
     std::atomic<int64_t> quitAt = -1;
-    std::atomic<int> gaveUp = 0;
+    std::atomic<int> gaveUp = 0, hung = 0;
+    std::atomic<bool> stuck = false;  // the console holds the thread
     int events = 0;  // no atomic, as the console's own
     std::thread thread;
     std::function<void()> body;
@@ -29,6 +30,7 @@ struct Rig {
                            [this] {
                                ++waits;
                                nap(late ? 200 : 5);
+                               while (stuck) nap(1);
                                if (!late) ++shown;
                                return !late;
                            },
@@ -39,6 +41,8 @@ struct Rig {
                            },
                        .giveUp = [this] { ++gaveUp; },
                        .quitLimit = 300000,
+                       .hangs = [this] { ++hung; },
+                       .endLimit = 2000000,
                        .microseconds = [this] { return now(); },
                        .sleep = nap}};
 
@@ -163,6 +167,30 @@ TEST(quitting_while_the_start_hangs_ends_the_program) {
     CHECK(rig.gaveUp == 1 && took >= 300000 && took < 500000);
 }
 
+TEST(a_thread_that_never_ends_is_told_once) {
+    Rig rig;
+    CHECK(rig.start());
+    rig.wait_for_picture();
+    rig.stuck = true;
+    const int64_t from = rig.now();
+    std::thread later([&] {
+        while (rig.hung == 0 && rig.now() - from < 4000000) nap(1);
+        const int64_t took = rig.now() - from;
+        CHECK(rig.hung == 1 && took >= 2000000 && took < 2500000);
+        nap(50);
+        rig.stuck = false;  // on the console the program has ended
+    });
+    rig.player.ready();
+    later.join();
+    CHECK(!rig.player.playing() && rig.hung == 1);
+
+    Rig fine;
+    CHECK(fine.start());
+    fine.wait_for_picture();
+    fine.player.ready();
+    CHECK(fine.hung == 0);
+}
+
 TEST(no_thread_means_no_logo) {
     Rig rig;
     CHECK(!rig.player.start([](const std::function<void()>&) { return false; }));
@@ -180,6 +208,7 @@ TEST(no_memory_for_the_mark_means_no_logo) {
                        .quitAsked = [&] { return ++events > 5 ? std::optional<int64_t>(0) : std::nullopt; },
                        .giveUp = [&] { ++gaveUp; },
                        .quitLimit = 1000,
+                       .hangs = [] {},
                        .microseconds = [&] { return time += 100; },
                        .sleep = [](int) {}});
     CHECK(player.start([](const std::function<void()>& run) {

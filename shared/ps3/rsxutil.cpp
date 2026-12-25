@@ -35,26 +35,27 @@ static u32 sLabelVal = 1;
 
 static int waited = 0;		// waitflip() saw the last flip happen
 
-static void waitFinish()
+void (*init_screen_step)(const char *what) = NULL;
+void (*init_screen_value)(const char *what,int value) = NULL;
+
+static void step(const char *what)
 {
-	rsxSetWriteBackendLabel(context,GCM_LABEL_INDEX,sLabelVal);
-
-	rsxFlushBuffer(context);
-
-	while(*(vu32*)gcmGetLabelAddress(GCM_LABEL_INDEX)!=sLabelVal)
-		usleep(30);
-
-	++sLabelVal;
+	if(init_screen_step) init_screen_step(what);
 }
 
-static void waitRSXIdle()
+static void tell(const char *what,int value)
+{
+	if(init_screen_value) init_screen_value(what,value);
+}
+
+static int waitRSXIdle()
 {
 	rsxSetWriteBackendLabel(context,GCM_LABEL_INDEX,sLabelVal);
 	rsxSetWaitLabel(context,GCM_LABEL_INDEX,sLabelVal);
 
 	++sLabelVal;
 
-	waitFinish();
+	return finish_rsx(RSX_LIMIT_MS);
 }
 
 void setRenderTarget(u32 index)
@@ -93,17 +94,23 @@ void setRenderTarget(u32 index)
 	rsxSetSurface(context,&sf);
 }
 
-void init_screen(void *host_addr,u32 size)
+int init_screen(void *host_addr,u32 size)
 {
-	init_screen_at(host_addr,size,0);
+	return init_screen_at(host_addr,size,0);
 }
 
-void init_screen_at(void *host_addr,u32 size,u32 preferred)
+int init_screen_at(void *host_addr,u32 size,u32 preferred)
 {
-	rsxInit(&context,CB_SIZE,size,host_addr);
+	step("start, next is the RSX:");
+	const s32 error = rsxInit(&context,CB_SIZE,size,host_addr);
+	if(error!=0) return error<0 ? error : -1;
 
+	step("start, next is the TV's state:");
 	videoState state;
-	videoGetState(0,0,&state);
+	memset(&state,0,sizeof(videoState));
+	tell("TV's state, error:",videoGetState(0,0,&state));
+	tell("TV's state:",state.state);
+	tell("TV's resolution:",state.displayMode.resolution);
 
 	// The preferred resolution when the TV takes it (the PS3 then switches the output to it); else the system's.
 	u32 resolution = state.displayMode.resolution;
@@ -119,10 +126,16 @@ void init_screen_at(void *host_addr,u32 size,u32 preferred)
 	vconfig.format = VIDEO_BUFFER_FORMAT_XRGB;
 	vconfig.pitch = res.width*sizeof(u32);
 
-	waitRSXIdle();
+	step("start, next is the wait for the RSX:");
+	if(!waitRSXIdle()) return 0;
 
-	videoConfigure(0,&vconfig,NULL,0);
-	videoGetState(0,0,&state);
+	tell("resolution asked for:",resolution);
+	step("start, next is the TV's picture:");
+	tell("TV's picture, error:",videoConfigure(0,&vconfig,NULL,0));
+
+	step("start, next are the screen's buffers:");
+	tell("TV's state, error:",videoGetState(0,0,&state));
+	tell("TV's state:",state.state);
 
 	gcmSetFlipMode(GCM_FLIP_VSYNC);
 
@@ -142,6 +155,7 @@ void init_screen_at(void *host_addr,u32 size,u32 preferred)
 	depth_pitch = display_width*sizeof(u32);
 	depth_buffer = (u32*)rsxMemalign(64,(display_height*depth_pitch)*2);
 	rsxAddressToOffset(depth_buffer,&depth_offset);
+	return 1;
 }
 
 int waitflip()

@@ -26,6 +26,9 @@ public:
         // Ends the program. Only when it is to quit and the main thread hasn't come for quitLimit microseconds: it hangs.
         std::function<void()> giveUp;
         int64_t quitLimit = 0;
+        // Ends the program too. Called once, when the thread hasn't ended endLimit microseconds after ready or stop.
+        std::function<void()> hangs;
+        int64_t endLimit = 0;
         std::function<int64_t()> microseconds;
         std::function<void(int milliseconds)> sleep;
     };
@@ -66,7 +69,14 @@ public:
 private:
     void end(std::atomic<bool>& how) {
         how = true;
-        while (playing_) screen_.sleep(2);
+        const int64_t start = screen_.microseconds();
+        bool told = false;
+        while (playing_) {
+            screen_.sleep(2);
+            if (told || screen_.microseconds() - start < screen_.endLimit) continue;
+            told = true;
+            screen_.hangs();
+        }
     }
     void run() {
         try {
