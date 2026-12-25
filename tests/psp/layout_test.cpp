@@ -391,21 +391,21 @@ namespace {
 struct Screen {
     std::vector<Pixel> pixels = std::vector<Pixel>(screenLine * screenHeight, 0x12345678);
     const Shot* shot = nullptr;
-    Decoder decoder{[this](const Wanted& wanted) {
-        const auto found = shot->files.find(wanted.name);
-        return found == shot->files.end() ? "" : found->second;
-    }};
-    Shell shell{pixels.data(), decoder};
+    Decoder decoder{[this](const std::string& name) { return file(name); }};
+    Shell shell{pixels.data(), decoder, [this](const std::string& name) { return file(name); }};
 
     Screen() {
         CHECK(shell.start(file_text("shared/fonts/IBMPlexSans-Regular.ttf"), file_text("shared/fonts/IBMPlexSans-SemiBold.ttf")));
         shell.set_logo(file_text("ps3/assets/logo.png"));
     }
+    std::string file(const std::string& name) const {
+        const auto found = shot->files.find(name);
+        return found == shot->files.end() ? "" : found->second;
+    }
     // Until all pictures are there.
     void show(const Shot& now, int64_t& clock) {
         shot = &now;
         shell.draw(now.view, now.around, clock);
-        clock += coverPause;
         do shell.draw(now.view, now.around, clock);
         while (decoder.work());
         shell.draw(now.view, now.around, clock);
@@ -471,18 +471,17 @@ TEST(moving_the_cursor_draws_two_rows) {
     CHECK(screen.shell.draw(now.view, now.around, clock) && screen.shell.drawn().h < 65 && screen.shell.drawn().w < screenWidth);
 }
 
-TEST(pictures_come_in_when_they_are_decoded) {
+TEST(pictures_come_in_when_they_are_there) {
     Screen screen;
-    const Shot& now = shot("game-psp");
+    Shot now = shot("game-psp");
     screen.shot = &now;
     const auto picture = [&] { return screen.pixels[100 * screenLine + 60]; };
+    now.view.cells.at(0).coverReady = false;
     CHECK(screen.shell.draw(now.view, now.around, 0));
-    CHECK(!screen.shell.draw(now.view, now.around, coverPause - 1) && !screen.decoder.work());  // the cursor may go on
-    screen.shell.draw(now.view, now.around, coverPause);
     const Pixel before = picture();
-    CHECK(screen.decoder.work() && !screen.decoder.work() && picture() == before);
-    CHECK(screen.shell.draw(now.view, now.around, coverPause) && picture() != before);
-    CHECK(screen.shell.drawn().right() < 145);
+    now.view.cells.at(0).coverReady = true;
+    CHECK(screen.shell.draw(now.view, now.around, 20) && picture() != before);  // without a wait for another thread
+    CHECK(screen.shell.drawn().right() < 145 && !screen.decoder.work());
 }
 
 // Wherever the memory runs out, the next picture has everything again.

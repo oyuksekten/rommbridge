@@ -220,7 +220,7 @@ public:
 
 private:
     bool shell_start() {
-        shell_.emplace(display_.picture(), decoder_);
+        shell_.emplace(display_.picture(), decoder_, [this](const std::string& name) { return app_->cover(name); });
         shell_->set_logo(small_file(folder_ + "/assets/logo.png", 64 * KiB));
         return shell_->start(small_file(folder_ + "/fonts/IBMPlexSans-Regular.ttf", 512 * KiB),
                              small_file(folder_ + "/fonts/IBMPlexSans-SemiBold.ttf", 512 * KiB));
@@ -280,7 +280,10 @@ private:
             .log = [this](const char* what, long long value) { log_.add(what, value); },
             .networkName = [this] { return choice_.network(); },
             .chooseNetwork = [this] { choose_network(); },
-            .covers = &coverCounts_});
+            .covers = &coverCounts_,
+            .packCover = [this](const std::string& file, bool& later) {
+                return pack_cover(file, later, [this] { return heap_.free(); }, &coverCounts_);
+            }});
         app_->rejoin_with([this] {
             log_.add("Wi-Fi: leaving and joining again");
             pilot_.wifi().rejoin([] { sceKernelDelayThread(100'000); });
@@ -620,8 +623,7 @@ private:
     rb::CoverCounts coverCounts_;
     std::unique_ptr<rb::App> app_;
     std::string problem_;
-    Decoder decoder_{[this](const Wanted& w) { return w.icon ? app_->icon(w.name) : app_->cover(w.name); }, [this] { return heap_.free(); },
-                     &coverCounts_};
+    Decoder decoder_{[this](const std::string& name) { return app_->icon(name); }, [this] { return heap_.free(); }};
     const bool circleIsOk_ = circle_is_ok();
     std::optional<Shell> shell_;
     Buttons buttons_{circleIsOk_};

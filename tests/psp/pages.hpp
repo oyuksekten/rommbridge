@@ -3,6 +3,7 @@
 #include "../pngs.hpp"
 #include "app_tools_psp.hpp"
 #include "layout.hpp"
+#include "pictures.hpp"
 
 #include <cmath>
 #include <fstream>
@@ -60,6 +61,7 @@ inline std::string file_text(const char* path) {
 struct Sample : Psp {
     explicit Sample(bool paired = true, bool more = false) : Psp(paired) {
         downloads.chunk = 100'000;
+        packCover = [](const std::string& file, bool& later) { return pack_cover(file, later); };
         files.space = 640 * MB;
         site.icon = [](const std::string& url) -> rb::Reply {
             if (has(url, "lynx")) return {404, ""};
@@ -448,7 +450,7 @@ inline std::vector<Shot> all_shots() {
         psp.start();
         psp.app = std::make_unique<App>(rb::Outside{psp.shared, [&] { return std::make_unique<SiteHttp>(psp.site, psp.downloads); },
                                                     [&] { return psp.clock.load(); }, [&](int) { ++psp.clock; }, {1, 2, 3}, {}, {},
-                                                    [] { return "Home"; }, [] {}});
+                                                    [] { return "Home"; }, [] {}, nullptr, psp.packCover});
         psp.settle();
         psp.to_tab("Settings").go_to("When downloads");
         keep(psp, "settings");

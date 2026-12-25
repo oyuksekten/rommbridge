@@ -53,6 +53,7 @@ constexpr uint64_t checkSeconds = 3;    // so long the speed of a check says too
 constexpr int stallSeconds = 10;        // without a byte
 constexpr uint64_t shortGap = 3;      // seconds. Bytes that come further apart mean that the network stalled
 constexpr uint64_t sureSeconds = 3;     // so long a download takes at least until its speed says something about the next ones
+constexpr uint64_t memorySeconds = 10;  // until a cover for which the memory was too short is tried again
 constexpr uint64_t serverSeconds = 10;  // between two tries to get the server's games for making room
 
 static_assert(gamesShown == coverShape.shown && listShape.shown <= gamesShown);
@@ -173,6 +174,7 @@ struct WantedPart {
 struct PictureFile {
     std::string file;     // empty when there is none
     bool failed = false;  // it can be there after all, when the server is asked again
+    uint64_t again = 0;   // the second when it is asked for again by itself; 0 for never
 };
 
 struct ReadPart {
@@ -239,7 +241,7 @@ public:
           queue_(files_, *queueHttp_, lease_, [this] { return account_for_queue(); }, std::move(outside.wait), saveEvery,
                  {.keepZips = [this] { return keeps_zips_for_queue(); }, .log = std::move(outside.log)}),
           networkName_(std::move(outside.networkName)), chooseNetwork_(std::move(outside.chooseNetwork)),
-          smallCover_(std::move(outside.smallCover)), coverCounts_(outside.covers),
+          smallCover_(std::move(outside.smallCover)), coverCounts_(outside.covers), packCover_(std::move(outside.packCover)),
           lastSecond_(seconds_()) {
         page(Screen::Address).title = "Your RomM server";
         page(Screen::Downloads).title = "Downloads";
@@ -618,7 +620,10 @@ private:
             account = account_now();  // with the path: another server can have the same one
             const std::vector<std::string> near = covers_near(), kept = covers_kept(near);
             std::erase_if(covers_, [&](const auto& cover) { return !std::ranges::contains(kept, cover.first); });
-            const auto wanted = std::ranges::find_if(near, [&](const std::string& cover) { return !covers_.contains(cover); });
+            const auto wanted = std::ranges::find_if(near, [&](const std::string& cover) {
+                const auto here = covers_.find(cover);
+                return here == covers_.end() || (here->second.again > 0 && seconds_() >= here->second.again);
+            });
             if (wanted == near.end()) return false;
             rom.cover = *wanted;
         }
@@ -630,6 +635,11 @@ private:
         if (coverCounts_) coverCounts_->add(api == Api::Ok        ? CoverCounts::Fetched
                                              : api == Api::Offline ? CoverCounts::Offline
                                                                    : CoverCounts::Failed);
+        if (packCover_ && api == Api::Ok) {
+            bool later = false;
+            picture.file = packCover_(picture.file, later);
+            if (later) picture.again = seconds_() + memorySeconds;
+        }
         const std::lock_guard<Lock> guard(lock_);
         if ((picture.failed && returns != networkReturns_) || account.token != account_now().token) return true;
         if (std::ranges::contains(covers_near(), rom.cover)) covers_[rom.cover] = std::move(picture);
@@ -3258,6 +3268,7 @@ private:
     const std::function<void()> chooseNetwork_;
     const std::function<std::string(std::string_view)> smallCover_;  // see Outside
     CoverCounts* const coverCounts_;
+    const std::function<std::string(const std::string&, bool&)> packCover_;  // see Outside
 
     mutable Lock lock_;
     std::deque<std::function<void()>> jobs_;

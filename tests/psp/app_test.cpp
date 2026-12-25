@@ -91,6 +91,28 @@ TEST(covers_are_counted_for_the_log) {
     CHECK(counts.take().starts_with("covers: 0 fetched, 0 failed, 3 offline; "));
 }
 
+TEST(a_cover_waits_for_memory) {
+    Psp psp;
+    int packed = 0;
+    bool full = true;
+    psp.packCover = [&](const std::string& file, bool& later) {
+        ++packed;
+        later = full;
+        return full ? "" : "packed " + file;
+    };
+    psp.start();
+    psp.open_library();
+    const std::string name = psp.view().cells.at(0).cover;
+    CHECK(packed == 3 && !psp.view().cells.at(0).coverReady);
+    psp.pass(9);
+    CHECK(packed == 3);
+    full = false;
+    psp.pass(1);
+    CHECK(packed == 6 && psp.view().cells.at(0).coverReady && has(psp.app->cover(name), "packed "));
+    psp.pass(30);
+    CHECK(packed == 6);
+}
+
 // ---- Tabs
 
 TEST(tabs_go_round_and_there_is_no_menu) {

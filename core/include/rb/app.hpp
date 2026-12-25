@@ -118,7 +118,7 @@ struct Outside {
     Files& files;  // used by all three threads at the same time
     // Called three times by the constructor: one for each thread, in the order of Worker.
     std::function<std::unique_ptr<Http>()> http;
-    std::function<uint64_t()> seconds;            // the system time, called by the main and the Downloads thread
+    std::function<uint64_t()> seconds;            // the system time, called by any thread
     std::function<void(int seconds)> wait;        // sleeps; called by the Downloads thread, always with 1
     std::array<uint8_t, 16> random;               // from the system's random number source, see install_id
     // For the log, called by the Downloads thread; see Unpacking in queue.hpp. On a PSP the Jobs thread
@@ -134,6 +134,9 @@ struct Outside {
     std::function<void()> chooseNetwork = {};
     // Counts the covers from the server, on the Covers thread. It has to live as long as App.
     CoverCounts* covers = nullptr;
+    // Only on a PSP: makes a cover from the server as small as it is drawn, for App::cover. Called by the Covers thread. Empty when
+    // it can't be shown. later: the memory was too short, so another try can work.
+    std::function<std::string(const std::string& file, bool& later)> packCover = {};
 };
 
 // Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures, and saves those

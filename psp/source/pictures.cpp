@@ -141,12 +141,96 @@ std::unique_ptr<unsigned char, void (*)(void*)> decode(std::string_view file, Si
 
 }  // namespace
 
-Pictures decode_cover(std::string_view file, size_t most, bool* ranOut, const FreeMemory& memory) {
+Picture decode_cover(std::string_view file, size_t most, bool* ranOut, const FreeMemory& memory) {
     const auto size = size_of(file);
     if (!size) return {};
     const auto pixels = decode<3>(file, *size, most, ranOut, memory);
-    if (!pixels) return {};
-    return {scaled<3>(pixels.get(), *size, largeCover), scaled<3>(pixels.get(), *size, smallCover)};
+    return pixels ? scaled<3>(pixels.get(), *size, largeCover) : Picture{};
+}
+
+std::string pack_cover(std::string_view file, bool& later, const FreeMemory& memory, rb::CoverCounts* counts) {
+    using Counts = rb::CoverCounts;
+    std::string result;
+    later = false;
+    try {
+        if (const Picture picture = decode_cover(file, decodingBytes, &later, memory)) result = packed(picture);
+    } catch (const std::bad_alloc&) {
+        later = true;
+    }
+    if (counts)
+        counts->add(!result.empty() ? Counts::Opened : !is_png(file) ? Counts::NotPng : !size_of(file) ? Counts::TooLarge : Counts::Damaged);
+    return result;
+}
+
+namespace {
+
+constexpr std::string_view packedSign = "C1";
+constexpr size_t packedStart = 4;
+
+// Each pixel gets all that it covers, by how much: from one size to one that is only a little smaller, whole pixels would show.
+Picture smaller(const Picture& from, Box box) {
+    const int width = from.width, height = from.height;
+    const bool tall = width * box.h < height * box.w;
+    Picture result;
+    result.width = tall ? std::max(1, width * box.h / height) : box.w;
+    result.height = tall ? box.h : std::max(1, height * box.w / width);
+    if (result.width >= width && result.height >= height) return from;
+    result.pixels.reserve(static_cast<size_t>(result.width) * static_cast<size_t>(result.height));
+    const uint32_t all = static_cast<uint32_t>(width * height);
+    for (int y = 0; y < result.height; ++y) {
+        const int top = y * height, bottom = top + height;
+        for (int x = 0; x < result.width; ++x) {
+            const int left = x * width, right = left + width;
+            uint32_t red = 0, green = 0, blue = 0;
+            for (int sy = top / result.height; sy * result.height < bottom; ++sy) {
+                const int part = std::min(bottom, (sy + 1) * result.height) - std::max(top, sy * result.height);
+                const Pixel* const line = from.pixels.data() + static_cast<ptrdiff_t>(sy * width);
+                for (int sx = left / result.width; sx * result.width < right; ++sx) {
+                    const auto weight = static_cast<uint32_t>(part * (std::min(right, (sx + 1) * result.width) - std::max(left, sx * result.width)));
+                    const Pixel pixel = line[sx];
+                    red += (pixel & 255) * weight;
+                    green += (pixel >> 8 & 255) * weight;
+                    blue += (pixel >> 16 & 255) * weight;
+                }
+            }
+            result.pixels.push_back(0xFF000000 | (blue / all) << 16 | (green / all) << 8 | red / all);
+        }
+    }
+    return result;
+}
+
+}  // namespace
+
+std::string packed(const Picture& picture) {
+    std::string result(packedSign);
+    result.reserve(packedStart + picture.pixels.size() * 2);
+    result += static_cast<char>(picture.width);
+    result += static_cast<char>(picture.height);
+    for (const Pixel pixel : picture.pixels) {
+        const auto part = [&](int shift, uint32_t most) { return ((pixel >> shift & 255) * most + 127) / 255; };
+        const uint32_t value = part(0, 31) | part(8, 63) << 5 | part(16, 31) << 11;
+        result += static_cast<char>(value & 255);
+        result += static_cast<char>(value >> 8);
+    }
+    return result;
+}
+
+Pictures unpack_cover(std::string_view file) {
+    if (file.size() < packedStart || !file.starts_with(packedSign)) return {};
+    Pictures result;
+    Picture& large = result.large;
+    large.width = static_cast<uint8_t>(file[2]);
+    large.height = static_cast<uint8_t>(file[3]);
+    const size_t count = static_cast<size_t>(large.width) * static_cast<size_t>(large.height);
+    if (count == 0 || large.width > largeCover.w || large.height > largeCover.h || file.size() != packedStart + count * 2) return {};
+    large.pixels.reserve(count);
+    for (size_t at = packedStart; at < file.size(); at += 2) {
+        const uint32_t value = static_cast<uint8_t>(file[at]) | static_cast<uint32_t>(static_cast<uint8_t>(file[at + 1])) << 8;
+        const uint32_t red = value & 31, green = value >> 5 & 63, blue = value >> 11;
+        large.pixels.push_back(0xFF000000 | (blue << 3 | blue >> 2) << 16 | (green << 2 | green >> 4) << 8 | (red << 3 | red >> 2));
+    }
+    result.small = smaller(large, smallCover);
+    return result;
 }
 
 Picture decode_icon(std::string_view file, Box box, bool* ranOut, const FreeMemory& memory) {
@@ -156,10 +240,10 @@ Picture decode_icon(std::string_view file, Box box, bool* ranOut, const FreeMemo
     return pixels ? scaled<4>(pixels.get(), *size, box) : Picture{};
 }
 
-void Decoder::want(std::vector<Wanted> wanted) {
+void Decoder::want(std::vector<std::string> wanted) {
     const std::lock_guard<rb::Lock> guard(lock_);
-    std::erase_if(wanted, [&](const Wanted& one) {
-        return one == current_ || std::ranges::any_of(done_, [&](const Decoded& done) { return done.wanted == one; });
+    std::erase_if(wanted, [&](const std::string& one) {
+        return one == current_ || std::ranges::contains(done_, one, &Decoded::name);
     });
     wanted_ = std::move(wanted);
 }
@@ -175,26 +259,19 @@ bool Decoder::work() try {
     {
         const std::lock_guard<rb::Lock> guard(lock_);
         if (wanted_.empty()) return false;
-        now.wanted = wanted_.front();
-        current_ = now.wanted;
+        now.name = wanted_.front();
+        current_ = now.name;
         wanted_.erase(wanted_.begin());
     }
     bool gone = false;
-    using Counts = rb::CoverCounts;
-    Counts::What what = Counts::Damaged;
     try {
-        const std::string file = file_(now.wanted);
+        const std::string file = file_(now.name);
         gone = file.empty();
-        if (now.wanted.icon) now.pictures.small = decode_icon(file, iconBox, &now.later, memory_);
-        else now.pictures = decode_cover(file, decodingBytes, &now.later, memory_);
-        if (now.pictures.large) what = Counts::Opened;
-        else if (!is_png(file)) what = Counts::NotPng;
-        else if (!size_of(file)) what = Counts::TooLarge;
+        now.picture = decode_icon(file, iconBox, &now.later, memory_);
     } catch (const std::bad_alloc&) {
-        now.pictures = {};
+        now.picture = {};
         now.later = true;
     }
-    if (counts_ && !now.wanted.icon && !gone) counts_->add(what);
     const std::lock_guard<rb::Lock> guard(lock_);
     current_.reset();
     if (!gone) done_.splice(done_.end(), one);

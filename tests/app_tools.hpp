@@ -251,6 +251,7 @@ struct Ps3 {
     std::function<std::string(std::string_view)> smallCover;
     std::function<void(const char*, long long)> log;
     rb::CoverCounts* covers = nullptr;
+    std::function<std::string(const std::string&, bool&)> packCover;
     std::unique_ptr<App> app;
 
     explicit Ps3(bool paired = true) {
@@ -283,7 +284,7 @@ struct Ps3 {
                                                     app->tick();
                                                     if (onWait) onWait();
                                                 },
-                                                {1, 2, 3}, log, smallCover, {}, {}, covers});
+                                                {1, 2, 3}, log, smallCover, {}, {}, covers, packCover});
         return settle();
     }
     Ps3& settle() {
