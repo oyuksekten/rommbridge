@@ -210,7 +210,7 @@ TEST(the_player_deletes_the_covers) {
     psp.press(Key::Ok);
     CHECK(psp.parts() == 1);
     psp.press({Key::Ok, Key::Right, Key::Ok});
-    CHECK(psp.parts() == 0 && psp.the("Delete").detail == "None" && psp.view().message == "The saved covers are deleted.");
+    CHECK(psp.parts() == 0 && psp.the("Delete").detail == "None" && psp.view().message == "The saved lists and covers are deleted.");
     psp.press(Key::Ok);
     CHECK(!psp.view().asks);  // there is nothing
 }
@@ -335,7 +335,7 @@ TEST(old_covers_and_new_ones_are_counted_and_deleted) {
     psp.restart().start_all().settle();
     psp.make_old();
     uint64_t old = 0;
-    for (const auto& [path, file] : psp.files.files) old += path.starts_with(covers) ? file.data.size() : 0;
+    for (const auto& [path, file] : psp.files.files) old += path.starts_with(covers) || has(path, "/lists/") ? file.data.size() : 0;
     // The Covers thread hasn't done anything yet.
     psp.make();
     const auto jobs = [&] {
@@ -465,7 +465,7 @@ TEST(disconnecting_just_before_the_app_closes) {
         psp.app->stop();
         CHECK(!psp.app->work(Worker::Jobs));
         CHECK(psp.parts() == (fails ? 1u : 0u) && !psp.files.files.contains(accountFile));
-        CHECK(std::ranges::contains(log, "FAIL deleting the server's covers") == fails);
+        CHECK(std::ranges::contains(log, "FAIL deleting the server's lists and covers") == fails);
     }
 }
 
@@ -535,7 +535,7 @@ TEST(a_slow_page_of_all_keeps_nobody_waiting) {
         });
     CHECK(held(1) && psp.site.count("with_files=false") == 1);
     for (const Key key : {Key::Back, Key::Back, Key::Ok}) psp.app->key(key);
-    CHECK(held(2) && psp.site.count("with_files=true") == 1);
+    CHECK(held(2) && psp.site.count("with_rom_id_index=true") == 1);
     {
         const std::lock_guard lock(psp.site.mutex);
         psp.site.hold = false;
@@ -590,7 +590,7 @@ TEST(the_player_s_own_cover_comes_first) {
     psp.app->key(Key::Back);
     while (psp.view().kind != Kind::Home || psp.view().waiting) psp.app->work(Worker::Jobs);
     psp.app->key(Key::Ok);
-    while (psp.app->work(Worker::Jobs) && psp.view().cells.empty()) {}
+    while (psp.app->work(Worker::Jobs) && (psp.view().cells.empty() || psp.view().cells[0].cover.empty())) {}
     for (int i = 0; i < 5; ++i) psp.app->key(Key::Down);
     const std::string name = psp.view().cells.at(static_cast<size_t>(psp.view().cursor)).cover;
     for (int i = 0; i < 10 && psp.app->cover(name).empty(); ++i) psp.app->work(Worker::Covers);

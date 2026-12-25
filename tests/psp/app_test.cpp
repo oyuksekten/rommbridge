@@ -674,13 +674,13 @@ TEST(the_server_is_asked_again_after_a_failure) {
     psp.fill_stick({"Own"}, 100'000);
     psp.start();
     psp.open_library().to_game("Large").press(Key::Ok);
-    psp.site.nets[origin + "/api/roms?"] = rb::Net::Offline;
+    psp.site.replies["&order_by="] = {502, ""};  // not for the game itself: without that nothing starts
     psp.press(Key::Ok);
     CHECK(row(psp.view(), "Own").before == "Checking RomM");
     psp.press({Key::Ok, Key::Downloads});
     CHECK(has(all_text(psp.view()), "RomM isn't checked yet, so maybe gone for good: Own"));
     psp.press(Key::Back);
-    psp.site.nets.clear();
+    psp.site.replies.clear();
     psp.pass(12);
     CHECK(row(psp.view(), "Own").before == "Not on RomM" && psp.view().rows[0].tick == rb::Tick::On);
 }

@@ -6,6 +6,7 @@
 #include "memory_files.hpp"
 #include "queue_tools.hpp"
 #include "rb/app.hpp"
+#include "rb/url.hpp"
 
 #include <condition_variable>
 #include <cstdlib>
@@ -43,6 +44,7 @@ struct Game {
     bool cover = true;
     std::string fsName = "x";  // its file or folder on the server
     bool webpCover = false;  // of a RomM that converts its covers
+    std::string changed = "2026-01-02T03:04:05+00:00";  // its updated_at
 };
 
 // An icon file that holds only this PNG.
@@ -71,6 +73,7 @@ struct Site {
     int monster = 0;          // a game that is too large by itself
     std::set<int> monsters;   // more of them
     bool charIndex = true;    // false: a RomM that doesn't know with_char_index
+    bool idIndex = true;      // the same for with_rom_id_index
     std::function<std::string(const std::string& url)> picture = [](const std::string& url) { return "picture " + url; };
     std::function<rb::Reply(const std::string& url)> icon = [](const std::string&) { return rb::Reply{404, ""}; };
     std::string noMemoryFor;  // requests with this in their address throw bad_alloc, unless it is empty
@@ -170,7 +173,7 @@ private:
         return R"({"id":)" + id + R"(,"name":")" + game.name + R"(","fs_name":")" + game.fsName + R"(","platform_slug":")" + game.slug +
                R"(","platform_display_name":")" + console +
                R"(","full_path":"roms/x/)" + id + R"(","path_cover_small":)" +
-               cover_of(game) + R"(,"missing_from_fs":false,"files":[)" + files + "]}";
+               cover_of(game) + R"(,"updated_at":")" + game.changed + R"(","missing_from_fs":false,"files":[)" + files + "]}";
     }
     // The games are in the order of their names. A game with a higher id came later.
     static void sort(std::vector<const Game*>& found, const std::string& by, bool down) {
@@ -179,7 +182,8 @@ private:
             for (const GameFile& f : game->files) bytes += f.size;
             return by == "fs_size_bytes" ? bytes : static_cast<uint64_t>(game->id);
         };
-        if (by != "name") std::ranges::stable_sort(found, {}, value);
+        if (by == "updated_at") std::ranges::stable_sort(found, {}, [](const Game* game) { return std::pair(game->changed, game->id); });
+        else if (by != "name") std::ranges::stable_sort(found, {}, value);
         if (down) std::ranges::reverse(found);
     }
     rb::Reply page(const std::string& url) const {
@@ -189,13 +193,29 @@ private:
             const int id = std::atoi(url.c_str() + at + name.size());
             slugs.insert(id == 1 ? "ps3" : id == 4 ? "gb" : id == 5 ? "psx" : id == 6 ? "gbc" : id == 7 ? "gba" : id == 8 ? "n64" : id == 9 ? "ps2" : id == 10 ? "psp" : "snes");
         }
+        // These games, in this order and without a total.
+        if (const std::string ids = "&rom_ids="; has(url, ids)) {
+            std::string items;
+            size_t count = 0;
+            for (size_t at = url.find(ids); at != url.npos; at = url.find(ids, at + 1), ++count)
+                for (const Game& game : games) {
+                    if (game.id != std::atoi(url.c_str() + at + ids.size())) continue;
+                    if (game.id == monster || monsters.contains(game.id)) return {200, "[]"};
+                    items += (items.empty() ? "" : ",") + json(game);
+                }
+            return {200, count > mostGames ? "[]" : R"({"items":[)" + items + R"(],"total":null})"};
+        }
+        const std::string after = query(url, "updated_after").substr(0, 23);  // with its colons encoded
         const size_t offset = std::stoul(query(url, "offset")), limit = std::stoul(query(url, "limit"));
         std::vector<const Game*> found;
         for (const Game& game : games)
-            if ((slugs.empty() || slugs.contains(game.slug)) && has(game.name, search)) found.push_back(&game);
+            if ((slugs.empty() || slugs.contains(game.slug)) && has(game.name, search) &&
+                (after.empty() || rb::percent_encode(game.changed) > after + "~"))
+                found.push_back(&game);
         sort(found, query(url, "order_by"), query(url, "order_dir") == "desc");
         std::string items;
-        for (size_t i = offset; i < std::min(found.size(), offset + limit); ++i) {
+        const bool order = query(url, "with_rom_id_index") == "true";  // nobody reads its games
+        for (size_t i = offset; i < std::min(found.size(), offset + (order ? 0 : limit)); ++i) {
             if (limit > mostGames || found[i]->id == monster || monsters.contains(found[i]->id)) return {200, "[]"};
             items += (items.empty() ? "" : ",") + json(*found[i]);
         }
@@ -206,6 +226,11 @@ private:
             for (const auto& [letter, first] : starts)
                 letters += std::string(letters.empty() ? "" : ",") + '"' + letter + "\":" + std::to_string(first);
             letters = R"(,"char_index":{)" + letters + "}";
+        }
+        if (idIndex && order) {
+            std::string ids;
+            for (const Game* game : found) ids += (ids.empty() ? "" : ",") + std::to_string(game->id);
+            letters += R"(,"rom_id_index":[)" + ids + "]";
         }
         return {200, R"({"items":[)" + items + R"(],"total":)" + std::to_string(found.size()) + letters + "}"};
     }
