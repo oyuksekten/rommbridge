@@ -7,7 +7,7 @@
 
 namespace psp
 {
-    /// @brief How long one server is waited for. Three servers at most: a lookup that gets no answer ends within about 9 s.
+    /// @brief How long one server is waited for. A lookup that gets no answer ends within about 10 s (psp/dns_threads.hpp).
     constexpr int DNS_SERVER_MS = 3000;
 
     /// @brief One line per lookup (the name, the address and the server that answered, the time; or that none did) to this log.

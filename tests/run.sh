@@ -40,7 +40,7 @@ server=$!
 export out
 export flags="-std=c++23 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread"
 # The SaveBridge and stb files are system headers: only our own code has to be free of warnings.
-export includes="-Icore/include -Ipsp/source -Itests -isystem shared/ui -isystem shared/stb -isystem shared/qrcodegen"
+export includes="-Icore/include -Ipsp/source -Itests -isystem shared/ui -isystem shared/stb -isystem shared/qrcodegen -isystem shared/psp/include"
 # The console that a test is of. A name is also the test's place below $out, so two consoles can use the same one.
 console_of() { if [[ $1 == psp/* ]]; then echo psp; else echo ps3; fi; }
 # compile <console> <source>: the object goes into the console's folder. Both consoles have a disk.hpp: their own comes first.
