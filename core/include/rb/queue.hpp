@@ -39,6 +39,9 @@ struct Item {
     int file = -1;         // the one in place.files that is downloaded or checked now; -1 when none is
     uint64_t checked = 0;  // bytes of it that were read back; while Unpacking, how much of unpackWork is done
     uint64_t unpackWork = 0;
+    // What a .part file has after the bytes that count as done. They are written over, so for them no more space is needed. Only
+    // without canShorten.
+    uint64_t behind = 0;
     int silent = 0;        // seconds that the server has sent nothing, without the time that the PS3's drive took
 };
 // The game's id in RomM as text. A download of only a game's licence has "-licence" after it, so it stands in the queue

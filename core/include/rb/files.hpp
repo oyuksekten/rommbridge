@@ -32,8 +32,15 @@ public:
     // Before another program may use the files: forgets what was appended and not flushed, and holds no file open. Then no
     // later call writes any of it. How much of it is in the file already isn't known. Never throws.
     virtual void drop() = 0;
+    // A download that was interrupted can have more bytes in its file than are recorded. With canShorten (console.hpp) they are
+    // cut off with truncate. Without it append_at writes over them, and until then the size says nothing about what has arrived.
+    //
     // Only shortens: false when the file is smaller than `bytes`.
-    virtual bool truncate(const std::string& path, uint64_t bytes) = 0;
+    virtual bool truncate(const std::string&, uint64_t) { return false; }
+    // append, but to this position. It is the one where the last call ended, or an earlier one that all up to it was flushed:
+    // that forgets data that was lost since. False when the file ends before it, and after a loss that isn't forgotten.
+    // flush means the same as after append.
+    virtual bool append_at(const std::string&, uint64_t, std::string_view) { return false; }
     // All or nothing, within one drive. Never replaces: false when something is at `to`. Doesn't flush, so a power
     // loss can still cut or take an unflushed file under its new name.
     virtual bool rename(const std::string& from, const std::string& to) = 0;

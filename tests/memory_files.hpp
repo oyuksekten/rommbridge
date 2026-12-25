@@ -81,6 +81,23 @@ public:
         return change([&] { return add(data); }, [&] { add(data.substr(0, data.size() / 2)); });
     }
 
+    // Only as on the PSP. Like append for `before`.
+    bool append_at(const std::string& path, uint64_t position, std::string_view data) override {
+        note("append", path);
+        const auto add = [&](std::string_view part) {
+            const auto found = files.find(path);
+            if (is_folder(path) || position > (found == files.end() ? 0 : found->second.data.size())) return false;
+            File& file = files[path];
+            const size_t old = file.data.size() - position;  // what is written over takes no space
+            const size_t fits = std::min<uint64_t>(part.size(), old + space);
+            file.data.replace(position, fits, part.substr(0, fits));
+            file.flushed = std::min<size_t>(file.flushed, position);
+            space -= fits - std::min(fits, old);
+            return fits == part.size();
+        };
+        return change([&] { return add(data); }, [&] { add(data.substr(0, data.size() / 2)); });
+    }
+
     bool flush(const std::string& path) override {
         note("flush", path);
         return change([&] {

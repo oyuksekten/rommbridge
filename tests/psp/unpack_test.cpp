@@ -74,9 +74,9 @@ public:
     R read(S p, uint64_t o, char* d, size_t n, size_t& g) override { return apart([&] { return files_.read(own(p), o, d, n, g); }); }
     bool write_atomic(S p, std::string_view c) override { return apart([&] { return files_.write_atomic(own(p), c); }); }
     bool append(S p, std::string_view d) override { return apart([&] { return files_.append(own(p), d); }); }
+    bool append_at(S p, uint64_t o, std::string_view d) override { return apart([&] { return files_.append_at(own(p), o, d); }); }
     bool flush(S p) override { return apart([&] { return files_.flush(own(p)); }); }
     void drop() override { apart([&] { files_.drop(); }); }
-    bool truncate(S p, uint64_t b) override { return apart([&] { return files_.truncate(own(p), b); }); }
     bool rename(S f, S t) override { return apart([&] { return files_.rename(own(f), own(t)); }); }
     bool remove(S p) override { return apart([&] { return files_.remove(own(p)); }); }
     bool remove_folder(S p) override { return apart([&] { return files_.remove_folder(p); }); }

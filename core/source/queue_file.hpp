@@ -51,10 +51,8 @@ struct Entry {
     std::optional<uint64_t> movedAt;  // the count of downloads when it was moved behind the others for that
     int turns = 0;  // in a row that brought no byte although the server answered something else
     bool behind = false;  // was moved behind the others, and hasn't been tried again since
-    // With canLoseDrive. The first two are over once something is recorded, the third once the file is checked.
-    bool failedOnce = false;    // the drive failed
-    bool cutFailed = false;     // a .part file couldn't be cut
-    bool startedOver = false;   // and was started again for that
+    // With canLoseDrive.
+    bool failedOnce = false;    // the drive failed, and nothing was recorded since
     std::optional<uint64_t> notBefore;  // the time of the next attempt
     bool stuck = false;  // removed, but its files couldn't be deleted yet. The next run tries again
 };

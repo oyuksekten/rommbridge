@@ -53,6 +53,7 @@ inline constexpr int tileColumns = 4, tilesShown = 8;
 
 inline constexpr bool sideMenu = false, smallFirst = true, canMakeRoom = true, asksWhoFailed = true;
 inline constexpr bool canLoseDrive = true;  // the games' drive can be taken out while the app runs
+inline constexpr bool canShorten = false;   // whether Files::truncate works. Else there is append_at
 inline constexpr int noDataSeconds = 20;  // without a byte from the server, a request has failed
 inline constexpr bool remindsPowerOff = false;  // the player has to turn off the automatic power-off
 inline constexpr bool hasLicences = false, hasPs3gba = false;
@@ -92,7 +93,7 @@ inline constexpr int gamesShown = 15, rowsShown = 12;  // and the most rows of a
 inline constexpr int tileColumns = 4, tilesShown = 12;
 
 inline constexpr bool sideMenu = true, smallFirst = false, canMakeRoom = false, asksWhoFailed = false;
-inline constexpr bool canLoseDrive = false;
+inline constexpr bool canLoseDrive = false, canShorten = true;
 inline constexpr int noDataSeconds = 30;  // without a byte from the server, a request has failed
 inline constexpr bool remindsPowerOff = true;
 inline constexpr bool hasLicences = true, hasPs3gba = true, hasEboots = false;

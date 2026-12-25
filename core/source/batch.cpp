@@ -69,7 +69,7 @@ uint64_t unpacked_bytes(const Item& item) {
     return bytes;
 }
 
-uint64_t bytes_needed(const Item& item) { return sum(less(item.total, item.done), unpacked_bytes(item)); }
+uint64_t bytes_needed(const Item& item) { return sum(less(item.total, sum(item.done, item.behind)), unpacked_bytes(item)); }
 
 std::string why_not(const Rom& rom, const Placement& placed) {
     std::string why;
@@ -122,7 +122,7 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
         take(item);
         if (!is_licence_only(item) && from_here(item)) gamesHere.insert(item.id);
         if (item.state == State::NeedsAttention) {
-            parts[item.id] = item.done;
+            parts[item.id] = sum(item.done, item.behind);
             continue;
         }
         unfinished.insert(key(item));

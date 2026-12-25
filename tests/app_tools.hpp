@@ -237,6 +237,7 @@ struct SharedFiles final : rb::Files {
     R read(S p, uint64_t o, char* d, size_t n, size_t& g) override { return alone([&] { return files.read(p, o, d, n, g); }); }
     bool write_atomic(S p, std::string_view c) override { return alone([&] { return files.write_atomic(p, c); }); }
     bool append(S p, std::string_view d) override { return alone([&] { return files.append(p, d); }); }
+    bool append_at(S p, uint64_t o, std::string_view d) override { return alone([&] { return files.append_at(p, o, d); }); }
     bool flush(S p) override { return alone([&] { return files.flush(p); }); }
     void drop() override { alone([&] { files.drop(); }); }
     bool truncate(S p, uint64_t b) override { return alone([&] { return files.truncate(p, b); }); }

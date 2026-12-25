@@ -1,0 +1,304 @@
+// An interrupted download on a PSP goes on from its record. A PSP can't make a file shorter, so the .part file can have more
+// bytes than that, and they stay until they are written over. Here they are always wrong ones.
+#include "games.hpp"
+#include "rb/batch.hpp"
+#include "rb/room.hpp"
+#include "stick_files.hpp"
+#include "zips.hpp"
+
+#include <set>
+
+namespace {
+
+constexpr uint64_t KB = 1 << 10, MB = 1 << 20;
+const std::string part = games + "a.bin.part";
+
+// One game whose download was stopped at its record, and then has more bytes behind that.
+struct Interrupted {
+    Psp psp;
+    FakeHttp http;
+    uint64_t clock = 1000;
+    const uint64_t saveEvery;
+    std::string content;
+    Item item;
+    std::unique_ptr<Console> console;
+    std::set<std::string> attention;  // the reasons that the player saw at some time
+
+    Interrupted(size_t size, uint64_t record, uint64_t more, uint64_t save = 100 * MB, size_t chunk = 40'000)
+        : saveEvery(save), content(bytes(size, 1)), item(game(http, 1, {{"a.bin", content}}, games)) {
+        psp.disk.put(data + "/install-id.txt", std::string(32, 'a'));
+        http.chunk = chunk;
+        start();
+        console->queue.add({item});
+        stop_at(record);
+        CHECK(psp.disk.content(part) == content.substr(0, record) && console->item("1").done == record);
+        longer(record, more);
+    }
+    void start() { console = std::make_unique<Console>(*psp.files, http, clock, saveEvery); }
+    void restart() {
+        console = nullptr;
+        psp.restart();
+        clock += 60;
+        start();
+    }
+    // Stops the app's downloads after so many bytes of a request.
+    void stop_at(uint64_t sent) {
+        http.onChunk = [this, sent](size_t now) {
+            if (now >= sent) console->stop = true;
+        };
+        console->run();
+        http.onChunk = {};
+        console->stop = false;
+    }
+    void longer(uint64_t record, uint64_t more) { psp.disk.put(part, content.substr(0, record) + std::string(more, 'x')); }
+    void seconds(int count) {
+        for (int i = 0; i < count; ++i) {
+            console->run();
+            ++clock;
+            for (const Item& one : console->queue.items())
+                if (one.state == State::NeedsAttention) attention.insert(one.reason);
+        }
+    }
+    bool finished() const {
+        return console->all_ready() && psp.disk.content(games + "a.bin") == content && !psp.disk.has(part) && attention.empty();
+    }
+    // Under the game's name there is nothing or all of it.
+    bool name_is_right() const {
+        const std::string there = psp.disk.content(games + "a.bin");
+        return there == "nothing there" || there == content;
+    }
+};
+
+}  // namespace
+
+TEST(more_bytes_than_the_record) {
+    constexpr uint64_t size = 4 * MB + 123, record = 1 * MB;
+    for (const uint64_t more : {uint64_t{0}, uint64_t{1}, 64 * KB, 2 * MB + 7, size - record})
+        for (const bool restarts : {false, true}) {
+            Interrupted one(size, record, more, 100 * MB, 1 * MB);
+            if (restarts) one.restart();
+            uint64_t shown = 0;
+            one.http.onFetch = [&] { shown = one.console->item("1").done; };
+            one.seconds(1);
+            CHECK(one.finished() && one.console->waited == 0 && shown == record);
+            CHECK(one.http.fetches.size() == 2 && one.http.fetches.back().offset == record);
+        }
+}
+
+// It can't be made shorter, so it never becomes the game.
+TEST(more_bytes_than_the_game) {
+    for (const uint64_t record : {uint64_t{120'000}, uint64_t{300'000}}) {
+        Interrupted one(300'000, record == 300'000 ? 280'000 : record, 0);
+        one.longer(record, 300'001 - record);
+        one.seconds(1);
+        CHECK(one.finished() && one.http.fetches.size() == 2 && one.http.fetches.back().offset == 0);
+    }
+}
+
+TEST(going_on_and_a_power_cut_at_each_step) {
+    constexpr uint64_t size = 330'000, record = 80'000;
+    int calls = 0, wrong = 0;
+    for (const uint64_t more : {uint64_t{70'000}, size - record})
+        for (int at = 0; at <= calls; ++at) {
+            constexpr int variants[] = {0, 7, 11, 13, 14};
+            Interrupted one(size, record, more, 130'000);
+            one.psp.disk.calls = 0;
+            lose_power(one.psp.disk, at, variants[at % 5]);
+            one.seconds(1);
+            if (at == 0) calls = one.psp.disk.calls;
+            const bool right = one.name_is_right();
+            one.restart();
+            one.seconds(8);
+            bool goesOn = true;
+            for (size_t i = 1; i < one.http.fetches.size(); ++i) goesOn = goesOn && one.http.fetches[i].offset >= record;
+            if (right && goesOn && one.finished()) continue;
+            if (++wrong < 5) std::printf("  more %d, call %d: %s\n", static_cast<int>(more), at, one.console->reason("1").c_str());
+        }
+    CHECK(wrong == 0 && calls > 50);
+}
+
+// Twice before anything new is recorded.
+TEST(a_second_power_cut_before_the_first_new_record) {
+    constexpr uint64_t size = 330'000, record = 80'000;
+    int wrong = 0, runs = 0;
+    for (const uint64_t sent : {uint64_t{80'000}, uint64_t{160'000}}) {  // the first is still in memory by then
+        int calls = 0;
+        for (int at = 0; at <= calls; ++at) {
+            Interrupted one(size, record, 150'000);
+            one.http.onChunk = [&](size_t now) {
+                if (now >= sent) one.psp.disk.take_out();
+            };
+            one.psp.disk.unsyncedKept = static_cast<uint64_t>(at % 3) * 30'000;
+            one.seconds(1);
+            one.http.onChunk = {};
+            one.restart();
+            CHECK(one.console->item("1").done == record);
+            one.psp.disk.calls = 0;
+            lose_power(one.psp.disk, at, at % 16);
+            one.seconds(1);
+            if (at == 0) calls = one.psp.disk.calls;
+            const bool right = one.name_is_right();
+            one.restart();
+            one.seconds(8);
+            ++runs;
+            if (right && one.finished() && one.http.fetches.at(1).offset == record && one.http.fetches.back().offset >= record) continue;
+            if (++wrong < 5) std::printf("  sent %d, call %d: %s\n", static_cast<int>(sent), at, one.console->reason("1").c_str());
+        }
+    }
+    CHECK(wrong == 0 && runs > 60);
+}
+
+// The file is as long as before, so its size doesn't tell that new bytes are missing.
+TEST(open_files_die_while_old_bytes_are_written_over) {
+    int wrong = 0;
+    for (const uint64_t more : {uint64_t{200'000}, uint64_t{380'000}})
+        for (int how = 0; how < 3; ++how)  // sleep without and with what was written, and out for a moment
+            for (size_t sent = 0; sent < 380'000; sent += 40'000) {
+                Interrupted one(500'000, 120'000, more, 150'000);
+                one.http.onChunk = [&, done = false](size_t now) mutable {
+                    if (now < sent || std::exchange(done, true)) return;
+                    if (how < 2) return one.psp.disk.sleep(how == 1);
+                    one.psp.disk.take_out();
+                    one.psp.disk.put_in();
+                };
+                one.seconds(12);
+                bool goesOn = true;
+                for (size_t i = 1; i < one.http.fetches.size(); ++i) goesOn = goesOn && one.http.fetches[i].offset >= 120'000;
+                if (goesOn && one.finished() && one.http.fetches.size() <= 3) continue;
+                if (++wrong < 5)
+                    std::printf("  more %d, how %d, at %d: %d fetches %s\n", static_cast<int>(more), how, static_cast<int>(sent),
+                                static_cast<int>(one.http.fetches.size()), one.console->reason("1").c_str());
+            }
+    CHECK(wrong == 0);
+}
+
+// It costs nothing that is recorded: after one failure it is tried again, and after more the player can resume it.
+TEST(a_stick_that_can_not_be_written_there) {
+    for (const bool once : {true, false}) {
+        Interrupted one(500'000, 120'000, 130'000, 150'000);
+        bool fails = true;
+        one.psp.disk.before = [&](std::string_view call) {
+            const bool now = fails && call == "open_at";
+            if (once && now) fails = false;
+            one.psp.disk.failAt = now ? one.psp.disk.calls + 1 : 0;
+        };
+        one.seconds(12);
+        CHECK(one.attention.size() == (once ? 0 : 1));
+        if (!once) {
+            CHECK(one.attention.contains("The memory stick couldn't save this game") && one.console->item("1").done == 120'000);
+            one.attention.clear();
+            fails = false;
+            one.console->queue.resume("1");
+            one.seconds(2);
+        }
+        CHECK(one.finished());
+        for (size_t i = 1; i < one.http.fetches.size(); ++i) CHECK(one.http.fetches[i].offset == 120'000);
+    }
+}
+
+// The old bytes have their space already.
+TEST(old_bytes_are_not_asked_for_twice) {
+    constexpr uint64_t size = 500'000, record = 120'000, more = 230'000, rest = size - record - more;
+    for (const bool enough : {true, false}) {
+        Interrupted one(size, record, more, 150'000);
+        // The app's own files take a little too.
+        one.psp.disk.space = rb::spareBytes + rest + (enough ? 10'000 : 0) - 1;
+        one.psp.disk.before = [&, space = one.psp.disk.space](std::string_view) {
+            if (!enough) one.psp.disk.space = space;
+        };
+        one.restart();
+        CHECK(one.console->item("1").done == record && rb::bytes_needed(one.console->item("1")) == rest);
+        one.http.onChunk = [&](size_t sent) {
+            const Item now = one.console->item("1");
+            CHECK(now.done == record + sent && rb::bytes_needed(now) == std::min<uint64_t>(rest, size - now.done));
+        };
+        one.seconds(1);
+        CHECK(enough ? one.finished() : one.attention == std::set<std::string>{"Not enough space"} && one.http.fetches.size() == 1);
+        if (enough) CHECK(one.console->item("1").behind == 0);
+    }
+}
+
+// So a game goes for it only when it has to.
+TEST(old_bytes_delete_no_game) {
+    constexpr uint64_t size = 500'000, record = 120'000, more = 230'000;
+    Interrupted one(size, record, more, 150'000);
+    one.psp.disk.put("ms0:/ISO/first.iso", an_iso("ULUS-00001", 50'000));
+    rb::Stick stick(*one.psp.files);
+    const std::atomic<bool> never = false;
+    CHECK(stick.scan({{}, "ms0:"}, never) && stick.games().size() == 1);
+    one.console->queue.add({}, {rb::deletion_of(stick.games().at(0))});
+    one.psp.disk.space = rb::spareBytes + size - record - more + 10'000;
+    one.seconds(1);
+    CHECK(one.finished() && one.psp.disk.has("ms0:/ISO/first.iso"));
+}
+
+TEST(the_game_changed_on_the_server) {
+    for (const size_t size : {size_t{200'000}, size_t{260'000}, size_t{900'000}}) {
+        Interrupted one(500'000, 120'000, 130'000);
+        one.content = bytes(size, 9);
+        one.http.served.at(address(one.item)) = {one.content, "\"v2\""};
+        one.seconds(2);
+        CHECK(one.console->state("1") == State::NeedsAttention && !one.psp.disk.has(games + "a.bin"));
+        one.attention.clear();
+        one.console->queue.add({game(one.http, 1, {{"a.bin", one.content}}, games)});
+        one.seconds(2);
+        CHECK(one.finished() && one.http.fetches.back().offset == 0);
+    }
+}
+
+// Another version of the same size: the part of the old one is never mixed with it.
+TEST(the_same_size_with_another_content) {
+    Interrupted one(500'000, 120'000, 130'000);
+    one.content = bytes(500'000, 9);
+    one.http.served.at(address(one.item)) = {one.content, "\"v2\""};
+    one.seconds(2);
+    CHECK(one.console->state("1") == State::NeedsAttention && one.name_is_right());
+    one.attention.clear();
+    one.console->queue.add({game(one.http, 1, {{"a.bin", one.content}}, games)});
+    one.seconds(2);
+    CHECK(one.finished());
+}
+
+TEST(a_zip_goes_on_and_is_unpacked) {
+    std::string made;
+    for (uint64_t seed = 1; made.size() < 400'000; seed = seed * 6364136223846793005u + 1442695040888963407u)
+        made += static_cast<char>(seed >> 56);  // hardly gets smaller in a zip
+    int calls = 0, wrong = 0;
+    for (int at = 0; at <= calls; at += at < 20 ? 1 : 3) {
+        Psp psp;
+        FakeHttp http;
+        http.chunk = 40'000;
+        uint64_t clock = 1000;
+        psp.disk.put(data + "/install-id.txt", std::string(32, 'a'));
+        const std::string zip = zip_of({{"a.sfc", made}});
+        Item item = game(http, 1, {{"a.zip", zip}}, games);
+        item.place.files[0].second.gameFolder = games.substr(0, games.size() - 1);
+        auto console = std::make_unique<Console>(*psp.files, http, clock, 150'000);
+        console->queue.add({item});
+        http.onChunk = [&](size_t sent) {
+            if (sent >= 120'000) console->stop = true;
+        };
+        console->run();
+        http.onChunk = {};
+        psp.disk.put(games + "a.zip.part", zip.substr(0, 120'000) + std::string(zip.size() - 120'000, 'x'));
+        psp.disk.calls = 0;
+        lose_power(psp.disk, at, at % 16);
+        for (const bool again : {false, true}) {
+            if (again) {
+                console = nullptr;
+                psp.restart();
+            }
+            clock += 60;
+            console = std::make_unique<Console>(*psp.files, http, clock, 150'000);
+            for (int i = 0; i < 8; ++i, ++clock) console->run();
+            if (at == 0) calls = std::max(calls, psp.disk.calls);
+        }
+        if (console->all_ready() && psp.disk.content(games + "a.sfc") == made && http.fetches.at(1).offset == 120'000 &&
+            http.fetches.back().offset >= 120'000 && !psp.disk.has(games + "a.zip.part"))
+            continue;
+        if (++wrong < 5) std::printf("  call %d: %s\n", at, console->reason("1").c_str());
+    }
+    CHECK(wrong == 0 && calls > 50);
+}
+
+TEST_MAIN

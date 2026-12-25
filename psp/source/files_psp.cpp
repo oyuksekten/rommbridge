@@ -141,46 +141,55 @@ char* PspFiles::block() {
 
 // ---- The two open files
 
-// What the writer's file must have on the stick from now on, or that some of it is lost. Needs no memory.
-void PspFiles::note(uint64_t size) {
+// Of the writer's file: what it must have on the stick from now on, or that some of it is lost. Needs no memory.
+void PspFiles::note(bool written) {
     const auto [at, added, rest] = unsure_.insert(std::move(node_));
-    if (at != unsure_.end() && at->second != lostData) at->second = size;
+    if (at == unsure_.end()) return;
+    Unsure& file = at->second;
+    if (added) file.from = start_;
+    file.end = written_;
+    file.size = std::max(before_, written_);
+    file.lost = file.lost || !written;
 }
 bool PspFiles::lost(const std::string& path) const {
     const auto found = unsure_.find(rb::name_key(path));
-    return found != unsure_.end() && found->second == lostData;
+    return found != unsure_.end() && found->second.lost;
 }
 
 bool PspFiles::write_out() {
     if (used_ == 0) return true;
     const size_t size = std::exchange(used_, 0);
     if (!disk::write(writer_.handle, buffer_->bytes, size) && !write_again(size)) {
-        note(lostData);
+        note(false);
         return false;
     }
     written_ += size;
     return true;
 }
 // The file can be open no longer because the PSP slept or the stick was out for a moment. Then it goes on where it was, when
-// all that was written before is there. Never makes a file: it can be another stick.
+// all that was written before is there. The size tells that, but not over old bytes: then what was written is lost.
+// Never makes a file: it can be another stick.
 bool PspFiles::write_again(size_t size) {
     disk::close(std::exchange(writer_.handle, -1));
     Info info;
-    if (look(writer_.path, info) != Error::None || info.folder || info.bytes < written_) return false;
-    if (info.bytes > written_ &&
-        (!disk::cut(writer_.path, written_) || disk::info(writer_.path, info) != Error::None || info.bytes != written_))
-        return false;
-    return disk::open(writer_.path, Mode::Change, writer_.handle) == Error::None &&
+    if (before_ > start_ && written_ > start_) return false;
+    if (look(writer_.path, info) != Error::None || info.folder || info.bytes < std::max(before_, written_)) return false;
+    // A part of this block can be there already.
+    return disk::open_at(writer_.path, written_, writer_.handle) == Error::None &&
            disk::write(writer_.handle, buffer_->bytes, size);
 }
 bool PspFiles::close_writer() {
     if (writer_.handle < 0) return true;
     bool written = write_out();
-    if (writer_.handle >= 0 && !disk::close(writer_.handle)) {
+    const bool closed = writer_.handle < 0 || disk::close(writer_.handle);
+    if (before_ > start_ && written_ > start_) {
+        // Later nobody could see whether it is there.
+        written = written && closed && sync(writer_.path);
+    } else if (!closed) {
         Info info;
-        written = written && look(writer_.path, info) == Error::None && info.bytes == written_;
+        written = written && look(writer_.path, info) == Error::None && info.bytes == std::max(before_, written_);
     }
-    note(written ? written_ : lostData);
+    note(written);
     writer_ = {};
     return written;
 }
@@ -279,26 +288,49 @@ bool PspFiles::write_atomic(const std::string& path, std::string_view content) {
 bool PspFiles::append(const std::string& path, std::string_view data) {
     if (!lock_.ready()) return false;
     const Turn turn(*this);
-    if (!writer_.is(path)) {
-        close_writer();  // a failure is told by that file's next flush
-        if (reader_.is(path)) close_reader();
-        // All that can throw comes before the file is open.
-        if (!buffer_) buffer_.reset(new Block);
-        const std::string key = rb::name_key(path);
-        std::map<std::string, uint64_t> name = {{key, 0}};
-        node_ = name.extract(key);
-        writer_.path = path;
-        Info info;
-        if (!settle(path)) return false;
-        const Error error = look(path, info);
-        if ((error != Error::None && error != Error::Missing) || info.folder) return false;
-        int handle = -1;
-        if (!open_or_create(path, Mode::Append, handle)) return false;
-        writer_.handle = handle;
-        written_ = info.bytes;
+    return add(path, {}, data);
+}
+bool PspFiles::append_at(const std::string& path, uint64_t position, std::string_view data) {
+    if (!lock_.ready()) return false;
+    const Turn turn(*this);
+    return add(path, position, data);
+}
+
+// position: empty for the end of the file.
+bool PspFiles::open_writer(const std::string& path, std::optional<uint64_t> position) {
+    close_writer();  // a failure is told by that file's next flush
+    if (reader_.is(path)) close_reader();
+    // All that can throw comes before the file is open.
+    if (!buffer_) buffer_.reset(new Block);
+    const std::string key = rb::name_key(path);
+    std::map<std::string, Unsure> name;
+    name.try_emplace(key);
+    node_ = name.extract(key);
+    writer_.path = path;
+    Info info;
+    if (!settle(path)) return false;
+    const Error error = look(path, info);
+    if ((error != Error::None && error != Error::Missing) || info.folder) return false;
+    const uint64_t start = position.value_or(info.bytes);
+    if (start > info.bytes) return false;
+    if (const auto before = unsure_.find(key); position && before != unsure_.end() && start <= before->second.from) unsure_.erase(before);
+    if (const auto before = unsure_.find(key); before != unsure_.end()) {
         // What was appended before and not flushed went with the stick.
-        if (const auto before = unsure_.find(key); before != unsure_.end() && before->second != written_) before->second = lostData;
+        if (before->second.size != info.bytes) before->second.lost = true;
+        if (position && (before->second.lost || start != before->second.end)) return false;
     }
+    int handle = -1;
+    const bool open = start < info.bytes ? disk::open_at(path, start, handle) == Error::None : open_or_create(path, Mode::Append, handle);
+    if (!open) return false;
+    writer_.handle = handle;
+    written_ = start_ = start;
+    before_ = info.bytes;
+    return true;
+}
+
+bool PspFiles::add(const std::string& path, std::optional<uint64_t> position, std::string_view data) {
+    const bool goesOn = writer_.is(path) && (!position || *position == written_ + used_);
+    if (!goesOn && !open_writer(path, position)) return false;
     while (!data.empty()) {
         const size_t part = std::min(data.size(), blockBytes - used_);
         std::memcpy(buffer_->bytes + used_, data.data(), part);
@@ -318,8 +350,8 @@ bool PspFiles::flush(const std::string& path) {
     if (look(path, info) != Error::None || info.folder) return false;
     const auto expected = unsure_.find(rb::name_key(path));
     if (expected == unsure_.end()) return true;
-    if (expected->second != info.bytes) {
-        expected->second = lostData;
+    if (expected->second.size != info.bytes) {
+        expected->second.lost = true;
         return false;
     }
     unsure_.erase(expected);
@@ -333,18 +365,6 @@ void PspFiles::drop() {
     close_writer();
     close_reader();
     unsure_.clear();
-}
-
-bool PspFiles::truncate(const std::string& path, uint64_t bytes) {
-    if (!lock_.ready()) return false;
-    const Turn turn(*this);
-    let_go(path);  // data that was lost is most likely what has to go
-    Info info;
-    if (!settle(path) || look(path, info) != Error::None || info.folder || bytes > info.bytes) return false;
-    if (bytes < info.bytes && !disk::cut(path, bytes)) return false;
-    if (!sync(path) || disk::info(path, info) != Error::None || info.bytes != bytes) return false;
-    unsure_.erase(rb::name_key(path));
-    return true;
 }
 
 bool PspFiles::rename(const std::string& from, const std::string& to) {

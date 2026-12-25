@@ -116,12 +116,15 @@ struct TestDisk {
     struct State {
         uint64_t synced = 0;
         bool isNew = false;
+        // Of a file that is written over: what the drive had from there on, up to `synced`. It comes back with a power loss.
+        uint64_t from = 0;
+        std::string before = {};
     };
     std::map<std::string, State> unsynced;  // files with data that a power loss can take
     std::map<int, std::string> handles;
 
 #ifdef RB_PSP
-    // A name that was changed, or a file that was deleted or cut, can be as before after a power loss, until the next sync.
+    // A name that was changed, or a file that was deleted, can be as before after a power loss, until the next sync.
     bool changesVanish = false;
     bool goneLooksMissing = false;  // what a call says while there is no stick: "no such file" or another error
     std::function<void(const char* call)> before;  // before each call but close, without the lock
@@ -172,12 +175,20 @@ struct TestDisk {
     // The PSP slept: the stick is there, but files are no longer open. sized: whether their new size came to the stick.
     void sleep(bool sized) {
         const std::lock_guard lock(mutex);
-        for (const auto& [handle, size] : writing)
-            if (!sized && !dead.contains(handle) && has(handles.at(handle))) std::filesystem::resize_file(real(handles.at(handle)), size);
+        for (const auto& [handle, size] : writing) {
+            const std::string& path = handles.at(handle);
+            if (sized || dead.contains(handle) || !has(path)) continue;
+            std::filesystem::resize_file(real(path), size);
+            if (const auto state = unsynced.find(path); state != unsynced.end()) bring_back(path, state->second, 0);
+        }
         for (const auto& [handle, path] : handles) dead.insert(handle);
         writing.clear();
     }
     bool powered() const { return powered_; }
+    static uint64_t size_of(int handle) {
+        struct stat found = {};
+        return ::fstat(handle, &found) == 0 ? static_cast<uint64_t>(found.st_size) : 0;
+    }
     std::string trash() { return root + "/trash" + std::to_string(++trashed_); }
 #endif
 
@@ -201,6 +212,14 @@ private:
         if (error) return;
         if (state.isNew && newFilesVanish) std::filesystem::remove(there);
         else std::filesystem::resize_file(there, std::min(size, state.synced + std::min(unsyncedKept, size)));
+        bring_back(path, state, unsyncedKept);
+    }
+    // All but the first `kept` bytes that were written over.
+    void bring_back(const std::string& path, const State& state, uint64_t kept) const {
+        if (state.before.size() <= kept) return;
+        std::fstream file(real(path), std::ios::binary | std::ios::in | std::ios::out);
+        file.seekp(static_cast<std::streamoff>(state.from + kept));
+        file.write(state.before.data() + kept, static_cast<std::streamsize>(state.before.size() - kept));
     }
 #ifdef RB_PSP
     std::string stick_ = "own";
@@ -274,7 +293,7 @@ Error info(const std::string& path, Info& info) {
 }
 Error open(const std::string& path, Mode mode, int& handle) {
     return test::change_stick("open", [&](TestDisk& disk) {
-        const int flags[] = {O_RDONLY, O_WRONLY | O_CREAT | O_APPEND, O_WRONLY | O_CREAT | O_TRUNC, O_WRONLY | O_APPEND};
+        const int flags[] = {O_RDONLY, O_WRONLY | O_CREAT | O_APPEND, O_WRONLY | O_CREAT | O_TRUNC};
         const bool isNew = !disk.has(path);
         const uint64_t size = isNew || mode == Mode::Replace || !std::filesystem::is_regular_file(disk.real(path))
                                   ? 0 : std::filesystem::file_size(disk.real(path));
@@ -288,6 +307,30 @@ Error open(const std::string& path, Mode mode, int& handle) {
         disk.writing[handle] = size;
         if (!disk.unsynced.contains(name)) disk.unsynced[name] = {size, isNew};
         return true;
+    });
+}
+Error open_at(const std::string& path, uint64_t position, int& handle) {
+    return test::change_stick("open_at", [&](TestDisk& disk) {
+        handle = ::open(disk.real(path).c_str(), O_RDWR);
+        if (handle < 0) return false;
+        const uint64_t size = TestDisk::size_of(handle);
+        if (position > size) throw std::logic_error("opened after the end");
+        ++disk.opened;
+        const std::string name = test::key(disk, path);
+        disk.handles[handle] = name;
+        disk.dead.erase(handle);
+        disk.writing[handle] = size;
+        // What is there from `position` on, but with the older bytes of what isn't synced yet.
+        const auto [at, added] = disk.unsynced.try_emplace(name, TestDisk::State{size});
+        TestDisk::State& state = at->second;
+        if (state.before.empty()) state.from = state.synced;
+        if (position < state.from) {
+            std::string old(state.from - position, '\0');
+            if (::pread(handle, old.data(), old.size(), static_cast<off_t>(position)) != static_cast<ssize_t>(old.size())) return false;
+            state.before.insert(0, old);
+            state.from = position;
+        }
+        return ::lseek(handle, static_cast<off_t>(position), SEEK_SET) == static_cast<off_t>(position);
     });
 }
 bool close(int handle) {
@@ -305,8 +348,12 @@ bool write(int handle, const char* data, size_t size) {
     if (size > 64 << 10 || reinterpret_cast<uintptr_t>(data) % 64 != 0) throw std::logic_error("not a block");
     return test::change_stick("write", [&](TestDisk& disk) {
                if (disk.dead.contains(handle)) return false;
-               const size_t fits = std::min<uint64_t>(size, disk.space);
-               disk.space -= fits;
+               // Only what is after the end takes space.
+               const bool appends = ::fcntl(handle, F_GETFL) & O_APPEND;
+               const uint64_t end = static_cast<uint64_t>(::lseek(handle, 0, SEEK_CUR)), had = TestDisk::size_of(handle);
+               const uint64_t old = appends ? 0 : std::min<uint64_t>(size, had - std::min(had, end));
+               const size_t fits = std::min<uint64_t>(size, old + disk.space);
+               disk.space -= fits - std::min<uint64_t>(fits, old);
                return ::write(handle, data, fits) == static_cast<ssize_t>(size);
            }) == Error::None;
 }
@@ -330,19 +377,6 @@ bool sync(const std::string& drive) {
                           std::ranges::none_of(disk.writing, [&](const auto& open) { return disk.handles.at(open.first) == file.first; });
                });
                return true;
-           }) == Error::None;
-}
-bool cut(const std::string& path, uint64_t bytes) {
-    return test::change_stick("cut", [&](TestDisk& disk) {
-               const std::string there = disk.real(path), copy = disk.trash();
-               if (!std::filesystem::is_regular_file(there)) return false;
-               if (std::filesystem::file_size(there) < 1 << 20) {
-                   std::filesystem::copy_file(there, copy);
-                   disk.undo.push_back([=] { std::filesystem::rename(copy, there); });
-               }
-               if (const auto state = disk.unsynced.find(test::key(disk, path)); state != disk.unsynced.end())
-                   state->second.synced = std::min(state->second.synced, bytes);
-               return ::truncate(there.c_str(), static_cast<off_t>(bytes)) == 0;
            }) == Error::None;
 }
 // The folder of the new name is ignored, and a file with that name is replaced.

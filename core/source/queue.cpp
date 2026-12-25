@@ -653,8 +653,23 @@ private:
         if (files_.read(queuePath_, 0, text.data(), text.size(), got) != FileResult::Ok) return Read::Failed;
         const Loaded loaded = got == size ? from_text(text, entries, allPaused, &deletions) : Loaded::None;
         if (loaded == Loaded::None) return Read::Damaged;
-        for (const auto& entry : entries) count(*entry);
+        for (const auto& entry : entries) {
+            count(*entry);
+            if constexpr (!canShorten) look_behind(*entry);
+        }
         return loaded == Loaded::All ? Read::Ok : Read::SomeLost;
+    }
+
+    // Of an unfinished item, for the space that it still needs. prepare looks again at the file that goes on.
+    void look_behind(Entry& entry) {
+        if (entry.stage != Stage::Fetching || entry.clash) return;
+        for (size_t i = 0; i < entry.parts.size(); ++i) {
+            const auto& [file, place] = entry.item.place.files[i];
+            const Part& part = entry.parts[i];
+            uint64_t size = 0;
+            if (part.position == 0 || part.checked || files_.size(part_path(place), size) != FileResult::Ok) continue;
+            entry.item.behind += std::max(std::min(size, file.size), part.position) - part.position;
+        }
     }
 
     // Another owner may have worked on the queue since the last time.
@@ -852,7 +867,7 @@ private:
             if (drive_away(entry, failed)) return false;
             // It can have been out for a moment, or the PSP slept, and then the next attempt works.
             if (failed && !std::exchange(entry.failedOnce, true)) return try_later(entry);
-            entry.failedOnce = entry.cutFailed = entry.startedOver = false;
+            entry.failedOnce = false;
         }
         {
             const auto& files = entry.item.place.files;
@@ -1134,8 +1149,9 @@ private:
         return save();
     }
 
-    // Makes the .part file match its record, or starts it again. received: the bytes it holds. full: ticked games have to go
-    // before the rest is written.
+    // Makes the .part file ready to go on from its record, or starts it again. received: the bytes up to there. full: ticked
+    // games have to go before the rest is written. Without canShorten, what is after the record stays until it is written over,
+    // so a file that is longer than the game would stay so.
     bool prepare(Entry& entry, size_t i, Sha1& received, bool& full) {
         const auto& [file, place] = entry.item.place.files[i];
         const std::string path = part_path(place);
@@ -1146,16 +1162,12 @@ private:
 
         if (part.checked && size == file.size && found == FileResult::Ok) return true;
         const auto saved = Sha1::load(part.hash);
-        bool goesOn = !part.checked && part.position > 0 && found == FileResult::Ok && size >= part.position && saved &&
-                      saved->length() == part.position;
-        // With canLoseDrive also when the size is right: until the cut, files_ can remember data that was lost.
-        if (goesOn && (size > part.position || canLoseDrive) && !cut(path, part.position)) {
-            if (!start_over(entry, place)) return false;
-            goesOn = false;
-        }
+        const bool goesOn = !part.checked && part.position > 0 && found == FileResult::Ok && size >= part.position &&
+                            (canShorten || size <= file.size) && saved && saved->length() == part.position;
         if (goesOn) {
+            if (canShorten && size > part.position && !cut(path, part.position))
+                return needs_attention(entry, about(place, cannotWrite));
             received = *saved;
-            entry.cutFailed = false;
         } else {
             const bool recorded = part.position > 0;
             part = {.again = part.again};
@@ -1164,22 +1176,18 @@ private:
             if (recorded && !save()) return false;
             if (found == FileResult::Ok && !remove(path)) return needs_attention(entry, about(place, cannotWrite));
         }
+        if constexpr (!canShorten) {
+            const std::lock_guard<Lock> guard(lock_);
+            entry.item.behind = goesOn ? size - part.position : 0;
+        }
 
         return part.position == file.size || room_for(entry, i, &full);
     }
-    // After a .part file couldn't be cut: whether it is to be started again from zero. Only after another attempt, because what is
-    // there is lost with it, and only once until the file is complete. When not, it has said why.
-    bool start_over(Entry& entry, const Place& place) {
-        if (!canLoseDrive) return needs_attention(entry, about(place, cannotWrite));
-        if (broken_ || drive_away(entry, true)) return false;
-        if (!std::exchange(entry.cutFailed, true)) return try_later(entry);
-        if (entry.startedOver) return needs_attention(entry, cannotWrite);
-        entry.cutFailed = false;
-        return entry.startedOver = true;
-    }
     // For the rest of this file. later: as in make_room.
     bool room_for(Entry& entry, size_t i, bool* later) {
-        const auto rest = [&](size_t at) { return entry.item.place.files[at].first.size - entry.parts[at].position; };
+        const auto rest = [&](size_t at) {
+            return entry.item.place.files[at].first.size - entry.parts[at].position - (at == i ? entry.item.behind : 0);
+        };
         uint64_t all = unpacked_bytes(entry.item);
         for (size_t at = i; at < entry.parts.size(); ++at) all = all > UINT64_MAX - rest(at) ? UINT64_MAX : all + rest(at);
         return make_room(entry, part_path(entry.item.place.files[i].second), rest(i), all, later);
@@ -1348,7 +1356,7 @@ private:
         const std::string path = part_path(place);
         Part& part = entry.parts[i];
         recount(entry);
-        const uint64_t others = entry.item.done - part.position;
+        const uint64_t others = entry.item.done - part.position, old = part.position + entry.item.behind;
         bool diskFailed = false, arrived = false, left = false, sends = false;
         // An empty file is never given to the sink.
         if (file.size == 0 && !(still_ours() && files_.append(path, "") && files_.flush(path)))
@@ -1371,7 +1379,8 @@ private:
                 left = sends = true;
                 return false;
             }
-            if (!files_.append(path, {data, size})) {
+            // The position is given each time: the file can be longer.
+            if (!(canShorten ? files_.append(path, {data, size}) : files_.append_at(path, received.length(), {data, size}))) {
                 diskFailed = true;
                 return false;
             }
@@ -1382,6 +1391,7 @@ private:
                 const std::lock_guard<Lock> guard(lock_);
                 entry.item.done = others + received.length();
                 entry.item.fileDone[i] = received.length();
+                entry.item.behind = std::max(old, received.length()) - received.length();
                 line_ = Line::Running;
             }
             if (received.length() - part.position < saveEvery_) return true;
@@ -1432,7 +1442,7 @@ private:
                 threw = true;
             }
             if (diskFailed) {
-                cut(path, part.position);
+                if (canShorten) cut(path, part.position);
                 return needs_attention(entry, about(place, cannotWrite));
             }
             if (broken_) return false;
@@ -1557,7 +1567,7 @@ private:
         std::string hash = is_licence(place) ? "" : received.save();
         part.position = received.length();
         part.hash = std::move(hash);
-        entry.failedOnce = entry.cutFailed = false;
+        entry.failedOnce = false;
         return save();
     }
 
@@ -1620,7 +1630,6 @@ private:
         part.hash = elsewhere(place.folder) ? received.save() : std::string();
         part.sureAt = time;
         part.validator = {};
-        entry.startedOver = false;
         show(entry, State::Downloading);
         return save();
     }

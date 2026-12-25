@@ -47,8 +47,8 @@ TEST(a_file_of_nearly_4_gb) {
     char buffer[8];
     size_t got = 0;
     CHECK(psp.files->read("ms0:/d/big", size, buffer, 8, got) == FileResult::Ok && std::string(buffer, got) == "end");
-    CHECK(psp.files->truncate("ms0:/d/big", size + 1));
-    CHECK(psp.files->size("ms0:/d/big", bytes) == FileResult::Ok && bytes == size + 1);
+    CHECK(psp.files->append_at("ms0:/d/big", size + 1, "ND") && psp.files->flush("ms0:/d/big"));
+    CHECK(psp.files->read("ms0:/d/big", size, buffer, 8, got) == FileResult::Ok && std::string(buffer, got) == "eND");
 }
 
 TEST(a_drive_that_is_not_there) {
@@ -105,9 +105,7 @@ TEST(appended_data_is_seen_at_once) {
     CHECK(psp.content("ms0:/d/empty").empty());
     CHECK(psp.files->append(path, "ghi") && psp.files->rename(path, "ms0:/d/b"));
     CHECK(psp.content("ms0:/d/b") == "abcdefghi" && psp.content(path) == "missing");
-    CHECK(psp.files->append("ms0:/d/b", "jkl") && psp.files->truncate("ms0:/d/b", 10));
-    CHECK(psp.content("ms0:/d/b") == "abcdefghij");
-    CHECK(!psp.files->truncate("ms0:/d/b", 11) && !psp.files->truncate("ms0:/d/x", 0));
+    CHECK(psp.files->append("ms0:/d/b", "jkl") && psp.content("ms0:/d/b") == "abcdefghijkl");
     CHECK(psp.files->append("ms0:/d/b", "k") && psp.files->remove("ms0:/d/b"));
     CHECK(psp.content("ms0:/d/b") == "missing");
 }
@@ -122,7 +120,7 @@ TEST(flush_tells_when_appended_data_was_lost) {
         if (otherFile) psp.files->append("ms0:/d/b", "x");
         CHECK(!psp.files->flush(path));
         psp.disk.space = 100;
-        CHECK(psp.files->truncate(path, 0) && psp.files->append(path, "12345") && psp.files->flush(path));
+        CHECK(psp.files->append_at(path, 0, "12345") && psp.files->flush(path));
         CHECK(psp.content(path) == "12345");
     }
     Psp psp;
@@ -139,7 +137,7 @@ TEST(lost_data_of_two_files) {
     CHECK(!psp.files->rename(a, a + "2") && !psp.files->rename(b, b + "2"));
     psp.disk.space = 100;
     CHECK(!psp.files->flush(a));  // more space doesn't bring it back
-    CHECK(psp.files->truncate(a, 0) && psp.files->append(a, "12345") && psp.files->flush(a) && psp.files->rename(a, a + "2"));
+    CHECK(psp.files->append_at(a, 0, "12345") && psp.files->flush(a) && psp.files->rename(a, a + "2"));
     CHECK(psp.content(a + "2") == "12345");
     CHECK(!psp.files->rename(b, b + "2") && psp.files->remove(b) && psp.files->append(b, "x") && psp.files->flush(b));
 }
@@ -178,7 +176,7 @@ TEST(lost_data_is_known_without_memory) {
     }
     psp.disk.space = 1 << 20;
     CHECK(!psp.files->flush(path));
-    CHECK(psp.files->truncate(path, 0) && psp.files->append(path, "abc") && psp.files->flush(path));
+    CHECK(psp.files->append_at(path, 0, "abc") && psp.files->flush(path));
 }
 
 TEST(rename_and_remove) {
@@ -414,7 +412,7 @@ TEST(nothing_is_missing_while_the_stick_is_out) {
             CHECK(psp.files->read(path, 0, buffer, 4, got) == FileResult::Failed && got == 0);
             CHECK(psp.files->list(path, names) == FileResult::Failed && names.empty());
             CHECK(psp.files->free_bytes(path, size) == FileResult::Failed);
-            CHECK(!psp.files->remove(path) && !psp.files->remove_folder(path) && !psp.files->truncate(path, 0));
+            CHECK(!psp.files->remove(path) && !psp.files->remove_folder(path) && !psp.files->append_at(path, 0, "x"));
             CHECK(!psp.files->append(path, "x") && !psp.files->flush(path) && !psp.files->write_atomic(path, "x"));
             CHECK(!psp.files->rename(path, path + "2"));
         }
@@ -474,8 +472,8 @@ TEST(an_open_file_after_sleep) {
         // What was written just before is only there when the PSP put the size on the stick. Else flush says that it is lost.
         CHECK(rest == sized);
         if (!rest) {
-            CHECK(!psp.files->flush(path) && !psp.files->rename(path, path + "2") && psp.files->truncate(path, 100'000));
-            CHECK(psp.files->append(path, whole.substr(100'000)) && psp.files->flush(path));
+            CHECK(!psp.files->flush(path) && !psp.files->rename(path, path + "2") && psp.files->append_at(path, 100'000, whole.substr(100'000)));
+            CHECK(psp.files->flush(path));
         }
         CHECK(psp.disk.content(path) == whole);
     }
@@ -492,7 +490,90 @@ TEST(flush_after_the_stick_was_out_tells_what_was_lost) {
         psp.disk.put_in();
         if (more) psp.files->append(path, "ghi");
         CHECK(!psp.files->flush(path) && !psp.files->flush(path));
-        CHECK(!psp.files->rename(path, path + "2") && psp.files->truncate(path, 3) && psp.files->flush(path) && psp.content(path) == "abc");
+        CHECK(!psp.files->rename(path, path + "2") && psp.files->append_at(path, 3, "jkl") && psp.files->flush(path) && psp.content(path) == "abcjkl");
+    }
+}
+
+// ---- Writing over what is there
+
+TEST(append_at_writes_over_old_bytes) {
+    Psp psp;
+    const std::string path = "ms0:/d/a", whole = bytes(300'000, 1), old(250'000, 'x');
+    psp.disk.put(path, whole.substr(0, 100'000) + old);
+    for (size_t at = 100'000; at < whole.size(); at += 7'000) {
+        CHECK(psp.files->append_at(path, at, std::string_view(whole).substr(at, 7'000)));
+        const size_t end = std::min(at + 7'000, whole.size());
+        // Another file in between, reading, and flush: each closes it.
+        if (at % 3 == 0) CHECK(psp.files->append("ms0:/d/b", "x"));
+        if (at % 5 == 0) CHECK(psp.files->flush(path));
+        uint64_t size = 0;
+        if (at % 11 == 0) CHECK(psp.files->size(path, size) == FileResult::Ok && size == std::max<size_t>(350'000, end));
+    }
+    CHECK(psp.files->flush(path) && psp.disk.content(path) == whole + old.substr(200'000));
+    CHECK(psp.files->append_at(path, 350'000, "end") && psp.files->flush(path) && psp.disk.content(path).ends_with("xend"));
+}
+
+TEST(append_at_leaves_no_hole) {
+    Psp psp;
+    psp.disk.put("ms0:/d/a", "abc");
+    CHECK(!psp.files->append_at("ms0:/d/a", 4, "x") && psp.files->flush("ms0:/d/a") && psp.content("ms0:/d/a") == "abc");
+    CHECK(!psp.files->append_at("ms0:/d/b", 1, "x") && psp.content("ms0:/d/b") == "missing");
+    CHECK(psp.files->append_at("ms0:/d/b", 0, "new") && psp.files->append_at("ms0:/d/b", 3, "er") && psp.files->flush("ms0:/d/b"));
+    CHECK(psp.content("ms0:/d/b") == "newer");
+    // Not where the last call ended, and not flushed up to there.
+    CHECK(psp.files->append_at("ms0:/d/b", 5, "123") && !psp.files->append_at("ms0:/d/b", 7, "x"));
+    CHECK(psp.files->append_at("ms0:/d/b", 8, "4") && psp.files->flush("ms0:/d/b") && psp.content("ms0:/d/b") == "newer1234");
+}
+
+// The size is right all the time, so only the calls that fail can tell it.
+TEST(what_was_written_over_old_bytes_and_lost_is_known) {
+    const std::string whole = bytes(300'000, 1), path = "ms0:/d/a";
+    int wrong = 0, losses = 0;
+    for (const bool other : {false, true})  // whether another file is written in between, as with a cover
+        for (int how = 0; how < 3; ++how) {
+            int calls = 0;
+            for (int at = 0; at <= calls; ++at) {
+                Psp psp;
+                psp.disk.put(path, whole.substr(0, 50'000) + std::string(250'000, 'x'));
+                psp.disk.calls = 0;
+                psp.disk.before = [&, done = false](std::string_view) mutable {
+                    if (at == 0 || psp.disk.calls + 1 < at || std::exchange(done, true)) return;
+                    if (how < 2) return psp.disk.sleep(how == 1);
+                    psp.disk.failAt = psp.disk.calls + 1;
+                };
+                bool good = true;
+                for (size_t from = 50'000; good && from < whole.size(); from += 25'000) {
+                    good = psp.files->append_at(path, from, std::string_view(whole).substr(from, 25'000));
+                    if (other && from == 125'000) psp.files->append("ms0:/d/b", "x");
+                }
+                const bool flushed = psp.files->flush(path);
+                if (at == 0) calls = psp.disk.calls;
+                psp.disk.before = {};
+                losses += !flushed;
+                // A sync that failed can work later: then all is there. Without it, what is lost stays lost.
+                const bool right = flushed ? !good || psp.disk.content(path) == whole
+                                           : (psp.files->flush(path) && psp.disk.content(path) == whole) || !psp.files->rename(path, path + "2");
+                // From the last flush it goes on, and all is forgotten.
+                const bool again = psp.files->append_at(path, 50'000, std::string_view(whole).substr(50'000)) && psp.files->flush(path) &&
+                                   psp.disk.content(path) == whole && psp.files->rename(path, path + "2");
+                if (right && again) continue;
+                if (++wrong < 5) std::printf("  other %d, how %d, call %d: %d %d %d %d\n", other, how, at, good, flushed, right, again);
+            }
+        }
+    CHECK(wrong == 0 && losses > 10);
+}
+
+// All of it was written, and only closing the file fails.
+TEST(sleep_just_before_a_file_with_old_bytes_is_closed) {
+    for (const bool other : {false, true}) {
+        Psp psp;
+        const std::string path = "ms0:/d/a", block = bytes(64 << 10, 1);
+        psp.disk.put(path, std::string(200'000, 'x'));
+        CHECK(psp.files->append_at(path, 0, block));
+        psp.disk.sleep(false);
+        if (other) CHECK(psp.files->append("ms0:/d/b", "x"));
+        CHECK(!psp.files->flush(path) && !psp.files->rename(path, path + "2"));
+        CHECK(psp.files->append_at(path, 0, block) && psp.files->flush(path) && psp.disk.content(path).starts_with(block));
     }
 }
 
@@ -506,13 +587,13 @@ TEST(what_returned_true_stays) {
         switch (act) {
             case 0: CHECK(psp.files->rename("ms0:/d/a", "ms0:/d/b")); break;
             case 1: CHECK(psp.files->remove("ms0:/d/a")); break;
-            case 2: CHECK(psp.files->truncate("ms0:/d/a", 3)); break;
+            case 2: CHECK(psp.files->append_at("ms0:/d/a", 3, "DE") && psp.files->flush("ms0:/d/a")); break;
             case 3: CHECK(psp.files->remove_folder("ms0:/d/empty")); break;
             default: CHECK(psp.files->write_atomic(queuePath, "one") && psp.files->write_atomic(queuePath, "two"));
         }
         psp.disk.take_out();
         psp.restart();
-        CHECK(psp.content("ms0:/d/a") == (act < 2 ? "missing" : act == 2 ? "abc" : "abcdef"));
+        CHECK(psp.content("ms0:/d/a") == (act < 2 ? "missing" : act == 2 ? "abcDEf" : "abcdef"));
         CHECK(act != 0 || psp.content("ms0:/d/b") == "abcdef");
         CHECK(psp.disk.has("ms0:/d/empty") == (act != 3) && (act != 4 || psp.content(queuePath) == "two"));
     }

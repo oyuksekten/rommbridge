@@ -16,8 +16,6 @@ Error error_of(int result) {
     }
 }
 
-constexpr int changeSize = 0x0004;  // of sceIoChstat's bits: st_size
-
 }  // namespace
 
 Error info(const std::string& path, Info& info) {
@@ -28,10 +26,19 @@ Error info(const std::string& path, Info& info) {
 }
 
 Error open(const std::string& path, Mode mode, int& handle) {
-    constexpr int flags[] = {PSP_O_RDONLY, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC,
-                             PSP_O_WRONLY | PSP_O_APPEND};
+    constexpr int flags[] = {PSP_O_RDONLY, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_APPEND, PSP_O_WRONLY | PSP_O_CREAT | PSP_O_TRUNC};
     handle = sceIoOpen(path.c_str(), flags[static_cast<int>(mode)], 0777);
     return error_of(handle);
+}
+
+Error open_at(const std::string& path, uint64_t position, int& handle) {
+    handle = sceIoOpen(path.c_str(), PSP_O_WRONLY, 0777);
+    if (handle < 0) return error_of(handle);
+    const SceOff wanted = static_cast<SceOff>(position);
+    if (sceIoLseek(handle, wanted, PSP_SEEK_SET) == wanted) return Error::None;
+    close(handle);
+    handle = -1;
+    return Error::Other;
 }
 
 bool close(int handle) { return sceIoClose(handle) >= 0; }
@@ -63,16 +70,6 @@ bool read(int handle, uint64_t offset, char* data, size_t size, size_t& got) {
 }
 
 bool sync(const std::string& drive) { return sceIoSync(drive.c_str(), 0) >= 0; }
-
-bool cut(const std::string& path, uint64_t bytes) {
-    if (bytes == 0) {
-        const SceUID file = sceIoOpen(path.c_str(), PSP_O_WRONLY | PSP_O_TRUNC, 0777);
-        return file >= 0 && close(file);
-    }
-    SceIoStat wanted = {};
-    wanted.st_size = static_cast<SceOff>(bytes);
-    return sceIoChstat(path.c_str(), &wanted, changeSize) >= 0;
-}
 
 Error rename(const std::string& from, const std::string& to) { return error_of(sceIoRename(from.c_str(), to.c_str())); }
 Error remove_file(const std::string& path) { return error_of(sceIoRemove(path.c_str())); }
