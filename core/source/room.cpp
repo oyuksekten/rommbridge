@@ -156,7 +156,7 @@ bool touches(const Place& place, std::string_view path) {
 bool in_download(const Item& item, std::string_view path, const GameKey& key) {
     if (std::ranges::any_of(item.place.files, [&](const auto& file) { return touches(file.second, path); })) return true;
     if (!of_psp(item.rom.platformSlug)) return false;
-    if (item.anyGame || same_game(key_of_name(item.rom.fsName), key)) return true;
+    if (same_game(key_of_name(item.rom.fsName), key)) return true;
     return std::ranges::any_of(item.place.files, [&](const auto& one) {
         const auto& [file, place] = one;
         const bool eboot = same_name(place.name, gameFiles[0]);

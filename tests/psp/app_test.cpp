@@ -1016,7 +1016,7 @@ TEST(a_held_key_only_moves) {
     psp.press(Key::Ok);
     nothing();  // a game
     psp.press(Key::Back).press(Key::Search);
-    CHECK(psp.view().keyboard);
+    CHECK(psp.view().keyboard && psp.view().keyboard->title == "Search PSP");
     nothing();
     psp.app->cancel_text();
     psp.press(Key::Downloads);

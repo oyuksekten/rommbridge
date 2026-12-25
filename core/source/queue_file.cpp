@@ -184,7 +184,7 @@ void write_entry(std::string& text, const Entry& entry) {
         top.add(item.id);
         write_record(text, record);
     }
-    if (canMakeRoom && of_psp(item.rom.platformSlug) && !item.anyGame) {
+    if (canMakeRoom && of_psp(item.rom.platformSlug)) {
         // The names by which in_download knows the game.
         std::string record;
         Writer game(record);
@@ -274,7 +274,6 @@ bool read_game(Reader& in, Entry& entry) {
     if (!in.ok() || !in.all_done()) return false;
     item.rom.fsName = std::move(name);
     for (size_t i = 0; i < ids.size(); ++i) item.place.files[i].first.discId = std::move(ids[i]);
-    item.anyGame = false;
     return true;
 }
 
@@ -392,7 +391,6 @@ Loaded from_text(std::string_view text, Entries& entries, bool& allPaused, [[may
         latest = in.ok() ? entry.get() : nullptr;
         lost = lost || !in.ok();
         if (!in.ok()) continue;
-        if constexpr (canMakeRoom) entry->item.anyGame = entry->stage != Stage::Placed && of_psp(entry->item.rom.platformSlug);
         entries.push_back(std::move(entry));
     }
     return lost ? Loaded::SomeLost : Loaded::All;

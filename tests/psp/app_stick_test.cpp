@@ -566,4 +566,96 @@ TEST(a_held_ok_deletes_nothing) {
     CHECK(!psp.holds("ms0:/ISO/Copper Kid.iso"));
 }
 
+// ---- A download whose game can't be read from the queue's file
+
+namespace {
+
+enum class Left { Failed, Paused, Waiting };
+// "Old" is left like this, and one byte of the record with its game is changed before the app starts again. The stick has two
+// other games then, one with the name that Old gets, and one with its title in another folder.
+struct Damaged : Psp {
+    explicit Damaged(Left left, bool confirmed = false) {
+        add("Old", 200'000);
+        add("Large", 300'000);
+        add("Tiny", 1000);
+        for (const char* name : {"Own", "Other"}) put(std::string("ms0:/ISO/") + name + ".iso", an_iso("", 5 * MB));
+        start();
+        if (confirmed) {
+            files.space = rb::spareBytes + 250'000;
+            download_one("Large").go_to("Own").press({Key::Ok, Key::Downloads, Key::Right, Key::Ok});
+            go_to("Large").press(Key::Select);
+            download();
+            home();
+        }
+        const Game old = *std::ranges::find(site.games, "Old", &Game::name);
+        download_one("Old");
+        if (left == Left::Failed) {
+            downloads.refuses[rb::file_address(origin, old.id, old.files[0].id, "Old.iso")] = FetchEnd::Missing;
+            download().download();
+        }
+        if (left == Left::Paused) {
+            home().to_tab("Downloads").go_to("Old").press(Key::Select);
+            download();
+        }
+        if (left == Left::Waiting) {
+            downloads.onChunk = [this](size_t sent) {
+                if (sent >= 50'000) app->stop();
+            };
+            download();
+            downloads.onChunk = {};
+        }
+        std::string& record = files.files[queueFile].data;
+        const size_t at = record.find("\n\ngame\t" + std::to_string(old.id) + "\t");
+        CHECK(at != record.npos);
+        if (at != record.npos) record[at + 9] ^= 1;
+        put("ms0:/ISO/Old.iso", an_iso("", MB));
+        put("ms0:/ISO/Cat/Old.iso", an_iso("", MB));
+        downloads.refuses.clear();
+        app.reset();
+        start();
+    }
+    Damaged& home() {
+        for (int i = 0; i < 6 && view().kind != Kind::Home; ++i) press(Key::Back);
+        return *this;
+    }
+    // The room page with the two games that Old isn't.
+    bool lists_the_others() const { return view().kind == Kind::Room && row_texts() == std::vector<std::string>{"Other", "Own"}; }
+};
+
+}  // namespace
+
+TEST(room_lists_the_other_games_when_a_record_is_damaged) {
+    for (const Left left : {Left::Failed, Left::Paused, Left::Waiting}) {
+        Damaged psp(left);
+        psp.files.space = rb::spareBytes + 100'000;
+        psp.download_one("Large");
+        CHECK(psp.lists_the_others());
+    }
+}
+
+TEST(confirmed_games_stay_when_a_record_is_damaged) {
+    for (const Left left : {Left::Failed, Left::Paused, Left::Waiting}) {
+        Damaged psp(left, true);
+        CHECK(psp.ticked("Own.iso"));
+        psp.files.space = rb::spareBytes + 600'000;
+        psp.add("Huge", 20 * MB);
+        psp.open_library().select({"Tiny", "Huge"}).press(Key::Downloads);
+        CHECK(psp.lists_the_others() && label(psp.view(), Key::Downloads) == "Download only what fits");
+        psp.press(Key::Downloads);
+        CHECK(psp.view().title == "Delete 1 game?");
+        psp.press({Key::Right, Key::Ok}).download();
+        CHECK(psp.holds("ms0:/ISO/Tiny.iso") && psp.holds("ms0:/ISO/Own.iso") && psp.ticked("Own.iso") && !psp.ticked("Other.iso"));
+    }
+}
+
+TEST(trying_again_works_when_a_record_is_damaged) {
+    Damaged psp(Left::Failed);
+    for (const char* copy : {"ms0:/ISO/Old.iso", "ms0:/ISO/Cat/Old.iso"}) psp.files.files.erase(copy);
+    psp.files.space = rb::spareBytes + 100'000;
+    psp.to_tab("Downloads").go_to("Old").press(Key::Ok).go_to("Try again").press(Key::Ok);
+    CHECK(psp.lists_the_others());
+    psp.go_to("Own").press({Key::Ok, Key::Downloads, Key::Right, Key::Ok}).download();
+    CHECK(psp.holds("ms0:/ISO/Old.iso") && !psp.holds("ms0:/ISO/Own.iso") && psp.holds("ms0:/ISO/Other.iso"));
+}
+
 TEST_MAIN

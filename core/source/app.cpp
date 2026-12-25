@@ -1716,7 +1716,7 @@ private:
             return show_games(platform_, "");
         }
         if (key == Key::Search) {
-            keyboard_ = Keyboard{all_consoles() ? searchAll : "Search " + platform_.name, search_};
+            keyboard_ = Keyboard{all_consoles() ? searchAll : "Search " + short_console(platform_.name), search_};
             return;
         }
         if (key == Key::ChangeView) return change(asList_, !asList_.value, &Work::show_as_list);
