@@ -1082,6 +1082,7 @@ private:
         {
             const std::lock_guard<Lock> guard(lock_);
             note_answer();
+            if (consolesFromCopy_ && !consolesAsked_) later([this] { ask_for_consoles(); });  // they had no answer
         }
         if (!goes_on()) return;
         while (!stop_ && lists_.read_on(account.origin, console)) {}

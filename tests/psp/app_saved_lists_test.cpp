@@ -320,6 +320,21 @@ TEST(another_choice_of_consoles_on_the_server) {
     CHECK(psp.view().tiles.size() == 3 && psp.view().tiles.at(static_cast<size_t>(psp.view().cursor)).name == "Super Nintendo");
 }
 
+// Nobody says that it is back: the Wi-Fi was there all the time.
+TEST(a_server_that_is_back_is_noticed_with_the_next_list) {
+    Shelves psp;
+    psp.visit();
+    psp.go_offline();
+    psp.restart();
+    CHECK(psp.view().bar == noAnswer);
+    psp.site.nets.clear();
+    const int asked = psp.site.count("/api/platforms");
+    psp.open_library();
+    CHECK(psp.view().bar.empty() && psp.site.count("/api/platforms") == asked + 1);
+    psp.press(Key::Back);
+    CHECK(psp.view().bar.empty() && psp.view().tiles.size() == 2);
+}
+
 TEST(icons_are_saved) {
     Shelves psp;
     psp.site.icon = [](const std::string& url) { return has(url, "snes") ? rb::Reply{404, ""} : rb::Reply{200, "icon of " + url}; };

@@ -467,6 +467,21 @@ inline std::vector<Shot> all_shots() {
         keep(psp, "disconnect");
     }
 
+    // ---- From the copy, without the server
+    {
+        Sample psp;
+        psp.open();
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.start();
+        keep(psp, "home-saved");
+        psp.open_platform("PSP");
+        keep(psp, "library-saved");
+        psp.press(Key::ChangeView);
+        keep(psp, "library-saved-list");
+        psp.press(Key::Sort).go_to("Largest").press(Key::Ok);
+        keep(psp, "order-not-saved");
+    }
+
     // ---- Covers
     {
         Sample psp;
