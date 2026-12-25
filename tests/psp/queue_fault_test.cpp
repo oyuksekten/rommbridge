@@ -543,6 +543,32 @@ TEST(the_lease_is_kept_while_the_server_is_asked) {
 
 // ---- The real connection
 
+// The PSP can sleep in the middle of the look, and another program has the lease when it wakes up.
+TEST(a_lease_lost_during_the_look_at_the_stick) {
+    for (const bool beforeBlock : {false, true}) {
+        World world(1 << 30);
+        const Item one = small_game(world.http, 1);
+        world->queue.add({one});
+        std::string lease;
+        bool sleeps = false;
+        world.files.before = [&](std::string_view call, const std::string& path) {
+            if (!sleeps || call != "read" || path != data + "/install-id.txt") return;
+            sleeps = false;
+            world.clock += 20;
+            lease = "helper\t" + std::to_string(world.clock) + "\t99\theld\n";
+            world.put(leaseFile, lease);
+        };
+        (beforeBlock ? world.http.beforeSink : world.http.onChunk) = [&](size_t sent) {
+            if (sent != 400) return;
+            ++world.clock;
+            sleeps = true;
+        };
+        world->run();
+        CHECK(!lease.empty() && world.content(leaseFile) == lease);
+        CHECK(world.content(folder + "game1.sfc.part").size() == 400 && world->state("1") != State::Ready);
+    }
+}
+
 TEST(a_real_question_can_be_stopped) {
     CHECK(rb::noDataSeconds == 20);
     const char* const port = std::getenv("RB_PORT_MAIN");

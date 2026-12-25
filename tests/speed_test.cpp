@@ -79,7 +79,7 @@ struct Bench {
     std::vector<speed::Screen> screens;
     std::vector<std::string> shown;
     bool menu = false;
-    int slept = 0;
+    int slept = 0, clockAsked = 0;
     speed::Sizes sizes{.fetch = 8'000'000,
                        .mark = 2'000'000,
                        .flush = 4 << 20,
@@ -93,7 +93,11 @@ struct Bench {
                             .files = [] { return std::make_unique<Ps3Files>(); },
                             .stop = stop,
                             .sleep = [this](int milliseconds) { slept += milliseconds; },
-                            .seconds = [] { return static_cast<uint64_t>(time(nullptr)); },
+                            .seconds =
+                                [this] {
+                                    ++clockAsked;
+                                    return static_cast<uint64_t>(time(nullptr));
+                                },
                             .screen = [this](speed::Screen screen) { screens.push_back(screen); },
                             .frames = [] { return speed::Frames{2, 180000, 10, 1000}; },
                             .show =
@@ -174,6 +178,7 @@ TEST(a_run_saves_as_the_queue_does) {
     CHECK(result.meter.calls(Column::Write) == 9 || result.meter.calls(Column::Write) == 8);
     CHECK(result.meter.calls(Column::Small) >= 2);  // the record; the lease comes every 3 seconds
     CHECK(result.marks.size() == 4);
+    CHECK(bench.clockAsked == 2 * 489);  // for each block a round comes before it
     CHECK(result.meter.calls(Column::Hash) == 489 && result.frames.drawn == 2);
 }
 

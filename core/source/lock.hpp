@@ -1,5 +1,6 @@
 // std::mutex, which the PS3 compiler doesn't have, and on the PSP a semaphore. Use it with std::lock_guard, and only when ready().
 #pragma once
+#include <atomic>
 #include <cstdlib>
 #include <mutex>
 #ifdef __PPU__
@@ -53,11 +54,13 @@ private:
 class Lock {
 public:
     inline static bool failForTest = false;  // for the locks created while it is set
+    inline static std::atomic<int> takenForTest = 0;
 
     bool ready() const { return ready_; }
     void lock() {
         if (!ready_) std::abort();
         mutex_.lock();
+        ++takenForTest;
     }
     void unlock() { mutex_.unlock(); }
 
