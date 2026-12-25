@@ -60,7 +60,7 @@ TEST(l_and_r_in_the_app) {
     };
     CHECK(tapped(PadR) == "Downloads" && tapped(PadR) == "Settings" && tapped(PadL) == "Downloads" && tapped(PadL) == "RomMBridge");
     psp.open_library();
-    CHECK(tapped(PadR) == "PlayStation Portable" && psp.view().cursor == 2 && tapped(PadL) == "PlayStation Portable" && psp.view().cursor == 0);
+    CHECK(tapped(PadR) == "PSP" && psp.view().cursor == 2 && tapped(PadL) == "PSP" && psp.view().cursor == 0);
     CHECK(tapped(PadStart) == "Downloads" && start_turns_screen_off(psp.view()));
 }
 
@@ -180,10 +180,69 @@ TEST(not_listening) {
     CHECK(buttons.press(PadSelect, 9000, library).empty() && buttons.press(0, 9010, library).empty());
 }
 
-TEST(stick) {
-    CHECK(stick_arrow(128, 128) == 0 && stick_arrow(90, 160) == 0);
-    CHECK(stick_arrow(0, 100) == PadLeft && stick_arrow(255, 160) == PadRight);
-    CHECK(stick_arrow(60, 0) == PadUp && stick_arrow(190, 255) == PadDown);
+// START turns it off, and what else is down then does nothing until it was let go.
+TEST(the_screen_goes_off_with_a_button_held) {
+    for (const uint32_t other : {PadR, PadL, PadDown, PadUp, PadCross, PadSquare, PadSelect})
+        for (const int64_t before : {0, 500}) {  // together, or it was down already
+            Buttons buttons(false);
+            if (before > 0) hold(buttons, other, downloads, 0, before);
+            CHECK(buttons.press(other | PadStart, before + 10, downloads).empty() && !buttons.screen_on());
+            CHECK(hold(buttons, other | PadStart, downloads, before + 20, 2000).empty());
+            CHECK(hold(buttons, other, downloads, 2010, 4000).empty() && !buttons.screen_on());
+            buttons.press(0, 4010, downloads);
+            CHECK(!buttons.screen_on() && buttons.press(other, 4020, downloads).empty() && buttons.screen_on());
+        }
+}
+
+TEST(the_stick_is_four_arrows) {
+    const auto arrow = [](int x, int y) {
+        Stick stick;
+        stick.arrow(128, 128, 0);
+        return stick.arrow(x, y, 10);
+    };
+    CHECK(arrow(128, 128) == 0 && arrow(90, 160) == 0);
+    CHECK(arrow(0, 100) == PadLeft && arrow(255, 160) == PadRight && arrow(60, 0) == PadUp && arrow(190, 255) == PadDown);
+}
+
+// The numbers shake by some points, also while the player holds it still.
+TEST(a_stick_that_shakes_is_one_press) {
+    Stick stick;
+    Buttons buttons(false);
+    int presses = 0, repeats = 0;
+    const auto run = [&](int64_t from, int64_t to, auto place) {
+        presses = repeats = 0;
+        for (int64_t ms = from; ms < to; ms += 10) {
+            const auto [x, y] = place(ms / 10 % 2 == 0);
+            for (const Press& one : buttons.press(stick.arrow(x, y, ms), ms, library)) ++(one.repeated ? repeats : presses);
+        }
+    };
+    using Place = std::pair<int, int>;
+    run(0, 100, [](bool) { return Place(128, 128); });
+    run(100, 2000, [](bool even) { return Place(128, even ? 188 : 204); });  // at the border
+    CHECK(presses == 1 && repeats > 10);
+    run(2000, 2100, [](bool) { return Place(130, 140); });
+    run(2100, 4000, [](bool even) { return Place(even ? 214 : 206, 210); });  // between down and right
+    CHECK(presses == 1 && repeats > 10);
+    run(4000, 4100, [](bool) { return Place(128, 128); });
+    run(4100, 4200, [](bool) { return Place(128, 255); });
+    run(4200, 4300, [](bool) { return Place(255, 128); });  // from down to right without a stop
+    CHECK(presses == 1);
+}
+
+// A worn stick must not look like a player, or the PSP never sleeps by itself.
+TEST(a_stick_that_rests_outside_the_middle) {
+    Stick stick;
+    for (int64_t ms = 0; ms < 60'000; ms += 100) CHECK(stick.arrow(128, 215, ms) == 0);
+    CHECK(stick.arrow(128, 130, 60'000) == 0 && stick.arrow(128, 215, 60'100) == PadDown);  // it was let go once
+
+    Buttons buttons(false);
+    Stick later;
+    later.arrow(128, 128, 0);
+    for (int64_t ms = 1000; ms < 300'000; ms += 100) buttons.press(later.arrow(128, 215, ms), ms, library);
+    CHECK(buttons.last_used() >= 1000 + 15'000 && buttons.last_used() <= 1000 + 60'000);  // long lists are scrolled that way
+    CHECK(later.arrow(215, 128, 300'000) == 0);  // the middle comes first
+    later.arrow(128, 128, 300'100);
+    CHECK(later.arrow(215, 128, 300'200) == PadRight);
 }
 
 TEST(keyboard_belongs_to_one_request) {

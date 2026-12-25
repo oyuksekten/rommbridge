@@ -32,6 +32,7 @@ private:
     Fonts fonts_;
     Picture logo_;
     Recent covers_{coversKept}, icons_{iconsKept};
+    std::vector<std::pair<Wanted, int64_t>> later_;  // had too little memory, and when they are tried again
     std::string cover_;       // the one that the page shows now
     int64_t coverSince_ = 0;  // and since when
     std::vector<layout::Piece> pieces_;  // what is in the picture
@@ -43,6 +44,7 @@ private:
 
 // While the cursor runs through a list, covers that are gone at once aren't decoded.
 inline constexpr int64_t coverPause = 200;  // milliseconds
+inline constexpr int64_t memoryPause = 10'000;  // after a picture that had too little memory. Each try takes time
 
 // What has to be drawn again when these pieces take the place of the old ones; empty when nothing.
 Rect changed_area(const std::vector<layout::Piece>& before, const std::vector<layout::Piece>& now);

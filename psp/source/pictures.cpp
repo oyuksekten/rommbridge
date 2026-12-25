@@ -13,22 +13,60 @@ namespace {
 // All that stb_image holds, so that a small file can't unpack to any size. Each block starts with its size.
 constexpr size_t headSize = 16;
 size_t held = 0, mostHeld = 0;
+bool memoryRanOut = false;  // malloc had too little, which can be better later
 
-void counted_free(void* data) {
-    if (!data) return;
+void give_back(void* data) {
     char* block = static_cast<char*>(data) - headSize;
     size_t size;
     std::memcpy(&size, block, sizeof size);
     held -= size;
     std::free(block);
 }
-void* counted_malloc(size_t size) {
-    if (size > mostHeld || held > mostHeld - size) return nullptr;
+void* take(size_t size) {
+#ifndef __psp__
+    if (held + size > memoryForTest) return nullptr;
+#endif
     char* block = static_cast<char*>(std::malloc(size + headSize));
     if (!block) return nullptr;
     std::memcpy(block, &size, sizeof size);
     held += size;
     return block + headSize;
+}
+
+// Whether the rest of the app still has enough. In small pieces, because the free memory needn't be in one, and given back at once.
+bool enough_is_left() {
+    constexpr size_t piece = 32 << 10;
+#ifndef __psp__
+    largestLookForTest = piece;
+#endif
+    void* pieces = nullptr;  // each one starts with the place of the one before
+    size_t found = 0;
+    for (; found < spareMemory; found += piece) {
+        void* more = take(piece);
+        if (!more) break;
+        std::memcpy(more, &pieces, sizeof pieces);
+        pieces = more;
+    }
+    while (pieces) {
+        void* before;
+        std::memcpy(&before, pieces, sizeof before);
+        give_back(pieces);
+        pieces = before;
+    }
+    return found >= spareMemory;
+}
+
+void counted_free(void* data) {
+    if (data) give_back(data);
+}
+void* counted_malloc(size_t size) {
+    constexpr size_t large = 64 << 10;  // the few blocks that count
+    if (size > mostHeld || held > mostHeld - size) return nullptr;
+    void* data = take(size);
+    if (data && (size < large || enough_is_left())) return data;
+    counted_free(data);
+    memoryRanOut = true;
+    return nullptr;
 }
 void* counted_realloc(void* old, size_t oldSize, size_t size) {
     void* data = counted_malloc(size);
@@ -104,83 +142,85 @@ Picture scaled(const unsigned char* source, Size size, Box box) {
     return result;
 }
 
-// Whether that much memory is there, and enough besides for the other threads, which also need some meanwhile.
-bool memory_for(size_t bytes) {
-    void* all = std::malloc(bytes + spareMemory);
-    std::free(all);
-    return all != nullptr;
-}
-
 template <int channels>
-std::unique_ptr<unsigned char, void (*)(void*)> decode(std::string_view file, Size size, size_t most) {
+std::unique_ptr<unsigned char, void (*)(void*)> decode(std::string_view file, Size size, size_t most, bool* ranOut) {
     const size_t pixels = static_cast<size_t>(size.width) * static_cast<size_t>(size.height);
     held = 0;
     mostHeld = most;
+    memoryRanOut = false;
     int width = 0, height = 0, channelsInFile = 0;
-    // The unpacked file and the picture are there together.
-    unsigned char* data = pixels * channels * 2 > most || !memory_for(pixels * channels * 2)
+    // The unpacked file and the picture are there together. With an alpha channel in the file the first two take a third more
+    // than here, also when only the colours are wanted. counted_malloc sees to that.
+    unsigned char* data = pixels * channels * 2 > most
                               ? nullptr
                               : stbi_load_from_memory(reinterpret_cast<const unsigned char*>(file.data()), static_cast<int>(file.size()),
                                                       &width, &height, &channelsInFile, channels);
+    if (ranOut) *ranOut = !data && memoryRanOut;
     return {data, counted_free};
 }
 
 }  // namespace
 
-Pictures decode_cover(std::string_view file, size_t most) {
+Pictures decode_cover(std::string_view file, size_t most, bool* ranOut) {
     const auto size = size_of(file);
     if (!size) return {};
-    const auto pixels = decode<3>(file, *size, most);
+    const auto pixels = decode<3>(file, *size, most, ranOut);
     if (!pixels) return {};
     return {scaled<3>(pixels.get(), *size, largeCover), scaled<3>(pixels.get(), *size, smallCover)};
 }
 
-Picture decode_icon(std::string_view file, Box box) {
+Picture decode_icon(std::string_view file, Box box, bool* ranOut) {
     const auto size = size_of(file);
     if (!size) return {};
-    const auto pixels = decode<4>(file, *size, decodingBytes);
+    const auto pixels = decode<4>(file, *size, decodingBytes, ranOut);
     return pixels ? scaled<4>(pixels.get(), *size, box) : Picture{};
 }
 
 void Decoder::want(std::vector<Wanted> wanted) {
     const std::lock_guard<rb::Lock> guard(lock_);
     std::erase_if(wanted, [&](const Wanted& one) {
-        return one == current_ || std::ranges::any_of(done_, [&](const auto& done) { return done.first == one; });
+        return one == current_ || std::ranges::any_of(done_, [&](const Decoded& done) { return done.wanted == one; });
     });
     wanted_ = std::move(wanted);
 }
 
-std::vector<std::pair<Wanted, Pictures>> Decoder::take() {
+std::list<Decoded> Decoder::take() {
     const std::lock_guard<rb::Lock> guard(lock_);
     return std::exchange(done_, {});
 }
 
 bool Decoder::work() try {
-    Wanted wanted;
+    std::list<Decoded> one(1);  // made now, so that nothing can fail when it is finished
+    Decoded& now = one.front();
     {
         const std::lock_guard<rb::Lock> guard(lock_);
         if (wanted_.empty()) return false;
-        wanted = std::move(wanted_.front());
+        now.wanted = wanted_.front();
+        current_ = now.wanted;
         wanted_.erase(wanted_.begin());
-        current_ = wanted;
     }
-    Pictures pictures;
     bool gone = false;
     try {
-        const std::string file = file_(wanted);
+        const std::string file = file_(now.wanted);
         gone = file.empty();
-        if (wanted.icon) pictures.small = decode_icon(file);
-        else pictures = decode_cover(file);
-    } catch (const std::exception&) {
-        pictures = {};  // out of memory: the name has to do
+        if (now.wanted.icon) now.pictures.small = decode_icon(file, iconBox, &now.later);
+        else now.pictures = decode_cover(file, decodingBytes, &now.later);
+    } catch (const std::bad_alloc&) {
+        now.pictures = {};
+        now.later = true;
     }
     const std::lock_guard<rb::Lock> guard(lock_);
     current_.reset();
-    if (!gone) done_.emplace_back(std::move(wanted), std::move(pictures));
+    if (!gone) done_.splice(done_.end(), one);
     return true;
-} catch (const std::exception&) {
-    // Out of memory even for the names. The main thread asks again.
+} catch (const std::bad_alloc&) {
+    // Not even the names have room. The main thread asks again.
     const std::lock_guard<rb::Lock> guard(lock_);
     current_.reset();
     return false;
+}
+
+bool covers_round(rb::App& app, Decoder& decoder) {
+    const bool decoded = decoder.work(), fetched = app.work(rb::Worker::Covers);
+    return decoded || fetched;
 }

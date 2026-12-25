@@ -109,25 +109,26 @@ uint8_t* Fonts::room_for(size_t bytes) const {
 }
 
 const Fonts::Shape& Fonts::shape(Style style, char32_t character, int place) const {
-    const Glyph* known = &glyph(style, character);
-    if (known->drawn & 1 << place) return known->shapes[place];
+    const Glyph& known = glyph(style, character);
+    if (known.drawn & 1 << place) return known.shapes[place];
+    const int index = known.index;  // room_for can forget the letter
     Shape drawn;
     if (character > ' ') {
         const stbtt_fontinfo& font = faces_[is_bold(style)]->info;
         const float scale = stbtt_ScaleForMappingEmToPixels(&font, static_cast<float>(size_of(style)));
         const float shift = static_cast<float>(place) / places;
         int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-        stbtt_GetGlyphBitmapBoxSubpixel(&font, known->index, scale, scale, shift, 0, &x0, &y0, &x1, &y1);
+        stbtt_GetGlyphBitmapBoxSubpixel(&font, index, scale, scale, shift, 0, &x0, &y0, &x1, &y1);
         const int w = std::min(x1 - x0, 64), h = std::min(y1 - y0, 64);
         if (w > 0 && h > 0) {
             uint8_t* parts = room_for(static_cast<size_t>(w * h));
-            stbtt_MakeGlyphBitmapSubpixel(&font, parts, w, h, w, scale, scale, shift, 0, known->index);
+            stbtt_MakeGlyphBitmapSubpixel(&font, parts, w, h, w, scale, scale, shift, 0, index);
             // Out of memory, stb_truetype leaves it empty. The next picture tries again.
             if (std::none_of(parts, parts + w * h, [](uint8_t part) { return part != 0; })) throw std::bad_alloc();
             drawn = {parts, static_cast<uint8_t>(w), static_cast<uint8_t>(h), static_cast<int8_t>(x0), static_cast<int8_t>(y0)};
         }
     }
-    Glyph& kept = glyph(style, character);  // again, because room_for can have forgotten it
+    Glyph& kept = glyph(style, character);  // not `known`, which can be gone
     kept.shapes[place] = drawn;
     kept.drawn |= static_cast<uint8_t>(1 << place);
     return kept.shapes[place];

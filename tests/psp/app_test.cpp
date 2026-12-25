@@ -970,6 +970,23 @@ TEST(short_memory_on_the_way_to_the_question) {
     CHECK(psp.view().rows.size() == 1 && psp.holds("ms0:/ISO/Own.iso"));
 }
 
+// ---- The PSP's name
+
+TEST(the_psp_has_its_short_name) {
+    Psp psp;
+    psp.start();
+    CHECK(psp.view().tiles.at(0).name == "PSP");
+    psp.go_to_tile("PSP").press(Key::Ok);
+    CHECK(psp.view().kind == Kind::Library && psp.view().title == "PSP");
+    // A name that the player gave it stays.
+    Psp other;
+    other.site.platforms = R"([{"id":10,"slug":"psp","name":"My PlayStation Portable","rom_count":9}])";
+    other.start();
+    CHECK(other.view().tiles.at(0).name == "My PlayStation Portable");
+    other.press(Key::Ok);
+    CHECK(other.view().title == "My PlayStation Portable");
+}
+
 // ---- Held keys
 
 TEST(a_held_key_only_moves) {

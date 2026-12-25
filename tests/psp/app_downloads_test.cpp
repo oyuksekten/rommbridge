@@ -209,7 +209,7 @@ TEST(l_and_r_page_in_a_library) {
     };
     psp.open_library();
     CHECK(label(psp.view(), Key::Next) == "Page");
-    stays("PlayStation Portable");
+    stays("PSP");
     psp.press(Key::Next);
     CHECK(psp.view().first + psp.view().cursor > 0);
     psp.press(Key::Previous);

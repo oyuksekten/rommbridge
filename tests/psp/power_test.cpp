@@ -190,6 +190,116 @@ TEST(a_battery_warning_at_the_end_is_no_new_end) {
     CHECK(sleeps(power, state, 10 * quietTime) == 0);
 }
 
+namespace {
+
+// The PSP sleeps by the switch and is woken: `state` is as after the first call with `woke`.
+void sleep_and_wake(Power& power, PowerState& state) {
+    state.switched = state.holding = true;
+    power.decide(state);
+    state.switched = false;
+    CHECK(power.decide(state).sleep);
+    state.now += 100;
+    state.woke = true;
+    state.online = state.holding = false;
+    CHECK(power.decide(state).join);
+    state.woke = false;
+}
+
+}  // namespace
+
+TEST(waking_starts_the_quiet_time_again) {
+    Power power;
+    PowerState state = working();
+    state.now = 3'600'000;  // the last button was an hour ago
+    CHECK(power.decide(state).stayAwake);
+    sleep_and_wake(power, state);
+    const int64_t woke = state.now;
+    state.online = true;
+    CHECK(power.decide(state).networkBack);
+    CHECK(sleeps(power, state, woke + 10'000) == 0);
+    state.working = false;
+    state.shouldSleep = state.holding = true;
+    CHECK(sleeps(power, state, woke + quietTime) == 0 && power.decide(state).hold == sleeping);
+    CHECK(sleeps(power, state, woke + 5'000'000) == 1);
+}
+
+// Somebody has just moved it, also when the PSP then doesn't sleep.
+TEST(the_switch_starts_the_quiet_time_again) {
+    Power power;
+    PowerState state = working();
+    state.now = 3'600'000;
+    state.switched = state.holding = true;
+    power.decide(state);
+    state.switched = false;
+    CHECK(sleeps(power, state, 3'600'000 + longestFalling + 1000) == 1);
+    state.holding = state.working = false;
+    power.decide(state);
+    state.shouldSleep = state.holding = true;
+    CHECK(sleeps(power, state, 3'600'000 + quietTime) == 0);
+}
+
+TEST(the_switch_while_it_joins) {
+    Power power;
+    PowerState state = working();
+    state.now = 3'600'000;
+    sleep_and_wake(power, state);
+    state.now += 3000;
+    CHECK(power.decide(state).hold == joining);
+    state.switched = true;
+    CHECK(power.decide(state) == (PowerDecision{.hold = sleeping, .stayAwake = true}));
+    state.switched = false;
+    state.holding = true;
+    CHECK(power.decide(state).sleep && !power.decide(state).sleep);
+    state.now += 100;
+    const int64_t woke = state.now;
+    state.woke = true;
+    CHECK(power.decide(state).join);
+    state.woke = state.holding = false;
+    state.online = true;
+    CHECK(power.decide(state).networkBack && power.decide(state).stayAwake);
+    state.working = false;
+    state.shouldSleep = state.holding = true;
+    CHECK(sleeps(power, state, woke + quietTime) == 0 && sleeps(power, state, woke + 5'000'000) == 1);
+}
+
+TEST(sleeps_again_where_there_is_no_wifi) {
+    Power power;
+    PowerState state = working();
+    sleep_and_wake(power, state);
+    const int64_t woke = state.now;
+    CHECK(sleeps(power, state, woke + longestJoining) == 0);
+    CHECK(power.decide(state) == (PowerDecision{.hold = sleeping, .stayAwake = true}));
+    state.lastButton = state.now + 100;  // somebody is there: it joins again, for as long
+    state.now += 200;
+    const int64_t again = state.now;
+    CHECK(power.decide(state) == (PowerDecision{.hold = joining, .join = true, .stayAwake = true}));
+    CHECK(sleeps(power, state, again + longestJoining) == 0);
+    state.holding = true;
+    CHECK(sleeps(power, state, again + longestJoining + 5000) == 1);
+    // Woken there it joins again, and so it goes on where there is Wi-Fi.
+    state.woke = true;
+    CHECK(power.decide(state).join);
+    state.woke = false;
+    state.online = true;
+    CHECK(power.decide(state).networkBack && power.decide(state).hold.empty());
+}
+
+TEST(joins_as_long_as_somebody_is_there_or_on_the_charger) {
+    Power power;
+    PowerState state = working();
+    state.holding = true;
+    sleep_and_wake(power, state);
+    state.holding = true;
+    for (const int64_t end = state.now + 2 * longestJoining; state.now < end; state.now += 100) {
+        if (state.now % 60'000 == 0) state.lastButton = state.now;
+        CHECK(!power.decide(state).sleep);
+    }
+    state.charger = true;
+    CHECK(sleeps(power, state, state.now + 20 * longestJoining) == 0 && power.decide(state).join);
+    state.charger = false;
+    CHECK(sleeps(power, state, state.now + 1000) == 1);
+}
+
 // All of it with the real App, whose should_sleep is false while it is held.
 TEST(a_night_with_the_app) {
     Psp psp;

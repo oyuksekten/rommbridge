@@ -7,9 +7,10 @@
 
 inline constexpr int lowBattery = 15;            // percent; below it the downloads stop
 inline constexpr int fineBattery = 20;           // they go on from here, or on the charger
-inline constexpr int64_t quietTime = 120'000;    // milliseconds without a button before the PSP sleeps by itself
+inline constexpr int64_t quietTime = 120'000;    // milliseconds without a button or its switch before the PSP sleeps by itself
 inline constexpr int64_t longestStop = 8'000;    // for the downloads to stop before it sleeps
 inline constexpr int64_t longestFalling = 10'000;  // for it to fall asleep
+inline constexpr int64_t longestJoining = 600'000;  // on battery, before it sleeps again where there is no Wi-Fi
 
 // What decide needs to know now.
 struct PowerState {
@@ -46,5 +47,7 @@ private:
     bool bySwitch_ = false;   // the player wants it to sleep, so a button doesn't stop that
     bool low_ = false;
     bool slept_ = false;      // for this end of the downloads
+    bool offline_ = false;    // it woke, and Wi-Fi wasn't joined again yet
+    int64_t quietFrom_ = 0;   // somebody woke it or moved the switch then; no earlier button counts
     std::string hold_;        // the last one
 };

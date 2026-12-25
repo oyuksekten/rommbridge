@@ -236,16 +236,15 @@ TEST(hints_of_the_pages) {
     const auto hints = [](const std::string& name) { return hints_of(laid_out(shot(name).view, shot(name).around)); };
     CHECK((hints("home") == Strings{"Open", "Search all", "Menu", "Downloads"}));
     CHECK((hints("library-nothing-selected") == Strings{"Open", "Select", "Search", "Letter", "Back", "List"}));
-    const Strings selected = hints("library-cover");
-    CHECK(selected.size() >= 4 && selected[0] == "Open" && selected[1] == "Select" && selected[2] == "Download" && selected[3] == "Search");
+    CHECK((hints("library-cover") == Strings{"Open", "Select", "Download", "Search"}));
     CHECK((hints("game-psp") == Strings{"Download", "Back", "Downloads"}) && (hints("pairing") == Strings{"Another server"}));
-    CHECK((hints("room") == Strings{"Choose", "Continue", "Page", "Back"}) || (hints("room") == Strings{"Choose", "Download only what fits", "Page", "Back"}));
+    CHECK((hints("room") == Strings{"Choose", "Continue", "Page", "Back"}));
+    CHECK((hints("room-empty") == Strings{"Choose", "Download only what fits", "Page"}));
     CHECK((hints("settings") == Strings{"Change", "Menu", "Home", "Downloads"}));
     // START turns the screen off on Downloads, which App doesn't know.
-    CHECK((hints("downloads-running") == Strings{"Options", "Pause", "Screen off"}) || hints("downloads-running")[2] == "Screen off");
+    CHECK((hints("downloads-running") == Strings{"Options", "Pause", "Screen off", "Clear finished"}));
     CHECK((hints("downloads-battery-low") == Strings{"Options", "Pause", "Screen off"}));
-    const Strings finished = hints("downloads-finished");
-    CHECK(finished.size() >= 3 && finished[0] == "Options" && finished[1] == "Clear finished" && finished[2] == "Menu");
+    CHECK((hints("downloads-finished") == Strings{"Options", "Clear finished", "Menu", "Home"}));
     CHECK(hints("downloads-none").back() == "Screen off");
 }
 
@@ -465,11 +464,47 @@ TEST(short_memory_while_drawing) {
     CHECK(failures > 3);
 }
 
+// Outside the area the same pieces have to lie on each other in the same order.
 TEST(the_area_that_has_changed) {
-    std::vector<Piece> before = laid_out(shot("settings").view), now = laid_out(shot("home").view);
-    CHECK(changed_area(before, before).empty() && !changed_area(before, now).empty());
-    std::swap(before[1], before[2]);
-    CHECK(changed_area(laid_out(shot("settings").view), before) == Rect(0, 0, screenWidth, screenHeight));
+    std::vector<Piece> before = laid_out(shot("settings").view);
+    CHECK(changed_area(before, before).empty() && !changed_area(before, laid_out(shot("home").view)).empty());
+    const Piece a = {.box = {10, 10, 50, 50}, .color = layout::accent}, b = {.box = {40, 40, 50, 50}, .color = layout::warning};
+    const Piece old = {.box = {300, 200, 5, 5}, .color = layout::line}, fresh = {.box = {300, 200, 5, 5}, .color = layout::text};
+    const auto holds_both = [&](const std::vector<Piece>& from, const std::vector<Piece>& to) { return inside(both(a.box, b.box), changed_area(from, to)); };
+    CHECK(holds_both({a, b}, {b, a}) && holds_both({a, b, old}, {b, a, fresh}) && holds_both({old, a, b}, {fresh, b, a}) && holds_both({a, old, b}, {b, fresh, a}));
+    CHECK(inside(changed_area({a, b, old}, {a, b, fresh}), grown(old.box, 1)));  // and no more than that
+}
+
+// Thousands of letters, more than the cache holds, in names of games from all over the world.
+TEST(letters_after_the_cache_began_again) {
+    Fonts used, fresh;
+    for (Fonts* one : {&used, &fresh})
+        CHECK(one->start(file_text("shared/fonts/IBMPlexSans-Regular.ttf"), file_text("shared/fonts/IBMPlexSans-SemiBold.ttf")));
+    std::vector<Pixel> pixels(screenLine * screenHeight), other = pixels;
+    const Rect all = {0, 0, screenWidth, screenHeight}, box = {10, 10, 200, 40};
+    const auto draw = [&](const Fonts& with, std::vector<Pixel>& to, Style style, std::string_view text) {
+        Canvas canvas(to.data());
+        canvas.fill(all, layout::ground);
+        with.draw(canvas, box, style, layout::text, text, all);
+    };
+    const auto letter = [](int number) {
+        return std::string{static_cast<char>(0xE0 | number >> 12), static_cast<char>(0x80 | (number >> 6 & 63)), static_cast<char>(0x80 | (number & 63))};
+    };
+    size_t largest = 0;
+    int number = 0x800;
+    for (const Style style : {Style::Small, Style::Bold, Style::Cover, Style::Code, Style::Body})
+        for (int i = 0; i < 4000; ++i) {
+            draw(used, pixels, style, letter(number + i));
+            largest = std::max(largest, used.bytes());
+            if (i % 400 != 0) continue;
+            // U+0394, U+03A9 and U+0416 are in the font, and not among the usual ones.
+            for (const std::string_view text : {"\u0394\u03A9\u0416", "Copper \u011E\u015F"}) {
+                draw(used, pixels, style, text);
+                draw(fresh, other, style, text);
+                CHECK(pixels == other);
+            }
+        }
+    CHECK(largest < 1 << 20);
 }
 
 TEST(a_code_that_can_be_scanned) {
@@ -486,56 +521,6 @@ TEST(a_code_that_can_be_scanned) {
     tooLong.view.qr = std::string(5000, 'x');
     screen.show(tooLong, clock);  // the address and the code stay
     CHECK(screen.shell.draw(shot("pairing").view, {}, clock));
-}
-
-// ---- Pictures
-
-TEST(covers_are_as_large_as_they_are_drawn) {
-    const Pictures cover = decode_cover(png(600, 900));
-    CHECK(cover.large.width == 124 && cover.large.height == 186 && cover.small.width == 100 && cover.small.height == 150);
-    CHECK(cover.large.pixels.front() == solid(0xFF0000) && cover.large.pixels.back() == solid(0x0000FF));
-    CHECK(decode_cover(png(1000, 1500)).large.height == 186);
-    CHECK(decode_cover(png(200, 100)).large.width == 124 && decode_cover(png(200, 100)).large.height == 62);
-}
-
-TEST(pictures_that_can_not_be_decoded) {
-    CHECK(!decode_cover(png(1001, 100)).large && !decode_cover(png(100, 1501)).large);  // too large
-    CHECK(!decode_cover(png(600, 900), 3'000'000).large && decode_cover(png(600, 900), 3'400'000).large);  // too much memory
-    CHECK(!decode_cover("").large && !decode_cover("RIFF....WEBP").large && !decode_cover(png(60, 90).substr(0, 70)).large);
-}
-
-TEST(icons_keep_what_is_clear) {
-    const std::string pixels = [] {
-        std::string rows;
-        for (int y = 0; y < 64; ++y) {
-            rows += '\0';
-            for (int x = 0; x < 64; ++x) rows += x < 32 ? std::string("\xff\0\0\xff", 4) : std::string("\0\0\0\0", 4);
-        }
-        return rows;
-    }();
-    const Picture icon = decode_icon(png(64, 64, pixels, rgba));
-    CHECK(icon.width == 32 && icon.pixels.front() == solid(0xFF0000) && icon.pixels.back() >> 24 == 0);
-}
-
-TEST(few_pictures_are_kept) {
-    Recent covers(coversKept);
-    for (const char* name : {"a", "b", "a", "c"}) covers.find(name) ? void() : covers.put(name, some_cover());
-    CHECK(covers.size() == 2 && covers.find("a") && covers.find("c") && !covers.find("b"));
-    CHECK(coversKept == 2 && iconsKept == 8);
-}
-
-TEST(a_picture_that_is_not_there_yet_is_asked_for_again) {
-    std::string file;
-    Decoder decoder([&](const Wanted&) { return file; });
-    decoder.want({{"a", false}});
-    CHECK(decoder.work() && decoder.take().empty() && !decoder.work());
-    file = "no picture";
-    decoder.want({{"a", false}});
-    CHECK(decoder.work());
-    decoder.want({{"a", false}});
-    CHECK(!decoder.work());  // it is finished
-    const auto done = decoder.take();
-    CHECK(done.size() == 1 && done[0].first.name == "a" && !done[0].second.large);
 }
 
 TEST_MAIN

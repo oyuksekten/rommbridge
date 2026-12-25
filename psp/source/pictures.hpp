@@ -2,7 +2,9 @@
 #pragma once
 #include "../../core/source/lock.hpp"
 #include "canvas.hpp"
+#include "rb/app.hpp"
 
+#include <cstdint>
 #include <functional>
 #include <list>
 #include <optional>
@@ -14,7 +16,8 @@
 // The largest picture file that is opened, in bytes and in pixels.
 inline constexpr size_t coverBytes = 1 << 20;
 inline constexpr int coverWidth = 1000, coverHeight = 1500;
-// The most that decoding may take at once, without the file. 1000 x 1500 takes 8.8 MB, 600 x 900 takes 3.2.
+// The most that decoding may take at once, without the file. 1000 x 1500 takes 8.8 MB, 600 x 900 takes 3.2. With an alpha channel
+// it is a third more, so of those files the largest, from about 1000 x 1100, aren't opened.
 inline constexpr size_t decodingBytes = 9'500'000;
 // What has to stay free for the rest of the app while a picture is decoded.
 inline constexpr size_t spareMemory = 3 << 20;
@@ -37,14 +40,25 @@ inline constexpr Box largeCover = {124, 186}, smallCover = {124, 150}, iconBox =
 
 // Only PNG. The picture fills the box as far as its shape allows. Empty when the file is anything else, damaged or too large, or
 // when there is too little memory. One at a time: not from two threads.
-Pictures decode_cover(std::string_view file, size_t most = decodingBytes);
+// ranOut: set when the memory was the reason, so that it can work later.
+Pictures decode_cover(std::string_view file, size_t most = decodingBytes, bool* ranOut = nullptr);
 // Keeps transparency.
-Picture decode_icon(std::string_view file, Box box = iconBox);
+Picture decode_icon(std::string_view file, Box box = iconBox, bool* ranOut = nullptr);
+#ifndef __psp__
+inline size_t memoryForTest = SIZE_MAX;  // what malloc has for decoding
+inline size_t largestLookForTest = 0;    // the largest block that was taken only to see whether there is one
+#endif
 
 struct Wanted {
     std::string name;  // App's Cell::cover, or Tile::icon
     bool icon = false;
     bool operator==(const Wanted&) const = default;
+};
+
+struct Decoded {
+    Wanted wanted;
+    Pictures pictures;   // can be empty: then the game's name has to do
+    bool later = false;  // there was too little memory, so it is worth another try
 };
 
 class Decoder {
@@ -55,8 +69,8 @@ public:
     bool ready() const { return lock_.ready(); }
     // For the main thread. What is on the screen and not decoded yet, the most important first. Replaces what was wanted before.
     void want(std::vector<Wanted> wanted);
-    // What is finished since the last call. It can be empty: then the game's name has to do.
-    std::vector<std::pair<Wanted, Pictures>> take();
+    // What is finished since the last call.
+    std::list<Decoded> take();
     // For one other thread: decodes one. False when there is nothing to do.
     bool work();
 
@@ -65,8 +79,12 @@ private:
     rb::Lock lock_;
     std::vector<Wanted> wanted_;
     std::optional<Wanted> current_;
-    std::vector<std::pair<Wanted, Pictures>> done_;
+    std::list<Decoded> done_;
 };
+
+// One round of the Covers thread. False when there was nothing to do, so that it waits a moment. Both have their turn in each
+// round: App fetches the pictures around the cursor for a long time, and the one at the cursor is there first.
+bool covers_round(rb::App& app, Decoder& decoder);
 
 // Keeps those that were used last.
 class Recent {

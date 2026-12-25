@@ -25,8 +25,22 @@ enum Button : uint32_t {
 // The rest, such as HOME, the volume and the HOLD switch, means nothing here.
 inline constexpr uint32_t allButtons = 0xF3F9;
 
-// The arrow that the analog stick stands for, or 0. x and y go from 0 to 255 with 128 in the middle.
-uint32_t stick_arrow(int x, int y);
+// The arrow that the analog stick stands for.
+class Stick {
+public:
+    // x and y go from 0 to 255 with 128 in the middle. The result, an arrow or 0, belongs to the held buttons. Call it each time.
+    // The middle comes first, and again after a long time: a worn stick can rest anywhere, and that is no player.
+    uint32_t arrow(int x, int y, int64_t milliseconds);
+
+private:
+    uint32_t now_ = 0;
+    int64_t since_ = 0;
+    bool wait_ = true;  // for the middle
+};
+// How far from the middle it counts as pressed, and how near as let go. Between them all stays as it is, because the numbers shake.
+inline constexpr int stickPressed = 72, stickLetGo = 48;
+inline constexpr int stickTurned = 24;           // how much further it has to be in another direction
+inline constexpr int64_t longestStick = 30'000;  // milliseconds
 
 // START on Downloads. App does nothing with it there.
 bool start_turns_screen_off(const rb::View& view);

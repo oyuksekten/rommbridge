@@ -17,14 +17,12 @@ Rect changed_area(const std::vector<Piece>& before, const std::vector<Piece>& no
     if (before == now) return {};
     Rect area;
     std::vector<bool> kept(before.size());
-    size_t from = 0;  // most pieces stay in their order
+    // Only pieces that stay in their order are kept, because in another one they cover each other in another way.
+    size_t from = 0;
     for (const Piece& piece : now) {
         size_t at = from;
-        for (size_t tried = 0; tried < before.size(); ++tried, ++at) {
-            if (at == before.size()) at = 0;
-            if (!kept[at] && before[at] == piece) break;
-        }
-        if (at < before.size() && !kept[at] && before[at] == piece) {
+        while (at < before.size() && before[at] != piece) ++at;
+        if (at < before.size()) {
             kept[at] = true;
             from = at + 1;
         } else {
@@ -33,13 +31,15 @@ Rect changed_area(const std::vector<Piece>& before, const std::vector<Piece>& no
     }
     for (size_t i = 0; i < before.size(); ++i)
         if (!kept[i]) area = around(area, before[i].box);
-    // The same pieces in another order would cover each other in another way.
-    if (area.empty()) return {0, 0, screenWidth, screenHeight};
     return both(grown(area, 1), {0, 0, screenWidth, screenHeight});  // a letter can stand out by a pixel
 }
 
 void Shell::ask_for_pictures(const rb::View& view, int64_t milliseconds) {
-    for (auto& [wanted, pictures] : decoder_.take()) (wanted.icon ? icons_ : covers_).put(std::move(wanted.name), std::move(pictures));
+    std::erase_if(later_, [&](const auto& one) { return milliseconds >= one.second; });
+    for (auto& [wanted, pictures, later] : decoder_.take()) {
+        if (later) later_.emplace_back(std::move(wanted), milliseconds + memoryPause);
+        else (wanted.icon ? icons_ : covers_).put(std::move(wanted.name), std::move(pictures));
+    }
     std::vector<Wanted> wanted;
     const rb::View& page = view.under.empty() ? view : view.under.front();
     for (const rb::Tile& tile : page.tiles)
@@ -51,6 +51,7 @@ void Shell::ask_for_pictures(const rb::View& view, int64_t milliseconds) {
         coverSince_ = milliseconds;
     }
     if (cell && cell->coverReady && !covers_.find(cover_) && milliseconds - coverSince_ >= coverPause) wanted.push_back({cover_, false});
+    std::erase_if(wanted, [&](const Wanted& one) { return std::ranges::contains(later_, one, &std::pair<Wanted, int64_t>::first); });
     decoder_.want(std::move(wanted));
 }
 

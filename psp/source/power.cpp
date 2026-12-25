@@ -1,5 +1,7 @@
 #include "power.hpp"
 
+#include <algorithm>
+
 PowerDecision Power::decide(const PowerState& state) {
     // should_sleep is false while App is held, which is no new end of the downloads.
     if (hold_.empty() && !state.shouldSleep) slept_ = false;
@@ -11,8 +13,11 @@ PowerDecision Power::decide(const PowerState& state) {
         stage_ = stage;
         since_ = state.now;
     };
+    if (state.woke || state.switched) quietFrom_ = state.now;
+    const bool quiet = state.now - std::max(state.lastButton, quietFrom_) >= quietTime;
     PowerDecision decision;
     if (state.woke) {
+        offline_ = true;
         go_to(Stage::Joining);
     } else if (state.switched && stage_ != Stage::Falling) {
         bySwitch_ = true;
@@ -20,13 +25,13 @@ PowerDecision Power::decide(const PowerState& state) {
     } else {
         switch (stage_) {
             case Stage::Awake:
-                if (!state.shouldSleep || slept_ || state.now - state.lastButton < quietTime) break;
+                if (!state.shouldSleep || slept_ || !quiet) break;
                 bySwitch_ = false;
                 go_to(Stage::Stopping);
                 break;
             case Stage::Stopping:
                 if (!bySwitch_ && state.lastButton > since_) {
-                    go_to(Stage::Awake);  // somebody is there
+                    go_to(offline_ ? Stage::Joining : Stage::Awake);  // somebody is there
                     break;
                 }
                 if (!state.holding && state.now - since_ < longestStop) break;
@@ -36,11 +41,17 @@ PowerDecision Power::decide(const PowerState& state) {
             case Stage::Falling:
                 if (state.now - since_ >= longestFalling) go_to(Stage::Joining);
                 break;
-            case Stage::Joining: break;
+            case Stage::Joining:
+                // Nobody is there, and no Wi-Fi either: don't use up the battery.
+                if (state.online || state.charger || !quiet || state.now - since_ < longestJoining) break;
+                bySwitch_ = false;
+                go_to(Stage::Stopping);
+                break;
         }
     }
     if (stage_ == Stage::Joining && state.online && !state.woke) {
         go_to(Stage::Awake);
+        offline_ = false;
         decision.networkBack = true;
     }
 

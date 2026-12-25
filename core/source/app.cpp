@@ -2429,6 +2429,8 @@ private:
         if (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Summary) view.detail = free;
         if (screen == Screen::Own && own_page<FirstFoldersPage>()) view.detail = free;
         if (screen == Screen::Game) view.detail = short_console(game_.rom.console.empty() ? platform_.name : game_.rom.console);
+        if (screen == Screen::Games) view.title = short_console(view.title);
+        for (Tile& tile : view.tiles) tile.name = short_console(tile.name);
         if (screen == Screen::Downloads) {
             view.detail = downloads_text(items_, progress());
             const bool nothing = items_.empty() && held_.empty() && !changes_are_lost();

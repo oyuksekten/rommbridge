@@ -29,7 +29,7 @@ struct Psp : Ps3 {
     }
     bool holds(const std::string& path) const { return files.files.contains(path); }
 
-    Psp& open_library(const std::string& name = "PlayStation Portable") {
+    Psp& open_library(const std::string& name = "PSP") {
         open_platform(name);
         CHECK(view().kind == Kind::Library && view().title == name);
         return *this;

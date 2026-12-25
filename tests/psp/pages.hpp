@@ -79,7 +79,7 @@ struct Sample : Psp {
             all += std::string(all.empty() ? "" : ",") + R"({"id":)" + std::to_string(number) + R"(,"slug":")" + slug + R"(","name":")" + name +
                    R"(","rom_count":)" + std::to_string(games) + "}";
         };
-        platform("psp", "PSP", 403);
+        platform("psp", "PlayStation Portable", 403);
         platform("genesis", "Mega Drive", 1020);
         platform("gamegear", "Game Gear", 428);
         platform("wonderswan", "WonderSwan", 228);

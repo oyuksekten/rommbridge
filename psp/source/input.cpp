@@ -12,11 +12,22 @@ bool has(const rb::View& view, rb::Key key) { return std::ranges::contains(view.
 
 }  // namespace
 
-uint32_t stick_arrow(int x, int y) {
+uint32_t Stick::arrow(int x, int y, int64_t milliseconds) {
     const int right = x - 128, down = y - 128;
-    if (std::max(std::abs(right), std::abs(down)) < 64) return 0;
-    if (std::abs(right) > std::abs(down)) return right > 0 ? PadRight : PadLeft;
-    return down > 0 ? PadDown : PadUp;
+    const std::pair<uint32_t, int> ways[] = {{PadRight, right}, {PadLeft, -right}, {PadDown, down}, {PadUp, -down}};
+    const auto [way, far] = *std::ranges::max_element(ways, {}, &std::pair<uint32_t, int>::second);
+    if (far < stickLetGo) {
+        wait_ = false;
+        return now_ = 0;
+    }
+    if (wait_) return 0;
+    if (now_ == 0 && far < stickPressed) return 0;
+    if (now_ == 0) since_ = milliseconds;
+    const int before = now_ == 0 ? 0 : std::ranges::find(ways, now_, &std::pair<uint32_t, int>::first)->second;
+    if (now_ == 0 || (far >= stickPressed && far >= before + stickTurned)) now_ = way;
+    if (milliseconds - since_ < longestStick) return now_;
+    wait_ = true;
+    return now_ = 0;
 }
 
 bool start_turns_screen_off(const rb::View& view) { return view.kind == rb::Kind::Downloads && !has(view, rb::Key::Downloads); }
@@ -34,6 +45,15 @@ std::vector<Press> Buttons::press(uint32_t held, int64_t milliseconds, const rb:
         down = 0;
     }
     const uint32_t fresh = down & ~before_;
+    if ((fresh & PadStart) && start_turns_screen_off(view)) {
+        // What else is down would go on, unseen.
+        screenOn_ = false;
+        ignored_ |= held;
+        before_ = 0;
+        last_ = milliseconds;
+        selectSince_.reset();
+        return {};
+    }
     uint32_t repeated = 0;
     if ((down & repeating) != (before_ & repeating)) {
         since_ = milliseconds;
@@ -59,8 +79,7 @@ std::vector<Press> Buttons::press(uint32_t held, int64_t milliseconds, const rb:
     std::vector<Press> presses;
     for (const auto& [button, key] : meanings) {
         if (!((fresh | repeated) & button)) continue;
-        if (button == PadStart && start_turns_screen_off(view)) screenOn_ = false;
-        else presses.push_back({key, !(fresh & button)});
+        presses.push_back({key, !(fresh & button)});
     }
 
     // Where there is no order to open, SELECT works at once.
