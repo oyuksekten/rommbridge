@@ -47,6 +47,10 @@ public:
         text_ = std::move(text);
         until_ = now + shown;
     }
+    // It isn't true any more. Another text stays.
+    void take_back(const std::string& text) {
+        if (text_ == text) text_.clear();
+    }
     const std::string& at(int64_t now) {
         if (now >= until_) text_.clear();
         return text_;
@@ -55,4 +59,36 @@ public:
 private:
     std::string text_;
     int64_t until_ = 0;
+};
+
+// When to look at the drive of the games, and when the player hears that it is gone. The PSP's stick is always away for a moment
+// around sleep, so it has to be missing in several looks in a row while the PSP is awake. Looks are counted and not time, because
+// the clock can jump over the sleep.
+class DriveWatch {
+public:
+    static constexpr int64_t every = 1000;  // milliseconds
+    static constexpr int looks = 4;         // so it is missing for at least 3 seconds
+
+    bool due(int64_t now) {
+        if (now < next_) return false;
+        next_ = now + every;
+        return true;
+    }
+    // awake: it isn't about to sleep. True when `there` has changed.
+    bool seen(bool there, bool awake, int64_t now, Notice& notice) {
+        if (there || !awake) missing_ = 0;
+        else if (missing_ < looks && ++missing_ == looks) notice.say(drive_notice(), now);
+        if (there) notice.take_back(drive_notice());
+        return std::exchange(there_, there) != there;
+    }
+    // It slept: look now, and count anew.
+    void woke() {
+        next_ = 0;
+        missing_ = 0;
+    }
+
+private:
+    int64_t next_ = 0;
+    int missing_ = 0;
+    bool there_ = true;
 };

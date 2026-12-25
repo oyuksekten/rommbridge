@@ -81,4 +81,43 @@ TEST(a_notice_goes_by_itself) {
     CHECK(notice.at(9000 + Notice::shown) == "three" && notice.at(9500 + Notice::shown).empty());
 }
 
+// The first real PSP-3000: 0.2 s before the app knew that it was awake the stick was away, and right after it was back.
+TEST(a_stick_that_is_away_around_sleep_is_not_told) {
+    for (const bool knowsOfSleep : {true, false}) {
+        Notice notice;
+        DriveWatch drive;
+        CHECK(drive.due(0) && !drive.due(DriveWatch::every - 1));
+        CHECK(!drive.seen(true, true, 0, notice));
+        CHECK(drive.due(60'000) && drive.seen(false, !knowsOfSleep, 60'000, notice));  // the log hears it at once
+        CHECK(notice.at(60'000).empty() && !drive.due(60'200));
+        drive.woke();
+        CHECK(drive.due(60'200) && drive.seen(true, true, 60'200, notice));
+        for (int64_t time = 60'200; time < 70'000; time += 100) CHECK(notice.at(time).empty());
+    }
+}
+
+TEST(a_stick_that_stays_away_is_told_after_a_few_seconds) {
+    Notice notice;
+    DriveWatch drive;
+    for (int64_t time = 0; time < 5000; time += 1000) {
+        CHECK(drive.due(time) && drive.seen(false, true, time, notice) == (time == 0));
+        CHECK(notice.at(time) == (time < 3000 ? "" : drive_notice()));
+    }
+    CHECK(notice.at(3000 + Notice::shown).empty());  // once
+    // Only while it is awake.
+    drive.woke();
+    for (int64_t time = 20'000; time < 30'000; time += 1000) drive.seen(false, false, time, notice);
+    CHECK(notice.at(30'000).empty());
+    for (int64_t time = 30'000; time < 34'000; time += 1000) {
+        CHECK(notice.at(time).empty());
+        drive.seen(false, true, time, notice);
+    }
+    CHECK(notice.at(33'000) == drive_notice());
+    // It goes at once when the stick is back, but no other text does.
+    CHECK(drive.seen(true, true, 33'100, notice) && notice.at(33'100).empty());
+    notice.say("one", 33'200);
+    drive.seen(true, true, 34'000, notice);
+    CHECK(notice.at(34'000) == "one");
+}
+
 TEST_MAIN

@@ -54,7 +54,7 @@ using rb::appName;
 constexpr size_t KiB = 1024;
 // How long the end waits for the threads: one can be in a slow write to the stick, or in the lookup of an address.
 constexpr int64_t longestQuit = 20'000;
-constexpr int64_t viewEvery = 100, powerEvery = 100, driveEvery = 1000, reportEvery = 60'000;  // milliseconds
+constexpr int64_t viewEvery = 100, powerEvery = 100, reportEvery = 60'000;  // milliseconds
 
 int64_t now() {
     static const uint64_t start = sceKernelGetSystemTimeWide();
@@ -502,13 +502,9 @@ private:
     }
 
     void watch_drive(int64_t time) {
-        if (time < nextDrive_) return;
-        nextDrive_ = time + driveEvery;
-        const bool there = files_.present();
-        if (there == driveThere_) return;
-        driveThere_ = there;
-        log_.add("the games' drive is there:", there);
-        if (!there) notice_.say(drive_notice(), time);
+        if (!drive_.due(time)) return;
+        const bool there = files_.present();  // App hears it at once
+        if (drive_.seen(there, !pilot_.hurry(), time, notice_)) log_.add("the games' drive is there:", there);
     }
 
     void note_memory() {
@@ -558,7 +554,7 @@ private:
         screen_.turn_on();
         buttons_.screen_is_on();
         shell_->forget();
-        nextDrive_ = 0;
+        drive_.woke();
     }
 
     // ---- The end
@@ -641,6 +637,7 @@ private:
     std::array<Thread, 4> threads_;
     rb::View view_;
     Notice notice_;
+    DriveWatch drive_;
 
     Choice choice_{files_, rb::data_folder() + "/wifi.txt",
                    {.saved = net::saved, .joined = net::joined, .log = [this](const char* what, long long value) { log_.add(what, value); }}};
@@ -654,8 +651,8 @@ private:
 
     bool switchLocked_ = false;
     int battery_ = -1;
-    bool charger_ = false, driveThere_ = true;
-    int64_t nextPower_ = 0, nextView_ = 0, nextDrive_ = 0, nextReport_ = reportEvery, slowestDrawing_ = 0;
+    bool charger_ = false;
+    int64_t nextPower_ = 0, nextView_ = 0, nextReport_ = reportEvery, slowestDrawing_ = 0;
 };
 
 }  // namespace
