@@ -300,6 +300,15 @@ TEST(the_notice_about_the_drive_is_whole_on_all_pages) {
     rb::set_data_folder(before);
 }
 
+// The PSP draws its keyboard and its Wi-Fi window over our picture, and lets it through between the keys.
+TEST(nothing_shows_through_a_window_of_the_psp) {
+    for (const Shot& one : shots()) {
+        const std::vector<Piece> pieces = laid_out(one.view, {.battery = 14, .notice = "A notice", .covered = true});
+        CHECK(pieces.size() == 1 && pieces[0].kind == PieceKind::Fill && pieces[0].color == layout::ground);
+        CHECK((pieces[0].box == Rect{0, 0, screenWidth, screenHeight}));
+    }
+}
+
 TEST(colours_say_what_is_good_and_what_is_not) {
     const auto color = [](const std::string& page, const std::string& start) {
         const std::vector<Piece> pieces = laid_out(shot(page).view, shot(page).around);
@@ -404,6 +413,27 @@ struct Screen {
 };
 
 }  // namespace
+
+TEST(the_page_is_whole_again_after_a_window_of_the_psp) {
+    Screen screen;
+    int64_t clock = 0;
+    for (const Shot& one : shots()) {
+        clock += 1200 - clock % 1200;  // the same dots
+        screen.show(one, clock);
+        const std::vector<Pixel> before = screen.pixels;
+        Around covered = one.around;
+        covered.covered = true;
+        CHECK(screen.shell.draw(one.view, covered, clock));
+        const auto shown = [&](int x, int y) { return screen.pixels[static_cast<size_t>(y * screenLine + x)]; };
+        bool plain = true;
+        for (int y = 0; y < screenHeight; ++y)
+            for (int x = 0; x < screenWidth; ++x) plain &= shown(x, y) == layout::ground;
+        CHECK(plain);
+        clock += 1200 - clock % 1200;
+        screen.show(one, clock);
+        CHECK(screen.pixels == before);
+    }
+}
 
 // Drawing only what has changed gives the same picture as drawing all of it.
 TEST(a_changed_part_looks_like_the_whole) {

@@ -404,7 +404,8 @@ private:
                 .battery = battery_,
                 .charger = charger_,
                 .circleIsOk = circleIsOk_,
-                .notice = notice_.at(time)};
+                .notice = notice_.at(time),
+                .covered = display_.open()};
     }
 
     // True when App was given a key.

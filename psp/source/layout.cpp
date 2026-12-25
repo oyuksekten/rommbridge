@@ -51,6 +51,10 @@ public:
     Page(const View& view, const Around& around, const Fonts& fonts, const Shown& shown) : view_(view), around_(around), fonts_(fonts), shown_(shown) {}
 
     std::vector<Piece> all() {
+        if (around_.covered) {
+            fill({0, 0, screenWidth, screenHeight}, ground);
+            return std::move(out_);
+        }
         if (view_.kind != Kind::Card || view_.under.empty()) {
             draw_page(view_);
             draw_bar(view_);
