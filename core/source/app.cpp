@@ -246,6 +246,7 @@ public:
         page(Screen::Settings).title = "Settings";
         if (!ready()) return;
         const auto stored = load_account(files_);
+        std::string typed = stored ? "" : load_typed_address(files_);
 #ifdef RB_PSP
         // While the file can't be read the usual ones are used, and the player isn't asked: that would replace what it says.
         if (auto folders = load_folders(files_, foldersUnread_)) folders_ = chosenFolders_ = std::move(*folders);
@@ -265,7 +266,7 @@ public:
             set_account(*stored);
             show_home("");
         } else {
-            typed_ = load_typed_address(files_);
+            typed_ = std::move(typed);
             show_address("");
         }
         refresh();
