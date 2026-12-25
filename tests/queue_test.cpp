@@ -2025,6 +2025,33 @@ TEST(nothing_is_written_after_the_lease_was_lost) {
     }
 }
 
+// The save comes between the first look at the lease and the write of the block.
+TEST(nothing_is_written_after_the_lease_was_lost_during_a_save) {
+    World world(1 << 30);
+    const Item one = game(world.http, 1, 10'000), two = game(world.http, 2);
+    world->queue.add({one, two});
+    std::string lease;
+    size_t last = 0;
+    bool saves = false;
+    world.http.beforeSink = [&](size_t sent) {
+        last = sent;
+        if (sent != 4000) return;
+        ++world.clock;
+        world->queue.pause("2");
+        saves = true;
+    };
+    world.files.before = [&](std::string_view call, const std::string& path) {
+        if (!saves || call != "write_atomic" || path != queueFile) return;
+        saves = false;
+        world.clock += 20;
+        lease = "helper\t" + std::to_string(world.clock) + "\t9\theld\n";
+        world.put(leaseFile, lease);
+    };
+    world->run();
+    CHECK(last == 4000 && !lease.empty() && world.content(leaseFile) == lease);
+    CHECK(world.content(partOf1).size() == 4000);
+}
+
 TEST(each_block_is_seen_at_once) {
     World world(1 << 30);
     world.http.chunk = 10'000;

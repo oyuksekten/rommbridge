@@ -126,7 +126,8 @@ TEST(appends_keep_the_file_open) {
     CHECK(ps3.disk.opened <= 3);
 }
 
-// Larger writes make the PS3's drive slower: 1 MB at a time took 45 to 50 ms for each MB, 256 KB at a time 10 to 18.
+// During a download on a PS3, writing 1 MB at a time took 45 to 50 ms for each MB, and 256 KB at a time 10 to 18. With the drive
+// alone there was almost no difference: 78.8 and 76.0 ms.
 TEST(appended_data_is_written_256_kb_at_a_time) {
     Ps3 ps3;
     const std::string path = "/dev_hdd0/ROMS/snes/a.part";
