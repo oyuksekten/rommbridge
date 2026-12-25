@@ -265,6 +265,7 @@ public:
             set_account(*stored);
             show_home("");
         } else {
+            typed_ = load_typed_address(files_);
             show_address("");
         }
         refresh();
@@ -340,6 +341,7 @@ public:
         if (stop_) {
             if (worker == Worker::Jobs) {
                 finish_disconnect();
+                write_address();
                 write(asList_);
                 write(sort_);
                 write(showAll_);
@@ -537,6 +539,19 @@ private:
         } catch (const std::exception&) {
             const std::lock_guard<Lock> guard(lock_);
             accountToDelete_ = true;
+        }
+    }
+
+    // Doesn't throw. The address is only a help, so nobody hears of a failure.
+    void write_address() {
+        std::optional<std::string> address;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            address.swap(addressToWrite_);
+        }
+        try {
+            if (address) save_typed_address(files_, *address);
+        } catch (const std::exception&) {
         }
     }
 
@@ -1268,12 +1283,15 @@ private:
 
     void use_address(const std::string& address) {
         if (address.empty()) return;
+        std::string kept = address;
         answers_.clear();  // a question about the address before
         typed_ = address;
         const bool schemeGiven = address.find("://") != address.npos;
         const std::string origin = origin_of(schemeGiven ? address : "https://" + address);
         show_address(origin.empty() ? "This isn't an address the " RB_DEVICE " can use: " + address : "");
-        if (!origin.empty()) connect(screen_, origin, schemeGiven ? "" : origin_of("http://" + address));
+        if (origin.empty()) later([this] { write_address(); });
+        else connect(screen_, origin, schemeGiven ? "" : origin_of("http://" + address));
+        addressToWrite_ = std::move(kept);
     }
 
     void ask_for_http(const std::string& origin, const std::string& httpOrigin) {
@@ -1288,6 +1306,7 @@ private:
     void connect(Screen screen, const std::string& origin, const std::string& httpOrigin) {
         std::string copy = origin;
         wait_for(screen, "Connecting to " + shown_server(origin), [this, origin, httpOrigin](int visit) {
+            write_address();  // first, because the server can take long
             if (!is_current(visit)) return;
             Romm romm(*jobsHttp_, {origin, "", "", installId_, 0});
             std::string version;
@@ -1404,9 +1423,10 @@ private:
 
     void disconnect() {
         const Account old = account_now();
-        std::string address = shown_address(old.origin);
+        std::string address = shown_address(old.origin), kept = address;
         list_address(address);
         wait_for(Screen::Address, "Disconnecting", [this, old](int visit) {
+            write_address();
             const Api told = Romm(*jobsHttp_, old).disconnect();
             const bool deleted = delete_account(files_);
             const std::lock_guard<Lock> guard(lock_);
@@ -1427,6 +1447,7 @@ private:
         offerInDownloads_.reset();
         pairing_.reset();
         typed_ = std::move(address);
+        addressToWrite_ = std::move(kept);
     }
 
     // ---- Home and the games of a console
@@ -3247,6 +3268,7 @@ private:
     uint64_t lastSecond_;
 
     std::string typed_, pairOrigin_, askedAgainFor_;
+    std::optional<std::string> addressToWrite_;  // typed_, until a job has written it
     std::optional<Pairing> pairing_;
 
     std::vector<Console> consoles_;  // all with games, first those that the PS3 can play

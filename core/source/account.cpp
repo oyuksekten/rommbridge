@@ -14,6 +14,8 @@ constexpr size_t maxBytes = 64 << 10;
 // Built when used: the PSP's data folder is only known once the app runs.
 std::string account_path() { return std::string(data_folder()) + "/account.txt"; }
 
+std::string address_path() { return std::string(data_folder()) + "/address.txt"; }
+
 FileResult read_text(Files& files, const std::string& path, std::string& text) {
     text.assign(maxBytes, '\0');
     size_t got = 0;
@@ -52,6 +54,12 @@ std::optional<Account> from_text(std::string_view text) {
     return account;
 }
 
+std::string address_in(std::string_view text) {
+    std::string version, address;
+    const bool good = take(text, "RomMBridge address", version) && version == "1" && take(text, "address", address) && text == "end\n";
+    return good && address.find('@') == address.npos ? address : "";
+}
+
 bool valid_install_id(std::string_view id) {
     return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == id.npos;
 }
@@ -72,6 +80,20 @@ std::optional<Account> load_account(Files& files) {
 }
 
 bool delete_account(Files& files) { return files.remove(account_path()); }
+
+bool save_typed_address(Files& files, const std::string& address) {
+    const std::string text = "RomMBridge address 1\naddress " + address + "\nend\n";
+    const bool good = text.size() <= maxBytes && !address.empty() && address_in(text) == address;
+    if (good && files.write_atomic(address_path(), text)) return true;
+    files.remove(address_path());
+    return false;
+}
+
+std::string load_typed_address(Files& files) {
+    std::string text;
+    if (read_text(files, address_path(), text) != FileResult::Ok) return {};
+    return address_in(text);
+}
 
 std::string install_id_path() { return std::string(data_folder()) + "/install-id.txt"; }
 std::string install_id(Files& files, const std::array<uint8_t, 16>& random) {
