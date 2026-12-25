@@ -83,6 +83,7 @@ enum class PairState { Waiting, SlowDown, Approved, Denied, Expired, Offline };
 // Talks only to the account's origin. Results are empty unless the answer is Ok. Use one per thread, like Http.
 // In the whole app, only one thread at a time may call a method that handles JSON: on PS3 json-c changes the process's
 // number format (LC_NUMERIC) while it reads. Only cover, icon, start_of, disconnect and file_url don't handle JSON.
+// On a PSP any thread may: there one waits while another reads.
 class Romm {
 public:
     // To pair, the account needs only its origin and installId (see install_id).

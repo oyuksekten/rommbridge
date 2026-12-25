@@ -1,6 +1,7 @@
 #include "rb/romm.hpp"
 
 #include "ico.hpp"
+#include "lock.hpp"
 #include "rb/console.hpp"
 #include "rb/name.hpp"
 #include "rb/url.hpp"
@@ -34,8 +35,16 @@ struct FreeJson {
 };
 using Json = std::unique_ptr<json_object, FreeJson>;
 
+#ifdef RB_PSP
+// json-c changes the locale while it reads, and there all threads have the same one.
+Lock parsing;
+#endif
+
 // Nothing for invalid JSON, and also for a lone null.
 Json parse(const std::string& text) {
+#ifdef RB_PSP
+    const std::lock_guard<Lock> guard(parsing);
+#endif
     const std::unique_ptr<json_tokener, FreeJson> tokener(json_tokener_new_ex(maxJsonDepth));
     if (!tokener) throw std::bad_alloc();
     if (text.size() > INT_MAX) return {};
