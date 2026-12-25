@@ -37,6 +37,14 @@ From the same repository, commit `75be6d91`:
 | --- | --- | --- |
 | `shared/ps3/socket_flags.c` | `ps3/source/cellos/socket_flags.c` | no |
 
+From the same repository, commit `98a96612`:
+
+| Here | There | Changed |
+| --- | --- | --- |
+| `ps3/source/startup_mark.hpp`, `startup_mark.cpp` | `common/include/ps/startup_mark.hpp`, `common/source/startup_mark.cpp` | rewritten: only the timing, the colours and the light are SaveBridge's; the mark is that of `shared/logo.svg` |
+| `ps3/source/logo_player.hpp`, `tests/logo_player_test.cpp` | `ps3/include/ps3/logo_player.hpp`, `tests/ps3_logo_player_test.cpp` | a late flip ends it, it takes the console's events, and quitting works while the start hangs |
+| `ps3/source/fade.hpp`, `tests/fade_test.cpp` | `ps3/include/ps3/picture.hpp`, `fade_in` in `ps3/source/cellos/main.cpp`, `tests/ps3_picture_test.cpp` | only the fade, as a class of its own |
+
 ### For the PSP
 
 From the branch `save-sharing`, commit `2ba2eb9c889847779481b6d4aa1b0df630e652c5`.

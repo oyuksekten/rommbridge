@@ -24,6 +24,7 @@ std::vector<rb::Key> Buttons::press(uint32_t held, int64_t milliseconds, bool li
         if (milliseconds - deaf_ <= soon) ignored_ |= held;
         awaitsReport_ = !reported && milliseconds - deaf_ <= soon;
     }
+    if (std::exchange(ignoresHeld_, false)) ignored_ |= held;
     ignored_ &= held;
     const uint32_t down = held & ~ignored_, fresh = down & ~before_;
 

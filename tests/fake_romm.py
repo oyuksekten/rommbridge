@@ -54,7 +54,7 @@ class Answer:
         self.etag = None
         self.last_modified = LAST_MODIFIED
         self.use_range = self.use_if_range = True
-        self.cut_after = self.stall_after = None
+        self.cut_after = self.stall_after = self.pause_after = None
         self.silent = self.half_record = False
         self.version = "5.5.2"
         self.after = []
@@ -89,6 +89,12 @@ def drop(answer, sent):
 @fault
 def stall(answer, sent):
     answer.stall_after = int(sent)
+
+
+@fault
+def pause(answer, sent, milliseconds):
+    """Says nothing for this long after so many bytes, and then goes on."""
+    answer.pause_after, answer.pause_seconds = int(sent), int(milliseconds) / 1000
 
 
 @fault
@@ -529,6 +535,9 @@ class Handler(BaseHTTPRequestHandler):
         left = min([answer.length(), *limits])
         position = 0
         while left:
+            if answer.pause_after is not None and position >= answer.pause_after:
+                answer.pause_after = None
+                time.sleep(answer.pause_seconds)
             if answer.body is not None:
                 piece = answer.body[position:position + left]
             else:

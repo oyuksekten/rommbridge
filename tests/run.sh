@@ -55,13 +55,17 @@ compile() {
   g++ $flags $own $includes -c "$2" -o "$out/$1/$(basename "$2" .cpp).o"
 }
 link() {
-  local console
+  local console wraps=
   console=$(console_of "$1")
-  g++ $flags "$out/$console/$(basename "$1")_test.o" "$out/$console/core.a" -lcurl -ljson-c -lz -o "$out/$1_test"
+  # As in ps3/Makefile, but only what the PC has too.
+  if [ "$1" = speed ]; then wraps="-Wl,--wrap=_ZN4disk5writeEiPKcm,--wrap=_ZN4disk4syncEi,--wrap=curl_multi_wait"; fi
+  g++ $flags $wraps "$out/$console/$(basename "$1")_test.o" "$out/$console/core.a" -lcurl -ljson-c -lz -o "$out/$1_test"
 }
 run() {
-  local code=0
-  timeout 60 "$out/$1_test" >"$out/$1.log" 2>&1 || code=$?
+  local code=0 limit=60
+  # Some of the PSP's tests go through every call of a download: about 30 s, and twice that on a busy PC.
+  if [ "$(console_of "$1")" = psp ]; then limit=150; fi
+  timeout $limit "$out/$1_test" >"$out/$1.log" 2>&1 || code=$?
   if [ $code -ne 0 ]; then echo "$1_test FAILED (exit $code)" >>"$out/$1.log"; fi
   cat "$out/$1.log"
   return $code
@@ -78,7 +82,7 @@ build() {
   if [ ${#tests[@]} -eq 0 ]; then return 0; fi
   core=(core/source/*.cpp shared/ui/sbui/nav.cpp)
   # The parts of the console's app that use nothing of the console.
-  if [ "$console" = ps3 ]; then core+=(ps3/source/{covers,files_ps3,input,layout}.cpp); fi
+  if [ "$console" = ps3 ]; then core+=(ps3/source/{covers,files_ps3,input,layout,speed,speed_wraps,startup_mark}.cpp); fi
   if [ "$console" = psp ]; then core+=(psp/source/{files_psp,canvas,glyphs,input,layout,pictures,power,shell}.cpp shared/qrcodegen/qrcodegen.c); fi
   printf '%s\n' "${core[@]}" "${tests[@]}" | in_parallel "compile $console"
   for source in "${core[@]}"; do echo "$out/$console/$(basename "${source%.*}").o"; done | xargs ar rcs "$out/$console/core.a"

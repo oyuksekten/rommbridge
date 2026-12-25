@@ -1,9 +1,11 @@
 #!/bin/sh
-# Builds a PS3 package in Docker. From Git Bash:  bash ps3/build.sh [app|test|probe]
+# Builds a PS3 package in Docker. From Git Bash:  bash ps3/build.sh [app|test|speed|probe]
 #   app    out/RomMBridge.pkg
 #   probe  out/RomMBridgeProbe.pkg, the download test (docs/ps3-download-test.md)
 #   test   out/RomMBridgeTest.pkg, the app again as "RomMBridge Test", to try it next to the installed one
 # app and probe have the id RMBR00001, so installing one replaces the other. test has RMBR00002 and its own data folder.
+#   speed  out/RomMBridgeSpeed.pkg, a test of what a download spends its time on. It replaces "RomMBridge Test" until that is
+#          installed again, uses its pairing and writes only data/speed-log.txt there
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 what=${1:-app}
@@ -11,7 +13,8 @@ case "$what" in
     probe) name=RomMBridgeProbe ;;
     app) name=RomMBridge ;;
     test) name=RomMBridgeTest ;;
-    *) echo "usage: ps3/build.sh [app|test|probe]" >&2; exit 2 ;;
+    speed) name=RomMBridgeSpeed ;;
+    *) echo "usage: ps3/build.sh [app|test|speed|probe]" >&2; exit 2 ;;
 esac
 
 image=sb-ps3dev-sdl

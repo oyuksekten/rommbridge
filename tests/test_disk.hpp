@@ -36,6 +36,7 @@ struct TestDisk {
     uint64_t unsyncedKept = 0;
     bool newFilesVanish = false;
     uint64_t space = 1ull << 40;
+    int writeMilliseconds = 0, syncMilliseconds = 0;  // how long each of these calls takes
 
     TestDisk() {
 #ifdef RB_PSP
@@ -441,6 +442,7 @@ bool write(int handle, const char* data, size_t size) {
     return test::change([&](TestDisk& disk) {
                if (size > disk.space) return false;
                disk.space -= size;
+               if (disk.writeMilliseconds > 0) usleep(static_cast<useconds_t>(disk.writeMilliseconds) * 1000);
                return ::write(handle, data, size) == static_cast<ssize_t>(size);
            }) == Error::None;
 }
@@ -455,6 +457,7 @@ bool read(int handle, uint64_t offset, char* data, size_t size, size_t& got) {
 bool sync(int handle) {
     return test::change([&](TestDisk& disk) {
                disk.unsynced.erase(disk.handles.at(handle));
+               if (disk.syncMilliseconds > 0) usleep(static_cast<useconds_t>(disk.syncMilliseconds) * 1000);
                return true;
            }) == Error::None;
 }

@@ -116,6 +116,33 @@ TEST(first_press_long_after_not_listening_counts) {
     CHECK(buttons.press(PadCross, 900, true, true) == Keys{Key::Ok});
 }
 
+// As the logo ends: what is held then was pressed before anybody saw the page.
+TEST(a_button_held_as_the_page_appears_does_nothing) {
+    Buttons buttons(false);
+    for (int ms = 0; ms <= 40; ms += 20) {  // before the page, and once after it
+        buttons.ignore_held();
+        CHECK(buttons.press(PadCross | PadDown, ms, true).empty());
+    }
+    for (int ms = 60; ms <= 3000; ms += 20) CHECK(buttons.press(PadCross | PadDown, ms, true, ms % 100 == 0).empty());  // no repeat either
+    // Each one counts again as soon as it was let go.
+    CHECK(buttons.press(PadDown, 3020, true).empty());
+    CHECK(buttons.press(PadCross | PadDown, 3040, true) == Keys{Key::Ok});
+    CHECK(buttons.press(PadCross, 3060, true).empty());
+    CHECK(buttons.press(PadCross | PadDown, 3080, true) == Keys{Key::Down});
+    CHECK(buttons.press(PadCross | PadDown, 3500, true) == Keys{Key::Down});
+}
+
+TEST(the_first_real_press_on_the_page_counts_at_once) {
+    Buttons buttons(false);
+    buttons.ignore_held();
+    CHECK(buttons.press(0, 0, true, false).empty());
+    CHECK(buttons.press(PadCross, 20, true, true) == Keys{Key::Ok});
+    Buttons other(false);  // also beside one that is still held
+    other.ignore_held();
+    CHECK(other.press(PadUp, 0, true).empty());
+    CHECK(other.press(PadUp | PadCross, 20, true) == Keys{Key::Ok});
+}
+
 TEST(keyboard_belongs_to_one_request) {
     const std::optional<rb::Keyboard> search = rb::Keyboard{"Search", ""}, address = rb::Keyboard{"Address", ""};
     KeyboardRequest request;

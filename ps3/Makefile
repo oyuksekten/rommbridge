@@ -7,6 +7,7 @@ ROOT := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 REPO := $(abspath $(ROOT)/..)
 APP  ?= app
 APPID := RMBR00001
+comma := ,
 # The name that players see has one place, also for the package.
 NAME := $(shell sed -n 's/^inline constexpr char appName\[\] = "\(.*\)";$$/\1/p' $(REPO)/core/include/rb/name.hpp)
 ifeq ($(strip $(NAME)),)
@@ -17,9 +18,9 @@ ifeq ($(APP),probe)
 SRCS := $(REPO)/core/source/http.cpp $(REPO)/core/source/url.cpp $(ROOT)/source/probe.cpp $(REPO)/shared/ps3/rsxutil.cpp
 TARGET := RomMBridgeProbe
 TITLE  := $(NAME) Probe
-else ifneq ($(filter $(APP),app test),)
+else ifneq ($(filter $(APP),app test speed),)
 SRCS := $(wildcard $(REPO)/core/source/*.cpp) \
-        $(addprefix $(ROOT)/source/,covers.cpp disk_ps3.cpp files_ps3.cpp input.cpp layout.cpp lookup_ps3.cpp main.cpp shell.cpp) \
+        $(addprefix $(ROOT)/source/,covers.cpp disk_ps3.cpp files_ps3.cpp input.cpp layout.cpp lookup_ps3.cpp main.cpp shell.cpp startup_mark.cpp) \
         $(addprefix $(REPO)/shared/,ps3/rsxutil.cpp ps3/keyboard.cpp ui/ps/bar_glyph.cpp ui/ps/gfx_sdl.cpp \
             ui/ps/keyboard_text.cpp ui/ps/texture_pixels.cpp ui/sbui/nav.cpp ui/sbui/qr.cpp ui/sbui/widgets.cpp \
             qrcodegen/qrcodegen.c)
@@ -34,10 +35,21 @@ APPID  := RMBR00002
 TARGET := RomMBridgeTest
 TITLE  := $(NAME) Test
 endif
-else
-$(error "APP must be app, test or probe")
+ifeq ($(APP),speed)
+# The speed test. It takes the place of the test app, because it signs in with that one's account.
+APPID  := RMBR00002
+TARGET := RomMBridgeSpeed
+TITLE  := $(NAME) Test
+DEFINES := -DRB_SPEED_TEST
+# speed_ps3.cpp includes main.cpp.
+SRCS   := $(filter-out %/main.cpp,$(SRCS)) $(addprefix $(ROOT)/source/,speed.cpp speed_ps3.cpp speed_wraps.cpp)
+WRAPS  += $(addprefix -Wl$(comma)--wrap=,_ZN4disk5writeEiPKcm _ZN4disk4syncEi curl_multi_wait poll connect setsockopt \
+            mbedtls_net_recv mbedtls_cipher_auth_decrypt_ext mbedtls_ssl_read mbedtls_ssl_conf_ciphersuites)
 endif
-# For all three: without it a server that goes silent holds a thread for ever.
+else
+$(error "APP must be app, test, speed or probe")
+endif
+# For all of them: without it a server that goes silent holds a thread for ever.
 SRCS += $(REPO)/shared/ps3/socket_flags.c
 # With the APP, because the id is compiled in.
 objname = $(APP)__$(subst /,__,$(patsubst $(REPO)/%,%.o,$(basename $(1))))
@@ -54,7 +66,7 @@ include $(PSL1GHT)/ppu_rules
 SYSTEM   := -isystem $(PORTLIBS)/include -isystem $(PSL1GHT)/ppu/include -isystem $(PSL1GHT)/ppu/include/simdmath \
             $(addprefix -isystem $(REPO)/shared/,ps3 stb ui qrcodegen)
 WARNINGS := -Wall -Wextra -Werror
-CXXFLAGS := -O2 -std=gnu++23 -mcpu=cell $(MACHDEP) -D_GLIBCXX11_USE_C99_STDIO -DRB_APP_ID=\"$(APPID)\" $(SYSTEM) \
+CXXFLAGS := -O2 -std=gnu++23 -mcpu=cell $(MACHDEP) -D_GLIBCXX11_USE_C99_STDIO -DRB_APP_ID=\"$(APPID)\" $(DEFINES) $(SYSTEM) \
             -I$(REPO)/core/include -ffile-prefix-map=$(REPO)/= -include $(REPO)/shared/ps3/compat.hpp
 LDFLAGS  := $(MACHDEP) -Wl,--wrap=fcntl $(WRAPS) -Wl,--gc-sections -Wl,-Map,$(TARGET).map
 # MBEDTLS: the folder with the optimized mbedTLS that ps3/build.sh makes. It must come first. The helper check doesn't link.

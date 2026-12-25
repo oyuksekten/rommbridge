@@ -6,6 +6,9 @@
 #include <cstring>
 #include <mutex>
 #include <utility>
+#ifdef RB_SPEED_TEST
+#include "speed_meter.hpp"
+#endif
 
 using disk::Error;
 using disk::Mode;
@@ -13,7 +16,11 @@ using rb::FileResult;
 
 namespace {
 
+#ifdef RB_SPEED_TEST
+const size_t& bufferBytes = speed::switches.writeBytes;
+#else
 constexpr size_t bufferBytes = 1 << 20;
+#endif
 
 // "/dev_hdd0" of "/dev_hdd0/game/...".
 std::string root_of(const std::string& path) { return path.substr(0, path.find('/', 1)); }
