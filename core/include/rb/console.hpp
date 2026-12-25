@@ -32,6 +32,13 @@ inline constexpr uint64_t spareBytes = 64ull << 20;  // kept free on the drive
 inline constexpr uint64_t largestFile = 0xFFFFFFFF;  // FAT32
 inline constexpr bool ignoresCase = true;  // FAT32 takes "Game" and "game" for one name
 inline constexpr std::string_view gameDrives[] = {"ms0:", "ef0:"};  // the stick and a PSP Go's own storage
+// What the PSP's menu calls the drive of this path. `text` is a text about a memory stick.
+inline std::string about_drive(std::string text, std::string_view path) {
+    if (!path.starts_with("ef0:")) return text;
+    if (const size_t at = text.find("on the " RB_STORAGE); at != text.npos) text.replace(at, 2, "in");
+    if (const size_t at = text.find(RB_STORAGE); at != text.npos) text.replace(at, sizeof RB_STORAGE - 1, "System Storage");
+    return text;
+}
 // Whether a folder of the queue starts at a drive of games.
 inline bool on_a_drive(std::string_view folder) {
     for (const std::string_view drive : gameDrives)
@@ -70,6 +77,7 @@ namespace rb {
 
 inline constexpr std::string_view data_folder() { return "/dev_hdd0/game/" RB_APP_ID "/USRDIR/data"; }
 inline std::string games_drive() { return "/dev_hdd0"; }
+inline std::string about_drive(std::string text, std::string_view) { return text; }  // it has only one
 
 inline constexpr char pairPlatform[] = "ps3";
 inline constexpr uint64_t spareBytes = 1ull << 30;  // kept free on the drive

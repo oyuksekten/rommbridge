@@ -1189,7 +1189,7 @@ private:
         ask("Disconnect from RomM?",
             "This " RB_DEVICE " is signed out of " + shown_server(account_now().origin) +
                 (sideMenu ? ". Games on this " RB_DEVICE " stay, and unfinished downloads wait until you pair again."
-                          : ". Games on the " RB_STORAGE " stay. Unfinished downloads wait until you pair again."),
+                          : about_drive(". Games on the " RB_STORAGE " stay. Unfinished downloads wait until you pair again.", drive())),
             {{"Stay connected", nullptr}, {"Disconnect", [this] { disconnect(); }}});
     }
 
@@ -1974,7 +1974,7 @@ private:
     void choose(std::vector<Rom> roms, From from) {
         // The button said "Download again".
         const bool again = canMakeRoom && from == From::GamePage && game_.onThisPs3;
-        wait_for(screen_, "Looking at the " RB_STORAGE,
+        wait_for(screen_, about_drive("Looking at the " RB_STORAGE, drive()),
                  [this, from, again, roms = std::move(roms), origin = account_now().origin](int visit) mutable {
             const Account account = account_now();
             for (Rom& rom : roms) {
@@ -2764,7 +2764,7 @@ private:
             if (files_.free_bytes(wish.drive, free) != FileResult::Ok) {
                 const std::lock_guard<Lock> guard(lock_);
                 RoomPage* room = own_page<RoomPage>();
-                if (room && room->outdated()) room->fail("The " RB_STORAGE " isn't there.");
+                if (room && room->outdated()) room->fail(about_drive("The " RB_STORAGE " isn't there.", wish.drive));
                 return;
             }
             scan_stick(false, wish.drive);
@@ -2904,7 +2904,7 @@ private:
             read_folders_again();
             update_folders(visit);
         });
-        shown->wait();
+        shown->wait(drive());
         own_.push_back(std::move(shown));
     }
     // For jobs. message: what the page says then.
@@ -2919,8 +2919,10 @@ private:
     void choose_folder(const FolderChoice& choice) {
         FoldersPage* shown = own_page<FoldersPage>();
         if (!shown) return;
+        std::string looked = drive();
         if (choice.what == FolderChoice::Drive) {
             const std::string other(choice.folder == gameDrives[0] ? gameDrives[1] : gameDrives[0]);
+            looked = other;
             later([this, other, visit = ownVisit_] {
                 Folders found = find_folders(files_, other, &stop_);
                 {
@@ -2928,8 +2930,7 @@ private:
                     if (visit != ownVisit_ || !own_page<FoldersPage>()) return;
                     use_folders(std::move(found));
                 }
-                update_folders(visit, std::string("The folders were looked up again ") +
-                                          (other == "ef0:" ? "in the system storage." : "on the memory stick."));
+                update_folders(visit, about_drive("The folders were looked up again on the memory stick.", other));
             });
         } else {
             later([this, choice, visit = ownVisit_] {
@@ -2945,7 +2946,7 @@ private:
                 below->done();
             });
         }
-        shown->wait();
+        shown->wait(looked);
     }
 #else
     static void ask_for_folders() {}

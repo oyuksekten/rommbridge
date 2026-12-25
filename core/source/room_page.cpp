@@ -169,7 +169,7 @@ RoomPage::RoomPage(RoomWish wish, RoomNow now, Ask ask, Go go)
 }
 
 void RoomPage::plan_again() {
-    page_.message = "Looking at the memory stick";
+    page_.message = about_drive("Looking at the memory stick", wish_.drive);
     outdated_ = waiting_ = true;
     list();
 }

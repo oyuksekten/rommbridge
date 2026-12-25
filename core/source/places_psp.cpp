@@ -237,7 +237,7 @@ Placement place(const Rom& rom, const Folders& chosen) {
         else if (file.missing)
             refusal = missingFile;
         else if (file.size > largestFile)
-            refusal = tooLarge;
+            refusal = about_drive(tooLarge, folders.drive);
         candidates.push_back({&file, row, std::move(name), std::move(refusal), fixed});
     }
     name_files(candidates);

@@ -22,6 +22,7 @@ enum class State { Waiting, Downloading, Checking, Unpacking, Ready, Paused, Nee
 // Texts in Item::reason that the app does something with, such as adding advice.
 inline constexpr char badCertificate[] = "Check the " RB_DEVICE "'s date and time, then the server's certificate";
 inline constexpr char notEnoughSpace[] = "Not enough space";
+// On a PSP Go only the stick can be taken out.
 inline constexpr char driveAway[] = "The " RB_STORAGE " isn't there";
 struct Item {
     std::string id;  // see item_id

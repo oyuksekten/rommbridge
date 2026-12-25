@@ -22,7 +22,7 @@ bool is_folder(Files& files, const std::string& path) {
     return files.size(path, bytes) == FileResult::Failed && files.list(path, names) == FileResult::Ok;
 }
 
-const char* drive_text(std::string_view drive) { return drive == "ef0:" ? "System storage" : "Memory stick"; }
+const char* drive_text(std::string_view drive) { return drive == "ef0:" ? "System Storage" : "Memory stick"; }
 
 }  // namespace
 
@@ -122,7 +122,7 @@ bool both_drives(Files& files) {
 
 FirstFoldersPage::FirstFoldersPage(std::function<void(Folders)> use) : use_(std::move(use)) {
     page_.title = "Where games go";
-    page_.message = looking;
+    page_.message = about_drive(looking, games_drive());
     waiting_ = true;
 }
 
@@ -132,8 +132,7 @@ void FirstFoldersPage::fill(const Folders& found) {
                              {.text = "PS1 games", .detail = folder_text(all.psOne), .kind = RowKind::Fact},
                              {.text = "Retro games", .detail = "ROMs / one folder for each console", .kind = RowKind::Fact},
                              {.text = "Use these", .kind = RowKind::Button}};
-    std::string message = "These folders were found on the memory stick.";
-    if (all.drive == "ef0:") message = "These folders were found in the system storage.";
+    std::string message = about_drive("These folders were found on the memory stick.", all.drive);
     found_ = found;
     page_.message = std::move(message);
     set_rows(page_, std::move(rows));
@@ -141,8 +140,7 @@ void FirstFoldersPage::fill(const Folders& found) {
 }
 
 void FirstFoldersPage::fail(std::string) {
-    std::string message = std::string(games_drive() == "ef0:" ? "The system storage" : "The memory stick") +
-                          " couldn't be looked at. These are the usual folders.";
+    std::string message = about_drive("The memory stick couldn't be looked at. These are the usual folders.", games_drive());
     fill({.retro = {}, .drive = games_drive()});
     page_.message = std::move(message);
 }
@@ -172,8 +170,8 @@ void FoldersPage::update(std::vector<FolderChoice> choices) {
     choices_ = std::move(choices);
 }
 
-void FoldersPage::wait() {
-    page_.message = looking;
+void FoldersPage::wait(std::string_view drive) {
+    page_.message = about_drive(looking, drive);
     page_.shown = 6;
     scroll(page_);
     waiting_ = true;

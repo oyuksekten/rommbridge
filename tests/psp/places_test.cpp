@@ -275,6 +275,7 @@ TEST(files_too_large_for_the_stick) {
     RomFile zip = file("Game.zip");
     zip.size = 4ull << 30;
     CHECK(refusal("gba", zip) == tooLarge);
+    CHECK(placed("gba", {zip}, rb::Folders{{}, "ef0:"}).refused.at(0).second == "The System Storage can't hold files of 4 GB or more.");
 }
 
 TEST(consoles_that_a_psp_has_nothing_for) {

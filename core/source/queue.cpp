@@ -855,9 +855,11 @@ private:
             entry.failedOnce = entry.cutFailed = entry.startedOver = false;
         }
         {
+            const auto& files = entry.item.place.files;
+            std::string text = about_drive(std::string(reason), files.empty() ? "" : files[0].second.folder);
             const std::lock_guard<Lock> guard(lock_);
             entry.item.state = State::NeedsAttention;
-            entry.item.reason = reason;
+            entry.item.reason = std::move(text);
             count(entry);
         }
         entry.busy = entry.turns = 0;

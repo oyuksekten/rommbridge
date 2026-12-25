@@ -167,7 +167,7 @@ TEST(a_download_on_a_psp) {
     psp.start().open_platform("Game Boy Advance").press(Key::Ok);
     CHECK(psp.view().title == "Alpha");
     psp.app->key(Key::Ok);
-    CHECK(psp.view().message == "Looking at the memory stick");
+    CHECK(psp.view().message == "Looking at the System Storage");
     psp.settle();
     CHECK(psp.view().title == "Downloads");  // straight there, without the reminder
     psp.download().download();

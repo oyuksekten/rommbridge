@@ -824,7 +824,7 @@ TEST(a_drive_is_chosen_only_when_there_are_two) {
     psp.to_tab("Settings").go_to("Folders").press(Key::Ok);
     CHECK(row(psp.view(), "Save games on").detail == "Memory stick");
     psp.go_to("Save games on").press(Key::Ok);
-    CHECK(row(psp.view(), "Save games on").detail == "System storage" && row(psp.view(), "PSP games").detail == "ISO / CAT_PSP");
+    CHECK(row(psp.view(), "Save games on").detail == "System Storage" && row(psp.view(), "PSP games").detail == "ISO / CAT_PSP");
     psp.press({Key::Back, Key::Back});
     psp.download_one("Alpha").download();
     CHECK(psp.holds("ef0:/ISO/CAT_PSP/Alpha.iso") && psp.view().rows[0].note.starts_with("Ready"));

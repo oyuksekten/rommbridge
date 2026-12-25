@@ -55,7 +55,7 @@ public:
     FoldersPage(std::vector<FolderChoice>, std::function<void(const FolderChoice&)> choose);
     // The cursor stays on what it was on.
     void update(std::vector<FolderChoice>);
-    void wait();
+    void wait(std::string_view drive);  // the one that is looked at
     void done() { fail(""); }
     void tell(std::string message) { page_.message = std::move(message); }
 

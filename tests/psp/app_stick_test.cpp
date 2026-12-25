@@ -196,10 +196,44 @@ TEST(another_drive_is_told_and_the_cursor_keeps_its_row) {
     CHECK(psp.view().rows.at(0).text == "Save games on");
     CHECK(psp.view().rows.at(static_cast<size_t>(psp.view().cursor)).text == "PS1 games" && psp.view().message.empty());
     psp.go_to("Save games on").press(Key::Ok);
-    CHECK(psp.view().message == "The folders were looked up again in the system storage.");
+    CHECK(psp.view().message == "The folders were looked up again in the System Storage.");
     CHECK(psp.view().rows.at(static_cast<size_t>(psp.view().cursor)).text == "Save games on");
     psp.press(Key::Ok);
     CHECK(psp.view().message == "The folders were looked up again on the memory stick.");
+}
+
+TEST(texts_name_the_drive_of_a_psp_go) {
+    const std::string before = rb::data_folder();
+    rb::set_data_folder("ef0:/PSP/GAME/ROMMBRIDGE/data");
+    {
+        rb::FirstFoldersPage page([](rb::Folders) {});
+        CHECK(page.page().message == "Looking at the System Storage");
+        page.fail("Out of memory");
+        CHECK(page.page().message == "The System Storage couldn't be looked at. These are the usual folders.");
+        page.fill({.retro = {}, .drive = "ef0:"});
+        CHECK(page.page().message == "These folders were found in the System Storage.");
+    }
+    rb::set_data_folder(before);
+}
+
+// The game's own drive counts, and not the one that the app is on.
+TEST(a_failed_download_names_its_own_drive) {
+    for (const std::string drive : {"ms0:", "ef0:"}) {
+        Psp psp;
+        psp.files.noDrives.clear();
+        psp.put("ef0:/ISO/Other.iso", an_iso(""));
+        psp.start();
+        open_folders(psp);
+        if (drive == "ef0:") psp.go_to("Save games on").press(Key::Ok);
+        psp.press({Key::Back, Key::Back});
+        psp.files.before = [&](std::string_view name, const std::string& path) {
+            if (name == "append" && path.starts_with(drive + "/ISO/")) psp.files.failAt = psp.files.calls + 1;
+        };
+        psp.download_one("Alpha");
+        for (int i = 0; i < 20; ++i) psp.download();
+        const std::string where = drive == "ef0:" ? "System Storage" : "memory stick";
+        CHECK(psp.view().rows.at(0).note == "Needs attention: the " + where + " couldn't save this game");
+    }
 }
 
 // ---- What RomM still has
