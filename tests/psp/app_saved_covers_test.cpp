@@ -264,6 +264,26 @@ TEST(a_saved_cover_that_is_short_of_memory) {
     CHECK(psp.shown().starts_with("shown") && psp.asked() == 6);
 }
 
+// It came from the server just now. When it was saved it comes from the stick the next time.
+TEST(a_new_cover_that_is_short_of_memory) {
+    for (const bool canSave : {true, false}) {
+        Library psp;
+        if (!canSave) psp.files.space = rb::spareBytes;
+        bool full = true;
+        psp.unpackCover = [&](const std::string& file, bool& later) {
+            later = full && has(file, "/11/");
+            return later ? "" : "shown " + file;
+        };
+        psp.restart().open_library();
+        CHECK(psp.shown().empty() && psp.asked() == 6);
+        psp.pass(11);  // still too little memory
+        CHECK(psp.shown().empty() && psp.asked() == (canSave ? 6 : 7));
+        full = false;
+        psp.pass(11);
+        CHECK(psp.shown().starts_with("shown packed") && psp.asked() == (canSave ? 6 : 8));
+    }
+}
+
 // Unpacking takes memory and time, so Jobs does it only while the Covers thread waits for the server.
 TEST(who_unpacks_covers) {
     Library psp;

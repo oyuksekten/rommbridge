@@ -691,7 +691,11 @@ private:
             if ((picture.failed && returns != networkReturns_) || account.token != account_now().token) return true;
             if (std::ranges::contains(covers_near(), rom.cover)) covers_[rom.cover] = std::move(picture);
         }
-        if (save) save_seen_cover(account, rom.cover, saved);
+        if (save && save_seen_cover(account, rom.cover, saved)) {
+            const std::lock_guard<Lock> guard(lock_);
+            // Without memory for it just now, it comes from the drive the next time.
+            if (const auto here = covers_.find(rom.cover); here != covers_.end() && here->second.again > 0) here->second.saved = true;
+        }
         return true;
     }
 
@@ -815,12 +819,14 @@ private:
         noRoomForCovers_ = result == SavedCovers::Saved::NoRoom;
         return result;
     }
-    void save_seen_cover(const Account& account, const std::string& cover, const std::string& picture) {
+    // False when it isn't on the drive.
+    bool save_seen_cover(const Account& account, const std::string& cover, const std::string& picture) {
         {
             const std::lock_guard<Lock> guard(lock_);
-            if (!saveCovers_.value) return;
+            if (!saveCovers_.value) return false;
         }
-        if (const Saving saving(*this, account); saving) save_cover(account.origin, cover, picture, SavedCovers::From::Browsing);
+        const Saving saving(*this, account);
+        return saving && save_cover(account.origin, cover, picture, SavedCovers::From::Browsing) == SavedCovers::Saved::Ok;
     }
 
     // For the Covers thread: deletes one part that an older version of the app has written. Not while a game is being written.
