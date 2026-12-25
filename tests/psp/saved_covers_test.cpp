@@ -250,6 +250,30 @@ TEST(a_damaged_record_in_the_middle) {
     }
 }
 
+// The new one is the one that counts after a restart, also when only an earlier part than the damaged one's is open.
+TEST(a_damaged_cover_is_saved_again_once) {
+    Covers covers;
+    covers.save(1, "1", From::All);
+    covers.save(2);
+    covers.save(3);
+    CHECK(covers.paths().size() == 2);
+    covers.part(1)[512 + 20'000] ^= 0x40;
+    covers.start();
+    CHECK(covers.gone(2) && covers.saved->look(home, cover(2)) == Known::Missing && covers.saved->saved(home, "snes") == 2);
+    CHECK(covers.save(2, "1", From::All) == Saved::Ok);
+    for (int i = 0; i < 2; ++i, covers.start()) CHECK(covers.here(1) && covers.here(2) && covers.here(3));
+}
+
+// When the app closes.
+TEST(deleting_a_server_s_covers_has_an_end) {
+    Covers covers;
+    for (int i = 1; i <= 200; ++i) covers.save(i);
+    CHECK(covers.paths().size() == 3);
+    covers.files.before = [&](std::string_view call, const std::string&) { covers.now += call == "remove" ? 3 : 0; };
+    CHECK(!covers.saved->remove_server(home, 5) && covers.paths().size() == 1);
+    CHECK(covers.saved->remove_server(home) && covers.paths().empty());
+}
+
 TEST(a_damaged_full_part) {
     // Its start: nobody knows what it is. Its list: the covers are looked up one by one.
     for (const bool start : {true, false}) {

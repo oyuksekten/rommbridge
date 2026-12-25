@@ -63,7 +63,8 @@ CoverName cover_name(std::string path) {
 SavedCovers::Key SavedCovers::key_of(const std::string& path) {
     const std::string_view all = path;
     const size_t end = std::min(all.find('?'), all.size());
-    return {hash_of(all.substr(0, end)), static_cast<uint32_t>(hash_of(all.substr(end)))};
+    const auto version = static_cast<uint32_t>(hash_of(all.substr(end)));
+    return {hash_of(all.substr(0, end)), version == damaged ? 1 : version};
 }
 
 // "RBCV", the kind, three zeros, the key, the length and the sum of what follows, and the sum of all that.
@@ -292,7 +293,7 @@ void SavedCovers::finish(Shelf& shelf) {
 
 size_t SavedCovers::saved(const std::string& origin, const std::string& console) {
     const std::lock_guard<Lock> guard(lock_);
-    return shelf_of(origin, console).covers.size();
+    return static_cast<size_t>(std::ranges::count_if(shelf_of(origin, console).covers, [](const Entry& one) { return one.version != damaged; }));
 }
 
 SavedCovers::Known SavedCovers::look(const std::string& origin, const CoverName& name) {
@@ -310,7 +311,7 @@ SavedCovers::Read SavedCovers::read(const std::string& origin, const CoverName& 
     picture.clear();
     Shelf& shelf = shelf_of(origin, name.console);
     const Key key = key_of(name.path);
-    const Entry* const entry = away() || !shelf.known ? nullptr : find(shelf, key);
+    Entry* const entry = away() || !shelf.known ? nullptr : find(shelf, key);
     if (!entry || entry->version != key.version) return Read::Failed;
     const uint32_t place = entry->place, number = place >> sectorBits;
     const std::string path = path_of(shelf, number);
@@ -339,7 +340,7 @@ SavedCovers::Read SavedCovers::read(const std::string& origin, const CoverName& 
     picture.clear();
     if (result == FileResult::Failed) failed();
     else if (result == FileResult::Missing) forget_part(shelf, number);  // the player deleted it
-    else std::erase_if(shelf.covers, [&](const Entry& one) { return one.name == key.index(); });  // damaged
+    else entry->version = damaged;
     return Read::Failed;
 }
 
@@ -488,10 +489,12 @@ bool SavedCovers::count() {
     return true;
 }
 
-bool SavedCovers::remove_folder(const std::string& folder) {
+bool SavedCovers::remove_folder(const std::string& folder, uint64_t most) {
+    const uint64_t start = seconds_();
     std::vector<std::string> paths;
     bool all = files_below(folder, paths);
     for (const std::string& path : paths) {
+        if (seconds_() - start >= most) return false;
         uint64_t size = 0;
         files_.size(path, size);
         if (files_.remove(path)) used_ -= std::min(used_, size);
@@ -501,10 +504,10 @@ bool SavedCovers::remove_folder(const std::string& folder) {
     return all;
 }
 
-bool SavedCovers::remove_server(const std::string& origin) {
+bool SavedCovers::remove_server(const std::string& origin, uint64_t most) {
     const std::lock_guard<Lock> guard(lock_);
     if (origin == origin_) shelves_.clear();
-    return remove_folder(server_folder(origin));
+    return remove_folder(server_folder(origin), most);
 }
 
 bool SavedCovers::remove_all() {

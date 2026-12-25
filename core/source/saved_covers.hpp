@@ -69,8 +69,8 @@ public:
     uint64_t used();
     // Looks it up. False when that failed.
     bool count();
-    // False when something is left. Other files stay.
-    bool remove_server(const std::string& origin);
+    // False when something is left. Other files stay. most: seconds, after which it ends with those that are deleted.
+    bool remove_server(const std::string& origin, uint64_t most = UINT64_MAX);
     bool remove_all();
 
     size_t index_bytes();  // the memory for what is known about the covers
@@ -84,7 +84,7 @@ private:
         bool operator==(const Key&) const = default;
     };
     struct Entry {
-        uint32_t name = 0, version = 0;  // of Key
+        uint32_t name = 0, version = 0;  // of Key. Version `damaged`: it can't be read, and the next one has to be in a later place
         uint32_t place = 0;              // the part's number, and in the last 13 bits its sector
     };
     struct Part {
@@ -134,9 +134,10 @@ private:
     void remove_worn(Shelf&, uint32_t number);
     bool server_folders(std::vector<std::string>& folders);
     bool files_below(const std::string& folder, std::vector<std::string>& paths);
-    bool remove_folder(const std::string& folder);
+    bool remove_folder(const std::string& folder, uint64_t most = UINT64_MAX);
 
     static constexpr char ending[] = ".covers";
+    static constexpr uint32_t damaged = 0;  // no cover has this version
 
     Files& files_;
     const std::string folder_;
