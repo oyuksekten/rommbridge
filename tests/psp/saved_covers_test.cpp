@@ -485,7 +485,7 @@ TEST(small_covers) {
     // The largest one comes back too, and a larger one isn't taken.
     CHECK(covers.saved->save(home, cover(300), picture(300, SavedCovers::longestPicture), From::All) == Saved::Ok);
     CHECK(covers.start().shown(cover(300)) == picture(300, SavedCovers::longestPicture));
-    CHECK(covers.saved->save(home, cover(301), picture(301, SavedCovers::longestPicture + 1), From::All) == Saved::Failed);
+    CHECK(covers.saved->save(home, cover(301), picture(301, SavedCovers::longestPicture + 1), From::All) == Saved::TooLong);
 }
 
 // Games without a picture take 512 bytes each. They say nothing about what a picture takes.

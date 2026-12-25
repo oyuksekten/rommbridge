@@ -366,8 +366,9 @@ void SavedCovers::spoiled(const std::string& origin, const CoverName& name) {
 
 SavedCovers::Saved SavedCovers::save(const std::string& origin, const CoverName& name, const std::string& picture, From from) {
     const std::lock_guard<Lock> guard(lock_);
+    if (picture.size() > longestPicture) return Saved::TooLong;
     const uint64_t now = seconds_();
-    if (away() || (now < fullUntil_ && fullUntil_ - now <= pauseSeconds) || picture.size() > longestPicture) return Saved::Failed;
+    if (away() || (now < fullUntil_ && fullUntil_ - now <= pauseSeconds)) return Saved::Failed;
     const Key key = key_of(name.path);
     const Record record{picture.empty() ? NoPicture : Picture, key, static_cast<uint32_t>(picture.size()),
                         sum_of(picture.data(), picture.size())};

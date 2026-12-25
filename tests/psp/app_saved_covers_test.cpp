@@ -662,6 +662,14 @@ TEST(all_covers_on_a_stick_that_can_not_take_them) {
     }
 }
 
+TEST(all_covers_with_one_that_is_too_long) {
+    Library psp;
+    psp.packCover = [](const std::string& file, bool&) { return has(file, "/12/") ? std::string(70'000, 'x') : "packed " + file; };
+    psp.restart().start_all().settle();
+    CHECK(psp.the("Download all").detail == "Done" && !psp.view().warns && psp.asked() == 32);
+    CHECK(has(psp.counted.take(), "31 saved, 1 not saved"));
+}
+
 TEST(all_covers_with_another_choice_of_consoles) {
     Library psp;
     psp.restart().start_all().load(3);

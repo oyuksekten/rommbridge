@@ -49,7 +49,8 @@ public:
     enum class Known { Unread, Missing, Here, Away };
     // None: it is known that there is no picture that can be shown. Else ask look again.
     enum class Read { Ok, None, Failed };
-    enum class Saved { Ok, NoRoom, Failed };
+    // TooLong: only this picture can't be saved. Failed: the stick can't be written now.
+    enum class Saved { Ok, NoRoom, TooLong, Failed };
     enum class From { Browsing, All };
 
     // folder: such as data/covers. It is made with the first cover.
