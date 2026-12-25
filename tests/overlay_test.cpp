@@ -165,18 +165,15 @@ TEST(a_late_flip_leaves_the_shown_picture_alone) {
             };
             hold();
             CHECK(console.lost == late / flipMilliseconds);
-            CHECK(console.value("overlay, longest time between flips in ms:") <= 2 * Console::refresh);  // of the last second
-            CHECK(std::ranges::any_of(console.log, [&](const auto& line) {
-                return line.first == "overlay, longest time between flips in ms:" && line.second >= late;
-            }));
+            CHECK(console.log.empty());  // nothing while covered
             console.set_menu(false);  // and once more, over the 500 ms after it
             hold();
             CHECK(console.lost > late / flipMilliseconds && console.lost <= 2 * (late / flipMilliseconds));
             console.run(1000);
-            CHECK(console.count(lastLine) == 1);
+            CHECK(console.count(lastLine) == 1 && console.count(changedLine) == 1);
+            CHECK(console.value("overlay, longest time between flips in ms:") >= late);
             if (late > renewMilliseconds) {  // the log has what the late flip left behind
                 CHECK(console.value(changedLine) == 64 && console.value(lastLine) >= late);
-                CHECK(console.value("overlay, longest time between flips in ms:") >= late);
             }
             CHECK(console.count(newLine) == (changes ? 1 : 0));
             CHECK(console.drawn == (changes ? 2 : 1));
@@ -400,22 +397,19 @@ TEST(pixels_are_all_over_the_screen) {
     CHECK(pixel_x(63, 1280) == 1200 && pixel_y(63, 720) == 675);
 }
 
-TEST(log_has_a_group_each_second_and_one_at_the_end) {
+TEST(log_has_one_group_after_the_overlay) {
     Console console;
     console.start();
     CHECK(console.log.empty());
     console.set_menu(true);
     console.changed = true;
     console.run(5200);
-    CHECK(console.count(changedLine) == 5 || console.count(changedLine) == 4);
-    CHECK(console.value(changedLine) == 64);
-    CHECK(console.value("overlay, longest copy in us:") == 900);
-    CHECK(console.value("overlay, longest time between flips in ms:") == Console::refresh);
-    CHECK(console.count(lastLine) == 0 && console.count(newLine) == 0);
-    const int before = console.count(changedLine);
+    CHECK(console.log.empty());
     console.set_menu(false);
     console.run(5000);
-    CHECK(console.count(changedLine) == before + 1);
+    CHECK(console.count(changedLine) == 1 && console.value(changedLine) == 64);
+    CHECK(console.value("overlay, longest copy in us:") == 900);
+    CHECK(console.value("overlay, longest time between flips in ms:") == Console::refresh);
     CHECK(console.count(lastLine) == 1 && console.value(lastLine) >= 0 && console.value(lastLine) <= 3 * Console::refresh);
     CHECK(console.count(newLine) == 1 && console.value(newLine) >= 600 && console.value(newLine) < 700);
     const size_t lines = console.log.size();
@@ -451,11 +445,39 @@ TEST(log_tells_the_worst_flip_and_the_longest_gap) {
     watch.flipped({1700, false, Look{40, 9, 30}, 2500}, overlay, true, tell);
     watch.flipped({1717, false, Look{5, 90, 31}, 900}, overlay, true, tell);
     CHECK(log.empty());
-    watch.flipped({2000, false, std::nullopt, 0}, overlay, true, tell);
+    watch.flipped({9000, false, std::nullopt, 0}, overlay, true, tell);
+    CHECK(log.empty());
+    overlay.menu(false, 9000);
+    watch.flipped({9500, false, std::nullopt, 0}, overlay, false, tell);
     CHECK(log.at(changedLine) == 40);
     CHECK(log.at("overlay, their brightness of 255:") == 9 && log.at("overlay, their brightness before:") == 30);
-    CHECK(log.at("overlay, longest time between flips in ms:") == 700);
+    CHECK(log.at("overlay, longest time between flips in ms:") == 7283);
     CHECK(log.at("overlay, longest copy in us:") == 2500);
+    CHECK(log.at(lastLine) == -1);
+}
+
+// One that opened and closed between two flips.
+TEST(log_does_not_repeat_what_an_overlay_before_left) {
+    Overlay overlay;
+    OverlayWatch watch;
+    std::vector<std::pair<std::string, long long>> log;
+    const auto tell = [&](const char* what, long long value) { log.emplace_back(what, value); };
+    overlay.menu(true, 1000);
+    overlay.menu(false, 1010);
+    watch.flipped({1020, false, Look{64, 0, 0}, 900}, overlay, true, tell);
+    watch.flipped({1050, true, Look{0, 0, 0}, 900}, overlay, true, tell);  // after a late flip
+    watch.flipped({1600, false, std::nullopt, 0}, overlay, false, tell);
+    CHECK(std::ranges::count(log, std::pair<std::string, long long>(lastLine, 10)) == 1);
+    CHECK(std::ranges::count(log, std::pair<std::string, long long>(newLine, 40)) == 1);
+    log.clear();
+    overlay.menu(true, 5000);
+    overlay.menu(false, 5010);
+    watch.flipped({5020, false, Look{0, 0, 0}, 900}, overlay, true, tell);
+    watch.flipped({5600, false, std::nullopt, 0}, overlay, false, tell);
+    CHECK(std::ranges::count(log, std::pair<std::string, long long>(lastLine, -1)) == 1);
+    CHECK(std::ranges::none_of(log, [](const auto& line) { return line.first == newLine; }));
+    watch.flipped({5620, true, std::nullopt, 0}, overlay, false, tell);
+    CHECK(log.back() == std::pair<std::string, long long>(newLine, 610));
 }
 
 TEST_MAIN

@@ -60,8 +60,9 @@ static_assert(flipMilliseconds == FLIP_LIMIT_MS);
 int64_t now() { return static_cast<int64_t>(disk::milliseconds()); }
 
 // Times and memory of this start, for finding out why something is slow. Never an address, a name, a code or a token.
-// The pictures thread writes it, so that a busy disk doesn't hold up the screen, and at the end the main thread. What is
-// needed after a hang goes in with event: it is flushed too, or it could be gone when the PS3 is switched off.
+// The pictures thread writes it, so that a busy disk doesn't hold up the screen. The main thread does during the start, before
+// that thread is there, and at the end. What is needed after a hang goes in with event: it is flushed too, or it could be gone
+// when the PS3 is switched off.
 // add never throws: when the memory is short, the line is left out.
 class Log {
 public:
@@ -468,8 +469,10 @@ public:
         log_.add("free memory in KB:", free_kilobytes());
         if (screen) {
             sysModuleLoad(SYSMODULE_FS);
+            next_step("start, next is the network:", 1);
             const int net = netInitialize(), control = netCtlInit();
             log_.add("network start:", net != 0 ? net : control);
+            next_step("start, next are the app's files:", 2);
             shell_.set_logo(small_file(logoPath));
             start_app();
             log_.add("started, free memory in KB:", free_kilobytes());
@@ -487,12 +490,19 @@ public:
     }
 
 private:
+    // Written at once: when the step hangs, the log ends with it.
+    void next_step(const char* what, int number) {
+        log_.event(what, number);
+        log_.write();
+    }
+
     void start_app() {
         problem_ = certificates_problem();
         std::array<uint8_t, 16> random = {};
         if (problem_.empty() && sysGetRandomNumber(random.data(), random.size()) != 0)
             problem_ = "The PS3 gave no random numbers. Restart the PS3 and try again.";
         if (!problem_.empty()) return;
+        next_step("start, next are the account and the queue:", 3);
         app_ = std::make_unique<rb::App>(rb::Outside{
             .files = files_,
             .http = [this, next = size_t{0}]() mutable { return rb::curl_http(rootsPath, &stopping_, &activities_.at(next++)); },
@@ -558,6 +568,9 @@ private:
     void update(int64_t time) {
         const bool listening = !overlay.open() && !keyboard.is_open();
         const PadState pads = read_pads();
+        // What is held as the first page appears was pressed before anybody saw it.
+        if (!pageSeen_) buttons_.ignore_held();
+        pageSeen_ = pageShown_;
         const std::vector<rb::Key> keys = buttons_.press(pads.held, time, listening, pads.reported);
 
         rb::View view;
@@ -583,6 +596,7 @@ private:
             allFrames_ += took;
             ++drawn_;
             screen_.show(time);
+            pageShown_ = true;
         } else {
             screen_.show_again(time);
         }
@@ -710,6 +724,7 @@ private:
     int64_t noticeUntil_ = 0, nextNetworkLook_ = 0, nextReport_ = now() + 60000, slowestFrame_ = 0;
     int64_t allFrames_ = 0, drawn_ = 0;  // milliseconds, and how many
     bool changed_ = true;
+    bool pageShown_ = false, pageSeen_ = false;  // the first page; seen: the buttons were read since then
 };
 
 }  // namespace

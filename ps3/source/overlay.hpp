@@ -122,18 +122,18 @@ struct Flip {
     int64_t copyMicroseconds = 0;
 };
 
-// Tells what happened to the picture: once a second while the system draws, once when the renewing has ended, and at the
-// first new drawing after it. Nothing at other times.
+// Tells what happened to the picture: once when the renewing after an overlay has ended, and at the first new drawing after it.
+// Nothing at other times.
 class OverlayWatch {
 public:
-    // For every flip, not for a frame that had to leave it out. renews: whether the picture was renewed for this one. Calls tell(const char* what, long long value) for
-    // each line.
+    // For every flip, not for a frame that had to leave it out. renews: whether the picture was renewed for this one. Calls
+    // tell(const char* what, long long value) for each line.
     template <typename Tell>
     void flipped(const Flip& flip, const Overlay& overlay, bool renews, Tell tell) {
         const int64_t time = flip.milliseconds, gap = last_ ? time - *last_ : 0;
         last_ = time;
         if (renews) {
-            if (!watching_) begin(time);
+            if (!watching_) begin();
             watching_ = true;
             awaitsNew_ = false;
             gap_ = std::max(gap_, gap);
@@ -141,10 +141,6 @@ public:
             if (flip.look && flip.look->changed >= worst_.changed) worst_ = *flip.look;
             if (overlay.open()) {
                 lastChange_ = firstNew_ = -1;
-                if (time - since_ >= 1000) {
-                    tell_group(tell);
-                    begin(time);
-                }
             } else {
                 if (flip.look && flip.look->changed > 0) lastChange_ = time - overlay.closed();
                 if (flip.isNew && firstNew_ < 0) firstNew_ = time - overlay.closed();  // only after a late flip
@@ -165,10 +161,10 @@ public:
 private:
     static constexpr const char* newPicture = "overlay closed, first new picture after ms:";
 
-    void begin(int64_t time) {
-        since_ = time;
+    void begin() {
         worst_ = {};
         gap_ = copy_ = 0;
+        lastChange_ = firstNew_ = -1;
     }
     template <typename Tell>
     void tell_group(Tell& tell) const {
@@ -183,8 +179,8 @@ private:
 
     std::optional<int64_t> last_;  // flip
     bool watching_ = false, awaitsNew_ = false;
-    // Since the last lines:
-    int64_t since_ = 0, gap_ = 0, copy_ = 0;
+    // Since the overlay opened:
+    int64_t gap_ = 0, copy_ = 0;
     Look worst_;  // the flip with the most changed pixels
     int64_t lastChange_ = -1, firstNew_ = -1;  // after closing
 };

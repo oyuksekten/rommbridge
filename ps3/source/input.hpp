@@ -38,11 +38,13 @@ public:
     // new since the last call. The button that closed the menu can come with the first report after it, so that one is
     // ignored too, when it comes soon.
     std::vector<rb::Key> press(uint32_t held, int64_t milliseconds, bool listening, bool reported = true);
+    // What is down at the next press counts only after it was let go. Unlike after not listening, a press right after that counts.
+    void ignore_held() { ignoresHeld_ = true; }
 
 private:
     const bool circleIsOk_;
     uint32_t before_ = 0, ignored_ = 0;
-    bool awaitsReport_ = false;
+    bool awaitsReport_ = false, ignoresHeld_ = false;
     int64_t deaf_ = 0;  // when it was last not listening
     int64_t since_ = 0, last_ = 0;  // of the button that repeats
 };
