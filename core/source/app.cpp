@@ -1132,7 +1132,7 @@ private:
     static bool next_saved_cover(Worker) { return false; }
     static bool next_old_covers() { return false; }
     static std::string unpacked(const std::string& saved, bool&) { return saved; }
-    static void save_seen_cover(const Account&, const std::string&, const std::string&) {}
+    static bool save_seen_cover(const Account&, const std::string&, const std::string&) { return false; }
     static void delete_old_covers() {}
     static bool next_count_of_all() { return false; }
     static bool next_of_all() { return false; }
