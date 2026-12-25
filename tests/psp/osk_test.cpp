@@ -67,7 +67,7 @@ TEST(notices_fit_the_psp) {
     CHECK(drive_notice() == "Memory stick out: put it back before closing, or lose changes.");
     const std::string before = rb::data_folder();
     rb::set_data_folder("ef0:/PSP/GAME/ROMMBRIDGE/data");
-    CHECK(drive_notice() == "Can't read System Storage. Close now and changes are lost.");
+    CHECK(drive_notice() == "Can't read System Storage. Changes are lost if you close.");
     rb::set_data_folder(before);
 }
 
