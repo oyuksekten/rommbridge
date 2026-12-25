@@ -33,6 +33,12 @@ struct Library : Psp {
     size_t parts() const {
         return static_cast<size_t>(std::ranges::count_if(files.files, [](const auto& file) { return file.first.starts_with(::covers); }));
     }
+    // Of a server.
+    std::string first_folder() const {
+        for (const auto& [path, file] : files.files)
+            if (path.starts_with(::covers)) return path.substr(0, path.rfind('/'));
+        return "none";
+    }
     Row the(const std::string& start) const { return row(view(), start); }
     Library& open_covers() {
         if (view().title != "Covers") to_tab("Settings").go_to("Covers").press(Key::Ok);
@@ -288,6 +294,48 @@ TEST(disconnecting_just_before_the_app_closes) {
         CHECK(psp.parts() == (fails ? 1u : 0u) && !psp.files.files.contains(accountFile));
         CHECK(std::ranges::contains(log, "FAIL deleting the server's covers") == fails);
     }
+}
+
+// HOME while a job is already deleting them: 5 seconds more, and then the app has to end. A slow stick takes 4 for each file.
+TEST(the_app_closes_while_covers_are_deleted) {
+    for (const bool all : {false, true}) {
+        Library psp;
+        psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":30},
+            {"id":5,"slug":"psx","name":"PlayStation","rom_count":2},{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":1}])";
+        psp.restart().start_all().settle();
+        CHECK(psp.the("Download all").detail == "Done");
+        for (int i = 0; i < 4; ++i) psp.put(psp.first_folder() + "/more-" + std::to_string(i) + ".covers", "x");
+        const size_t parts = psp.parts();
+        if (all) psp.go_to("Delete").press(Key::Ok);
+        else psp.press(Key::Back).go_to("Disconnect").press(Key::Ok);
+        CHECK(psp.view().asks);
+        psp.app->key(Key::Right);
+        psp.app->key(Key::Ok);
+        psp.files.before = [&, first = true](std::string_view call, const std::string& path) mutable {
+            if (call != "remove" || !has(path, ".covers")) return;
+            if (!std::exchange(first, false)) psp.app->stop();  // during the second one
+            psp.clock += 4;
+        };
+        while (psp.app->work(Worker::Jobs)) {}
+        CHECK(parts >= 5 && psp.parts() == parts - 4 && psp.files.files.contains(accountFile) == all);
+    }
+}
+
+// The covers can take all of the time that is left, so what is quick comes first.
+TEST(covers_are_the_last_when_the_app_closes) {
+    Library psp;
+    psp.restart().open_library();
+    psp.to_tab("Settings").go_to("Disconnect").press(Key::Ok);
+    std::vector<std::string> calls;
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "write_atomic" || call == "remove") calls.push_back(path);
+    };
+    psp.app->key(Key::Right);
+    psp.app->key(Key::Ok);
+    psp.app->stop();
+    CHECK(!psp.app->work(Worker::Jobs));
+    CHECK(calls.size() >= 3 && calls.front() == accountFile && has(calls.back(), ".covers"));
+    for (size_t i = 0; i + 1 < calls.size(); ++i) CHECK(!has(calls[i], ".covers"));
 }
 
 // The list of games can take long. What the player does meanwhile doesn't wait for it.

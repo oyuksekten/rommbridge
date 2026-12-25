@@ -43,6 +43,7 @@ Lock parsing;
 // Nothing for invalid JSON, and also for a lone null.
 Json parse(const std::string& text) {
 #ifdef RB_PSP
+    if (!parsing.ready()) throw std::bad_alloc();  // the PSP had no room for it
     const std::lock_guard<Lock> guard(parsing);
 #endif
     const std::unique_ptr<json_tokener, FreeJson> tokener(json_tokener_new_ex(maxJsonDepth));

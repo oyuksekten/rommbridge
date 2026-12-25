@@ -69,9 +69,10 @@ public:
     uint64_t used();
     // Looks it up. False when that failed.
     bool count();
-    // False when something is left. Other files stay. most: seconds, after which it ends with those that are deleted.
-    bool remove_server(const std::string& origin, uint64_t most = UINT64_MAX);
-    bool remove_all();
+    // False when something is left. Other files stay. goesOn: asked before each file. After false it ends with those that are
+    // deleted.
+    bool remove_server(const std::string& origin, const std::function<bool()>& goesOn = always);
+    bool remove_all(const std::function<bool()>& goesOn = always);
 
     size_t index_bytes();  // the memory for what is known about the covers
 
@@ -134,7 +135,8 @@ private:
     void remove_worn(Shelf&, uint32_t number);
     bool server_folders(std::vector<std::string>& folders);
     bool files_below(const std::string& folder, std::vector<std::string>& paths);
-    bool remove_folder(const std::string& folder, uint64_t most = UINT64_MAX);
+    bool remove_folder(const std::string& folder, const std::function<bool()>& goesOn);
+    static bool always() { return true; }
 
     static constexpr char ending[] = ".covers";
     static constexpr uint32_t damaged = 0;  // no cover has this version

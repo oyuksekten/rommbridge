@@ -58,7 +58,7 @@ constexpr int stallSeconds = 10;        // without a byte
 constexpr uint64_t shortGap = 3;      // seconds. Bytes that come further apart mean that the network stalled
 constexpr uint64_t sureSeconds = 3;     // so long a download takes at least until its speed says something about the next ones
 constexpr uint64_t memorySeconds = 10;  // until a cover for which the memory was too short is tried again
-constexpr uint64_t closingSeconds = 5;  // for deleting covers when the app is closed: the PSP waits 20 in all
+constexpr uint64_t closingSeconds = 5;  // for deleting covers once the app is to close: the PSP waits 20 in all
 constexpr uint64_t serverSeconds = 10;  // between two tries to get the server's games for making room
 
 #ifdef RB_PSP
@@ -372,6 +372,7 @@ public:
                 write(saveCovers_);
                 write(wantAll_);
 #endif
+                delete_old_covers();  // the last, because it can take all of the time
             }
             return false;
         }
@@ -568,7 +569,6 @@ private:
             const std::lock_guard<Lock> guard(lock_);
             accountToDelete_ = true;
         }
-        delete_old_covers(closingSeconds);
     }
 
     // Doesn't throw. The address is only a help, so nobody hears of a failure.
@@ -967,8 +967,17 @@ private:
         refusedToken_ = token;
     }
 
-    // Doesn't throw. For the Jobs thread, after a disconnect. most: seconds, after which no further file is deleted.
-    void delete_old_covers(uint64_t most = UINT64_MAX) {
+    // For deleting covers: until the app is to close, and then for some seconds more.
+    std::function<bool()> until_closed() {
+        return [this, since = std::optional<uint64_t>()]() mutable {
+            if (!stop_) return true;
+            const uint64_t now = seconds_();
+            if (!since) since = now;
+            return now - *since < closingSeconds;
+        };
+    }
+    // Doesn't throw. For the Jobs thread, after a disconnect.
+    void delete_old_covers() {
         std::string origin;
         {
             const std::lock_guard<Lock> guard(lock_);
@@ -977,7 +986,7 @@ private:
         if (origin.empty()) return;
         bool all = false;
         try {
-            all = saved_.remove_server(origin, most);
+            all = saved_.remove_server(origin, until_closed());
         } catch (const std::exception&) {
             // They stay, and "Delete saved covers" finds them.
         }
@@ -1037,7 +1046,7 @@ private:
                 "Your games stay. Covers that you look at are downloaded again.",
             {{"Keep them", nullptr}, {"Delete", [this] {
                   later([this] {
-                      const bool all = saved_.remove_all();
+                      const bool all = saved_.remove_all(until_closed());
                       count_used();
                       const std::lock_guard<Lock> guard(lock_);
                       if (CoversPage* page = own_page<CoversPage>()) page->tell(all ? "The saved covers are deleted." : "Some covers couldn't be deleted.");
@@ -1051,7 +1060,7 @@ private:
     static bool covers_ready() { return true; }
     static bool next_saved_cover() { return false; }
     static void save_seen_cover(const Account&, const std::string&, const std::string&) {}
-    static void delete_old_covers(uint64_t = 0) {}
+    static void delete_old_covers() {}
     static bool next_count_of_all() { return false; }
     static bool next_of_all() { return false; }
     static bool covers_go_on() { return false; }

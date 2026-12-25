@@ -269,8 +269,9 @@ TEST(deleting_a_server_s_covers_has_an_end) {
     Covers covers;
     for (int i = 1; i <= 200; ++i) covers.save(i);
     CHECK(covers.paths().size() == 3);
-    covers.files.before = [&](std::string_view call, const std::string&) { covers.now += call == "remove" ? 3 : 0; };
-    CHECK(!covers.saved->remove_server(home, 5) && covers.paths().size() == 1);
+    int asked = 0;
+    CHECK(!covers.saved->remove_server(home, [&] { return ++asked < 3; }) && covers.paths().size() == 1);
+    CHECK(!covers.saved->remove_all([] { return false; }) && covers.paths().size() == 1);
     CHECK(covers.saved->remove_server(home) && covers.paths().empty());
 }
 

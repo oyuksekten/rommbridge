@@ -489,12 +489,11 @@ bool SavedCovers::count() {
     return true;
 }
 
-bool SavedCovers::remove_folder(const std::string& folder, uint64_t most) {
-    const uint64_t start = seconds_();
+bool SavedCovers::remove_folder(const std::string& folder, const std::function<bool()>& goesOn) {
     std::vector<std::string> paths;
     bool all = files_below(folder, paths);
     for (const std::string& path : paths) {
-        if (seconds_() - start >= most) return false;
+        if (!goesOn()) return false;
         uint64_t size = 0;
         files_.size(path, size);
         if (files_.remove(path)) used_ -= std::min(used_, size);
@@ -504,18 +503,18 @@ bool SavedCovers::remove_folder(const std::string& folder, uint64_t most) {
     return all;
 }
 
-bool SavedCovers::remove_server(const std::string& origin, uint64_t most) {
+bool SavedCovers::remove_server(const std::string& origin, const std::function<bool()>& goesOn) {
     const std::lock_guard<Lock> guard(lock_);
     if (origin == origin_) shelves_.clear();
-    return remove_folder(server_folder(origin), most);
+    return remove_folder(server_folder(origin), goesOn);
 }
 
-bool SavedCovers::remove_all() {
+bool SavedCovers::remove_all(const std::function<bool()>& goesOn) {
     const std::lock_guard<Lock> guard(lock_);
     shelves_.clear();
     std::vector<std::string> servers;
     bool all = server_folders(servers);
-    for (const std::string& server : servers) all = remove_folder(server) && all;
+    for (const std::string& server : servers) all = remove_folder(server, goesOn) && all;
     return all;
 }
 
