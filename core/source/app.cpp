@@ -760,8 +760,8 @@ private:
         if (coverCounts_ && !file.empty()) coverCounts_->add_unpacking(microseconds_since(start));
         return file;
     }
-    static int microseconds_since(std::chrono::steady_clock::time_point start) {
-        return static_cast<int>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
+    static int64_t microseconds_since(std::chrono::steady_clock::time_point start) {
+        return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
     }
     static int64_t milliseconds() {
         return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();

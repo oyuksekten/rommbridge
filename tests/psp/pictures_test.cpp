@@ -273,6 +273,19 @@ TEST(why_a_cover_has_no_picture) {
     CHECK(line(png(240, 360)) == start + "0 opened, 0 not a PNG, 0 too large, 1 damaged or no memory; 0 saved, 0 not saved");
 }
 
+// The PSP slept while a cover was read. That says nothing about the memory stick.
+TEST(times_with_a_sleep_in_them_do_not_count) {
+    rb::CoverCounts counts;
+    for (const int64_t time : {int64_t{20'000}, int64_t{10'000'000}, int64_t{2'400'000'000}, int64_t{30'000'000'000}, int64_t{40'000}}) {
+        counts.add_reading(time);
+        counts.add_unpacking(time);
+    }
+    const std::string line = counts.take();
+    CHECK(has(line, "; 2 read, average 30 ms, longest 40; 2 unpacked, average 30 ms, longest 40"));
+    counts.add_reading(int64_t{3'600'000'000});
+    CHECK(counts.take().empty());
+}
+
 // Memory from new runs out as well.
 TEST(short_memory_in_the_decoder) {
     const std::string file = png(60, 90);

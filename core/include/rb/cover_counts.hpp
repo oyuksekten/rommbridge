@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <utility>
@@ -15,9 +16,9 @@ public:
     enum What { Fetched, Failed, Offline, Opened, NotPng, TooLarge, Damaged, Saved, NotSaved };
 
     void add(What what) { ++counts_[what]; }
-    // Of one saved cover: from the drive, and then until it can be drawn.
-    void add_reading(int microseconds) { reading_.add(microseconds); }
-    void add_unpacking(int microseconds) { unpacking_.add(microseconds); }
+    // Of one saved cover: from the drive, and then until it can be drawn. One with a sleep in it doesn't count.
+    void add_reading(int64_t microseconds) { reading_.add(microseconds); }
+    void add_unpacking(int64_t microseconds) { unpacking_.add(microseconds); }
     // One line about what came since the last call, or nothing.
     std::string take() {
         std::array<int, 9> now;
@@ -38,12 +39,16 @@ public:
     }
 
 private:
+    static constexpr int64_t longestTime = 5'000'000;
+
     struct Time {
         int count = 0, all = 0, longest = 0;  // microseconds
     };
     struct Times {
         std::atomic<int> count = 0, all = 0, longest = 0;
-        void add(int time) {
+        void add(int64_t took) {
+            if (took < 0 || took > longestTime) return;
+            const int time = static_cast<int>(took);
             ++count;
             all += time;
             for (int before = longest; before < time && !longest.compare_exchange_weak(before, time);) {}
