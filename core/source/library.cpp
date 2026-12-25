@@ -29,12 +29,16 @@ void GameList::shape(GameShape shape) {
 }
 
 bool GameList::loaded(int place) const {
-    return place >= 0 && place < total_ && parts_.contains(part_of(place));
+    if (place < 0 || place >= total_) return false;
+    const auto part = parts_.find(part_of(place));
+    if (part == parts_.end()) return false;
+    const auto at = static_cast<size_t>(place % perLoad);
+    return part->second.games[at] || (!part->second.ask[at] && !part->second.look);
 }
 
 const Game* GameList::at(int place) const {
     if (!loaded(place)) return nullptr;
-    const auto& game = parts_.at(part_of(place))[static_cast<size_t>(place % perLoad)];
+    const auto& game = parts_.at(part_of(place)).games[static_cast<size_t>(place % perLoad)];
     return game ? &*game : nullptr;
 }
 
@@ -82,8 +86,8 @@ void GameList::put(int first, GamePart part) {
     if (!is_near(first)) return;
     // Always a full part: places that the answer left out can't be shown, and aren't asked for again.
     part.games.resize(perLoad);
-    std::map<int, std::vector<std::optional<Game>>> added;  // what needs memory comes first
-    added.emplace(first, std::move(part.games));
+    std::map<int, Part> added;  // what needs memory comes first
+    added.emplace(first, Part{std::move(part.games)});
     const int total = std::clamp(part.total, 0, mostGames);
     if (total_ >= 0 && total != total_) {
         parts_.clear();
@@ -98,6 +102,135 @@ void GameList::put(int first, GamePart part) {
     parts_.erase(first);
     parts_.merge(added);
     go_to(std::clamp(cursor_, 0, std::max(total_ - 1, 0)));
+}
+
+// ---- With an order
+
+std::vector<int> GameList::part_ids(int first) const {
+    const auto from = ids_.begin() + first;
+    return {from, from + std::min<std::ptrdiff_t>(perLoad, total_ - first)};
+}
+
+// A list without games that has this order, and the cursor where it belongs.
+GameList GameList::with_order(RomOrder order) const {
+    GameList list;
+    list.shape_ = shape_;
+    list.forward_ = forward_;
+    list.ordered_ = true;
+    list.cursorChanged_ = cursorChanged_;
+    list.ids_ = std::move(order.ids);
+    list.letters_ = std::move(order.letters);
+    list.total_ = static_cast<int>(std::min<size_t>(list.ids_.size(), mostGames));
+    list.cursor_ = std::clamp(cursor_, 0, std::max(list.total_ - 1, 0));
+    list.first_ = std::min(first_, row_of(list.cursor_));
+    const Game* const here = at(cursor_);
+    const int id = ordered_ && cursor_ < total_ ? ids_[static_cast<size_t>(cursor_)] : here ? here->rom.id : 0;
+    if (id != 0) {
+        const auto place = std::find(list.ids_.begin(), list.ids_.begin() + list.total_, id) - list.ids_.begin();
+        if (place < list.total_) {
+            list.cursor_ = static_cast<int>(place);
+            list.first_ = std::max(row_of(list.cursor_) - (row_of(cursor_) - first_), 0);
+        } else {
+            list.cursorChanged_ = true;
+        }
+    }
+    list.go_to(list.cursor_);
+    return list;
+}
+
+std::vector<int> GameList::missing_with(const RomOrder& order) const {
+    const GameList list = with_order(order);
+    std::vector<int> missing;
+    for (const int first : list.near())
+        for (const int id : list.part_ids(first)) {
+            const bool here = std::ranges::any_of(parts_, [&](const auto& part) {
+                return std::ranges::any_of(part.second.games, [&](const std::optional<Game>& game) { return game && game->rom.id == id; });
+            });
+            if (!here) missing.push_back(id);
+        }
+    return missing;
+}
+
+void GameList::order(RomOrder order, std::vector<Game> more) {
+    GameList list = with_order(std::move(order));
+    for (const int first : list.near()) list.parts_[first].games.resize(perLoad);
+    // Nothing throws from here.
+    for (auto& [first, part] : list.parts_)
+        for (int i = 0; i < perLoad && first + i < list.total_; ++i) {
+            const int id = list.ids_[static_cast<size_t>(first + i)];
+            const auto at = static_cast<size_t>(i);
+            for (auto& [start, old] : parts_)
+                for (size_t j = 0; j < perLoad; ++j)
+                    if (old.games[j] && old.games[j]->rom.id == id) {
+                        part.games[at] = std::move(old.games[j]);
+                        old.games[j].reset();
+                        part.ask[at] = old.ask[j];
+                    }
+            for (Game& game : more)
+                if (!part.games[at] && game.rom.id == id) {
+                    part.games[at] = std::move(game);
+                    game.rom.id = 0;
+                    part.ask.set(at);
+                }
+            part.look = part.look || !part.games[at];
+        }
+    *this = std::move(list);
+}
+
+std::optional<GameList::Wanted> GameList::wanted_from_copy() const {
+    if (!ordered_) return {};
+    for (const int first : near()) {
+        const auto part = parts_.find(first);
+        if (part == parts_.end() || part->second.look) return Wanted{first, part_ids(first)};
+    }
+    return {};
+}
+std::optional<GameList::Wanted> GameList::wanted_from_server() const {
+    if (!ordered_) return {};
+    for (const int first : near()) {
+        const auto part = parts_.find(first);
+        if (part == parts_.end() || part->second.look || part->second.ask.none()) continue;
+        Wanted wanted{first, part_ids(first)};
+        size_t at = 0;
+        std::erase_if(wanted.ids, [&](int) { return !part->second.ask[at++]; });
+        return wanted;
+    }
+    return {};
+}
+
+void GameList::put(const Wanted& wanted, std::vector<std::optional<Game>> games, Marks ask) {
+    if (!ordered_ || wanted.first >= total_ || !is_near(wanted.first)) return;
+    const std::vector<int> ids = part_ids(wanted.first);
+    std::map<int, Part> added;  // what needs memory comes first
+    Part& part = added[wanted.first];
+    part.games.resize(perLoad);
+    part.look = true;
+    const auto old = parts_.find(wanted.first);
+    if (old != parts_.end()) {
+        part.ask = old->second.ask;
+        part.look = old->second.look;
+    }
+    size_t used = 0;
+    for (size_t i = 0; i < ids.size(); ++i) {
+        const auto from = static_cast<size_t>(std::ranges::find(wanted.ids, ids[i]) - wanted.ids.begin());
+        used += from < wanted.ids.size();
+        if (from < wanted.ids.size() && from < games.size() && (games[from] || old == parts_.end() || !old->second.games[i] || !ask[from])) {
+            part.games[i] = std::move(games[from]);
+            part.ask[i] = ask[from];
+        } else if (old != parts_.end()) {
+            part.games[i] = std::move(old->second.games[i]);
+        }
+    }
+    if (used == ids.size()) part.look = false;
+    parts_.erase(wanted.first);
+    parts_.merge(added);
+    go_to(cursor_);
+}
+
+void GameList::forget_marks() {
+    for (auto& [first, part] : parts_)
+        for (size_t i = 0; i < perLoad; ++i)
+            if (part.games[i]) part.ask.reset(i);
 }
 
 void GameList::forget_far_parts() {
@@ -179,8 +312,8 @@ std::vector<int> GameList::pictures() const {
 }
 
 void GameList::each(const std::function<void(Game&)>& change) {
-    for (auto& [first, games] : parts_)
-        for (std::optional<Game>& game : games)
+    for (auto& [first, part] : parts_)
+        for (std::optional<Game>& game : part.games)
             if (game) change(*game);
 }
 
