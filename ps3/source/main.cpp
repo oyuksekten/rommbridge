@@ -5,9 +5,9 @@
 #include "files_ps3.hpp"
 #include "input.hpp"
 #include "keyboard.hpp"
+#include "log.hpp"
 #include "logo_player.hpp"
 #include "lookup.hpp"
-#include "old_log.hpp"
 #include "overlay.hpp"
 #include "ps/gfx.hpp"
 #include "rb/app.hpp"
@@ -48,76 +48,23 @@ const std::string rootsPath = appFolder + "/assets/roots.pem";
 const std::string logoPath = appFolder + "/assets/logo.png";
 const std::string logPath = std::string(rb::data_folder()) + "/app.log";
 const std::string oldLogPath = std::string(rb::data_folder()) + "/app.old.log";  // of the run before
+const std::string olderLogPath = std::string(rb::data_folder()) + "/app.old2.log";  // trace: and of the one before that
 
 constexpr size_t MiB = 1024 * 1024;
 constexpr int longestText = 200;           // of an address or a search
-// The longest wait for the threads. A late flip can add 200 ms and the RSX's last work 100 ms, so that quitting stays under 3
-// seconds.
+// The longest wait for the threads. A late flip can add 200 ms, the RSX's last work 100 ms and the log's last lines 250 ms, so that
+// quitting stays under 3 seconds.
 constexpr int64_t quitMilliseconds = 2400;
 constexpr int64_t noticeMilliseconds = 6000;
+// The longest wait for the logo's thread, whose drawing takes 1.2 s. After it the console holds that thread, and the app can't start.
+constexpr int64_t logoMilliseconds = 5000;
+// For the log's last lines before the program is ended: after Quit Game, and after a failure, when nobody waits.
+constexpr int64_t quitWriteMilliseconds = 250;
+constexpr int64_t failureWriteMilliseconds = 3000;
 static_assert(flipMilliseconds == FLIP_LIMIT_MS);
 
 int64_t now() { return static_cast<int64_t>(disk::milliseconds()); }
 
-// Times and memory of this start, for finding out why something is slow. Never an address, a name, a code or a token.
-// The pictures thread writes it, so that a busy disk doesn't hold up the screen. The main thread does during the start, before
-// that thread is there, and at the end. What is needed after a hang goes in with event: it is flushed too, or it could be gone
-// when the PS3 is switched off.
-// add never throws: when the memory is short, the line is left out.
-class Log {
-public:
-    // Only for texts without anything of the player's.
-    void add(const char* text) {
-        const char* number = std::strrchr(text, ' ');
-        char what[100];
-        if (!number) return;
-        std::snprintf(what, sizeof what, "%.*s", static_cast<int>(number - text), text);
-        add(what, std::strtol(number, nullptr, 10));
-    }
-    // False when it was left out.
-    bool add(const char* what, long long value, bool flush = false) {
-        if (!lock_.ready()) return true;
-        char line[120];
-        std::snprintf(line, sizeof line, "%7lld ms  %s %lld\n", static_cast<long long>(now() - start_), what, value);
-        const std::lock_guard<rb::Lock> guard(lock_);
-        try {
-            waiting_ += line;
-            flush_ |= flush;
-        } catch (const std::exception&) {
-            return false;
-        }
-        return true;
-    }
-    void event(const char* what, long long value) { add(what, value, true); }
-    void write() {
-        if (!lock_.ready() || !fileLock_.ready()) return;
-        const std::lock_guard<rb::Lock> writing(fileLock_);
-        std::string text;
-        bool flush = false;
-        {
-            const std::lock_guard<rb::Lock> guard(lock_);
-            text.swap(waiting_);
-            std::swap(flush, flush_);
-        }
-        if (text.empty()) return;
-        if (!keptOld_) keep_old_log(logPath, oldLogPath);
-        keptOld_ = true;
-        int file = -1;
-        if (disk::open(logPath, begun_ ? disk::Mode::Append : disk::Mode::Replace, file) != disk::Error::None) return;
-        begun_ = true;
-        disk::write(file, text.data(), text.size());
-        if (flush) disk::sync(file);
-        disk::close(file);
-    }
-
-private:
-    const int64_t start_ = now();
-    rb::Lock lock_, fileLock_;
-    std::string waiting_;  // under lock_
-    bool flush_ = false;   // under lock_: whether waiting_ has an event
-    bool begun_ = false;   // under fileLock_, as the file
-    bool keptOld_ = false;  // under fileLock_
-};
 Log* theLog = nullptr;  // for what takes only a plain function
 
 long long free_kilobytes() {
@@ -172,8 +119,16 @@ public:
         if (SDL_Init(SDL_INIT_EVENTS) != 0) return false;
         void* host = memalign(MiB, HOST_SIZE);
         if (!host) return false;
+        init_screen_step = [](const char* what) { theLog->step(what); };  // trace
+        init_screen_value = [](const char* what, int value) { theLog->add(what, value); };  // trace
         // The CPU draws every pixel, so 720p: the PS3 or the TV makes it larger.
-        init_screen_at(host, HOST_SIZE, VIDEO_RESOLUTION_720);
+        if (const int made = init_screen_at(host, HOST_SIZE, VIDEO_RESOLUTION_720); made != 1) {
+            // Without the RSX there will never be a picture. Going on would only look like a hang.
+            if (made == 0) log_.event("FAIL the RSX hasn't answered, waited ms:", RSX_LIMIT_MS);
+            else log_.event("FAIL the RSX hasn't started, error:", made);
+            return false;
+        }
+        log_.step("start, next is the first picture:");
         setRenderTarget(curr_fb);
         started_ = true;
         canvas_ = SDL_CreateRGBSurfaceWithFormat(0, static_cast<int>(display_width), static_cast<int>(display_height), 32,
@@ -187,6 +142,7 @@ public:
         SDL_RenderClear(renderer_);
         show(now());
         shown();
+        log_.step("start, next are the fonts:");
         return ps::gfx::fonts_start((appFolder + "/fonts/IBMPlexSans-Regular.ttf").c_str(),
                                     (appFolder + "/fonts/IBMPlexSans-SemiBold.ttf").c_str());
     }
@@ -371,6 +327,20 @@ private:
     std::atomic<bool> ended_{true};
 };
 
+// Ends the program after a hang, with the log's last lines when the drive takes them in time: it can be what hangs.
+[[noreturn]] void end_program(int64_t limit) {
+    static Thread thread;  // it can still be running at the end
+    static const std::function<void()> write = [] { theLog->write(); };
+    static std::atomic<bool> ending{false};
+    if (exitAsked) limit = std::min(limit, quitWriteMilliseconds);
+    const int64_t start = now();
+    // The main thread and the logo's can both come here.
+    if (ending.exchange(true)) usleep(static_cast<useconds_t>(limit) * 1000);
+    else if (thread.start("rb last lines", 1000, write))
+        while (!thread.ended() && now() - start < limit) usleep(5000);
+    sysProcessExit(0);
+}
+
 // ---- The logo while the app starts (logo_player.hpp)
 
 class StartLogo {
@@ -381,6 +351,16 @@ public:
     // Without memory or a thread the app starts without a logo. Until ready or stop only the logo's thread uses the screen and
     // takes the console's events.
     void start() {
+        // trace: the first events are those of the whole start until here. Taken on this thread, before the logo's is there, so that
+        // the log can say on the drive that this call has returned.
+        log_.step("start, next are the first events:");
+        sysUtilCheckCallback();
+        // Nothing has begun that has to be ended, and without the logo's thread nobody else would see it soon.
+        if (exitAsked) {
+            screen_.stop();
+            end_program(quitWriteMilliseconds);
+        }
+        log_.step("start, next is the logo:");
         try {
             const int unit = startup::mark_unit(static_cast<int>(display_height));
             const size_t side = static_cast<size_t>(unit) * 28;
@@ -400,9 +380,16 @@ public:
                 .giveUp =
                     [this] {
                         screen_.stop();
-                        sysProcessExit(0);
+                        end_program(quitWriteMilliseconds);
                     },
                 .quitLimit = quitMilliseconds * 1000,
+                // The console holds the logo's thread. That one may be at the RSX's commands, so nothing more for the screen.
+                .hangs =
+                    [this] {
+                        log_.event("FAIL the logo's thread hasn't ended, waited ms:", logoMilliseconds);
+                        end_program(failureWriteMilliseconds);
+                    },
+                .endLimit = logoMilliseconds * 1000,
                 .microseconds = [] { return static_cast<int64_t>(sysGetSystemTime()); },
                 .sleep = [](int milliseconds) { usleep(static_cast<useconds_t>(milliseconds) * 1000); }});
             // Before the main thread, as its pictures are due at a time. It mostly waits for the TV.
@@ -462,20 +449,25 @@ std::string small_file(const std::string& path) {
 
 class Program {
 public:
+    explicit Program(Log& log) : log_(log) {}
     void run() {
-        theLog = &log_;
+        log_.step("start, next are SDL and the memory for the screen:");
         ps3::Keyboard::set_log([](const char* line) { theLog->add(line); });
         const bool screen = screen_.start([this] { logo_.start(); });
         log_.add("free memory in KB:", free_kilobytes());
         if (screen) {
+            log_.step("start, next is the files' module:");
             sysModuleLoad(SYSMODULE_FS);
-            next_step("start, next is the network:", 1);
-            const int net = netInitialize(), control = netCtlInit();
+            log_.step("start, next is the network:");
+            const int net = netInitialize();
+            log_.step("start, next is the network's state:");
+            const int control = netCtlInit();
             log_.add("network start:", net != 0 ? net : control);
-            next_step("start, next are the app's files:", 2);
+            log_.step("start, next are the app's files:");
             shell_.set_logo(small_file(logoPath));
             start_app();
             log_.add("started, free memory in KB:", free_kilobytes());
+            log_.step("start, next is the end of the logo:");
             logo_.ready();
             while (!exitAsked) frame();
             quit();
@@ -483,26 +475,25 @@ public:
             netDeinitialize();
         } else {
             logo_.stop();
-            log_.add("FAIL the screen or a font:", 0);
-            log_.write();
+            log_.event("FAIL the screen or a font:", 0);
+            screen_.stop();
+            end_program(failureWriteMilliseconds);
         }
         screen_.stop();
-    }
-
-private:
-    // Written at once: when the step hangs, the log ends with it.
-    void next_step(const char* what, int number) {
-        log_.event(what, number);
+        // trace: the next run can come right after this one, and the console may still be busy with what this one leaves.
+        log_.event("quit, all is closed, after ms:", now() - exitAskedAt);
         log_.write();
     }
 
+private:
     void start_app() {
+        log_.step("start, next are the certificates:");
         problem_ = certificates_problem();
         std::array<uint8_t, 16> random = {};
         if (problem_.empty() && sysGetRandomNumber(random.data(), random.size()) != 0)
             problem_ = "The PS3 gave no random numbers. Restart the PS3 and try again.";
         if (!problem_.empty()) return;
-        next_step("start, next are the account and the queue:", 3);
+        log_.step("start, next are the account and the queue:");
         app_ = std::make_unique<rb::App>(rb::Outside{
             .files = files_,
             .http = [this, next = size_t{0}]() mutable { return rb::curl_http(rootsPath, &stopping_, &activities_.at(next++)); },
@@ -516,6 +507,7 @@ private:
             .random = random,
             .log = [this](const char* what, long long value) { log_.add(what, value); },
             .smallCover = [this](std::string_view file) { return decoder_.small_cover(file); }});
+        log_.step("start, next are the threads:");
         if (!decoder_.ready() || !start_threads())
             problem_ = std::string("The PS3 has no room left to run ") + appName + ". Close " + appName + " and start it again.";
     }
@@ -596,7 +588,10 @@ private:
             allFrames_ += took;
             ++drawn_;
             screen_.show(time);
-            pageShown_ = true;
+            if (!std::exchange(pageShown_, true)) {
+                log_.event("start, the first page is shown, its frame took ms:", now() - time);
+                log_.started();
+            }
         } else {
             screen_.show_again(time);
         }
@@ -701,7 +696,7 @@ private:
         app_.reset();
     }
 
-    Log log_;
+    Log& log_;
     std::array<rb::Activity, 3> activities_;  // in the order of rb::Worker
     RequestLog requests_{activities_};
     Screen screen_{log_};
@@ -731,10 +726,16 @@ private:
 
 #ifndef RB_SPEED_TEST  // speed_ps3.cpp includes this file and has its own
 int main() {
+    disk::make_folder(std::string(rb::data_folder()));  // the log is in it
+    static Log log(logPath, oldLogPath, olderLogPath);  // end_program can leave a thread at it
+    theLog = &log;
+    log.add("start, ms since the PS3 was turned on:", log.began());  // trace: with the log before, the time since the run before
+    log.step("start, next are the console's events:");
     sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, system_event, nullptr);
+    log.step("start, next are the pads:");
     ioPadInit(7);
-    disk::make_folder(std::string(rb::data_folder()));
-    Program().run();
+    log.step("start, next are the program's parts:");
+    Program(log).run();
     return 0;
 }
 #endif

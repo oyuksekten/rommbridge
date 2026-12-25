@@ -922,7 +922,10 @@ int main() {
         note("FAIL no memory for the screen");
         return 1;
     }
-    init_screen_at(host, HOST_SIZE, VIDEO_RESOLUTION_720);
+    if (const int made = init_screen_at(host, HOST_SIZE, VIDEO_RESOLUTION_720); made != 1) {
+        note(format("FAIL the screen, 0 is no answer from the RSX: %d", made));
+        return 1;
+    }
     setRenderTarget(curr_fb);
     note(format("screen %u x %u", static_cast<unsigned>(display_width), static_cast<unsigned>(display_height)));
 

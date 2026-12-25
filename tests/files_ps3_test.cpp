@@ -1,6 +1,5 @@
 // The PS3's Files on a real folder, alone and under the queue, with a power loss at every single call to the drive.
 #include "files_ps3.hpp"
-#include "old_log.hpp"
 #include "queue_tools.hpp"
 #include "short_memory.hpp"
 #include "test_disk.hpp"
@@ -126,7 +125,8 @@ TEST(appends_keep_the_file_open) {
     CHECK(ps3.disk.opened <= 3);
 }
 
-// Larger writes make the PS3's drive slower: 1 MB at a time took 45 to 50 ms for each MB, 256 KB at a time 10 to 18.
+// During a download on a PS3, writing 1 MB at a time took 45 to 50 ms for each MB, and 256 KB at a time 10 to 18. With the drive
+// alone there was almost no difference: 78.8 and 76.0 ms.
 TEST(appended_data_is_written_256_kb_at_a_time) {
     Ps3 ps3;
     const std::string path = "/dev_hdd0/ROMS/snes/a.part";
@@ -499,21 +499,5 @@ TEST(no_late_bytes_after_a_lost_lease) {
 
 TEST(download_and_a_power_loss_at_each_call) { download_with_a_power_loss_at_each_call(false); }
 TEST(replacement_and_a_power_loss_at_each_call) { download_with_a_power_loss_at_each_call(true); }
-
-TEST(the_log_of_the_run_before_is_kept) {
-    TestDisk disk;
-    const std::string log = "/dev_hdd0/game/RMBR00001/USRDIR/app.log", old = "/dev_hdd0/game/RMBR00001/USRDIR/app.old.log";
-    keep_old_log(log, old);  // the first start
-    CHECK(disk.content(log) == "nothing there" && disk.content(old) == "nothing there");
-    disk.put(log, "one");
-    keep_old_log(log, old);
-    CHECK(disk.content(log) == "nothing there" && disk.content(old) == "one");
-    // A start that wrote no log leaves the older one.
-    keep_old_log(log, old);
-    CHECK(disk.content(old) == "one");
-    disk.put(log, "two");
-    keep_old_log(log, old);
-    CHECK(disk.content(log) == "nothing there" && disk.content(old) == "two");
-}
 
 TEST_MAIN

@@ -214,7 +214,7 @@ private:
     }
 
     const speed::Sizes sizes_;
-    Log unwritten_;  // the app's log belongs to the app: nothing calls its write
+    Log unwritten_;  // without a file: the app's log belongs to the app
     Screen screen_{unwritten_};
     rb::Activity activity_;
     CoverDecoder decoder_{[](const Cover&) { return std::string(); }};
