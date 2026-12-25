@@ -251,22 +251,35 @@ TEST(leaving_while_the_start_hangs_ends_the_program) {
 TEST(what_was_pressed_before_the_page_does_nothing) {
     rb::View view;
     view.keys = {{rb::Key::Ok, "x"}};
-    // From when to when Cross is down. The page is whole after look 0.
-    const auto presses = [&](int from, int to) {
+    // From when to when Cross is down. The page is whole after look 0, and with the logo it fades in there.
+    const auto presses = [&](int from, int to, bool logo = false) {
         Rig rig;
+        if (logo) {
+            rig.start();
+            rig.wait_for_picture();
+            rig.logo.ready();
+            CHECK(rig.logo.fades());
+            rig.draw_page();
+        }
         Buttons buttons(false);
         int keys = 0;
         for (int look = 0; look < 12; ++look) {
             const uint32_t held = look >= from && look < to ? uint32_t{PadCross} : 0;
             keys += static_cast<int>(buttons.press(held, look * 16, view, rig.logo.buttons_count()).size());
-            if (look == 0) rig.show_page();
+            if (look > 0) continue;
+            const int before = rig.shown;
+            rig.show_page();
+            CHECK(rig.shown - before > (logo ? 5 : 0));
         }
         return keys;
     };
     CHECK(presses(-5, 0) == 0);  // pressed and let go during the logo
     CHECK(presses(0, 1) == 0);
     CHECK(presses(0, 8) == 0);   // let go on the page
-    CHECK(presses(1, 8) == 0);   // pressed during the fade
+    CHECK(presses(1, 8) == 0);
+    CHECK(presses(1, 8, true) == 0);  // pressed during the fade
+    CHECK(presses(0, 8, true) == 0);
+    CHECK(presses(3, 8, true) == 1);
     CHECK(presses(3, 8) == 1);   // on the page
 }
 
