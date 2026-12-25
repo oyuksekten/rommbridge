@@ -17,7 +17,7 @@ windows_path() { (cd "$1" && { pwd -W 2>/dev/null || pwd; }); }
 MSYS_NO_PATHCONV=1 docker run --rm --cpuset-cpus 0-1 --memory 2g --memory-swap 2g --network none \
   -v "$(windows_path "$repo"):/work:ro" -v "$(windows_path "$out"):/out" sb-hosttest:local bash -euc '
 cd /work
-g++ -std=c++23 -O2 -Wall -Wextra -Werror -Ips3/source tests/startup_preview.cpp ps3/source/startup_mark.cpp -o /tmp/preview
+g++ -std=c++23 -O2 -Wall -Wextra -Werror -Icore/include tests/startup_preview.cpp core/source/startup_mark.cpp -o /tmp/preview
 mkdir /tmp/p
 convert /out/home.png -resize "1280x720!" -depth 8 /tmp/page.ppm
 /tmp/preview /tmp/p /tmp/page.ppm

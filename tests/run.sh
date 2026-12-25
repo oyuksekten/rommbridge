@@ -82,7 +82,7 @@ build() {
   if [ ${#tests[@]} -eq 0 ]; then return 0; fi
   core=(core/source/*.cpp shared/ui/sbui/nav.cpp)
   # The parts of the console's app that use nothing of the console.
-  if [ "$console" = ps3 ]; then core+=(ps3/source/{covers,files_ps3,input,layout,speed,speed_wraps,startup_mark}.cpp); fi
+  if [ "$console" = ps3 ]; then core+=(ps3/source/{covers,files_ps3,input,layout,speed,speed_wraps}.cpp); fi
   if [ "$console" = psp ]; then core+=(psp/source/{choice,files_psp,canvas,glyphs,input,layout,log,pictures,pilot,power,shell,wifi}.cpp
     shared/psp/source/dns_message.cpp shared/qrcodegen/qrcodegen.c shared/ui/ps/keyboard_text.cpp); fi
   printf '%s\n' "${core[@]}" "${tests[@]}" | in_parallel "compile $console"

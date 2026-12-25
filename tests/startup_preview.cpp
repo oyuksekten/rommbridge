@@ -1,6 +1,6 @@
 // Pictures of the start-up logo at 720 lines, see startup_preview.sh. The app's own code draws them.
-#include "fade.hpp"
-#include "startup_mark.hpp"
+#include "rb/fade.hpp"
+#include "rb/startup_mark.hpp"
 
 #include <algorithm>
 #include <chrono>

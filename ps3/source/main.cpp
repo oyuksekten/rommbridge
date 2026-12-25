@@ -1,16 +1,16 @@
 // RomMBridge for PS3: starts the console's parts, reads the pad, shows App's View and runs App's threads.
 #include "covers.hpp"
 #include "disk.hpp"
-#include "fade.hpp"
 #include "files_ps3.hpp"
 #include "input.hpp"
 #include "keyboard.hpp"
 #include "log.hpp"
-#include "logo_player.hpp"
 #include "lookup.hpp"
 #include "overlay.hpp"
 #include "ps/gfx.hpp"
 #include "rb/app.hpp"
+#include "rb/fade.hpp"
+#include "rb/logo_player.hpp"
 #include "rb/name.hpp"
 #include "request_log.hpp"
 #include "rsxutil.h"
@@ -341,7 +341,7 @@ private:
     sysProcessExit(0);
 }
 
-// ---- The logo while the app starts (logo_player.hpp)
+// ---- The logo while the app starts (rb/logo_player.hpp)
 
 class StartLogo {
 public:

@@ -1,7 +1,7 @@
 // The start-up logo on a thread of its own, so that a slow step of the start can't hold up its pictures. From SaveBridge's
 // LogoPlayer (shared/ORIGIN.md). The thread, the clock and the screen are handed in, so the PC tests cover it.
 #pragma once
-#include "startup_mark.hpp"
+#include "rb/startup_mark.hpp"
 
 #include <algorithm>
 #include <atomic>
