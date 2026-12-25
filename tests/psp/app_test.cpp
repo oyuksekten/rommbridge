@@ -91,7 +91,7 @@ TEST(home_has_eight_tiles_the_free_space_and_a_search) {
     CHECK(label(psp.view(), Key::Search) == "Search all");
     psp.press(Key::Search).type("eta");
     CHECK(psp.view().kind == Kind::Library && psp.view().cells.size() == 1 && psp.view().cells[0].name == "Beta");
-    CHECK(psp.view().cells[0].console == "PlayStation Portable");
+    CHECK(psp.view().cells[0].console == "PSP");
 }
 
 TEST(a_library_has_seven_games_and_keeps_its_view) {
@@ -186,7 +186,7 @@ TEST(the_page_of_a_game) {
     psp.start();
     psp.open_library().to_game("Delta").press(Key::Ok);
     View view = psp.view();
-    CHECK(view.kind == Kind::Game && view.title == "Delta" && view.detail == "PlayStation Portable" && about_a_psp(view));
+    CHECK(view.kind == Kind::Game && view.title == "Delta" && view.detail == "PSP" && about_a_psp(view));
     CHECK(view.rows.at(0).text == "300 MB, about 10 min" && view.rows.at(1).text == "Download" && view.cursor == 1);
     CHECK(view.rows.at(2).text == "Goes to ISO");
 
@@ -968,6 +968,45 @@ TEST(short_memory_on_the_way_to_the_question) {
     psp.pass(1);
     if (psp.view().title != "Downloads") psp.to_tab("Downloads");
     CHECK(psp.view().rows.size() == 1 && psp.holds("ms0:/ISO/Own.iso"));
+}
+
+// ---- Held keys
+
+TEST(a_held_key_only_moves) {
+    constexpr Key acts[] = {Key::Ok, Key::Back, Key::Select, Key::Search, Key::Downloads, Key::ChangeView, Key::Sort};
+    Psp psp;
+    for (const char* name : {"Delta", "Epsilon", "Eta", "Iota", "Kappa", "Lambda"}) psp.add(name, 1000);
+    psp.start();
+    const auto nothing = [&] {
+        const View before = psp.view();
+        for (const Key key : acts) {
+            psp.app->key(key, true);
+            psp.settle();
+            CHECK(psp.view() == before);
+        }
+    };
+    nothing();  // Home
+    psp.open_library();
+    nothing();
+    psp.app->key(Key::Down, true);
+    CHECK(psp.view().first + psp.view().cursor == 1);
+    psp.app->key(Key::Next, true);
+    CHECK(psp.view().first + psp.view().cursor > 1);
+    psp.app->key(Key::Previous, true);
+    const int at = psp.view().first + psp.view().cursor;
+    psp.app->key(Key::NextLetter, true);
+    CHECK(psp.view().first + psp.view().cursor > at);
+    psp.press(Key::Ok);
+    nothing();  // a game
+    psp.press(Key::Back).press(Key::Search);
+    CHECK(psp.view().keyboard);
+    nothing();
+    psp.app->cancel_text();
+    psp.press(Key::Downloads);
+    nothing();
+    psp.app->key(Key::NextTab, true);
+    CHECK(psp.view().title == "Settings");
+    nothing();
 }
 
 TEST_MAIN

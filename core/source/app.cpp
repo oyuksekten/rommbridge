@@ -271,7 +271,7 @@ public:
     }
 
     void key(Key key, bool repeated) {
-        if (!ready()) return;
+        if (!ready() || (repeated && !moves(key))) return;
         const std::lock_guard<Lock> guard(lock_);
         if (!keyboard_) key_on_page(key, repeated);
         else if (key == Key::Back) keyboard_.reset();
@@ -968,6 +968,29 @@ private:
         busy_ = true;
     }
 
+    // Held down, only these count again.
+    static bool moves(Key key) {
+        switch (key) {
+            case Key::Up:
+            case Key::Down:
+            case Key::Left:
+            case Key::Right:
+            case Key::Previous:
+            case Key::Next:
+            case Key::PreviousLetter:
+            case Key::NextLetter:
+            case Key::PreviousTab:
+            case Key::NextTab: return true;
+            case Key::Ok:
+            case Key::Back:
+            case Key::Select:
+            case Key::Search:
+            case Key::Downloads:
+            case Key::ChangeView:
+            case Key::Sort: return false;
+        }
+        return false;
+    }
     // For what is on top, when the keyboard is closed.
     void key_on_page(Key key, bool repeated) {
         const Screen screen = top();
@@ -2405,7 +2428,7 @@ private:
         view.detail = view.detail.empty() ? page_of(screen).detail : view.detail;
         if (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Summary) view.detail = free;
         if (screen == Screen::Own && own_page<FirstFoldersPage>()) view.detail = free;
-        if (screen == Screen::Game) view.detail = game_.rom.console.empty() ? platform_.name : game_.rom.console;
+        if (screen == Screen::Game) view.detail = short_console(game_.rom.console.empty() ? platform_.name : game_.rom.console);
         if (screen == Screen::Downloads) {
             view.detail = downloads_text(items_, progress());
             const bool nothing = items_.empty() && held_.empty() && !changes_are_lost();
@@ -3034,6 +3057,8 @@ private:
         return result;
     }
 
+    // On a PSP there is little room, and its players know it by this name. Another name that the player gave it stays.
+    static std::string short_console(const std::string& name) { return !sideMenu && name == "PlayStation Portable" ? "PSP" : name; }
     Cell cell(const Game& game) const {
         return {.id = game.rom.id,
                 .name = game.rom.name,
@@ -3042,7 +3067,7 @@ private:
                 .coverReady = cover_ready(game.rom.cover),
                 .onThisPs3 = game.onThisPs3,
                 .selected = std::ranges::any_of(selected_, [&](const Game& g) { return g.rom.id == game.rom.id; }),
-                .console = all_consoles() ? game.rom.console : "",
+                .console = all_consoles() ? short_console(game.rom.console) : "",
                 .time = time_for(game)};
     }
 

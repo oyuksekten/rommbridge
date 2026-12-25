@@ -550,4 +550,20 @@ TEST(home_loads_again_when_the_network_is_back) {
     CHECK(psp.site.count("/api/platforms") == asked);
 }
 
+TEST(a_held_ok_deletes_nothing) {
+    Psp psp;
+    psp.add("Large", 300'000);
+    psp.fill_stick({"Copper Kid"}, 100'000);
+    psp.start();
+    psp.download_one("Large").press(Key::Ok).press(Key::Downloads);
+    CHECK(psp.view().title == "Delete 1 game?");
+    for (int i = 0; i < 10 && at_cursor(psp) != "Delete and download"; ++i) psp.press(Key::Down);
+    const View before = psp.view();
+    CHECK(at_cursor(psp) == "Delete and download");
+    for (int i = 0; i < 5; ++i) psp.app->key(Key::Ok, true);
+    CHECK(psp.view() == before && !psp.ticked("Copper Kid"));
+    psp.press(Key::Ok).download();
+    CHECK(!psp.holds("ms0:/ISO/Copper Kid.iso"));
+}
+
 TEST_MAIN
