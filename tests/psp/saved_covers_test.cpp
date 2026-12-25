@@ -1,6 +1,7 @@
 // The covers on the memory stick: they come back whole or not at all, whatever happens to the files.
 #include "check.hpp"
 #include "memory_files.hpp"
+#include "stick_files.hpp"
 #include "../../core/source/saved_covers.hpp"
 
 #include <chrono>
@@ -389,6 +390,29 @@ TEST(delete_takes_only_its_own_files) {
         if (call == "remove") covers.files.failAt = covers.files.calls + 1;
     };
     CHECK(!covers.saved->remove_all() && covers.saved->used() != 0);
+}
+
+// With the PSP's own Files, while the queue writes a game between two covers, and lets go of all files when it stops.
+TEST(on_the_psp_s_files) {
+    Psp psp;
+    psp.disk.put(data + "/x", "");
+    const auto saved = [&] { return SavedCovers(*psp.files, folder, [] { return uint64_t{100}; }); };
+    {
+        SavedCovers covers = saved();
+        for (int i = 1; i <= 100; ++i) {
+            CHECK(psp.files->append("ms0:/game", "part of a game"));
+            CHECK(covers.save(home, cover(i), picture(i), From::All) == Saved::Ok);
+            if (i % 10 == 0) psp.files->drop();
+        }
+    }
+    psp.restart();
+    SavedCovers covers = saved();
+    while (covers.read_on(home, "snes")) {}
+    std::string found;
+    for (int i = 1; i <= 100; ++i) CHECK(covers.read(home, cover(i), found) == Read::Ok && found == picture(i));
+    CHECK(covers.count() && covers.used() > 100 * usual && covers.remove_all() && covers.used() == 0);
+    std::vector<std::string> names;
+    CHECK(psp.files->list(folder, names) != FileResult::Failed && names.empty());
 }
 
 // Consoles with thousands of covers. The small pictures only make the test quick: a part ends at 200 covers.

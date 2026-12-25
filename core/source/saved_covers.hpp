@@ -39,6 +39,7 @@ class SavedCovers {
 public:
     static constexpr uint64_t partBytes = 4 << 20;
     static constexpr uint64_t room = 256ull << 20;  // stays free on the drive
+    static constexpr uint64_t coverBytes = 91 * 512;  // what a cover of a PSP takes, with its head
     static constexpr uint64_t pauseSeconds = 10;    // after a failure the stick isn't asked for this long
 
     // Unread: call read_on first. Away: the stick can't be read now.
@@ -56,6 +57,8 @@ public:
     // origin: of the server, as origin_of gives it.
     // Reads the next part of what is saved for the console. False when there is nothing left to read, or the stick is away.
     bool read_on(const std::string& origin, const std::string& console);
+    // How many covers of the console are saved, as far as it was read.
+    size_t saved(const std::string& origin, const std::string& console);
     // Uses no files.
     Known look(const std::string& origin, const CoverName&);
     Read read(const std::string& origin, const CoverName&, std::string& picture);

@@ -162,12 +162,12 @@ TEST(why_a_cover_has_no_picture) {
         return counts_line;
     };
     const std::string start = "covers: 0 fetched, 0 failed, 0 offline; ";
-    CHECK(line(png(240, 360)) == start + "1 opened, 0 not a PNG, 0 too large, 0 damaged or no memory");
-    CHECK(line("RIFF....WEBP") == start + "0 opened, 1 not a PNG, 0 too large, 0 damaged or no memory");
-    CHECK(line(png(1001, 100)) == start + "0 opened, 0 not a PNG, 1 too large, 0 damaged or no memory");
-    CHECK(line(png(60, 90).substr(0, 70)) == start + "0 opened, 0 not a PNG, 0 too large, 1 damaged or no memory");
+    CHECK(line(png(240, 360)) == start + "1 opened, 0 not a PNG, 0 too large, 0 damaged or no memory; 0 saved, 0 not saved, 0 read in 0 ms");
+    CHECK(line("RIFF....WEBP") == start + "0 opened, 1 not a PNG, 0 too large, 0 damaged or no memory; 0 saved, 0 not saved, 0 read in 0 ms");
+    CHECK(line(png(1001, 100)) == start + "0 opened, 0 not a PNG, 1 too large, 0 damaged or no memory; 0 saved, 0 not saved, 0 read in 0 ms");
+    CHECK(line(png(60, 90).substr(0, 70)) == start + "0 opened, 0 not a PNG, 0 too large, 1 damaged or no memory; 0 saved, 0 not saved, 0 read in 0 ms");
     memory = 1'000'000;
-    CHECK(line(png(240, 360)) == start + "0 opened, 0 not a PNG, 0 too large, 1 damaged or no memory");
+    CHECK(line(png(240, 360)) == start + "0 opened, 0 not a PNG, 0 too large, 1 damaged or no memory; 0 saved, 0 not saved, 0 read in 0 ms");
 }
 
 // Memory from new runs out as well.

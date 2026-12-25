@@ -290,6 +290,11 @@ void SavedCovers::finish(Shelf& shelf) {
 
 // ---- Covers
 
+size_t SavedCovers::saved(const std::string& origin, const std::string& console) {
+    const std::lock_guard<Lock> guard(lock_);
+    return shelf_of(origin, console).covers.size();
+}
+
 SavedCovers::Known SavedCovers::look(const std::string& origin, const CoverName& name) {
     const std::lock_guard<Lock> guard(lock_);
     if (away()) return Known::Away;

@@ -370,7 +370,7 @@ Api Romm::platforms(std::vector<Platform>& result) {
 Api Romm::roms(const RomQuery& query, int offset, int limit, RomPage& page) {
     page = {};
     return guarded(Api::BadReply, [&] {
-        std::string url = account_.origin + "/api/roms?with_files=true&with_char_index=" + (query.letters ? "true" : "false") +
+        std::string url = account_.origin + "/api/roms?with_files=" + (query.files ? "true" : "false") + "&with_char_index=" + (query.letters ? "true" : "false") +
                           "&with_rom_id_index=false&with_provider_metadata=false&order_by=" + std::string(order_of(query.sort)) +
                           "&offset=" + std::to_string(offset) + "&limit=" + std::to_string(limit);
         for (const int id : query.platformIds) url += "&platform_ids=" + std::to_string(id);

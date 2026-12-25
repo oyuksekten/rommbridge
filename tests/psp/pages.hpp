@@ -465,5 +465,51 @@ inline std::vector<Shot> all_shots() {
         psp.go_to("Disconnect").press(Key::Ok);
         keep(psp, "disconnect");
     }
+
+    // ---- Covers
+    {
+        Sample psp;
+        psp.open().press(Key::ChangeView).press(Key::ChangeView);
+        psp.to_tab("Settings").go_to("Covers").press(Key::Ok);
+        keep(psp, "covers");
+        psp.files.space = 400 * MB;
+        psp.go_to("Download all").press(Key::Ok);
+        keep(psp, "question-covers");
+        psp.app->key(Key::Right);
+        psp.app->key(Key::Ok);
+        // One page of the list, without the covers.
+        psp.app->work(Worker::Jobs);
+        psp.app->work(Worker::Jobs);
+        ++psp.clock;
+        psp.app->tick();
+        keep(psp, "covers-going");
+        psp.app->hold("Battery is low. Connect the charger.");
+        psp.pass(1);
+        keep(psp, "covers-battery-low", {.battery = 12});
+        psp.app->hold("");
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.pass(2);
+        keep(psp, "covers-no-server");
+        psp.pass(200);
+        keep(psp, "covers-stopped");
+        psp.go_to("Delete").press(Key::Ok);
+        keep(psp, "question-covers-delete");
+    }
+    {
+        Sample psp;
+        psp.start();
+        psp.open_library("Super Nintendo").to_game("Copper Kid 2").press({Key::Ok, Key::Ok});
+        psp.files.space = 240 * MB;
+        psp.to_tab("Settings").go_to("Covers").press(Key::Ok);
+        psp.go_to("Download all").press(Key::Ok);
+        keep(psp, "question-covers-no-room");
+        psp.press({Key::Right, Key::Ok}).pass(1);
+        keep(psp, "covers-after-games");
+        psp.press(Key::Back);
+        keep(psp, "settings-covers-left");
+        psp.press({Key::PreviousTab, Key::Select, Key::NextTab}).pass(3);
+        psp.go_to("Covers").press(Key::Ok);
+        keep(psp, "covers-no-room");
+    }
     return shots;
 }

@@ -75,6 +75,7 @@ struct Site {
     std::function<rb::Reply(const std::string& url)> icon = [](const std::string&) { return rb::Reply{404, ""}; };
     std::string noMemoryFor;  // requests with this in their address throw bad_alloc, unless it is empty
     std::function<void()> afterPage;  // after each page of games, for changes in the library
+    std::string coverTime;    // covers have RomM's own paths, with this as their "?ts="
     bool hold = false;        // requests wait until it is false again
     int held = 0;
 
@@ -145,7 +146,15 @@ private:
         const size_t start = at + name.size() + 1;
         return url.substr(start, url.find('&', start) - start);
     }
-    static std::string json(const Game& game) {
+    std::string cover_of(const Game& game) const {
+        const std::string id = std::to_string(game.id), folder = "/assets/romm/resources/roms/";
+        if (!game.cover) return "null";
+        if (game.webpCover) return '"' + folder + "1/" + id + "/cover/small.webp?ts=1\"";
+        if (coverTime.empty()) return "\"/covers/" + id + ".png\"";
+        const std::string console = game.slug == "psp" ? "10/" : game.slug == "psx" ? "5/" : "2/";
+        return '"' + folder + console + id + "/cover/small.png?ts=" + coverTime + '"';
+    }
+    std::string json(const Game& game) const {
         std::string files;
         for (const GameFile& f : game.files)
             files += std::string(files.empty() ? "" : ",") + R"({"id":)" + std::to_string(f.id) + R"(,"file_name":")" + f.name +
@@ -161,7 +170,7 @@ private:
         return R"({"id":)" + id + R"(,"name":")" + game.name + R"(","fs_name":")" + game.fsName + R"(","platform_slug":")" + game.slug +
                R"(","platform_display_name":")" + console +
                R"(","full_path":"roms/x/)" + id + R"(","path_cover_small":)" +
-               (!game.cover ? "null" : game.webpCover ? "\"/assets/romm/resources/roms/1/" + id + "/cover/small.webp?ts=1\"" : "\"/covers/" + id + ".png\"") + R"(,"missing_from_fs":false,"files":[)" + files + "]}";
+               cover_of(game) + R"(,"missing_from_fs":false,"files":[)" + files + "]}";
     }
     // The games are in the order of their names. A game with a higher id came later.
     static void sort(std::vector<const Game*>& found, const std::string& by, bool down) {

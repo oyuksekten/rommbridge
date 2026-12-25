@@ -57,6 +57,7 @@ struct RomQuery {
     std::string search = {};
     Sort sort = Sort::NameUp;
     bool letters = false;  // ask for them too. RomM has them only for the two sorts by name
+    bool files = true;     // false: Rom::files stays empty, and the answer is much shorter
 };
 struct RomPage {
     std::vector<Rom> items;
