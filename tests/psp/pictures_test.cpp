@@ -140,7 +140,7 @@ TEST(why_a_cover_has_no_picture) {
         decoder.take();
         return counts.take();
     };
-    const std::string start = "covers: 0 fetched, 0 failed; ";
+    const std::string start = "covers: 0 fetched, 0 failed, 0 offline; ";
     CHECK(line(png(240, 360)) == start + "1 opened, 0 not a PNG, 0 too large, 0 damaged or no memory");
     CHECK(line("RIFF....WEBP") == start + "0 opened, 1 not a PNG, 0 too large, 0 damaged or no memory");
     CHECK(line(png(1001, 100)) == start + "0 opened, 0 not a PNG, 1 too large, 0 damaged or no memory");

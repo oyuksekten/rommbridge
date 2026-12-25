@@ -62,7 +62,7 @@ private:
 };
 
 // When to look at the drive of the games, and when the player hears that it is gone. The PSP's stick is always away for a moment
-// around sleep, so it has to be missing in several looks in a row while the PSP is awake. Looks are counted and not time, because
+// around sleep, so it has to be missing in several looks in a row while the PSP is awake and the page can be seen. Looks are counted and not time, because
 // the clock can jump over the sleep.
 class DriveWatch {
 public:
@@ -74,9 +74,10 @@ public:
         next_ = now + every;
         return true;
     }
-    // awake: it isn't about to sleep. True when `there` has changed.
-    bool seen(bool there, bool awake, int64_t now, Notice& notice) {
-        if (there || !awake) missing_ = 0;
+    // awake: it isn't about to sleep. covered: a window of the PSP is open, so nobody would see the notice. True when `there` has
+    // changed.
+    bool seen(bool there, bool awake, bool covered, int64_t now, Notice& notice) {
+        if (there || !awake || covered) missing_ = 0;
         else if (missing_ < looks && ++missing_ == looks) notice.say(drive_notice(), now);
         if (there) notice.take_back(drive_notice());
         return std::exchange(there_, there) != there;

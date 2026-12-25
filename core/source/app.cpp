@@ -627,7 +627,9 @@ private:
         PictureFile picture;
         const Api api = Romm(*coversHttp_, account).cover(rom, picture.file);
         picture.failed = api != Api::Ok && api != Api::BadReply;
-        if (coverCounts_) coverCounts_->add(api == Api::Ok ? CoverCounts::Fetched : CoverCounts::Failed);
+        if (coverCounts_) coverCounts_->add(api == Api::Ok        ? CoverCounts::Fetched
+                                             : api == Api::Offline ? CoverCounts::Offline
+                                                                   : CoverCounts::Failed);
         const std::lock_guard<Lock> guard(lock_);
         if ((picture.failed && returns != networkReturns_) || account.token != account_now().token) return true;
         if (std::ranges::contains(covers_near(), rom.cover)) covers_[rom.cover] = std::move(picture);
@@ -1323,7 +1325,7 @@ private:
             std::string& message = page(screen_).message;
             if (api == Api::Ok)
                 show_code(origin, std::move(code));
-            else if (api == Api::Offline && romm.name_missing())
+            else if (api == Api::Offline && romm.name_missing() && !may_be_a_home_name(origin))
                 message = "This address doesn't exist. Check the spelling.";  // over HTTP it doesn't either
             else if (api == Api::Offline && !httpOrigin.empty())
                 after_question([this, origin, httpOrigin] { ask_for_http(origin, httpOrigin); });

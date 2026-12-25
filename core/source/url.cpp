@@ -89,6 +89,16 @@ std::string address_on(std::string_view origin, std::string_view address) {
     return std::string(origin) + (path.starts_with('/') ? "" : "/") + std::string(path);
 }
 
+bool may_be_a_home_name(std::string_view origin) {
+    const size_t mark = origin.find("://");
+    if (mark == origin.npos) return false;
+    std::string_view name = origin.substr(mark + 3);
+    name = name.substr(0, name.rfind(':'));
+    if (name.ends_with('.')) name.remove_suffix(1);
+    constexpr std::string_view endings[] = {".local", ".lan", ".home", ".internal", ".home.arpa"};
+    return !name.contains('.') || std::ranges::any_of(endings, [&](std::string_view ending) { return name.ends_with(ending); });
+}
+
 std::string file_address(std::string_view origin, int romId, int fileId, std::string_view fileName) {
     if (!is_origin(origin)) return {};
     return std::string(origin) + "/api/roms/" + std::to_string(romId) + "/content/" + percent_encode(fileName) +

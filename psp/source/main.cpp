@@ -504,7 +504,7 @@ private:
     void watch_drive(int64_t time) {
         if (!drive_.due(time)) return;
         const bool there = files_.present();  // App hears it at once
-        if (drive_.seen(there, !pilot_.hurry(), time, notice_)) log_.add("the games' drive is there:", there);
+        if (drive_.seen(there, !pilot_.hurry(), display_.open(), time, notice_)) log_.add("the games' drive is there:", there);
     }
 
     void note_memory() {

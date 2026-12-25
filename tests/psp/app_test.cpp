@@ -39,6 +39,20 @@ TEST(a_name_that_does_not_exist) {
     CHECK(psp.view().title == "Use HTTP?");
 }
 
+// A name of the player's own network: the PSP can have asked a server that doesn't know it.
+TEST(a_name_that_only_the_home_network_knows) {
+    for (const char* address : {"https://nas", "https://romm.lan:8443"}) {
+        Psp psp(false);
+        psp.site.missingNames = {"nas", "romm.lan"};
+        psp.start().pair_with(address);
+        CHECK(has(psp.view().message, "can't be reached"));
+    }
+    Psp psp(false);
+    psp.site.missingNames = {"nas"};
+    psp.start().pair_with("nas");
+    CHECK(psp.view().title == "Use HTTP?");
+}
+
 // The address was right once, so the network is at fault, or the server's name has ended.
 TEST(a_name_that_is_gone_after_pairing) {
     Psp psp;
@@ -68,8 +82,13 @@ TEST(covers_are_counted_for_the_log) {
     psp.site.replies["/covers/11.png"] = {404, ""};
     psp.start();
     psp.open_library();
-    CHECK(counts.take() == "covers: 2 fetched, 1 failed; 0 opened, 0 not a PNG, 0 too large, 0 damaged or no memory");
+    CHECK(counts.take() == "covers: 2 fetched, 1 failed, 0 offline; 0 opened, 0 not a PNG, 0 too large, 0 damaged or no memory");
     CHECK(counts.take().empty());
+    psp.site.nets[origin + "/covers/"] = rb::Net::Offline;
+    psp.start();
+    psp.site.nets[origin + "/covers/"] = rb::Net::Offline;
+    psp.open_library();
+    CHECK(counts.take().starts_with("covers: 0 fetched, 0 failed, 3 offline; "));
 }
 
 // ---- Tabs

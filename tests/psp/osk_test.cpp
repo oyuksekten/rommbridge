@@ -87,11 +87,11 @@ TEST(a_stick_that_is_away_around_sleep_is_not_told) {
         Notice notice;
         DriveWatch drive;
         CHECK(drive.due(0) && !drive.due(DriveWatch::every - 1));
-        CHECK(!drive.seen(true, true, 0, notice));
-        CHECK(drive.due(60'000) && drive.seen(false, !knowsOfSleep, 60'000, notice));  // the log hears it at once
+        CHECK(!drive.seen(true, true, false, 0, notice));
+        CHECK(drive.due(60'000) && drive.seen(false, !knowsOfSleep, false, 60'000, notice));  // the log hears it at once
         CHECK(notice.at(60'000).empty() && !drive.due(60'200));
         drive.woke();
-        CHECK(drive.due(60'200) && drive.seen(true, true, 60'200, notice));
+        CHECK(drive.due(60'200) && drive.seen(true, true, false, 60'200, notice));
         for (int64_t time = 60'200; time < 70'000; time += 100) CHECK(notice.at(time).empty());
     }
 }
@@ -100,24 +100,39 @@ TEST(a_stick_that_stays_away_is_told_after_a_few_seconds) {
     Notice notice;
     DriveWatch drive;
     for (int64_t time = 0; time < 5000; time += 1000) {
-        CHECK(drive.due(time) && drive.seen(false, true, time, notice) == (time == 0));
+        CHECK(drive.due(time) && drive.seen(false, true, false, time, notice) == (time == 0));
         CHECK(notice.at(time) == (time < 3000 ? "" : drive_notice()));
     }
     CHECK(notice.at(3000 + Notice::shown).empty());  // once
     // Only while it is awake.
     drive.woke();
-    for (int64_t time = 20'000; time < 30'000; time += 1000) drive.seen(false, false, time, notice);
+    for (int64_t time = 20'000; time < 30'000; time += 1000) drive.seen(false, false, false, time, notice);
     CHECK(notice.at(30'000).empty());
     for (int64_t time = 30'000; time < 34'000; time += 1000) {
         CHECK(notice.at(time).empty());
-        drive.seen(false, true, time, notice);
+        drive.seen(false, true, false, time, notice);
     }
     CHECK(notice.at(33'000) == drive_notice());
     // It goes at once when the stick is back, but no other text does.
-    CHECK(drive.seen(true, true, 33'100, notice) && notice.at(33'100).empty());
+    CHECK(drive.seen(true, true, false, 33'100, notice) && notice.at(33'100).empty());
     notice.say("one", 33'200);
-    drive.seen(true, true, 34'000, notice);
+    drive.seen(true, true, false, 34'000, notice);
     CHECK(notice.at(34'000) == "one");
+}
+
+// Behind the PSP's keyboard or Wi-Fi window nobody sees it.
+TEST(a_missing_stick_is_told_after_the_window_has_closed) {
+    Notice notice;
+    DriveWatch drive;
+    for (int64_t time = 0; time < 20'000; time += 1000) {
+        CHECK(drive.seen(false, true, true, time, notice) == (time == 0));  // the log hears it at once
+        CHECK(notice.at(time).empty());
+    }
+    for (int64_t time = 20'000; time < 24'000; time += 1000) {
+        CHECK(notice.at(time).empty());
+        drive.seen(false, true, false, time, notice);
+    }
+    CHECK(notice.at(23'000) == drive_notice());
 }
 
 TEST_MAIN
