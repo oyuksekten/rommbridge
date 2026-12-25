@@ -1,7 +1,8 @@
 # Third-party notices
 
 RomMBridge is licensed under the GNU General Public License, version 3 (`LICENSE`). It uses the components below under their own
-licences. The texts are in `licenses/`. Every PS3 package carries `LICENSE`, this file and `licenses/` in `USRDIR/`.
+licences. The texts are in `licenses/`. Every PS3 package carries `LICENSE`, this file and `licenses/` in `USRDIR/`, and the PSP's
+folder has them beside `EBOOT.PBP`.
 
 ## In this repository
 
@@ -29,7 +30,7 @@ licences. The texts are in `licenses/`. Every PS3 package carries `LICENSE`, thi
 | SDL (Copyright (C) 1997-2025 Sam Lantinga) | 2.0.13 for PSL1GHT | zlib, `licenses/SDL2.txt` |
 | newlib | 1.20.0 | BSD-style and others, `licenses/newlib.txt` |
 
-## From the PSP build image (`sb-psp:2026.11`, only for the PSP download test)
+## From the PSP build image (`sb-psp:2026.11`, for the app and the download test)
 
 | Component | Version | Licence |
 | --- | --- | --- |
@@ -39,3 +40,5 @@ licences. The texts are in `licenses/`. Every PS3 package carries `LICENSE`, thi
 | json-c | 0.17 | MIT, `licenses/json-c.txt` |
 | zlib | as in the image | zlib, `licenses/zlib.txt` |
 | newlib | as in the image | BSD-style and others, `licenses/newlib.txt` |
+| pthread-embedded | as in the image | LGPL-2.1, `licenses/LGPL-2.1.txt` |
+| GCC's libstdc++ and libgcc | 15.2.0 | GPL-3.0 with the GCC Runtime Library Exception, `LICENSE` |

@@ -58,6 +58,9 @@ From the branch `save-sharing`, commit `2ba2eb9c889847779481b6d4aa1b0df630e652c5
 | `shared/psp/source/net_plan.cpp`, `dns_message.cpp` | `psp/source/` | no |
 | `shared/psp/source/ark_stubs.S` | `psp/plugin/ark_stubs.S` | no |
 | `licenses/pspsdk.txt` | same path | no |
+| `psp/app.mk` | same path | rewritten: other sources, no SDL, warnings are errors |
+| `psp/source/net_psp.cpp` | `psp/source/pspos/net.cpp` | new; only the order of the network's start and its numbers follow the original |
+| `psp/assets/ICON0.PNG` | none | `ps3/pkgfiles/ICON0.PNG`, made smaller |
 
 ## SaveBridge for Switch
 
@@ -75,5 +78,6 @@ SaveBridge's repository for Switch, branch `open-source`, commit `a301819cba051c
 | --- | --- | --- |
 | `shared/stb/stb_image.h` (2.30), `licenses/stb.txt` | github.com/nothings/stb, commit `4e9b368bfc071e97206ea5c6adba68dd0cbf8897` | no |
 | `ps3/assets/roots.pem` | Mozilla's root certificates as `certifi/cacert.pem` in github.com/certifi/python-certifi 2026.11.20, commit `bf6a4859116b0cba96673893e394298bbe529b1f`, SHA-256 `bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1` | no |
+| `licenses/LGPL-2.1.txt` | `COPYING.LIB` of pthread-embedded, from the PSP build image | no |
 | `licenses/newlib.txt` | `COPYING.NEWLIB` of newlib 1.20.0, from the build image | no |
 | `licenses/MPL-2.0.txt` | mozilla.org/media/MPL/2.0/index.txt | no |
