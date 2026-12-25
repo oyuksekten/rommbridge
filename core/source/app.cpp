@@ -2412,6 +2412,8 @@ private:
             view.warns = !nothing && !view.message.empty() && page_of(screen).message.empty();
         }
         if (screen == Screen::Own) view.warns = own_.back()->warns();
+        view.working = to_go(items_) > 0 && queue_.line() != Line::SignedOut;
+        view.asks = screen == Screen::Question;
         if (screen == Screen::Settings && networkName_)
             for (Row& row : view.rows)
                 if (row.text == networkText) row.detail = networkName_();

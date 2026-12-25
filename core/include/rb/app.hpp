@@ -107,6 +107,8 @@ struct View {
     std::optional<Keyboard> keyboard;
     std::vector<View> under;  // only of a Card, and always one: the page below it, whose keys do nothing now
     bool warns = false;        // the message is about something that keeps the app from going on; only on a PSP
+    bool working = false;      // the queue has something to do that isn't paused, on any page; only on a PSP
+    bool asks = false;         // a question: its message, what it is about, and at the end two buttons; only on a PSP
     bool operator==(const View&) const = default;
 };
 

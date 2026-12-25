@@ -1,0 +1,467 @@
+// Every page of the PSP's app and its states, made by the real App, for layout_test.cpp and preview.cpp. All names are made up.
+#pragma once
+#include "../pngs.hpp"
+#include "app_tools_psp.hpp"
+#include "layout.hpp"
+
+#include <cmath>
+#include <fstream>
+#include <iterator>
+#include <map>
+
+struct Shot {
+    std::string name;
+    View view;
+    layout::Around around;
+    std::map<std::string, std::string> files;  // of covers and icons, by their names
+};
+
+// A sun over hills, in one of a few palettes, in the shape of most covers. Some are square.
+inline std::string a_cover(int game) {
+    constexpr uint32_t palettes[][3] = {{0xB83F2A, 0xF2A53F, 0x2C1022}, {0x2C4160, 0x8DB4E8, 0x0F1A28}, {0x2F7D4C, 0x9BD27A, 0x10281E},
+                                        {0x3A2A80, 0x8D6AE8, 0x0F0A28}, {0xA62A50, 0xFF9D7D, 0x2A0A1C}};
+    const auto& [sky, sun, hills] = palettes[static_cast<size_t>(game) % std::size(palettes)];
+    const int w = 200, h = game % 7 == 3 ? 200 : 300;
+    std::string rows;
+    for (int y = 0; y < h; ++y) {
+        rows += '\0';
+        for (int x = 0; x < w; ++x) {
+            const double hill = h * (0.62 + 0.13 * std::sin((x + game * 37) / (18.0 + game % 5 * 6)));
+            const uint32_t color = y > hill ? hills : std::hypot(x - 60 - game * 29 % 90, y - h * 0.4) < 40 ? sun : sky;
+            for (const int shift : {16, 8, 0}) rows += static_cast<char>(color >> shift & 255);
+        }
+    }
+    return png(static_cast<uint32_t>(w), static_cast<uint32_t>(h), rows);
+}
+// A game pad that no console ever had.
+inline std::string an_icon(size_t kind) {
+    constexpr uint32_t bodies[] = {0xD8D8DC, 0x6A5ACD, 0x9A2F3A, 0x3E7A5A, 0x101114};
+    constexpr int side = 128;
+    std::string rows;
+    for (int y = 0; y < side; ++y) {
+        rows += '\0';
+        for (int x = 0; x < side; ++x) {
+            const auto disc = [&](double cx, double cy, double radius) { return std::hypot(x - cx, y - cy) < radius; };
+            const bool inside = (x > 30 && x < 98 && y > 36 && y < 84) || disc(31, 64, 28) || disc(97, 64, 28);
+            const bool cross = (std::abs(x - 33) < 4 && std::abs(y - 60) < 12) || (std::abs(y - 60) < 4 && std::abs(x - 33) < 12);
+            const uint32_t color = cross ? 0x5A5F68 : disc(90, 66, 5) ? 0xE0B040 : disc(102, 56, 5) ? 0x50B0E0 : bodies[kind % std::size(bodies)];
+            for (const int shift : {16, 8, 0}) rows += static_cast<char>(color >> shift & 255);
+            rows += static_cast<char>(inside ? 255 : 0);
+        }
+    }
+    return png(side, side, rows, rgba);
+}
+
+inline std::string file_text(const char* path) {
+    std::ifstream stream(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(stream), {}};
+}
+
+struct Sample : Psp {
+    explicit Sample(bool paired = true, bool more = false) : Psp(paired) {
+        downloads.chunk = 100'000;
+        files.space = 640 * MB;
+        site.icon = [](const std::string& url) -> rb::Reply {
+            if (has(url, "lynx")) return {404, ""};
+            return {200, an_ico(an_icon(std::hash<std::string>{}(url)))};
+        };
+        site.picture = [](const std::string& url) {
+            static std::map<int, std::string> covers;  // packing one takes long
+            std::string& cover = covers[std::atoi(url.c_str() + url.rfind('/') + 1)];
+            if (cover.empty()) cover = a_cover(std::atoi(url.c_str() + url.rfind('/') + 1));
+            return cover;
+        };
+        site.replies["/covers/16.png"] = {404, ""};
+        std::string all;
+        int id = 20;
+        const auto platform = [&](const char* slug, const char* name, int games) {
+            const int number = std::string(slug) == "psp" ? 10 : std::string(slug) == "snes" ? 2 : id++;
+            all += std::string(all.empty() ? "" : ",") + R"({"id":)" + std::to_string(number) + R"(,"slug":")" + slug + R"(","name":")" + name +
+                   R"(","rom_count":)" + std::to_string(games) + "}";
+        };
+        platform("psp", "PSP", 403);
+        platform("genesis", "Mega Drive", 1020);
+        platform("gamegear", "Game Gear", 428);
+        platform("wonderswan", "WonderSwan", 228);
+        platform("gba", "Game Boy Advance", 1017);
+        platform("snes", "Super Nintendo", 1350);
+        platform("nes", "Nintendo Entertainment System", 808);
+        platform("lynx", "Atari Lynx", 270);
+        if (more) {
+            platform("ps2", "PlayStation 2", 61);
+            platform("gb", "Game Boy", 88);
+            platform("sms", "Sega Master System/Mark III", 53);
+        }
+        site.platforms = "[" + all + "]";
+
+        site.games.clear();
+        const std::pair<const char*, uint64_t> named[] = {{"Copper Bakery", 740 * MB},   {"Copper Detective", 831 * MB}, {"Crystal Harbour", 1229 * MB},
+                                                          {"Dawn Riders", 612 * MB},     {"Deep Signal", 388 * MB},
+                                                          {"Desert Post: The Very Long Road Home and Back", 1536 * MB}, {"Drift Garden", 380 * MB},
+                                                          {"Échos d'été", 420 * MB},     {"Güneş Işığı: Çığ Yolu", 512 * MB}};
+        for (const auto& [name, size] : named) add(name, size);
+        for (const char* first : {"Fallen", "Glass", "Little", "Quiet", "Silver"})
+            for (const char* second : {"Airfield", "Bakery", "Canyon", "Foundry", "Highway"}) add(std::string(first) + " " + second, 700 * MB);
+        add("Copper Kid", 1 * MB, "snes", ".zip");
+        add("Copper Kid 2", 2 * MB, "snes", ".zip");
+        put("ms0:/ISO/CAT_PSP/Drift Garden.iso", an_iso("", 40'000));
+        put("ms0:/ISO/CAT_PSP/Copper Bakery.iso", an_iso("", 7'400'000));
+        files.write_atomic(foldersFile, "folders 1\ndrive\tms0:\ndiscs\tms0:/ISO/CAT_PSP\nps1\tms0:/PSP/GAME/CAT_PSX\nend\n");
+    }
+    // Keeps them in the order of their names, as the server gives them.
+    Game& add(const std::string& name, uint64_t size, const std::string& slug = "psp", const std::string& ending = ".iso") {
+        Psp::add(name, size, slug, ending);
+        std::ranges::sort(site.games, {}, &Game::name);
+        return *std::ranges::find(site.games, name, &Game::name);
+    }
+    // A game that really is downloaded, so it is small.
+    Sample& small(const std::string& name, uint64_t size, const std::string& slug = "psp") {
+        const Game& game = add(name, size, slug, slug == "psp" ? ".iso" : ".sfc");
+        downloads.served[rb::file_address(origin, game.id, game.files[0].id, game.files[0].name)] = {bytes(size, game.id)};
+        return *this;
+    }
+    Sample& open() {
+        start();
+        open_platform("PSP");
+        return *this;
+    }
+    Sample& home() {
+        for (int i = 0; i < 5 && view().kind != Kind::Home; ++i) press(Key::Back);
+        return *this;
+    }
+    Shot shot(const std::string& name, layout::Around around = {.battery = 80}) const {
+        Shot shot{name, view(), std::move(around), {}};
+        const View& page = shot.view.under.empty() ? shot.view : shot.view.under.front();
+        for (const Cell& cell : page.cells) shot.files[cell.cover] = app->cover(cell.cover);
+        for (const Tile& tile : page.tiles) shot.files[tile.icon] = app->icon(tile.icon);
+        return shot;
+    }
+};
+
+// Several sizes of the games that Room lists, and the games to download.
+inline void fill_room(Sample& psp, bool zips = false) {
+    const std::pair<const char*, size_t> here[] = {{"Desert Post: The Very Long Road Home and Back", 15}, {"Harbour Lights", 14}, {"Paper Kingdom", 11},
+                                                   {"Moon Courier", 10}, {"Silent Orchard", 9}, {"Tin Soldiers", 8}, {"Old Post", 3}};
+    for (const auto& [name, size] : here) {
+        psp.put(std::string("ms0:/ISO/CAT_PSP/") + name + ".iso", an_iso("", size * MB));
+        if (std::string(name) != "Paper Kingdom" && std::string(name) != "Old Post") psp.add(name, size * MB);
+    }
+    psp.add("Old Post", 3 * MB, "psp", ".7z");
+    if (zips) psp.add("Star Garden", 12 * MB, "snes", ".zip");
+    else psp.add("Star Garden", 24 * MB);
+    psp.files.space = rb::spareBytes + 2 * MB;
+}
+
+inline std::vector<Shot> all_shots() {
+    std::vector<Shot> shots;
+    const auto keep = [&](const Sample& psp, const char* name, layout::Around around = {.battery = 80}) { shots.push_back(psp.shot(name, std::move(around))); };
+    using layout::Wifi;
+
+    // ---- The first start
+    {
+        Sample psp(false);
+        psp.files.files.erase(foldersFile);
+        psp.start();
+        keep(psp, "address");
+        psp.pair_with("not an address at all");
+        keep(psp, "address-wrong", {.wifi = Wifi::Joining});
+        psp.pair_with("romm.example.com");
+        keep(psp, "pairing");
+        psp.pass(700);
+        keep(psp, "pairing-expired", {.wifi = Wifi::Off});
+        psp.press(Key::Ok);
+        psp.site.polls = {"approved"};
+        psp.app->tick();
+        for (int i = 0; i < 6; ++i) {
+            ++psp.clock;
+            psp.app->tick();
+            psp.app->work(Worker::Jobs);
+            if (psp.view().title == "Where games go") break;
+        }
+        keep(psp, "first-folders-looking");
+        psp.settle();
+        keep(psp, "first-folders");
+    }
+    {
+        Sample psp(false);
+        psp.site.nets["https://"] = rb::Net::Offline;
+        psp.start().pair_with("romm.example.com");
+        keep(psp, "http-question");
+    }
+
+    // ---- Finding games
+    {
+        Sample psp(true, true);
+        psp.start();
+        keep(psp, "home");
+        psp.to_tab("Settings").go_to("Show all consoles").press({Key::Ok, Key::Back});
+        psp.go_to_tile("PlayStation 2");
+        keep(psp, "home-not-usable", {.wifi = Wifi::Off});
+    }
+    {
+        Sample psp;
+        psp.site.hold = false;
+        psp.app.reset();
+        psp.start();
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.app->key(Key::Ok);
+        psp.settle();
+        keep(psp, "library-problem");
+        psp.start();
+        keep(psp, "home-offline", {.wifi = Wifi::Off});
+        psp.site.nets.clear();
+        psp.start();
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.press({Key::Search}).type("Copper");
+        keep(psp, "home-search-failed");
+    }
+    {
+        Sample psp;
+        psp.start();
+        psp.app->key(Key::Ok);
+        keep(psp, "library-opening");
+        psp.settle();
+        keep(psp, "library-start");
+        psp.small("Dusk Riders", 1'000'000).open().to_game("Dusk Riders").press({Key::Ok, Key::Ok});
+        bool seen = false;
+        psp.downloads.onChunk = [&](size_t sent) {
+            if (sent != 400'000 || std::exchange(seen, true)) return;
+            ++psp.clock;
+            psp.app->tick();
+            psp.press({Key::Back, Key::Back});
+            for (const char* name : {"Copper Detective", "Deep Signal"}) psp.to_game(name).press(Key::Select);
+            psp.to_game("Copper Detective");
+            keep(psp, "library-cover");
+            psp.press(Key::ChangeView);
+            keep(psp, "library-list");
+            psp.to_game("Dusk Riders");
+            keep(psp, "library-list-end");
+            psp.press(Key::ChangeView);
+            keep(psp, "library-cover-end");
+            psp.press(Key::Sort);
+            keep(psp, "sort");
+        };
+        psp.download();
+        CHECK(seen);
+    }
+    {
+        Sample psp;
+        psp.open();
+        keep(psp, "library-nothing-selected");
+        psp.to_game("Desert Post: The Very Long Road Home and Back");
+        keep(psp, "library-long-name");
+        psp.press(Key::ChangeView);
+        keep(psp, "list-nothing-selected");
+        psp.press({Key::Back, Key::Search}).type("Copper");
+        psp.press({Key::Down, Key::Down});
+        keep(psp, "search-list");
+        psp.press(Key::ChangeView);
+        keep(psp, "search-covers");
+        psp.press(Key::Search).type("nothing like this");
+        keep(psp, "search-nothing");
+    }
+
+    // ---- One game
+    {
+        Sample psp;
+        Game& files = psp.add("Copper Files", 1 * MB, "psp", ".pbp");
+        for (const char* name : {"KEYS.BIN", "DOCUMENT.DAT", "readme.txt", "manual.pdf"})
+            files.files.push_back({9000 + static_cast<int>(files.files.size()), name, 200'000});
+        psp.add("Copper Broken", 1 * MB, "psp", ".rar");
+        psp.open();
+        psp.to_game("Copper Detective").press(Key::Ok);
+        keep(psp, "game-psp");
+        psp.press(Key::Back);
+        psp.to_game("Copper Bakery").press(Key::Ok);
+        keep(psp, "game-here");
+        psp.press(Key::Back);
+        psp.to_game("Copper Files").press(Key::Ok);
+        keep(psp, "game-files");
+        psp.press(Key::Back);
+        psp.to_game("Copper Broken").press(Key::Ok);
+        keep(psp, "game-refused");
+        psp.press({Key::Back, Key::Back});
+        psp.open_library("Super Nintendo").to_game("Copper Kid 2").press(Key::Ok);
+        keep(psp, "game-retro");
+        psp.press(Key::Ok).press(Key::Back);
+        keep(psp, "game-queued");
+    }
+
+    // ---- Before the queue starts
+    {
+        Sample psp;
+        psp.files.space = 3 * GB;
+        for (int i = 10; i < 30; ++i) psp.add("Aa " + std::to_string(i), 8 * MB);
+        psp.open();
+        for (int i = 10; i < 30; ++i) psp.to_game("Aa " + std::to_string(i)).press(Key::Select);
+        for (const char* name : {"Deep Signal", "Copper Bakery"}) psp.to_game(name).press(Key::Select);
+        psp.press(Key::Downloads);
+        keep(psp, "ready");
+    }
+    {
+        Sample psp;
+        psp.files.space = 4 * GB;
+        psp.add("Broken Lantern", 1 * MB, "psp", ".rar");
+        psp.open();
+        for (const char* name : {"Copper Detective", "Deep Signal", "Dawn Riders", "Broken Lantern", "Copper Bakery", "Drift Garden"})
+            psp.to_game(name).press(Key::Select);
+        psp.press(Key::Downloads);
+        keep(psp, "ready-many");
+        for (int i = 0; i < 6; ++i) psp.press(Key::Down);
+        keep(psp, "ready-many-end");
+    }
+    {
+        Sample psp;
+        fill_room(psp);
+        psp.open().to_game("Star Garden").press(Key::Ok);
+        psp.app->key(Key::Ok);
+        psp.app->work(Worker::Jobs);
+        keep(psp, "room-checking");
+        psp.settle();
+        keep(psp, "room-empty");
+        psp.press({Key::Ok, Key::Down, Key::Ok});
+        keep(psp, "room");
+        psp.press({Key::Ok, Key::Down, Key::Ok, Key::Downloads});
+        keep(psp, "question");
+        psp.press(Key::Back);
+        for (const char* name : {"Harbour", "Moon", "Silent", "Tin", "Old Post"}) psp.go_to(name).press(Key::Ok);
+        keep(psp, "room-end");
+        psp.press(Key::Downloads);
+        keep(psp, "question-more");
+    }
+    {
+        Sample psp;
+        fill_room(psp, true);
+        psp.start();
+        psp.open_library("Super Nintendo").to_game("Star Garden").press({Key::Ok, Key::Ok});
+        keep(psp, "room-zip");
+    }
+    {
+        Sample psp;
+        for (int i = 10; i < 22; ++i)
+            psp.put("ms0:/ISO/CAT_PSP/Lantern Road Number " + std::to_string(i) + ".iso", an_iso("", 2 * MB));
+        psp.add("Star Garden", 30 * MB);
+        psp.files.space = rb::spareBytes + 12 * MB;
+        psp.open().to_game("Star Garden").press({Key::Ok, Key::Ok});
+        for (int i = 0; i < 12; ++i) psp.press({Key::Ok, Key::Down});
+        psp.press(Key::Downloads);
+        keep(psp, "question-long");
+        psp.press({Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down});
+        keep(psp, "question-long-middle");
+        for (int i = 0; i < 20 && psp.view().rows.at(static_cast<size_t>(psp.view().cursor)).text != "Go back"; ++i) psp.press(Key::Down);
+        keep(psp, "question-long-back");
+        psp.press(Key::Down);
+        keep(psp, "question-long-delete");
+        CHECK(psp.view().asks);
+    }
+
+    // ---- Downloads
+    {
+        Sample psp;
+        psp.start().press(Key::NextTab);
+        keep(psp, "downloads-none", {.battery = -1});
+        psp.press(Key::Back);
+        psp.small("Star Garden", 1'000'000, "snes").small("Copper Lamp", 8'310'000).small("Old Lantern", 5'400'000).small("Quiet Signal", 3'880'000);
+        psp.small("Crystal Tower", 12'290'000).small("Moon Courier", 9'800'000).small("Tin Soldiers", 2'000'000);
+        for (Game& game : psp.site.games)
+            if (game.name == "Old Lantern") psp.downloads.refuses[rb::file_address(origin, game.id, game.files[0].id, game.files[0].name)] = FetchEnd::Changed;
+        psp.open_library("Super Nintendo").to_game("Star Garden").press({Key::Ok, Key::Ok});
+        psp.home().open_platform("PSP");
+        for (const char* name : {"Old Lantern", "Copper Lamp", "Quiet Signal", "Crystal Tower"}) psp.to_game(name).press(Key::Select);
+        psp.press({Key::Downloads, Key::Ok});
+        psp.home().press(Key::NextTab);
+        CHECK(psp.view().title == "Downloads");
+        bool running = false, held = false;
+        psp.downloads.onChunk = [&](size_t sent) {
+            if (sent == 0 || sent % 500'000 != 0 || psp.view().rows.empty()) return;
+            ++psp.clock;
+            psp.app->tick();
+            const View now = psp.view();
+            const auto at = std::ranges::find(now.rows, "Copper Lamp", &Row::text);
+            if (at == now.rows.end() || at->percent < 45) return;
+            if (!std::exchange(running, true)) {
+                psp.go_to("Copper Lamp");
+                keep(psp, "downloads-running", {.battery = 90, .charger = true});
+                psp.press(Key::Ok);
+                keep(psp, "options-running");
+                psp.press(Key::Back);
+                psp.press(Key::PreviousTab);
+                keep(psp, "home-downloading");
+                psp.press(Key::NextTab);
+            } else if (!std::exchange(held, true)) {
+                psp.app->hold("Battery is low. Connect the charger.");
+                // The list still has the row more for a moment.
+                Shot both = psp.shot("downloads-five-and-a-message", {.battery = 14});
+                both.view.rows = now.rows;
+                shots.push_back(std::move(both));
+            }
+        };
+        psp.download();
+        for (int i = 0; i < 6 && !held; ++i) psp.download();
+        CHECK(running && held);
+        psp.pass(1);
+        psp.go_to("Copper Lamp");
+        keep(psp, "downloads-battery-low", {.battery = 14});
+        psp.downloads.onChunk = nullptr;
+        psp.app->hold("");
+        psp.files.noDrives = {"ms0:", "ef0:"};
+        psp.files.before = [&psp](std::string_view, const std::string&) { psp.files.failAt = psp.files.calls + 1; };
+        psp.download();
+        keep(psp, "downloads-stick-out");
+        psp.files.noDrives = {"ef0:"};
+        psp.files.before = nullptr;
+        psp.files.failAt = 0;
+        psp.pass(61);
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.downloads.next = {FetchEnd::Offline, FetchEnd::Offline, FetchEnd::Offline};
+        bool waited = false;
+        psp.onWait = [&] {
+            if (!has(psp.view().message, "Trying again in ")) return;
+            if (!std::exchange(waited, true)) keep(psp, "downloads-no-network", {.wifi = Wifi::Off, .battery = 60, .charger = true});
+            psp.site.nets.clear();
+        };
+        psp.download();
+        CHECK(waited);
+        psp.onWait = nullptr;
+        for (int i = 0; i < 12; ++i) psp.download();
+        psp.go_to("Copper Lamp");
+        keep(psp, "downloads-finished", {.battery = 100, .charger = true});
+        psp.go_to("Old Lantern");
+        keep(psp, "downloads-attention", {.battery = 99, .charger = true});
+        psp.press(Key::Ok);
+        keep(psp, "options-attention");
+        psp.press(Key::Back);
+        psp.go_to("Copper Lamp").press(Key::Ok);
+        keep(psp, "options-ready");
+        psp.home().open_platform("PSP");
+        for (const char* name : {"Moon Courier", "Tin Soldiers"}) psp.to_game(name).press(Key::Select);
+        psp.press({Key::Downloads, Key::Ok}).go_to("Moon Courier").press(Key::Select);
+        keep(psp, "downloads-paused");
+        psp.press(Key::Ok);
+        keep(psp, "options-paused");
+    }
+
+    // ---- Settings
+    {
+        Sample psp;
+        for (const char* folder : {"CAT_PSP", "CAT_ACTION", "CAT_RACING"}) psp.put(std::string("ms0:/ISO/") + folder + "/own.iso", "x");
+        psp.start();
+        psp.app = std::make_unique<App>(rb::Outside{psp.shared, [&] { return std::make_unique<SiteHttp>(psp.site, psp.downloads); },
+                                                    [&] { return psp.clock.load(); }, [&](int) { ++psp.clock; }, {1, 2, 3}, {}, {},
+                                                    [] { return "Home"; }, [] {}});
+        psp.settle();
+        psp.to_tab("Settings").go_to("When downloads");
+        keep(psp, "settings");
+        psp.go_to("Folders");
+        psp.app->key(Key::Ok);
+        keep(psp, "folders-looking");
+        psp.settle();
+        keep(psp, "folders");
+        psp.press(Key::Ok);
+        keep(psp, "one-folder");
+        psp.press({Key::Back, Key::Back});
+        psp.go_to("Disconnect").press(Key::Ok);
+        keep(psp, "disconnect");
+    }
+    return shots;
+}

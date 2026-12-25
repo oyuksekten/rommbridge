@@ -1,0 +1,653 @@
+#include "layout.hpp"
+
+#include "rb/name.hpp"
+
+#include <array>
+#include <numeric>
+#include <optional>
+#include <utility>
+
+namespace layout {
+namespace {
+
+using rb::Key;
+using rb::Kind;
+using rb::Row;
+using rb::RowKind;
+using rb::Tick;
+using rb::Tone;
+using rb::View;
+
+constexpr int left = 14, listLeft = 10, listWidth = 460;  // text without a box stands a little further in
+constexpr int listBottom = 244;                          // the bar begins at 246, and a frame is 2 pixels wide
+constexpr int rowGap = 3, frame = 2;
+constexpr int oneLine = 29, leastLine = 25, twoLines = 40;  // the rows' heights, with the gap below
+
+Pixel color_of(Tone tone, Pixel plain) { return tone == Tone::Good ? accent : tone == Tone::Warning ? warning : plain; }
+
+// A part of a column. It gets `wish` pixels, or fewer when all of them don't fit, but at least `least`.
+struct Block {
+    int wish, least;
+    std::function<void(int y, int height)> draw;
+};
+int sum(const std::vector<Block>& blocks, int Block::*what) {
+    return std::accumulate(blocks.begin(), blocks.end(), 0, [&](int all, const Block& one) { return all + one.*what; });
+}
+void stack(int top, int bottom, const std::vector<Block>& blocks) {
+    const int wish = sum(blocks, &Block::wish), least = sum(blocks, &Block::least), room = bottom - top;
+    int wished = 0, needed = 0, y = top;
+    for (const Block& block : blocks) {
+        wished += block.wish;
+        needed += block.least;
+        const int end = top + (wish <= room ? wished : needed + (wished - needed) * std::max(room - least, 0) / std::max(wish - least, 1));
+        if (end > bottom) return;  // never over the bar
+        block.draw(y, end - y);
+        y = end;
+    }
+}
+
+class Page {
+public:
+    Page(const View& view, const Around& around, const Fonts& fonts, const Shown& shown) : view_(view), around_(around), fonts_(fonts), shown_(shown) {}
+
+    std::vector<Piece> all() {
+        if (view_.kind != Kind::Card || view_.under.empty()) {
+            draw_page(view_);
+            draw_bar(view_);
+            return std::move(out_);
+        }
+        draw_page(view_.under.front());
+        out_.push_back({.kind = Piece::Kind::Dim, .box = {0, 0, screenWidth, barTop}, .color = solid(0)});
+        draw_card(view_);
+        draw_bar(view_);
+        return std::move(out_);
+    }
+
+private:
+    // ---- Pieces
+
+    void fill(Rect box, Pixel color) { out_.push_back({.box = box, .color = color}); }
+    void round(Rect box, int radius, Pixel color) { out_.push_back({.kind = Piece::Kind::Round, .box = box, .color = color, .radius = radius}); }
+    void mark(Rect box, Symbol symbol, Pixel color) { out_.push_back({.kind = Piece::Kind::Mark, .box = box, .color = color, .symbol = symbol}); }
+    int width(Style style, std::string_view text) const { return fonts_.width(style, text); }
+    std::string fit(Style style, int width, std::string_view text) const { return layout::fit(fonts_, style, width, text); }
+    std::vector<std::string> wrap(Style style, int width, size_t most, std::string_view text) const {
+        return layout::wrap(fonts_, style, width, most, text);
+    }
+
+    // Shortened to `widest`. Returns where it ends.
+    int write(int x, int y, int height, Style style, Pixel color, int widest, std::string_view what) {
+        std::string line = fit(style, widest, what);
+        if (line.empty()) return x;
+        const Rect box = {x, y, width(style, line), height};
+        out_.push_back({.kind = Piece::Kind::Text, .box = box, .color = color, .style = style, .text = std::move(line)});
+        return box.right();
+    }
+    // Ends at `right`. Returns where it begins.
+    int write_to(int right, int y, int height, Style style, Pixel color, int widest, std::string_view what) {
+        const std::string line = fit(style, widest, what);
+        const int x = right - width(style, line);
+        write(x, y, height, style, color, widest, line);
+        return x;
+    }
+    void write_centred(Rect box, Style style, Pixel color, std::string_view what) {
+        const std::string line = fit(style, box.w, what);
+        write(box.x + (box.w - width(style, line)) / 2, box.y, box.h, style, color, box.w, line);
+    }
+    void write_lines(int x, int y, int step, Style style, Pixel color, const std::vector<std::string>& lines, std::string_view dots = "") {
+        for (const std::string& line : lines) {
+            const int end = write(x, y, step, style, color, screenWidth, line);
+            if (&line == &lines.back()) write(end, y, step, style, color, screenWidth, dots);
+            y += step;
+        }
+    }
+
+    void box(Rect at, bool chosen) {
+        if (chosen) round(grown(at, frame), 6, accent);
+        round(at, 4, chosen ? raised : panel);
+    }
+    void check(int x, int y, bool on, bool chosen) {
+        const Rect at = {x, y, 14, 14};
+        round(at, 3, on ? accent : edge);
+        if (on) mark(at, Symbol::Tick, onAccent);
+        else round(grown(at, -1), 2, chosen ? raised : panel);
+    }
+    std::string_view dots(const View& view) const { return std::string_view("...").substr(0, view.waiting ? static_cast<size_t>(around_.dots) : 0); }
+
+    // ---- The frame of all pages
+
+    void draw_header(const View& view) {
+        fill({0, 0, screenWidth, headerHeight}, side);
+        int right = 468;
+        if (view.kind == Kind::Home || view.kind == Kind::Pairing || is_address(view)) right = draw_wifi(right) - 12;
+        // On Downloads and in a library the page's own words, elsewhere such as "640 MB free".
+        const bool loads = loads_in_header(view);
+        const std::string detail = loads ? view.message + std::string(dots(view)) : view.detail;
+        const size_t chosen = view.kind == Kind::Room ? detail.find(", chosen ") : detail.npos;
+        if (!detail.empty() && chosen != detail.npos) {
+            const size_t number = chosen + 9;
+            right = write_to(right, 0, headerHeight, Style::SmallBold, accent, 100, std::string_view(detail).substr(number));
+            right = write_to(right - 4, 0, headerHeight, Style::Small, quiet, 60, "chosen");
+            right = write_to(right - 10, 0, headerHeight, Style::Small, quiet, 160, std::string_view(detail).substr(0, chosen));
+        } else if (!detail.empty()) {
+            right = write_to(right, 0, headerHeight, Style::Small, quiet, view.kind == Kind::Game ? 180 : 260, detail);
+        }
+        int x = 12;
+        if (shown_.logo && view.title == rb::appName) {
+            out_.push_back({.kind = Piece::Kind::Logo, .box = {x, 5, 20, 20}});
+            x += 26;
+        }
+        write(x, 0, headerHeight, Style::Title, text, right - 16 - x, view.title);
+    }
+    // While parts of a long list still come. The rows stay where they are.
+    static bool loads_in_header(const View& view) {
+        return view.kind == Kind::Library && !view.cells.empty() && view.waiting && !view.message.empty();
+    }
+    // The only page that asks for something to be typed in a row.
+    static bool is_address(const View& view) {
+        return view.kind == Kind::Rows && std::ranges::contains(view.keys, std::pair(Key::Ok, std::string("Type the address")));
+    }
+    int draw_wifi(int right) {
+        const bool off = around_.wifi == Wifi::Off;
+        const int x = write_to(right, 0, headerHeight, Style::Small, off ? warning : quiet, 100,
+                               off ? "No Wi-Fi" : around_.wifi == Wifi::Joining ? "Joining Wi-Fi" : "Wi-Fi");
+        if (around_.wifi != Wifi::On) return x;
+        round({x - 11, 13, 6, 6}, 3, quiet);
+        return x - 11;
+    }
+
+    struct Hint {
+        std::string_view button;  // or a symbol
+        std::optional<Symbol> symbol;
+        std::string_view what;
+    };
+    Hint hint(Key key, std::string_view what) const {
+        const Symbol ok = around_.circleIsOk ? Symbol::Circle : Symbol::Cross, back = around_.circleIsOk ? Symbol::Cross : Symbol::Circle;
+        switch (key) {
+            case Key::Ok: return {"", ok, what};
+            case Key::Back: return {"", back, what};
+            case Key::Select: return {"", Symbol::Square, what};
+            case Key::Search: return {"", Symbol::Triangle, what};
+            case Key::NextLetter: return {"", Symbol::Arrows, what};
+            case Key::Downloads: return {"START", {}, what};
+            case Key::ChangeView: return {"SELECT", {}, what};
+            case Key::Sort: return {"SELECT", {}, "hold: Sort"};
+            default: return {"L R", {}, what};
+        }
+    }
+    int button_width(const Hint& hint) const {
+        if (!hint.symbol) return width(Style::SmallBold, hint.button) + 10;
+        return *hint.symbol == Symbol::Arrows ? 24 : 18;
+    }
+    int width_of(const Hint& hint) const { return button_width(hint) + 5 + width(Style::Small, hint.what); }
+    void draw_hint(int x, int y, const Hint& hint) {
+        const Rect button = {x, y, button_width(hint), 16};
+        round(button, 8, text);
+        if (hint.symbol) mark(button, *hint.symbol, ground);
+        else write_centred(button, Style::SmallBold, ground, hint.button);
+        write(button.right() + 5, y, 16, Style::Small, text, screenWidth, hint.what);
+    }
+
+    std::vector<Hint> hints(const View& view) const {
+        std::vector<Hint> all;
+        for (const auto& [key, what] : view.keys) {
+            // Beside the cover there is room for this one, and without games there is nothing to sort.
+            if (key == Key::Sort && (!view.asList || view.cells.empty())) continue;
+            all.push_back(hint(key, what));
+        }
+        if (view.kind != Kind::Downloads) return all;
+        // START belongs to the shell there. After what the buttons do with the chosen game.
+        const auto of_game = [](const auto& one) { return one.first == Key::Ok || one.first == Key::Select || one.first == Key::Search; };
+        auto at = std::ranges::contains(view.keys, Key::Select, &std::pair<Key, std::string>::first)
+                      ? all.begin() + std::ranges::count_if(view.keys, of_game)
+                      : all.end();
+        all.insert(at, {"START", {}, "Screen off"});
+        return all;
+    }
+    std::string bar_text(const View& view) const {
+        if (!around_.notice.empty()) return around_.notice;
+        if (view.kind != Kind::Downloads) return view.bar;
+        if (around_.charger) return around_.battery == 100 ? "Charged" : "Charging";
+        return around_.battery < 0 ? "" : "Battery " + std::to_string(around_.battery) + "%";
+    }
+    void draw_bar(const View& view) {
+        constexpr int start = 12, end = 468, gap = 11, y = barTop + 5;
+        fill({0, barTop, screenWidth, screenHeight - barTop}, ground);
+        fill({0, barTop, screenWidth, 1}, line);
+        const std::vector<Hint> all = hints(view);
+        // The first hint is always there. The others, whole and in their order, as far as the text on the left leaves room.
+        const std::string left = bar_text(view);
+        int room = end - start;
+        if (!all.empty()) room -= width_of(all[0]);
+        const int widest = room - gap;
+        if (!left.empty()) room -= std::min(width(Style::Small, left), widest) + gap;
+        size_t count = std::min<size_t>(all.size(), 1);
+        for (; count < all.size(); ++count) {
+            room -= gap + width_of(all[count]);
+            if (room < 0) break;
+        }
+        int x = end + gap;
+        for (size_t i = 0; i < count; ++i) x -= gap + width_of(all[i]);
+        for (size_t i = 0; i < count; ++i) {
+            draw_hint(x, y, all[i]);
+            x += width_of(all[i]) + gap;
+        }
+        write(start, y, 16, Style::Small, quiet, widest, left);
+    }
+
+    void draw_scroll_bar(int first, int shown, int total) {
+        if (shown <= 0 || shown >= total) return;
+        constexpr int top = 38, height = 200, x = 475;
+        const int thumb = std::max(16, height * shown / total);
+        round({x, top, 3, height}, 1, panel);
+        round({x, top + (height - thumb) * std::min(first, total - shown) / (total - shown), 3, thumb}, 1, edge);
+    }
+
+    void draw_page(const View& view) {
+        fill({0, headerHeight, screenWidth, barTop - headerHeight}, ground);
+        draw_header(view);
+        if (!view.qr.empty()) return draw_pairing(view);
+        if (!view.tiles.empty()) return draw_home(view);
+        if (view.kind == Kind::Game && !view.cells.empty()) return draw_game(view);
+        if (!view.cells.empty()) return draw_library(view);
+        if (view.rows.empty()) return draw_message_only(view);
+        draw_list(view);
+        draw_scroll_bar(view.first, static_cast<int>(view.rows.size()), view.total);
+    }
+
+    void draw_message_only(const View& view) {
+        constexpr int step = 20, widest = 400;
+        const std::vector<std::string> lines = wrap(Style::Body, widest, 9, view.message);
+        int y = headerHeight + (barTop - headerHeight - static_cast<int>(lines.size()) * step) / 2;
+        for (const std::string& line : lines) {
+            const int end = write(240 - width(Style::Body, line) / 2, y, step, Style::Body, view.warns ? warning : text, widest, line);
+            if (&line == &lines.back()) write(end, y, step, Style::Body, text, 40, dots(view));
+            y += step;
+        }
+    }
+
+    // ---- Home
+
+    void draw_home(const View& view) {
+        constexpr int across = 116, high = 86, messageLine = 15;
+        const std::vector<std::string> message = wrap(Style::Small, 450, 2, view.message);
+        const int lines = static_cast<int>(message.size());
+        const int top = lines == 0 ? 46 : 34 + lines * messageLine, step = std::min(97, listBottom - 1 - high - top);
+        write_lines(left, 32, messageLine, Style::Small, view.warns ? warning : quiet, message, dots(view));
+        for (size_t i = 0; i < std::min(view.tiles.size(), static_cast<size_t>(rb::tilesShown)); ++i) {
+            const int place = static_cast<int>(i);
+            draw_tile(view.tiles[i], {12 + place % rb::tileColumns * across, top + place / rb::tileColumns * step, 108, high}, place == view.cursor);
+        }
+        const auto rows = [](int tiles) { return (tiles + rb::tileColumns - 1) / rb::tileColumns; };
+        draw_scroll_bar(view.first / rb::tileColumns, rb::tilesShown / rb::tileColumns, rows(view.total));
+    }
+    void draw_tile(const rb::Tile& tile, Rect at, bool chosen) {
+        constexpr int padding = 8, step = 14;
+        if (chosen) round(grown(at, frame), 8, accent);
+        round(at, 6, chosen ? tileChosen : tile.usable ? layout::tile : tileFaint);
+        const Pictures* icon = tile.icon.empty() || !shown_.icon ? nullptr : shown_.icon(tile.icon);
+        if (icon && icon->small) {
+            const Picture& picture = icon->small;
+            out_.push_back({.kind = Piece::Kind::Icon,
+                            .box = {at.x + padding, at.y + 6 + (iconBox.h - picture.height) / 2, picture.width, picture.height},
+                            .faint = !tile.usable,
+                            .text = tile.icon});
+        }
+        const std::vector<std::string> name = wrap(Style::SmallBold, at.w - 2 * padding + 4, 2, tile.name);
+        const int y = at.bottom() - 6 - step * (static_cast<int>(name.size()) + 1);
+        write_lines(at.x + padding, y, step, Style::SmallBold, tile.usable || chosen ? text : quiet, name);
+        write(at.x + padding, at.bottom() - 6 - step, step, Style::Small, chosen ? text : quiet, at.w - 2 * padding, tile.detail);
+    }
+
+    // ---- Pairing
+
+    void draw_pairing(const View& view) {
+        constexpr int side = 192, x = 224, widest = 244;
+        out_.push_back({.kind = Piece::Kind::Qr, .box = {left, 42, side, side}, .text = view.qr});
+        std::vector<Block> blocks;
+        for (int most = 5; most > 0; --most) {
+            blocks.clear();
+            const auto add = [&](Style style, Pixel color, std::string_view what, int step, int least, int below, std::string_view end = "") {
+                std::vector<std::string> lines = wrap(style, widest, static_cast<size_t>(most), what);
+                const int count = static_cast<int>(lines.size());
+                if (count == 0) return;
+                blocks.push_back({count * step + below, count * least, [=, this, lines = std::move(lines)](int y, int height) {
+                                      write_lines(x, y, std::min(step, height / count), style, color, lines, end);
+                                  }});
+            };
+            for (const Row& row : view.rows) {
+                const bool code = &row == &view.rows.back();  // to be typed on another screen
+                add(Style::Small, quiet, row.text, 18, 15, code ? 0 : 6);
+                add(code ? Style::Code : Style::Body, code ? accent : text, row.detail, code ? 36 : 18, code ? 34 : 16, code ? 10 : 18);
+            }
+            add(Style::Small, view.warns ? warning : quiet, view.message, 18, 15, 0, dots(view));
+            if (sum(blocks, &Block::least) <= listBottom - 48) break;
+        }
+        stack(48, listBottom, blocks);
+    }
+
+    // ---- Covers
+
+    static Pixel cover_color(std::string_view name) {
+        constexpr Pixel colors[] = {solid(0x2C4160), solid(0xB8402B), solid(0x2F7D4C), solid(0xA52A50), solid(0x3A2A80), solid(0x6B4A2A)};
+        uint32_t mixed = 2166136261u;
+        for (const char c : name) mixed = (mixed ^ static_cast<uint8_t>(c)) * 16777619u;
+        return colors[(mixed >> 8) % std::size(colors)];
+    }
+    void draw_cover(const rb::Cell& cell, Rect at, bool small) {
+        const Pictures* pictures = cell.cover.empty() || !shown_.cover ? nullptr : shown_.cover(cell.cover);
+        if (const Picture* picture = !pictures ? nullptr : small ? &pictures->small : &pictures->large; picture && *picture) {
+            round(at, 3, panel);
+            out_.push_back({.kind = small ? Piece::Kind::SmallCover : Piece::Kind::Cover,
+                            .box = {at.x + (at.w - picture->width) / 2, at.y + (at.h - picture->height) / 2, picture->width, picture->height},
+                            .text = cell.cover});
+            return;
+        }
+        round(at, 3, cell.loaded ? cover_color(cell.name) : panel);
+        const std::vector<std::string> name = wrap(Style::Cover, at.w - 12, 5, cell.name);
+        write_lines(at.x + 6, at.bottom() - 6 - 18 * static_cast<int>(name.size()), 18, Style::Cover, white, name);
+    }
+
+    // ---- A library
+
+    void draw_library(const View& view) {
+        const int count = std::min(static_cast<int>(view.cells.size()), rb::gamesShown);
+        std::vector<Block> blocks;
+        const bool said = !view.message.empty() && !loads_in_header(view);
+        if (said) add_message(blocks, view, view.asList ? listWidth - 8 : 310, listBottom - 34 - count * leastLine, 3);
+        for (int i = 0; i < count; ++i) {
+            const rb::Cell& cell = view.cells[static_cast<size_t>(i)];
+            blocks.push_back({oneLine, leastLine, [this, &view, &cell, chosen = i == view.cursor](int y, int height) {
+                                  draw_game_row(cell, {listLeft, y, view.asList ? listWidth : 318, height - rowGap}, chosen, view.asList);
+                              }});
+        }
+        stack(said ? 34 : 37, listBottom, blocks);
+        draw_scroll_bar(view.first, count, view.total);
+        if (view.asList || view.cursor < 0 || view.cursor >= count) return;
+        const rb::Cell& cell = view.cells[static_cast<size_t>(view.cursor)];
+        constexpr int x = 342, widest = 128;
+        draw_cover(cell, {x, 38, smallCover.w, smallCover.h}, true);
+        const bool downloadable = !cell.time.empty();
+        std::string what = cell.size + (downloadable && !cell.size.empty() ? ", " : "") + cell.time;
+        if (!downloadable && !cell.state.empty()) what += (what.empty() ? "" : "\n") + cell.state;
+        const std::vector<std::string> lines = wrap(Style::Small, widest, 2, what);
+        write_lines(x, 192, 16, Style::Small, quiet, lines);
+        if (std::ranges::contains(view.keys, Key::Sort, &std::pair<Key, std::string>::first)) draw_hint(x, lines.size() > 1 ? 227 : 218, hint(Key::Sort, ""));
+    }
+    void draw_game_row(const rb::Cell& cell, Rect at, bool chosen, bool asList) {
+        box(at, chosen);
+        const int tickAt = at.right() - 8 - 14, x = at.x + 8;
+        if (cell.selected) check(tickAt, at.y + (at.h - 14) / 2, true, chosen);
+        int right = tickAt - 8;
+        const auto add = [&](std::string_view what, Pixel color, int widest) {
+            if (!what.empty()) right = write_to(right, at.y, at.h, Style::Small, color, widest, what) - 8;
+        };
+        const bool downloadable = !cell.time.empty();
+        if (asList) {
+            add(cell.size, quiet, 130);
+            if (!cell.size.empty()) right = std::min(right, tickAt - 8 - 52);  // the consoles stand below each other
+            add(cell.console, quiet, 120);
+        } else if (cell.console.empty()) {
+            if (downloadable) add(cell.size, quiet, 70);
+        } else {
+            add(cell.console, quiet, 96);  // its size is beside the cover
+        }
+        if (cell.onThisPs3 && !cell.inDownloads && !asList) {
+            round({right - 6, at.y + at.h / 2 - 3, 6, 6}, 3, accent);
+            right -= 14;
+        } else if (asList || downloadable) {
+            add(cell.state, cell.inDownloads ? info : cell.onThisPs3 ? accent : quiet, 120);
+        }
+        write(x, at.y, at.h, Style::Bold, downloadable || !cell.loaded ? text : quiet, right - x, cell.name);
+    }
+
+    // ---- Lists
+
+    static constexpr int lineWish = 18, lineLeast = 15;
+
+    // Above a list. room: for all its lines.
+    void add_message(std::vector<Block>& blocks, const View& view, int widest, int room, size_t most) {
+        const size_t fits = static_cast<size_t>(std::max(1, (room - 4) / lineLeast));
+        std::vector<std::string> lines = wrap(Style::Small, widest, std::min(fits, most), view.message);
+        const int count = static_cast<int>(lines.size());
+        if (count == 0) return;
+        blocks.push_back({count * lineWish + 6, count * lineLeast + 4, [=, this, &view, lines = std::move(lines)](int y, int height) {
+                              write_lines(left, y, std::min(lineWish, (height - 4) / count), Style::Small, view.warns ? warning : quiet, lines, dots(view));
+                          }});
+    }
+
+    // One line, or two when there is height for them.
+    void draw_item(const Row& row, Rect at, bool chosen, bool room) {
+        box(at, chosen);
+        int x = at.x + 8, right = at.right() - 8;
+        if (row.tick != Tick::None) {
+            check(x, at.y + (at.h - 14) / 2, row.tick == Tick::On, chosen);
+            x += 22;
+        }
+        if (view_.kind == Kind::Room && !row.detail.empty()) {
+            write_to(right, at.y, at.h, Style::Small, quiet, 60, row.detail);
+            right = write_to(right - 60, at.y, at.h, Style::Small, color_of(row.tone, quiet), 180, row.before) - 8;
+            write(x, at.y, at.h, Style::Bold, text, right - x, row.text);
+            return;
+        }
+        if (room) {
+            const int y = at.y + (at.h - 32) / 2;
+            write(x, y, 17, Style::Bold, text, right - x, row.text);
+            write(x, y + 17, 15, Style::Small, color_of(row.tone, quiet), right - x, row.detail);
+            return;
+        }
+        // Both are shortened when they have to be, but neither to less than 2 of 5 parts.
+        const int share = (right - x - 12) * 2 / 5, name = width(Style::Bold, row.text);
+        const int detail = std::max(right - x - 12 - name, share * 3 / 2);
+        if (!row.detail.empty()) right = write_to(right, at.y, at.h, Style::Small, quiet, detail, row.detail) - 12;
+        write(x, at.y, at.h, Style::Bold, row.kind == RowKind::Plain || !row.detail.empty() ? text : quiet, right - x, row.text);
+    }
+    bool wants_two_lines(const Row& row, int widest) const {
+        const int tick = row.tick != Tick::None ? 22 : 0;
+        return !row.detail.empty() && width(Style::Bold, row.text) + width(Style::Small, row.detail) + 12 + 16 + tick > widest;
+    }
+
+    void draw_download(const Row& row, Rect at, bool chosen) {
+        box(at, chosen);
+        const bool progress = row.percent >= 0;
+        const int x = at.x + 8, right = at.right() - 8, y = at.y + std::max(0, (at.h - 30 - (progress ? 3 : 0)) / 2);
+        const int end = write_to(right, at.y, at.h - (progress ? 3 : 0), Style::Small, quiet, 150, row.detail) - 12;
+        write(x, y, 16, Style::Bold, text, end - x, row.text);
+        write(x, y + 16, 14, Style::Small, color_of(row.tone, quiet), end - x, row.note);
+        if (!progress) return;
+        const Rect track = {x, at.bottom() - 3, at.w - 16, 3};
+        round(track, 1, line);
+        if (row.percent > 0) round({track.x, track.y, std::max(3, track.w * std::min(row.percent, 100) / 100), 3}, 1, accent);
+    }
+
+    // y: with the frame around it.
+    void draw_button(const Row& row, Rect at, bool chosen, bool main) {
+        if (chosen) {
+            round(grown(at, 4), 8, text);
+            round(grown(at, 2), 6, ground);
+        }
+        round(at, 5, main ? accent : raised);
+        const std::string what = row.text + (row.detail.empty() ? "" : ", " + row.detail);
+        write_centred({at.x + 8, at.y, at.w - 16, at.h}, Style::Bold, main ? onAccent : text, what);
+    }
+
+    // The rows of a page, or of the right side of a game's page. most: of lines in one text.
+    std::vector<Block> blocks_of(const View& view, int x, int w, int room, size_t most) {
+        std::vector<Block> blocks;
+        const bool game = view.kind == Kind::Game, downloads = view.kind == Kind::Downloads;
+        const int inset = game ? 0 : left - listLeft;
+        // A text of several lines.
+        const auto add_text = [&](std::string_view what, Style style, Pixel color, int step, int least, int before, int below) {
+            constexpr int gap = frame;  // to what follows, also when there is little room
+            std::vector<std::string> lines = wrap(style, w - 2 * inset, most, what);
+            const int count = static_cast<int>(lines.size());
+            if (count == 0) return;
+            blocks.push_back({before + count * step + below, count * least + gap, [=, this, lines = std::move(lines)](int y, int height) {
+                                  const int one = std::min(step, (height - gap) / count), spare = std::max(0, height - count * one - gap);
+                                  write_lines(x + inset, y + (before + below > 0 ? spare * before / (before + below) : 0), one, style, color, lines);
+                              }});
+        };
+
+        if (view.asks) {
+            add_text(view.message, Style::Body, text, 18, 16, 0, 22);
+        } else if (game) {
+            add_text(view.message, Style::Small, view.warns ? warning : quiet, 18, 15, 0, 6);
+        } else {
+            add_message(blocks, view, w - 8, room, most);
+        }
+
+        std::vector<size_t> places(view.rows.size());  // of each row's block
+        for (size_t i = 0; i < view.rows.size(); ++i) {
+            const Row& row = view.rows[i];
+            places[i] = blocks.size();
+            const bool chosen = static_cast<int>(i) == view.cursor;
+            const bool itemNext = i + 1 < view.rows.size() && view.rows[i + 1].kind != RowKind::Button && !view.rows[i + 1].detail.empty();
+            const bool named = row.kind == RowKind::Fact && row.detail.empty();  // only words
+            if (row.kind == RowKind::Heading) {
+                const int before = i == 0 ? 0 : 6;
+                add_text(row.text, Style::Small, quiet, 18, 15, before, 4);
+            } else if (named && game && i == 0) {
+                add_text(row.text, Style::Body, color_of(row.tone, text), 20, 17, 0, 2);
+            } else if (named) {
+                add_text(row.text, Style::Small, color_of(row.tone, quiet), 18, 15, game && row.tone == Tone::Warning ? 6 : 0, game && !itemNext ? 2 : 6);
+            } else if (row.kind == RowKind::Button) {
+                // Two answers stand beside each other. The list can end between them.
+                const bool second = view.asks && i + 1 == view.rows.size() && view.first + static_cast<int>(view.rows.size()) == view.total &&
+                                    (i == 0 || view.rows[i - 1].kind != RowKind::Button);
+                const Row* next = view.asks && i + 1 < view.rows.size() ? &view.rows[i + 1] : nullptr;
+                const bool alone = !std::ranges::any_of(view.rows, [](const Row& one) { return one.kind != RowKind::Button; });
+                const int before = view.asks ? (alone ? 40 : 14) : i == 0 ? 0 : !game ? 11 : i == 1 ? 2 : 10, below = game ? 10 : 0;
+                const bool main = !view.asks && !(game && view.cells.front().onThisPs3), nextChosen = static_cast<int>(i) + 1 == view.cursor;
+                const bool wide = !view.asks && !game && i == 0;
+                blocks.push_back({before + 40 + below, 33, [=, this, &row](int y, int height) {
+                                      const int spare = std::max(0, height - 40), top = y + 4 + (before + below > 0 ? spare * before / (before + below) : 0);
+                                      const int h = std::min(32, height - 8);
+                                      if (view_.asks) {
+                                          draw_button(row, {second ? 248 : left, top, 218, h}, chosen, false);
+                                          if (next) draw_button(*next, {248, top, 218, h}, nextChosen, false);
+                                      } else {
+                                          draw_button(row, {game ? x : wide ? x : 140, top, wide ? w : 200, h}, chosen, main);
+                                      }
+                                  }});
+                if (next) ++i;
+            } else if (downloads || !row.note.empty()) {
+                blocks.push_back({twoLines, row.percent >= 0 ? 36 : 33, [=, this, &row](int y, int height) {
+                                      draw_download(row, {x, y, w, height - rowGap - (height == twoLines ? 1 : 0)}, chosen);
+                                  }});
+            } else {
+                const int wish = view.kind == Kind::Room ? 33 : oneLine;
+                blocks.push_back({wish, leastLine, [=, this, &row](int y, int height) {
+                                      draw_item(row, {x, y, w, height - (wish == 33 && height == 33 ? 4 : rowGap)}, chosen, height >= tall);
+                                  }});
+            }
+        }
+        // Where there is room, a long detail gets a line of its own: the chosen row's first.
+        int spare = room - sum(blocks, &Block::wish);
+        if (view.kind == Kind::Room || downloads || view.asks) return blocks;
+        for (int pass = 0; pass < 2; ++pass)
+            for (size_t i = 0; i < view.rows.size(); ++i) {
+                const Row& row = view.rows[i];
+                const bool item = row.note.empty() && (row.kind == RowKind::Plain || (row.kind == RowKind::Fact && !row.detail.empty()));
+                if (!item) continue;
+                Block& block = blocks[places[i]];
+                if (block.wish == tall || spare < tall - oneLine || !wants_two_lines(row, w)) continue;
+                if (pass == 0 && static_cast<int>(i) != view.cursor) continue;
+                spare -= tall - oneLine;
+                block.wish = block.least = tall;
+            }
+        return blocks;
+    }
+    static constexpr int tall = 39;
+
+    void draw_column(const View& view, int x, int w, int top, int bottom) {
+        const int room = bottom - top;
+        std::vector<Block> blocks;
+        for (size_t most = 9; most > 0; --most) {
+            blocks = blocks_of(view, x, w, room, most);
+            if (sum(blocks, &Block::least) <= room) break;
+        }
+        stack(top, bottom, blocks);
+    }
+    void draw_list(const View& view) {
+        const bool said = !view.message.empty();
+        const int top = view.asks ? 40 : view.kind == Kind::Downloads || view.kind == Kind::Room ? (said ? 34 : 38)
+                        : said || view.rows.front().kind == RowKind::Button ? 36 : 37;
+        draw_column(view, listLeft, listWidth, top, listBottom);
+    }
+    void draw_game(const View& view) {
+        draw_cover(view.cells.front(), {left, 42, largeCover.w, largeCover.h}, false);
+        draw_column(view, 156, 310, 40, listBottom);
+        draw_scroll_bar(view.first, static_cast<int>(view.rows.size()), view.total);
+    }
+
+    // ---- The order
+
+    void draw_card(const View& card) {
+        constexpr int w = 260, x = (screenWidth - w) / 2, padding = 10, title = 30;
+        const int rows = static_cast<int>(card.rows.size()), room = barTop - headerHeight - 8 - title - padding;
+        const int step = std::min(oneLine, rows > 0 ? room / rows : room), h = title + rows * step + padding;
+        const int y = headerHeight + (barTop - headerHeight - h) / 2;
+        round({x - 1, y - 1, w + 2, h + 2}, 8, edge);
+        round({x, y, w, h}, 7, side);
+        write(x + padding + 4, y, title - 2, Style::Title, text, w - 2 * padding - 8, card.title);
+        for (int i = 0; i < rows; ++i)
+            draw_item(card.rows[static_cast<size_t>(i)], {x + padding, y + title + i * step, w - 2 * padding, step - rowGap}, i == card.cursor, false);
+    }
+
+    const View& view_;
+    const Around& around_;
+    const Fonts& fonts_;
+    const Shown& shown_;
+    std::vector<Piece> out_;
+};
+
+}  // namespace
+
+std::string fit(const Fonts& fonts, Style style, int width, std::string_view text) {
+    if (width <= 0) return {};
+    if (fonts.longest(style, width, text) == text.size()) return std::string(text);
+    constexpr std::string_view ellipsis = "\u2026";
+    const int room = width - fonts.width(style, ellipsis);
+    if (room < 0) return {};
+    text = text.substr(0, fonts.longest(style, room, text));
+    while (text.ends_with(' ')) text.remove_suffix(1);
+    return std::string(text).append(ellipsis);
+}
+
+std::vector<std::string> wrap(const Fonts& fonts, Style style, int width, size_t most, std::string_view text) {
+    const auto inside_character = [](char c) { return (c & 0xC0) == 0x80; };
+    std::vector<std::string> lines;
+    while (!text.empty() && lines.size() < most) {
+        const std::string_view line = text.substr(0, text.find('\n'));
+        size_t end = fonts.longest(style, width, line);
+        if (end == line.size() && (end == text.size() || lines.size() + 1 < most)) {
+            lines.emplace_back(line);
+            text.remove_prefix(std::min(end + 1, text.size()));
+            continue;
+        }
+        if (lines.size() + 1 == most) {
+            // Something follows, also when this line would fit.
+            lines.push_back(end == line.size() ? fit(fonts, style, width, std::string(line) + " \u2026") : fit(fonts, style, width, line));
+            break;
+        }
+        if (line[end] != ' ') {
+            const size_t gap = end > 0 ? line.find_last_of(" /_-", end - 1) : line.npos;
+            if (gap != line.npos) end = gap + 1;
+        }
+        // Always goes on, even when not one character fits.
+        if (end == 0)
+            for (end = 1; end < line.size() && inside_character(line[end]);) ++end;
+        std::string_view part = line.substr(0, end);
+        while (part.ends_with(' ')) part.remove_suffix(1);
+        lines.emplace_back(part);
+        text.remove_prefix(end);
+        while (text.starts_with(' ')) text.remove_prefix(1);
+    }
+    return lines;
+}
+
+std::vector<Piece> pieces(const rb::View& view, const Around& around, const Fonts& fonts, const Shown& shown) {
+    return Page(view, around, fonts, shown).all();
+}
+
+}  // namespace layout
