@@ -41,7 +41,17 @@ TEST(lookup_found_later) {
 
 TEST(lookup_of_a_silent_server_ends) {
     Console console;
-    CHECK(!console.look() && console.tries == lookupTries);
+    CHECK(!console.look() && console.tries == 10);
+    CHECK(console.clock - 5000 == lookupMilliseconds);
+}
+
+TEST(lookup_ends_after_10_seconds_however_long_a_try_takes) {
+    Console two{.each = 2000};  // two DNS servers
+    CHECK(!two.look() && two.tries == 5);
+    Console slow{.each = 31000};  // the console ignored the 1 s setting
+    CHECK(!slow.look() && slow.tries == 1);
+    Console between{.each = 6000};
+    CHECK(!between.look() && between.tries == 2);
 }
 
 TEST(lookup_with_a_clear_answer_is_not_repeated) {

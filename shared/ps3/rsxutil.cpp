@@ -7,6 +7,7 @@
 #include <malloc.h>
 #include <ppu-types.h>
 
+#include <sys/systime.h>
 #include <sysutil/video.h>
 
 #include "rsxutil.h"
@@ -31,6 +32,8 @@ u32 color_offset[2];
 u32 *color_buffer[2];
 
 static u32 sLabelVal = 1;
+
+static int waited = 0;		// waitflip() saw the last flip happen
 
 static void waitFinish()
 {
@@ -141,17 +144,41 @@ void init_screen_at(void *host_addr,u32 size,u32 preferred)
 	rsxAddressToOffset(depth_buffer,&depth_offset);
 }
 
-void waitflip()
+int waitflip()
 {
-	while(gcmGetFlipStatus()!=0)
-		usleep(200);
+	if(waited) return 1;
+
+	if(!first_fb) {
+		const u64 start = sysGetSystemTime();
+		while(gcmGetFlipStatus()!=0) {
+			if(sysGetSystemTime()-start>=FLIP_LIMIT_MS*1000) return 0;
+			usleep(200);
+		}
+	}
 	gcmResetFlipStatus();
+	waited = 1;
+	return 1;
 }
 
-void flip()
+int finish_rsx(u32 ms)
 {
-	if(!first_fb) waitflip();
-	else gcmResetFlipStatus();
+	const u32 value = sLabelVal++;
+	const u64 start = sysGetSystemTime();
+
+	rsxSetWriteBackendLabel(context,GCM_LABEL_INDEX,value);
+	rsxFlushBuffer(context);
+
+	while(*(vu32*)gcmGetLabelAddress(GCM_LABEL_INDEX)!=value) {
+		if(sysGetSystemTime()-start>=(u64)ms*1000) return 0;
+		usleep(100);
+	}
+	return 1;
+}
+
+int flip()
+{
+	if(!waitflip()) return 0;
+	waited = 0;
 
 	gcmSetFlip(context,curr_fb);
 	rsxFlushBuffer(context);
@@ -162,4 +189,5 @@ void flip()
 	setRenderTarget(curr_fb);
 
 	first_fb = 0;
+	return 1;
 }

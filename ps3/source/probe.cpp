@@ -936,7 +936,7 @@ int main() {
     netCtlTerm();
     netDeinitialize();
     gcmSetWaitFlip(context);
-    rsxFinish(context, 1);
+    finish_rsx(100);
     note("---- end");
     return 0;
 }

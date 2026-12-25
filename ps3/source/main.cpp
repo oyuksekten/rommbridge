@@ -6,6 +6,7 @@
 #include "keyboard.hpp"
 #include "lookup.hpp"
 #include "old_log.hpp"
+#include "overlay.hpp"
 #include "ps/gfx.hpp"
 #include "rb/app.hpp"
 #include "rb/name.hpp"
@@ -32,6 +33,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 
 SYS_PROCESS_PARAM(1001, 0x100000);
 
@@ -46,8 +48,11 @@ const std::string oldLogPath = std::string(rb::data_folder()) + "/app.old.log"; 
 
 constexpr size_t MiB = 1024 * 1024;
 constexpr int longestText = 200;           // of an address or a search
-constexpr int64_t quitMilliseconds = 3000;  // the longest wait for the threads
+// The longest wait for the threads. A late flip can add 200 ms and the RSX's last work 100 ms, so that quitting stays under 3
+// seconds.
+constexpr int64_t quitMilliseconds = 2400;
 constexpr int64_t noticeMilliseconds = 6000;
+static_assert(flipMilliseconds == FLIP_LIMIT_MS);
 
 int64_t now() { return static_cast<int64_t>(disk::milliseconds()); }
 
@@ -122,7 +127,8 @@ long long free_kilobytes() {
 // ---- The console's events. They come during sysUtilCheckCallback, on the main thread.
 
 ps3::Keyboard keyboard;
-bool exitAsked = false, menuOpen = false, systemDraws = false;
+Overlay overlay;
+bool exitAsked = false;
 
 void system_event(u64 status, u64, void*) {
     switch (status) {
@@ -132,13 +138,13 @@ void system_event(u64 status, u64, void*) {
             break;
         case SYSUTIL_MENU_OPEN:
         case SYSUTIL_MENU_CLOSE:
-            menuOpen = status == SYSUTIL_MENU_OPEN;
-            theLog->event("PS menu open:", menuOpen);
+            overlay.menu(status == SYSUTIL_MENU_OPEN, now());
+            theLog->event("PS menu open:", status == SYSUTIL_MENU_OPEN);
             break;
         case SYSUTIL_DRAW_BEGIN:
         case SYSUTIL_DRAW_END:
-            systemDraws = status == SYSUTIL_DRAW_BEGIN;
-            theLog->event("system draws:", systemDraws);
+            overlay.system_draws(status == SYSUTIL_DRAW_BEGIN, now());
+            theLog->event("system draws:", status == SYSUTIL_DRAW_BEGIN);
             break;
         default:
             try {
@@ -153,6 +159,7 @@ void system_event(u64 status, u64, void*) {
 
 class Screen {
 public:
+    explicit Screen(Log& log) : log_(log) {}
     bool start() {
         if (SDL_Init(SDL_INIT_EVENTS) != 0) return false;
         void* host = memalign(MiB, HOST_SIZE);
@@ -170,38 +177,70 @@ public:
         ps::gfx::set_menu_label("START");
         SDL_SetRenderDrawColor(renderer_, 0x11, 0x15, 0x1B, 255);  // SaveBridge's ground colour
         SDL_RenderClear(renderer_);
-        show();
+        show(now());
         return ps::gfx::fonts_start((appFolder + "/fonts/IBMPlexSans-Regular.ttf").c_str(),
                                     (appFolder + "/fonts/IBMPlexSans-SemiBold.ttf").c_str());
     }
-    // Shows what was drawn. Waits for the screen's next picture.
-    void show() {
+    // Call it before drawing.
+    void drawing() { pictures_.drawing(); }
+    // Shows what was drawn. Waits for the screen's next picture. time: when this frame began.
+    void show(int64_t time) {
         SDL_RenderPresent(renderer_);
-        copy();
-        flip();
-        otherIsOld_ = true;
+        pictures_.drawn();
+        next_picture(time);
     }
-    // The same picture again: what the system draws over the app needs that.
-    void show_again() {
-        if (otherIsOld_) copy();
-        otherIsOld_ = false;
-        flip();
-    }
-    // Goes on showing the last picture after drawing was given up halfway. Reading it back from the RSX is slow, but only
-    // the first of such frames in a row does it.
-    void keep_last() {
-        if (otherIsOld_) std::memcpy(color_buffer[curr_fb], color_buffer[curr_fb ^ 1], static_cast<size_t>(display_height) * color_pitch);
-        otherIsOld_ = false;
-        flip();
-    }
+    // The last whole picture again: what the system draws over the app needs that. Also after a drawing was given up halfway.
+    void show_again(int64_t time) { next_picture(time); }
+    // The last flip hadn't come when a frame waited for it.
+    bool flip_is_late() const { return late_; }
     void stop() {
-        if (!started_) return;
+        if (!started_ || late_) return;
         gcmSetWaitFlip(context);
-        rsxFinish(context, 1);
+        // Not without a limit, in case the RSX never answers.
+        finish_rsx(100);
     }
 
 private:
-    void copy() {
+    friend class ::Pictures;  // calls the next three
+
+    bool wait() { return waitflip() != 0; }
+    void copy(Copy what) {
+        look_.reset();
+        copyMicroseconds_ = 0;
+        std::optional<Pixels>& put = put_.at(curr_fb);
+        if (renews_ && put) look_ = look_at(pixels_of(color_buffer[curr_fb], color_pitch), *put);
+        if (what == Copy::None) return;
+        const u64 start = sysGetSystemTime();
+        if (what == Copy::Canvas) {
+            copy_canvas();
+            put = pixels_of(canvas_->pixels, static_cast<size_t>(canvas_->pitch));
+        } else {
+            std::memcpy(color_buffer[curr_fb], color_buffer[curr_fb ^ 1], static_cast<size_t>(display_height) * color_pitch);
+            put = put_.at(curr_fb ^ 1);
+        }
+        copyMicroseconds_ = static_cast<int64_t>(sysGetSystemTime() - start);
+    }
+    void flip() { ::flip(); }
+
+    void next_picture(int64_t time) {
+        renews_ = overlay.renews(time) || pictures_.owes();
+        const bool isNew = pictures_.fresh();  // before the flip; it can be a drawing that an earlier frame couldn't show
+        late_ = !pictures_.flip(renews_, *this);
+        if (late_) lateFlips_.add();
+        const int64_t flipped = now();
+        const auto tell = [this](const char* what, long long value) { log_.event(what, value); };
+        lateFlips_.tell(flipped, tell);
+        if (late_) return;
+        watch_.flipped({flipped, isNew, look_, copyMicroseconds_}, overlay, renews_, tell);
+    }
+    static Pixels pixels_of(const void* picture, size_t pitch) {
+        Pixels pixels;
+        for (size_t i = 0; i < pixels.size(); ++i)
+            pixels[i] = reinterpret_cast<const volatile u32*>(static_cast<const char*>(picture) + pixel_y(i, display_height) * pitch)[
+                pixel_x(i, display_width)];
+        return pixels;
+    }
+    void copy_canvas() {
         const size_t line = static_cast<size_t>(display_width) * 4;
         for (u32 y = 0; y < display_height; ++y)
             std::memcpy(reinterpret_cast<char*>(color_buffer[curr_fb]) + static_cast<size_t>(y) * color_pitch,
@@ -212,7 +251,18 @@ private:
     SDL_Surface* canvas_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
     bool started_ = false;
-    bool otherIsOld_ = false;  // the RSX has two pictures, and the other one is still the one before
+    Pictures pictures_;
+    bool late_ = false;
+
+    // For the log
+    Log& log_;
+    OverlayWatch watch_;
+    LateFlips lateFlips_;
+    std::array<std::optional<Pixels>, 2> put_;  // what the app last put into each buffer
+    // Of the flip that is being made:
+    bool renews_ = false;
+    std::optional<Look> look_;
+    int64_t copyMicroseconds_ = 0;
 };
 
 // ---- The pad
@@ -397,7 +447,7 @@ private:
             // The memory is short: this frame is left out, and with it perhaps a key. The next one draws all again.
             changed_ = true;
             skipped_.add();
-            screen_.keep_last();
+            screen_.show_again(time);
         }
         look_at_requests(time);
         skipped_.tell(time, [this](int count) { return log_.add("short memory, skipped frames:", count); });
@@ -405,7 +455,7 @@ private:
     }
 
     void update(int64_t time) {
-        const bool listening = !menuOpen && !systemDraws && !keyboard.is_open();
+        const bool listening = !overlay.open() && !keyboard.is_open();
         const PadState pads = read_pads();
         const std::vector<rb::Key> keys = buttons_.press(pads.held, time, listening, pads.reported);
 
@@ -422,18 +472,18 @@ private:
         }
         if (time >= noticeUntil_) notice_.clear();
 
-        const bool covered = menuOpen || systemDraws || keyboard.is_open();
         changed_ |= shell_.update(std::move(view), notice_, time);
-        if (changed_ && !covered) {
+        if (changed_ && overlay.may_draw(time, keyboard.is_open())) {
+            screen_.drawing();
             shell_.draw();
             changed_ = false;
             const int64_t took = now() - time;
             slowestFrame_ = std::max(slowestFrame_, took);
             allFrames_ += took;
             ++drawn_;
-            screen_.show();
+            screen_.show(time);
         } else {
-            screen_.show_again();
+            screen_.show_again(time);
         }
     }
 
@@ -494,7 +544,7 @@ private:
         slowestFrame_ = allFrames_ = drawn_ = 0;
     }
 
-    // The console waits for this after Quit Game, so it ends in quitMilliseconds whatever the threads are doing.
+    // The console waits for this after Quit Game, so it ends soon after quitMilliseconds whatever the threads are doing.
     void quit() {
         const int64_t start = now();
         keyboard.abort();
@@ -505,7 +555,9 @@ private:
         while (!all_ended() && now() - start < quitMilliseconds) {
             sysUtilCheckCallback();
             look_at_requests(now());
-            screen_.show_again();
+            // After a late flip only the threads count: another wait for it could take longer than what is left.
+            if (screen_.flip_is_late()) usleep(10000);
+            else screen_.show_again(now());
         }
         const bool ended = all_ended();
         look_at_requests(now());
@@ -537,7 +589,7 @@ private:
     Log log_;
     std::array<rb::Activity, 3> activities_;  // in the order of rb::Worker
     RequestLog requests_{activities_};
-    Screen screen_;
+    Screen screen_{log_};
     Ps3Files files_;
     std::atomic<bool> stopping_{false};
     std::unique_ptr<rb::App> app_;
