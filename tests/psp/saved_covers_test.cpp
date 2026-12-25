@@ -4,6 +4,8 @@
 #include "../short_memory.hpp"
 #include "stick_files.hpp"
 #include "../../core/source/saved_covers.hpp"
+#include "../../core/source/text.hpp"
+#include "rb/sha1.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -130,6 +132,40 @@ TEST(the_files_have_one_byte_order) {
     CHECK(data.substr(512 + 20, 4) == std::string("\3\0\0\0", 4));
     CHECK(data.substr(512 + 24, 4) == std::string("\xc2\x41\x24\x35", 4));  // the crc32 of "abc", 0x352441c2
     CHECK(data.substr(512 + 32, 4) == std::string("abc\0", 4));
+}
+
+// What the app of 8210f20 made of the same covers, as a hash of all names and bytes. The players' sticks have such files, so a
+// change here means that their covers are lost.
+TEST(the_files_are_those_of_before) {
+    Covers covers;
+    const auto all_files = [&] {
+        rb::Sha1 hash;
+        for (const auto& [path, file] : covers.files.files) {
+            hash.add(path.data(), path.size());
+            hash.add(file.data.data(), file.data.size());
+        }
+        const auto done = hash.done();
+        return std::to_string(covers.files.files.size()) + " " + rb::hex(done.data(), done.size());
+    };
+    // A part that is full by its size, one that is full by its number of covers, covers without a picture, both kinds of parts.
+    for (int i = 1; i <= 100; ++i) CHECK(covers.save(i) == Saved::Ok);
+    for (int i = 1; i <= 230; ++i)
+        CHECK(covers.save_to(home, cover(i, "1", "nes"), i % 7 == 0 ? "" : picture(i, 700 + static_cast<size_t>(i) * 13), From::All) == Saved::Ok);
+    covers.save(101, "1", From::All);
+    covers.start();
+    // Changed ones, a damaged one, and a part that is worn and goes.
+    for (int i = 1; i <= 80; ++i) CHECK(covers.save(i, "2") == Saved::Ok);
+    covers.saved->spoiled(home, cover(100));
+    covers.save(100);
+    covers.save_to(other, cover(7), picture(7, 3'000), From::Browsing);
+    CHECK(all_files() == "6 e71f3f69dd36ddb04e51bb638c59a414c1bbbe43");
+    // The end of a part is cut, and it goes on in another one.
+    for (auto& [path, file] : covers.files.files)
+        if (path.ends_with("-3.covers")) file.data.resize(file.data.size() - 700);
+    covers.start();
+    for (int i = 102; i <= 104; ++i) covers.save(i, "1", i == 103 ? From::All : From::Browsing);
+    CHECK(all_files() == "7 55da03918bef90de8ecdec2846c5ff0b5eee406c");
+    for (int i = 0; i < 2; ++i, covers.start()) CHECK(covers.here(1, "2") && covers.here(95) && covers.gone(101) && covers.here(103));
 }
 
 TEST(no_file_tells_whose_it_is) {
