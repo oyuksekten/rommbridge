@@ -612,6 +612,7 @@ private:
 
 }  // namespace
 
+#ifndef RB_SPEED_TEST  // speed_ps3.cpp includes this file and has its own
 int main() {
     sysUtilRegisterCallback(SYSUTIL_EVENT_SLOT0, system_event, nullptr);
     ioPadInit(7);
@@ -619,3 +620,4 @@ int main() {
     Program().run();
     return 0;
 }
+#endif

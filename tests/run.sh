@@ -41,7 +41,12 @@ export flags="-std=c++23 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefin
 # The SaveBridge and stb files are system headers: only our own code has to be free of warnings.
 export includes="-Icore/include -Ips3/source -Itests -isystem shared/ui -isystem shared/stb"
 compile() { g++ $flags $includes -c "$1" -o "$out/$(basename "$1" .cpp).o"; }
-link() { g++ $flags "$out/$1_test.o" "$out"/core.a -lcurl -ljson-c -lz -o "$out/$1_test"; }
+link() {
+  local wraps=
+  # As in ps3/Makefile, but only what the PC has too.
+  if [ "$1" = speed ]; then wraps="-Wl,--wrap=_ZN4disk5writeEiPKcm,--wrap=_ZN4disk4syncEi,--wrap=curl_multi_wait"; fi
+  g++ $flags $wraps "$out/$1_test.o" "$out"/core.a -lcurl -ljson-c -lz -o "$out/$1_test"
+}
 run() {
   local code=0
   timeout 60 "$out/$1_test" >"$out/$1.log" 2>&1 || code=$?
@@ -54,7 +59,7 @@ in_parallel() { xargs -P "$(nproc)" -I{} bash -c "$1 {}"; }
 
 core=(core/source/*.cpp)
 # The parts of the PS3 app that use nothing of the console.
-core+=(ps3/source/{covers,files_ps3,input,layout}.cpp shared/ui/sbui/nav.cpp)
+core+=(ps3/source/{covers,files_ps3,input,layout,speed,speed_wraps}.cpp shared/ui/sbui/nav.cpp)
 tests=("${names[@]/#/tests/}")
 printf '%s\n' "${core[@]}" "${tests[@]/%/_test.cpp}" | in_parallel compile
 for source in "${core[@]}"; do echo "$out/$(basename "$source" .cpp).o"; done | xargs ar rcs "$out/core.a"
