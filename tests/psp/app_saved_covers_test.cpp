@@ -682,6 +682,19 @@ TEST(all_covers_past_a_part_that_can_not_be_read) {
     CHECK(psp.parts() == 0);
 }
 
+TEST(all_covers_while_another_program_changes_a_part) {
+    Library psp;
+    psp.restart().start_all().load(12);
+    for (auto& [path, file] : psp.files.files)
+        if (path.starts_with(::covers)) file.data += "x";
+    psp.pass(31);
+    psp.settle();
+    CHECK(psp.the("Download all").detail == "Done");
+    const int asked = psp.asked();
+    psp.restart().open_library();
+    CHECK(psp.shown().starts_with("packed") && psp.asked() == asked);
+}
+
 TEST(all_covers_with_one_that_is_too_long) {
     Library psp;
     psp.packCover = [](const std::string& file, bool&) { return has(file, "/12/") ? std::string(70'000, 'x') : "packed " + file; };

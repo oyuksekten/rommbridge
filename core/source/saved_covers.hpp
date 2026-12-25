@@ -68,7 +68,8 @@ public:
     Read read(const std::string& origin, const CoverName&, std::string& picture);
     // It was read, but it can't be shown: it is Missing from now on, and the next one that is saved takes its place.
     void spoiled(const std::string& origin, const CoverName&);
-    // An empty picture says that there is none.
+    // An empty picture says that there is none. Failed too while the console is Unread, also when that is because another program has
+    // changed its files: call read_on, and then this again.
     Saved save(const std::string& origin, const CoverName&, const std::string& picture, From);
 
     // About what the next cover will take, rather too much: from the pictures that are saved, as far as their consoles were read. Never 0.
@@ -133,6 +134,8 @@ private:
     bool away() const { return seconds_() < awayUntil_; }
     bool failed();
     bool stick_answers();
+    template <typename Call>
+    FileResult twice(const Call&);
     FileResult size_of(const std::string& path, uint64_t& bytes);
     FileResult read_file(const std::string& path, uint64_t at, char* buffer, size_t length, size_t& got);
     bool list_all(std::vector<std::string>& paths);

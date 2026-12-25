@@ -48,7 +48,12 @@ struct Covers {
         while (saved->read_on(origin, console)) {}
     }
     Saved save(int number, const std::string& version = "1", From from = From::Browsing) {
-        return saved->save(home, cover(number, version), picture(number), from);
+        return save_to(home, cover(number, version), picture(number), from);
+    }
+    // As the app does it: the console is read before.
+    Saved save_to(const std::string& origin, const CoverName& name, const std::string& file, From from) {
+        read_all(origin, name.console);
+        return saved->save(origin, name, file, from);
     }
     // What the player would see: the picture, or nothing.
     std::string shown(const CoverName& name, const std::string& origin = home) {
@@ -104,7 +109,7 @@ TEST(a_saved_cover_comes_back) {
 
 TEST(a_game_without_a_picture_is_known) {
     Covers covers;
-    CHECK(covers.saved->save(home, cover(1), "", From::Browsing) == Saved::Ok);
+    CHECK(covers.save_to(home, cover(1), "", From::Browsing) == Saved::Ok);
     for (int i = 0; i < 2; ++i, covers.start()) {
         covers.read_all();
         std::string found = "x";
@@ -116,7 +121,7 @@ TEST(a_game_without_a_picture_is_known) {
 // The bytes themselves, so that no console writes them the other way round.
 TEST(the_files_have_one_byte_order) {
     Covers covers;
-    CHECK(covers.saved->save(home, cover(1), "abc", From::All) == Saved::Ok);
+    CHECK(covers.save_to(home, cover(1), "abc", From::All) == Saved::Ok);
     const std::string& data = covers.part(0);
     CHECK(data.size() == 1024);
     CHECK(data.substr(0, 8) == std::string("RBCV\1\0\0\0", 8));
@@ -142,7 +147,7 @@ TEST(names_that_windows_and_fat_take) {
     int number = 0;
     for (const std::string& console : std::vector<std::string>{"Game Boy", "a/b\\c:d*e?f\"g<h>i|j", "con", "..", "", "ps.", std::string(300, 'x')}) {
         ++number;
-        CHECK(covers.saved->save(home, cover(number, "1", console), picture(number), From::Browsing) == Saved::Ok);
+        CHECK(covers.save_to(home, cover(number, "1", console), picture(number), From::Browsing) == Saved::Ok);
         CHECK(covers.shown(cover(number, "1", console)) == picture(number));
     }
     for (const std::string& path : covers.paths()) {
@@ -321,7 +326,7 @@ TEST(an_empty_or_cut_file) {
     Covers covers;
     for (int i = 1; i <= 2; ++i) covers.save(i);
     covers.part(0).resize(60'000);
-    CHECK(covers.here(1) && covers.save(3) == Saved::Ok && covers.here(3) && covers.gone(2));
+    CHECK(covers.here(1) && covers.save(3) == Saved::Failed && covers.save(3) == Saved::Ok && covers.here(3) && covers.gone(2));
     CHECK(covers.start().here(1) && covers.here(3));
 }
 
@@ -341,8 +346,8 @@ TEST(a_file_of_a_newer_app_stays) {
 TEST(old_parts_are_not_shown_and_go_one_by_one) {
     Covers covers;
     for (int i = 1; i <= 200; ++i) covers.save(i);  // three parts
-    covers.saved->save(home, cover(1, "1", "nes"), picture(1), From::All);
-    covers.saved->save(other, cover(1), picture(1), From::Browsing);
+    covers.save_to(home, cover(1, "1", "nes"), picture(1), From::All);
+    covers.save_to(other, cover(1), picture(1), From::Browsing);
     for (const std::string& path : covers.paths()) set_version(covers.files.files.at(path).data, 1);
     covers.start();
     CHECK(covers.saved->count());
@@ -417,9 +422,9 @@ TEST(old_parts_on_a_stick_with_problems) {
 TEST(an_old_part_that_can_not_be_read) {
     for (const std::string_view broken : {"read", "size", "list"}) {
         Covers covers;
-        covers.saved->save(other, cover(1), picture(1), From::Browsing);
+        covers.save_to(other, cover(1), picture(1), From::Browsing);
         const std::string server = covers.paths()[0].substr(0, covers.paths()[0].rfind('/'));
-        for (const char* console : {"gb", "nes", "snes", "psx"}) covers.saved->save(home, cover(1, "1", console), picture(1), From::Browsing);
+        for (const char* console : {"gb", "nes", "snes", "psx"}) covers.save_to(home, cover(1, "1", console), picture(1), From::Browsing);
         std::string bad;
         for (const std::string& path : covers.paths()) {
             if (path.contains("/snes-") && !path.starts_with(server)) continue;
@@ -472,7 +477,7 @@ TEST(small_covers) {
     uint64_t all = 0;
     CHECK(covers.saved->usual_bytes() == SavedCovers::coverBytes);
     for (int i = 1; i <= 230; ++i) {
-        CHECK(covers.saved->save(home, cover(i), small(i), From::Browsing) == Saved::Ok);
+        CHECK(covers.save_to(home, cover(i), small(i), From::Browsing) == Saved::Ok);
         all += (small(i).size() + 32 + 511) / 512 * 512;
         if (i == 50) CHECK(covers.saved->usual_bytes() == SavedCovers::coverBytes);  // too few to tell
     }
@@ -483,16 +488,16 @@ TEST(small_covers) {
         CHECK(usual > all / 230 && usual < all / 230 * 5 / 4);  // on the safe side
     }
     // The largest one comes back too, and a larger one isn't taken.
-    CHECK(covers.saved->save(home, cover(300), picture(300, SavedCovers::longestPicture), From::All) == Saved::Ok);
+    CHECK(covers.save_to(home, cover(300), picture(300, SavedCovers::longestPicture), From::All) == Saved::Ok);
     CHECK(covers.start().shown(cover(300)) == picture(300, SavedCovers::longestPicture));
-    CHECK(covers.saved->save(home, cover(301), picture(301, SavedCovers::longestPicture + 1), From::All) == Saved::TooLong);
+    CHECK(covers.save_to(home, cover(301), picture(301, SavedCovers::longestPicture + 1), From::All) == Saved::TooLong);
 }
 
 // Games without a picture take 512 bytes each. They say nothing about what a picture takes.
 TEST(what_a_cover_takes_without_those_that_have_none) {
     Covers covers;
     for (int i = 1; i <= 700; ++i)
-        CHECK(covers.saved->save(home, cover(i), i % 3 == 0 ? picture(i, 20'000) : "", From::Browsing) == Saved::Ok);
+        CHECK(covers.save_to(home, cover(i), i % 3 == 0 ? picture(i, 20'000) : "", From::Browsing) == Saved::Ok);
     CHECK(covers.paths().size() == 4);  // three of them with a list
     for (int i = 0; i < 2; ++i, covers.start()) {
         covers.read_all();
@@ -501,7 +506,7 @@ TEST(what_a_cover_takes_without_those_that_have_none) {
     }
     // Too few pictures to tell.
     Covers few;
-    for (int i = 1; i <= 150; ++i) few.saved->save(home, cover(i), i <= 50 ? picture(i, 20'000) : "", From::Browsing);
+    for (int i = 1; i <= 150; ++i) few.save_to(home, cover(i), i <= 50 ? picture(i, 20'000) : "", From::Browsing);
     CHECK(few.saved->usual_bytes() == SavedCovers::coverBytes);
 }
 
@@ -509,7 +514,7 @@ TEST(what_a_cover_takes_without_those_that_have_none) {
 TEST(a_wrong_count_in_a_list) {
     for (const uint32_t count : {uint32_t{0xffffffff}, uint32_t{0x01000000}, uint32_t{201}, uint32_t{5}, uint32_t{0}}) {
         Covers covers;
-        for (int i = 1; i <= 230; ++i) covers.saved->save(home, cover(i), picture(i, 5'000), From::Browsing);
+        for (int i = 1; i <= 230; ++i) covers.save_to(home, cover(i), picture(i, 5'000), From::Browsing);
         std::string& data = covers.part(0);
         const size_t head = data.rfind("RBCV");
         CHECK(data[head + 4] == 4);
@@ -526,7 +531,7 @@ TEST(a_wrong_count_in_a_list) {
 TEST(a_wrong_length) {
     for (const uint32_t length : {uint32_t{SavedCovers::longestPicture + 1}, uint32_t{0x7fffffff}, uint32_t{0xffffffff}, uint32_t{60'000}}) {
         Covers covers;
-        for (int i = 1; i <= 3; ++i) covers.saved->save(home, cover(i), picture(i, 5'000), From::Browsing);
+        for (int i = 1; i <= 3; ++i) covers.save_to(home, cover(i), picture(i, 5'000), From::Browsing);
         covers.read_all();
         std::string& data = covers.part(0);
         const size_t head = 512 + 2 * 5'120;  // of the last one: there it goes past the end of the part
@@ -541,7 +546,7 @@ TEST(a_wrong_length) {
             CHECK(!ShortMemory::failed());
             CHECK(covers.shown(cover(1)) == picture(1, 5'000) && covers.shown(cover(2)) == picture(2, 5'000));
         }
-        CHECK(covers.saved->save(home, cover(3), picture(3, 5'000), From::Browsing) == Saved::Ok);
+        CHECK(covers.save_to(home, cover(3), picture(3, 5'000), From::Browsing) == Saved::Ok);
         CHECK(covers.start().shown(cover(3)) == picture(3, 5'000));
     }
 }
@@ -549,7 +554,7 @@ TEST(a_wrong_length) {
 // The part has room for so many bytes, but no cover has them.
 TEST(a_length_that_no_cover_has) {
     Covers covers;
-    covers.saved->save(home, cover(1), picture(1, 5'000), From::Browsing);
+    covers.save_to(home, cover(1), picture(1, 5'000), From::Browsing);
     for (int i = 2; i <= 5; ++i) covers.save(i);
     covers.read_all();
     const uint32_t length = SavedCovers::longestPicture + 1;
@@ -569,7 +574,7 @@ TEST(a_length_that_no_cover_has) {
 
 TEST(every_byte_of_a_small_cover_counts) {
     Covers covers;
-    for (int i = 1; i <= 3; ++i) covers.saved->save(home, cover(i), picture(i, 700), From::Browsing);
+    for (int i = 1; i <= 3; ++i) covers.save_to(home, cover(i), picture(i, 700), From::Browsing);
     const std::string good = covers.part(0), first = covers.paths()[0];
     for (size_t at = 512; at < good.size(); ++at) {
         covers.part(0) = good;
@@ -612,14 +617,14 @@ TEST(the_player_deletes_the_files_meanwhile) {
     CHECK(covers.saved->look(home, cover(2)) == Known::Missing);
     CHECK(covers.save(3) == Saved::Ok && covers.here(3) && covers.start().here(3));
     covers.files.files.clear();
-    CHECK(covers.save(4) == Saved::Ok && covers.here(4) && covers.gone(3));
+    CHECK(covers.save(4) == Saved::Failed && covers.save(4) == Saved::Ok && covers.here(4) && covers.gone(3));
 }
 
 TEST(each_server_has_its_own) {
     Covers covers;
     covers.save(1);
     CHECK(covers.shown(cover(1), other).empty());
-    CHECK(covers.saved->save(other, cover(1), picture(9), From::Browsing) == Saved::Ok);
+    CHECK(covers.save_to(other, cover(1), picture(9), From::Browsing) == Saved::Ok);
     CHECK(covers.shown(cover(1), other) == picture(9) && covers.here(1));
     CHECK(covers.saved->remove_server(other));
     CHECK(covers.shown(cover(1), other).empty() && covers.here(1) && covers.paths().size() == 1);
@@ -665,7 +670,7 @@ TEST(a_part_that_can_not_be_read) {
     for (const std::string_view broken : {"start", "size", "middle"}) {
         Covers covers;
         for (int i = 1; i <= 95; ++i) covers.save(i);  // two parts
-        for (int i = 1; i <= 3; ++i) covers.saved->save(home, cover(i, "1", "nes"), picture(i), From::Browsing);
+        for (int i = 1; i <= 3; ++i) covers.save_to(home, cover(i, "1", "nes"), picture(i), From::Browsing);
         const std::string bad = covers.paths().at(2);
         CHECK(bad.ends_with("snes-2.covers"));
         const std::string before = covers.files.files.at(bad).data;
@@ -722,6 +727,71 @@ TEST(a_stick_that_comes_back) {
     }
 }
 
+// It is asked whether the stick is there, says no, and is back when it could be asked again. No good cover is lost for that.
+TEST(a_stick_that_comes_back_while_it_is_asked) {
+    const auto out_at = [](Covers& covers, int at) {
+        covers.files.before = [&covers, at, seen = 0, asks = false](std::string_view call, const std::string&) mutable {
+            const bool fails = call == "free_bytes" ? asks : (call == "read" || call == "size") && ++seen == at;
+            asks = fails && call != "free_bytes";
+            if (fails) covers.files.failAt = covers.files.calls + 1;
+        };
+    };
+    const auto back = [](Covers& covers) {
+        covers.files.before = nullptr;
+        covers.now += SavedCovers::pauseSeconds;
+    };
+    for (int at = 1; at < 12; ++at) {
+        Covers covers;
+        for (int i = 1; i <= 95; ++i) covers.save(i);  // two parts
+        covers.start();
+        out_at(covers, at);
+        covers.read_all();
+        back(covers);
+        CHECK(covers.here(1) && covers.here(80) && covers.here(95));
+    }
+    // One cover is read.
+    Covers covers;
+    for (int i = 1; i <= 2; ++i) covers.save(i);
+    out_at(covers, 1);
+    std::string found;
+    CHECK(covers.saved->read(home, cover(1), found) == Read::Failed && covers.saved->look(home, cover(1)) == Known::Away);
+    back(covers);
+    CHECK(covers.here(1));
+    // One is added.
+    out_at(covers, 1);
+    CHECK(covers.saved->save(home, cover(3), picture(3), From::Browsing) == Saved::Failed && covers.saved->look(home, cover(1)) == Known::Away);
+    back(covers);
+    CHECK(covers.saved->look(home, cover(1)) == Known::Here && covers.save(3) == Saved::Ok);
+    // Old parts are looked for: the same one is looked at again.
+    for (const int at : {1, 2}) {
+        set_version(covers.part(0), 1);
+        covers.start();
+        out_at(covers, at);
+        CHECK(!covers.saved->remove_old() && covers.saved->look(home, cover(1)) == Known::Away);
+        back(covers);
+        while (covers.saved->remove_old()) {}
+        CHECK(covers.paths().empty());
+        covers.start().save(1);
+    }
+}
+
+// Saving never reads a whole console in one go: that is read_on's, step by step, so that the app can stop in between.
+TEST(saving_does_not_read_the_console) {
+    Covers covers;
+    for (int i = 1; i <= 95; ++i) covers.save(i);
+    covers.start();
+    int reads = 0;
+    covers.files.before = [&](std::string_view call, const std::string&) { reads += call == "read" || call == "list"; };
+    CHECK(covers.saved->save(home, cover(96), picture(96), From::Browsing) == Saved::Failed && reads == 0);
+    CHECK(covers.save(96) == Saved::Ok);
+    // Another program has changed the open part.
+    covers.files.files.at(covers.paths().back()).data += "x";
+    reads = 0;
+    CHECK(covers.saved->save(home, cover(97), picture(97), From::Browsing) == Saved::Failed && reads == 0);
+    CHECK(covers.saved->look(home, cover(1)) == Known::Unread);
+    CHECK(covers.save(97) == Saved::Ok && covers.here(97) && covers.here(96) && covers.here(1));
+}
+
 // Only this one can't be read, though the part is known.
 TEST(a_cover_that_can_not_be_read) {
     Covers covers;
@@ -753,7 +823,7 @@ TEST(a_stick_that_only_reads) {
 TEST(delete_takes_only_its_own_files) {
     Covers covers;
     covers.save(1);
-    covers.saved->save(other, cover(1), picture(1), From::All);
+    covers.save_to(other, cover(1), picture(1), From::All);
     const uint64_t both = covers.saved->used();
     CHECK(both == 2 * (512 + 46'592));
     CHECK(covers.start().saved->count() && covers.saved->used() == both);
@@ -778,6 +848,7 @@ TEST(on_the_psp_s_files) {
     const auto saved = [&] { return SavedCovers(*psp.files, folder, [] { return uint64_t{100}; }); };
     {
         SavedCovers covers = saved();
+        while (covers.read_on(home, "snes")) {}
         for (int i = 1; i <= 100; ++i) {
             CHECK(psp.files->append("ms0:/game", "part of a game"));
             CHECK(covers.save(home, cover(i), picture(i), From::All) == Saved::Ok);
@@ -798,7 +869,7 @@ TEST(on_the_psp_s_files) {
 TEST(the_memory_of_the_index) {
     for (const int games : {1000, 7'200, 10'000, 29'700}) {
         Covers covers;
-        for (int i = 1; i <= games; ++i) CHECK(covers.saved->save(home, cover(i), picture(i, 100), From::All) == Saved::Ok);
+        for (int i = 1; i <= games; ++i) CHECK(covers.save_to(home, cover(i), picture(i, 100), From::All) == Saved::Ok);
         covers.start();
         const auto begun = std::chrono::steady_clock::now();
         int steps = 0;

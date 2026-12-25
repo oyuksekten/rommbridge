@@ -122,14 +122,25 @@ bool SavedCovers::stick_answers() {
     uint64_t free = 0;
     return files_.free_bytes(folder_, free) == FileResult::Ok;
 }
-// These two try it once more, for a stick that was only out for a moment.
+// Tries it once more, for a stick that was only out for a moment. After Failed, away() says whether it is the stick or only this
+// file: nobody asks the stick a second time, because it can have come back in between.
+template <typename Call>
+FileResult SavedCovers::twice(const Call& call) {
+    for (int tries = 0; tries < 2; ++tries) {
+        const FileResult result = call();
+        if (result != FileResult::Failed) return result;
+        if (!stick_answers()) {
+            failed();
+            break;
+        }
+    }
+    return FileResult::Failed;
+}
 FileResult SavedCovers::size_of(const std::string& path, uint64_t& bytes) {
-    const FileResult result = files_.size(path, bytes);
-    return result == FileResult::Failed && stick_answers() ? files_.size(path, bytes) : result;
+    return twice([&] { return files_.size(path, bytes); });
 }
 FileResult SavedCovers::read_file(const std::string& path, uint64_t at, char* buffer, size_t length, size_t& got) {
-    const FileResult result = files_.read(path, at, buffer, length, got);
-    return result == FileResult::Failed && stick_answers() ? files_.read(path, at, buffer, length, got) : result;
+    return twice([&] { return files_.read(path, at, buffer, length, got); });
 }
 
 SavedCovers::Entry* SavedCovers::find(Shelf& shelf, const Key& key) {
@@ -217,6 +228,7 @@ bool SavedCovers::read_part(Shelf& shelf, Part& part) {
     const size_t before = shelf.covers.size();
     if (!read_list(shelf, part)) {
         shelf.covers.resize(before);
+        if (away()) return false;
         if (!scan(shelf, part)) {
             shelf.covers.resize(before);
             return skip_part(shelf);
@@ -235,7 +247,7 @@ bool SavedCovers::read_part(Shelf& shelf, Part& part) {
 // The next part can't be read. When only that one can't, its covers are missing until the next start of the app, and new ones go
 // into a later part, so that they count when it can be read again. False when the stick is away.
 bool SavedCovers::skip_part(Shelf& shelf) {
-    if (!stick_answers()) return failed();
+    if (away()) return false;
     Part& part = shelf.parts[shelf.next++];
     part.covers = part.none = 0;
     for (Part& one : shelf.parts) one.open.reset();
@@ -371,8 +383,8 @@ SavedCovers::Read SavedCovers::read(const std::string& origin, const CoverName& 
         }
     }
     picture.clear();
-    if (result == FileResult::Failed && !stick_answers()) failed();
-    else if (result == FileResult::Missing) forget_part(shelf, number);  // the player deleted it
+    if (result == FileResult::Failed && away()) return Read::Failed;
+    if (result == FileResult::Missing) forget_part(shelf, number);  // the player deleted it
     else entry->version = damaged;
     return Read::Failed;
 }
@@ -401,54 +413,49 @@ SavedCovers::Saved SavedCovers::save(const std::string& origin, const CoverName&
     if (free < spareBytes + data.size() + sectorBytes) return Saved::NoRoom;
 
     Shelf& shelf = shelf_of(origin, name.console);
-    // The second time after another program changed or deleted what is there.
-    for (int tries = 0; tries < 2; ++tries) {
-        while (read_next(shelf)) {}
-        if (!shelf.known) return Saved::Failed;
-        const Entry* const old = find(shelf, key);
-        if (old && old->version == key.version) return Saved::Ok;
-        const uint32_t oldPart = old ? old->place >> sectorBits : 0;
-        const auto open = std::ranges::find(shelf.parts, std::optional(from), &Part::open);
-        Part* part = open == shelf.parts.end() ? nullptr : &*open;
-        if (part) {
-            uint64_t size = 0;
-            const FileResult result = size_of(path_of(shelf, part->number), size);
-            if (result == FileResult::Failed && !stick_answers()) return failed(), Saved::Failed;
-            if (result != FileResult::Ok || size != part->size) {
-                shelf = Shelf{.start = shelf.start};
-                continue;
-            }
-            // The newer one of two covers has to be in the later part.
-            if (part->size + data.size() + mostListSectors * sectorBytes > partBytes || part->covers >= mostCovers || oldPart > part->number) {
-                close_part(shelf, *part);
-                part = nullptr;
-            }
-        }
-        make_room(shelf, 1);  // so that nothing can throw once it is saved
-        if (!part) {
-            const uint32_t number = shelf.parts.empty() ? 1 : shelf.parts.back().number + 1;
-            if (number >= 1u << (32 - sectorBits)) return Saved::NoRoom;
-            std::string start = head_of({Start, {from == From::Browsing ? 0u : 1u, formatVersion}, 0, sum_of("", 0)});
-            fill_sector(start);
-            data.insert(0, start);
-            shelf.parts.push_back({.number = number, .open = from});
-            part = &shelf.parts.back();
-        }
-        const bool isNew = part->size == 0;
-        const uint32_t number = part->number;
-        const auto sector = static_cast<uint32_t>(part->size / sectorBytes + (isNew ? 1 : 0));
-        if (!add(shelf, *part, data)) {
-            fullUntil_ = now + pauseSeconds;
-            if (part->size == 0) shelf.parts.pop_back();
+    if (!shelf.known) return Saved::Failed;
+    const Entry* const old = find(shelf, key);
+    if (old && old->version == key.version) return Saved::Ok;
+    const uint32_t oldPart = old ? old->place >> sectorBits : 0;
+    const auto open = std::ranges::find(shelf.parts, std::optional(from), &Part::open);
+    Part* part = open == shelf.parts.end() ? nullptr : &*open;
+    if (part) {
+        uint64_t size = 0;
+        const FileResult result = size_of(path_of(shelf, part->number), size);
+        if (away()) return Saved::Failed;
+        if (result != FileResult::Ok || size != part->size) {  // another program has changed or deleted it
+            shelf = Shelf{.start = shelf.start};
             return Saved::Failed;
         }
-        ++part->covers;
-        if (picture.empty()) ++part->none;
-        put(shelf, {key.index(), key.version, number << sectorBits | sector});
-        if (oldPart != 0 && oldPart != number) remove_worn(shelf, oldPart);
-        return Saved::Ok;
+        // The newer one of two covers has to be in the later part.
+        if (part->size + data.size() + mostListSectors * sectorBytes > partBytes || part->covers >= mostCovers || oldPart > part->number) {
+            close_part(shelf, *part);
+            part = nullptr;
+        }
     }
-    return Saved::Failed;
+    make_room(shelf, 1);  // so that nothing can throw once it is saved
+    if (!part) {
+        const uint32_t number = shelf.parts.empty() ? 1 : shelf.parts.back().number + 1;
+        if (number >= 1u << (32 - sectorBits)) return Saved::NoRoom;
+        std::string start = head_of({Start, {from == From::Browsing ? 0u : 1u, formatVersion}, 0, sum_of("", 0)});
+        fill_sector(start);
+        data.insert(0, start);
+        shelf.parts.push_back({.number = number, .open = from});
+        part = &shelf.parts.back();
+    }
+    const bool isNew = part->size == 0;
+    const uint32_t number = part->number;
+    const auto sector = static_cast<uint32_t>(part->size / sectorBytes + (isNew ? 1 : 0));
+    if (!add(shelf, *part, data)) {
+        fullUntil_ = now + pauseSeconds;
+        if (part->size == 0) shelf.parts.pop_back();
+        return Saved::Failed;
+    }
+    ++part->covers;
+    if (picture.empty()) ++part->none;
+    put(shelf, {key.index(), key.version, number << sectorBits | sector});
+    if (oldPart != 0 && oldPart != number) remove_worn(shelf, oldPart);
+    return Saved::Ok;
 }
 
 // False when it isn't surely on the stick. Then nothing more is added to this part, unless it is as it was.
@@ -551,7 +558,7 @@ bool SavedCovers::remove_old() {
     uint64_t size = 0;
     FileResult result = read_file(path, 0, sector, sizeof sector, got);
     if (result == FileResult::Ok) result = size_of(path, size);
-    if (result == FileResult::Failed && !stick_answers()) return failed();
+    if (away()) return false;
     if (result == FileResult::Ok) {
         const auto start = got == sectorBytes ? read_head(sector) : std::nullopt;
         // A console that is being read finds out by itself that it is gone.

@@ -825,6 +825,7 @@ private:
             const std::lock_guard<Lock> guard(lock_);
             if (!saveCovers_.value) return false;
         }
+        while (!stop_ && read_about_covers(account.origin, cover_name(cover).console)) {}
         const Saving saving(*this, account);
         return saving && save_cover(account.origin, cover, picture, SavedCovers::From::Browsing) == SavedCovers::Saved::Ok;
     }
@@ -999,6 +1000,8 @@ private:
         using Failure = AllCovers::Failure;
         std::optional<Failure> failure;
         bool noRoom = false;
+        // Another program can have changed the files, and then they are read again.
+        if (read_about_covers(account.origin, cover_name(rom.cover).console)) return true;
         // The player can have seen it since its page came.
         if (saved_.look(account.origin, cover_name(rom.cover)) != SavedCovers::Known::Here) {
             std::string file;
