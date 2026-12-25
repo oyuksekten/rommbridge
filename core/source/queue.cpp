@@ -23,6 +23,7 @@ namespace {
 
 constexpr uint64_t maxQueueBytes = 16 << 20;
 constexpr size_t maxCueBytes = 64 << 10;
+constexpr uint32_t mostUncounted = 1 << 20;  // bytes of a download that are not in its item yet, see uncounted_
 constexpr int busyTries = 5;
 constexpr uint64_t mostUnpacked = 4ull << 30;  // bytes of one item
 constexpr int mostTurns = 3;  // of a game that the server can't send
@@ -150,7 +151,7 @@ public:
             changes_.pop_back();
             throw;
         }
-        changed_ = true;
+        changed_ = playerActed_ = true;
     }
 
     // The same. An id counts only while its item is Ready, also when a later run has to do this change again.
@@ -221,7 +222,15 @@ public:
         for (const auto& entry : entries_) {
             if (entry->removed) continue;
             result.push_back(entry->item);
-            if (entry->item.file >= 0) result.back().silent = silent_;
+            if (const int file = entry->item.file; file >= 0) {
+                Item& now = result.back();
+                now.silent = silent_;
+                if (const uint32_t more = uncounted_; more > 0) {
+                    now.done += more;
+                    now.behind -= std::min<uint64_t>(now.behind, more);
+                    now.fileDone[static_cast<size_t>(file)] += more;
+                }
+            }
             State& state = result.back().state;
             if (allPaused_ && state != State::Ready && state != State::NeedsAttention) state = State::Paused;
         }
@@ -764,26 +773,33 @@ private:
 
     // ---- The lease, and when to stop
 
+    // Asking for the time and taking the lock are slow on PS3, and hundreds of blocks arrive each second. So each question below
+    // asks for the time once. `now` is only handed on where no call to a file or the network came in between.
+
     // Asked right before every change on the disk, because the call before it may have blocked for long.
-    bool still_ours() {
-        if (canLoseDrive && !broken_ && lookedAt_ != lease_.now()) {
-            lookedAt_ = lease_.now();
+    bool still_ours() { return still_ours(lease_.now()); }
+    bool still_ours(uint64_t now) {
+        if (canLoseDrive && !broken_ && lookedAt_ != now) {
+            lookedAt_ = now;
             try {
                 drive_lost();
             } catch (const std::exception&) {
                 // The memory is short, which says nothing about the drive.
             }
+            now = lease_.now();
         }
-        broken_ = broken_ || !lease_.keep();
+        broken_ = broken_ || !lease_.keep(now);
         return !broken_;
     }
 
     // Called at least every 100 ms, whatever run is doing. False when it has to leave what it is doing. It doesn't throw:
     // what fails because the memory is short is tried again a second later.
-    bool going() {
-        if (!still_ours()) return false;
+    bool going() { return going(lease_.now()); }
+    // Uses files only in a new second, so when lastSecond_ isn't `now` yet.
+    bool going(uint64_t now) {
+        if (!still_ours(now)) return false;
         leaving_ = leaving_ || *stop_;
-        if (const uint64_t now = lease_.now(); !leaving_ && lastSecond_ != now) {
+        if (!leaving_ && lastSecond_ != now) {
             lastSecond_ = now;
             leaving_ = lease_.asked();
             try {
@@ -796,6 +812,13 @@ private:
         return !leaving_ && !dropped() && !(otherGone_ && current_ && elsewhere(*current_));
     }
 
+    // The same right before bytes from the server are written. Asks again when saving a change can have blocked.
+    bool may_write() {
+        const uint64_t now = lease_.now();
+        const bool blocks = lastSecond_ != now;
+        return going(now) && (!blocks || still_ours());
+    }
+
     uint64_t seconds_since(uint64_t time) const {
         const uint64_t now = lease_.now();
         return now > time ? now - time : 0;
@@ -803,21 +826,26 @@ private:
     // The same during a fetch, while nothing arrives. The time that going needs is not the server's.
     bool going_in_silence() {
         const uint64_t begin = lease_.now();
-        heardAt_ = std::min(heardAt_, begin);  // the clock can be set back
+        // The clock can be set back. And this is asked right after each block, so then the block was written just now.
+        heardAt_ = std::exchange(heard_, false) ? begin : std::min(heardAt_, begin);
         silent_ = static_cast<int>(std::min<uint64_t>(begin - heardAt_, 3600));
-        const bool goes = going();
-        heardAt_ += seconds_since(begin);
+        const bool blocks = lastSecond_ != begin;
+        const bool goes = going(begin);
+        if (blocks) heardAt_ += seconds_since(begin);
         return goes;
     }
 
     // Whether the player paused or removed the current item.
     bool dropped() {
+        // The lock puts what the player did in order. Here it only matters that it is seen the next time.
+        if (!playerActed_.load(std::memory_order_relaxed)) return false;
         const std::lock_guard<Lock> guard(lock_);
+        playerActed_ = false;
         if (!current_) return false;
         State& state = current_->item.state;
         // Paused and resumed since the last look.
         if (state == State::Waiting) state = shown_;
-        return allPaused_ || current_->removed || state == State::Paused;
+        return playerActed_ = allPaused_ || current_->removed || state == State::Paused;
     }
 
     bool removed(const Entry& entry) const {
@@ -950,6 +978,7 @@ private:
     void set_current(Entry* entry) {
         const std::lock_guard<Lock> guard(lock_);
         current_ = entry;
+        playerActed_ = true;  // perhaps to this one, before
         if (entry) entry->behind = false;
     }
 
@@ -1358,6 +1387,14 @@ private:
         recount(entry);
         const uint64_t others = entry.item.done - part.position, old = part.position + entry.item.behind;
         bool diskFailed = false, arrived = false, left = false, sends = false;
+        bool started = false;  // some of this request's bytes are in the item
+        const auto count_received = [&] {
+            const std::lock_guard<Lock> guard(lock_);
+            entry.item.done = others + received.length();
+            entry.item.fileDone[i] = received.length();
+            entry.item.behind = std::max(old, received.length()) - received.length();
+            uncounted_ = 0;
+        };
         // An empty file is never given to the sink.
         if (file.size == 0 && !(still_ours() && files_.append(path, "") && files_.flush(path)))
             return needs_attention(entry, cannotWrite);
@@ -1371,8 +1408,7 @@ private:
             early_ = false;
         };
         const auto write = [&](const char* data, size_t size) {
-            // Asked again because saving a change can block.
-            left = !going() || !still_ours();
+            left = !may_write();
             if (left) return false;
             if (full) {
                 bytes_came();
@@ -1387,20 +1423,16 @@ private:
             received.add(data, size);
             arrived = true;
             bytes_came();
-            {
-                const std::lock_guard<Lock> guard(lock_);
-                entry.item.done = others + received.length();
-                entry.item.fileDone[i] = received.length();
-                entry.item.behind = std::max(old, received.length()) - received.length();
-                line_ = Line::Running;
-            }
+            uncounted_ += static_cast<uint32_t>(size);
+            if (!started || uncounted_ >= mostUncounted) count_received();
+            if (!std::exchange(started, true)) set_line(Line::Running);
             if (received.length() - part.position < saveEvery_) return true;
             return record(entry, i, received, diskFailed);
         };
         const auto sink = [&](const char* data, size_t size) {
             silent_ = 0;
             const bool more = write(data, size);
-            heardAt_ = lease_.now();
+            heard_ = true;
             return more;
         };
 
@@ -1414,7 +1446,7 @@ private:
                 set_line(Line::Running);
             }
             networkBack_ = false;
-            left = sends = false;
+            left = sends = started = false;
             const uint64_t before = received.length();  // the request starts there
             FetchEnd end = FetchEnd::SinkFailed;
             // An exception, which means that the memory is short.
@@ -1428,6 +1460,7 @@ private:
                 request.validator = &part.validator;
                 request.keepGoing = [this] { return going_in_silence(); };
                 heardAt_ = lease_.now();
+                heard_ = false;
                 silent_ = 0;
                 end = http_.fetch(request, sink);
                 threw = end == FetchEnd::SinkFailed && !left;  // the sink's own
@@ -1435,6 +1468,7 @@ private:
                 threw = true;
             }
             silent_ = 0;
+            if (uncounted_ > 0) count_received();
             if (broken_) return false;
             try {
                 if (!diskFailed && !removed(entry)) record(entry, i, received, diskFailed);
@@ -2135,6 +2169,9 @@ private:
     const std::string installIdPath_ = install_id_path();
     std::atomic<bool> networkBack_ = false;  // since the last attempt began
     std::atomic<int> silent_ = 0;            // as Item::silent
+    // Bytes that arrived for the current file since its item was last changed, so that not each block needs the lock. Goes back
+    // to 0 only with lock_ held.
+    std::atomic<uint32_t> uncounted_ = 0;
     std::atomic<int> nextTry_ = 0;           // seconds
 
     mutable Lock lock_;
@@ -2143,6 +2180,8 @@ private:
     std::vector<Cleared> cleared_;  // in the order in which they finished, without those whose name another item has got since
     std::vector<Deletion> deletions_;  // the games that the player ticked, in their order. Empty without canMakeRoom
     bool changed_ = false;  // by the player, since the last run began
+    // Whether the current item can have been paused or removed since dropped last looked. Set with lock_ held, read without it.
+    std::atomic<bool> playerActed_ = true;
     bool allPaused_ = false;
     bool away_ = false;  // the drive with the queue was out when run last looked
     Line line_ = Line::Idle;
@@ -2171,6 +2210,7 @@ private:
     Account known_;  // the last one that work or has_news saw
     uint64_t lastSecond_ = 0;  // when going last looked for changes and at queue.ask
     uint64_t heardAt_ = 0;  // when the server sent the last bytes, later by the time spent at the drive since
+    bool heard_ = false;     // it sent some since the last question, so heardAt_ is still to be set
     Entry* current_ = nullptr;
     State shown_ = State::Waiting;  // the last state given to show
     bool early_ = false;  // the last wait ended because the network was back

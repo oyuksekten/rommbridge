@@ -122,6 +122,8 @@ public:
                 if (onRefusal) onRefusal();
                 return FetchEnd::SinkFailed;
             }
+            // The real one asks again before it waits for more.
+            if (at + chunk < file.content.size() && stopped(request)) return FetchEnd::Stopped;
         }
         return FetchEnd::Complete;
     }
@@ -200,6 +202,7 @@ struct Console {
     rb::Files& files;
     FakeHttp& http;
     uint64_t& clock;
+    int clockAsked = 0;
     rb::Account account;
     std::atomic<bool> stop = false;
     std::vector<int> waits;  // the seconds waited before each fetch, without the zeros
@@ -212,7 +215,10 @@ struct Console {
     Console(rb::Files& theFiles, FakeHttp& theHttp, uint64_t& theClock, uint64_t saveEvery = 100,
             const std::string& owner = "app", rb::Unpacking unpacking = {})
         : files(theFiles), http(theHttp), clock(theClock), account(signed_in()),
-          lease(files, owner, [this] { return clock; }),
+          lease(files, owner, [this] {
+              ++clockAsked;
+              return clock;
+          }),
           queue(files, http, lease, [this] { return account; }, [this](int seconds) { wait(seconds); }, saveEvery,
                 std::move(unpacking)) {}
 

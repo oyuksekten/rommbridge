@@ -123,10 +123,10 @@ private:
 
 // What a run changes. Set between two runs, by the thread that downloads.
 struct Switches {
-    int receiveBuffer = 0;        // SO_RCVBUF of new connections; 0: the system's
-    bool readOn = false;          // don't wait as long as bytes arrive
-    bool onlyChaCha = false;      // offer the server no other cipher
-    size_t writeBytes = 1 << 20;  // how much Ps3Files collects before it writes. Fixed for the lifetime of a Ps3Files
+    int receiveBuffer = 0;          // SO_RCVBUF of new connections; 0: the system's
+    bool readOn = false;            // don't wait as long as bytes arrive
+    bool onlyChaCha = false;        // offer the server no other cipher
+    size_t writeBytes = 256 << 10;  // how much Ps3Files collects before it writes. Fixed for the lifetime of a Ps3Files
 };
 inline Switches switches;
 

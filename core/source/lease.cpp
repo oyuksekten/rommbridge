@@ -95,8 +95,7 @@ bool Lease::take() {
     return true;
 }
 
-bool Lease::keep() {
-    const uint64_t time = now();
+bool Lease::keep(uint64_t time) {
     if (!held_ || time == tried_ || (time >= renewed_ && time - renewed_ < renewSeconds)) return held_;
     tried_ = time;
     return renew();

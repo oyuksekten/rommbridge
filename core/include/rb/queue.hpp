@@ -78,7 +78,9 @@ public:
     bool take();
     // Call it before every change on the drive, and at least each second. Renews the lease when the last time is 3 seconds
     // ago, and each second after a failure. False when this owner no longer has the lease, or can't be sure.
-    bool keep();
+    bool keep() { return keep(now()); }
+    // time: what now() has just said, with no call to a file or the network since.
+    bool keep(uint64_t time);
     // The same at once.
     bool renew();
     // Asks the other owner to give the lease away. Then call take, or Queue::run, each second until it works.

@@ -6,6 +6,7 @@
 
 #include <bit>
 #include <cstring>
+#include <utility>
 
 namespace rb {
 namespace {
@@ -38,39 +39,36 @@ std::string checksum(std::string_view text) {
 
 }  // namespace
 
+// All 80 steps are written out: only then do the words and the variables stay in registers. In a loop the words are in memory, and
+// the PS3 waits long for a value that it has just stored.
 void Sha1::block(const uint8_t* data) {
     uint32_t words[16];
-    for (int i = 0; i < 16; ++i) words[i] = load32(data + 4 * i);
-    const auto word = [&](int i) {
-        if (i < 16) return words[i];
-        uint32_t& w = words[i & 15];
-        return w = std::rotl(words[(i + 13) & 15] ^ words[(i + 8) & 15] ^ words[(i + 2) & 15] ^ w, 1);
+    [&]<size_t... i>(std::index_sequence<i...>) { ((words[i] = load32(data + 4 * i)), ...); }(std::make_index_sequence<16>());
+    uint32_t v[5] = {state_[0], state_[1], state_[2], state_[3], state_[4]};
+    const auto step = [&]<size_t i>(uint32_t constant, auto mix) __attribute__((always_inline)) {
+        uint32_t& word = words[i % 16];
+        if constexpr (i >= 16) word = std::rotl(words[(i + 13) % 16] ^ words[(i + 8) % 16] ^ words[(i + 2) % 16] ^ word, 1);
+        // The variables change roles instead of being copied after each step.
+        const uint32_t a = v[(80 - i) % 5], c = v[(82 - i) % 5], d = v[(83 - i) % 5];
+        uint32_t &b = v[(81 - i) % 5], &e = v[(84 - i) % 5];
+        e += std::rotl(a, 5) + mix(b, c, d) + constant + word;
+        b = std::rotl(b, 30);
     };
-    auto [a, b, c, d, e] = state_;
-    // Five steps at a time, so the variables change roles instead of being copied after each step.
-    const auto twenty_steps = [&](int first, uint32_t constant, auto mix) {
-        const auto step = [&](uint32_t v, uint32_t& w, uint32_t x, uint32_t y, uint32_t& z, int i) {
-            z += std::rotl(v, 5) + mix(w, x, y) + constant + word(i);
-            w = std::rotl(w, 30);
-        };
-        for (int i = first; i < first + 20; i += 5) {
-            step(a, b, c, d, e, i);
-            step(e, a, b, c, d, i + 1);
-            step(d, e, a, b, c, i + 2);
-            step(c, d, e, a, b, i + 3);
-            step(b, c, d, e, a, i + 4);
-        }
+    const auto twenty_steps = [&]<size_t first>(uint32_t constant, auto mix) __attribute__((always_inline)) {
+        [&]<size_t... i>(std::index_sequence<i...>) __attribute__((always_inline)) {
+            (step.template operator()<first + i>(constant, mix), ...);
+        }(std::make_index_sequence<20>());
     };
     const auto parity = [](uint32_t x, uint32_t y, uint32_t z) { return x ^ y ^ z; };
-    twenty_steps(0, 0x5a827999, [](uint32_t x, uint32_t y, uint32_t z) { return z ^ (x & (y ^ z)); });
-    twenty_steps(20, 0x6ed9eba1, parity);
-    twenty_steps(40, 0x8f1bbcdc, [](uint32_t x, uint32_t y, uint32_t z) { return (x & y) | (z & (x | y)); });
-    twenty_steps(60, 0xca62c1d6, parity);
-    state_[0] += a;
-    state_[1] += b;
-    state_[2] += c;
-    state_[3] += d;
-    state_[4] += e;
+    twenty_steps.template operator()<0>(0x5a827999, [](uint32_t x, uint32_t y, uint32_t z) { return z ^ (x & (y ^ z)); });
+    twenty_steps.template operator()<20>(0x6ed9eba1, parity);
+    twenty_steps.template operator()<40>(0x8f1bbcdc, [](uint32_t x, uint32_t y, uint32_t z) { return (x & y) | (z & (x | y)); });
+    twenty_steps.template operator()<60>(0xca62c1d6, parity);
+    state_[0] += v[0];
+    state_[1] += v[1];
+    state_[2] += v[2];
+    state_[3] += v[3];
+    state_[4] += v[4];
 }
 
 void Sha1::add(const void* data, size_t size) {

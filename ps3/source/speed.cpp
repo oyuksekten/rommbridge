@@ -80,24 +80,30 @@ public:
     rb::FileResult list(const std::string&, std::vector<std::string>&) override { return rb::FileResult::Failed; }
 };
 
-// As much work as the queue has for each round and each block: it asks the clock, takes its lock, renews the lease every 3 seconds
-// and looks once a second whether another program wants it. See going, still_ours and going_in_silence in core/source/queue.cpp.
+// As much work as the queue has for each round and each block: it asks the clock once, takes its lock for each MB, renews the
+// lease every 3 seconds and looks once a second whether another program wants it. See going_in_silence, may_write and mostUncounted
+// in core/source/queue.cpp.
 class QueueChecks {
 public:
     QueueChecks(rb::Files& files, const std::function<uint64_t()>& seconds) : files_(files), seconds_(seconds) {}
 
-    void round() { ask(4, 1); }
-    void block() { ask(5, 2); }
+    void round() { ask(false); }
+    void block(size_t length) {
+        uncounted_ += length;
+        const bool lock = uncounted_ >= 1 << 20;
+        if (lock) uncounted_ = 0;
+        ask(lock);
+    }
 
 private:
-    void ask(int clocks, int locks) {
+    void ask(bool lock) {
         uint64_t now = 0;
         {
             const Timed timed(Column::Check);
-            for (int i = 0; i < clocks; ++i) now = seconds_();
-            for (int i = 0; i < locks; ++i) {
+            now = seconds_();
+            if (lock) {
                 const std::lock_guard<rb::Lock> guard(lock_);
-                ++asked_;
+                ++counted_;
             }
         }
         if (now == second_) return;
@@ -109,13 +115,13 @@ private:
         if (now - renewed_ < 3) return;
         renewed_ = now;
         files_.read(leasePath, 0, text, sizeof text, got);
-        files_.write_atomic(leasePath, "app\t" + std::to_string(now) + "\t" + std::to_string(asked_) + "\theld\n");
+        files_.write_atomic(leasePath, "app\t" + std::to_string(now) + "\t" + std::to_string(counted_) + "\theld\n");
     }
 
     rb::Files& files_;
     const std::function<uint64_t()>& seconds_;
     rb::Lock lock_;
-    uint64_t second_ = 0, renewed_ = 0, asked_ = 0;
+    uint64_t second_ = 0, renewed_ = 0, counted_ = 0, uncounted_ = 0;
 };
 
 Switches with_receive_buffer(int bytes) {
@@ -156,7 +162,7 @@ const std::vector<Setup>& Test::candidates() {
     static const std::vector<Setup> setups = {{"SCREEN", "a quieter screen", Screen::Quiet},
                                               {"RCVBUF", "a larger network buffer", Screen::Today, true, true, with_receive_buffer(256 << 10)},
                                               {"READON", "fewer waits", Screen::Today, true, true, reading_on()},
-                                              {"WRITE", "smaller writes", Screen::Today, true, true, writing(256 << 10)},
+                                              {"WRITE", "larger writes", Screen::Today, true, true, writing(1 << 20)},
                                               {"CIPHER", "another cipher", Screen::Today, true, true, only_chacha()}};
     return setups;
 }
@@ -244,7 +250,7 @@ Result Test::measure(const Setup& setup, const std::string& url, const std::stri
         length = static_cast<size_t>(std::min<uint64_t>(length, wanted - position));
         arrived += length;
         if (setup.save) {
-            checks.block();
+            checks.block(length);
             const Timed timed(Column::Copy);
             diskFailed = !files->append(testPath, {data, length});
         }
@@ -353,7 +359,7 @@ void Test::run() {
 }
 
 void Test::all() {
-    log("speed test, version 1");
+    log("speed test, version 2");
     clean();
     log(format("free memory %lld KB", out_.freeKilobytes()));
     measure_clock();

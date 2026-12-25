@@ -1941,6 +1941,108 @@ TEST(the_lease_costs_little) {
     }
 }
 
+// Hundreds of blocks arrive each second, and on PS3 each of these questions goes to the system.
+TEST(a_question_asks_the_clock_once_and_seldom_takes_the_lock) {
+    World world(1 << 30);
+    world.http.chunk = 2000;
+    const Item one = game(world.http, 1, 1'000'000);
+    world->queue.add({one});
+    int blockClock = 0, blockLock = 0, roundClock = 0, roundLock = 0;
+    world.http.onChunk = [&](size_t sent) {
+        if (sent == 100'000) blockClock = world->clockAsked, blockLock = rb::Lock::takenForTest;
+        if (sent != 900'000) return;
+        blockClock = world->clockAsked - blockClock, blockLock = rb::Lock::takenForTest - blockLock;
+        roundClock = world->clockAsked, roundLock = rb::Lock::takenForTest;
+        for (int i = 0; i < 400; ++i) world.http.idle();
+        roundClock = world->clockAsked - roundClock, roundLock = rb::Lock::takenForTest - roundLock;
+    };
+    world->run();
+    CHECK(world.complete(one));
+    std::printf("400 rounds: clock %d, lock %d. 400 blocks with 2 rounds each: clock %d, lock %d\n", roundClock, roundLock, blockClock,
+                blockLock);
+    CHECK(roundClock == 400 && roundLock == 0);
+    CHECK(blockClock == 1200 && blockLock <= 1);
+}
+
+// Without a look at the clock or the lock for each of them, all these have to end the request at the next question.
+TEST(what_the_player_does_is_noticed_at_the_next_question) {
+    const std::vector<std::function<void(Console&)>> acts = {
+        [](Console& ps3) { ps3.queue.pause("1"); },
+        [](Console& ps3) { ps3.queue.pause_all(); },
+        [](Console& ps3) { ps3.queue.remove("1"); },
+        [](Console& ps3) { ps3.stop = true; },
+        [](Console& ps3) {
+            ps3.queue.pause("1");
+            ps3.queue.resume("1");
+            ps3.queue.pause("1");
+        },
+    };
+    for (const bool beforeBlock : {false, true}) {
+        for (const auto& act : acts) {
+            World world(1 << 30);
+            const Item one = game(world.http, 1, 10'000);
+            world->queue.add({one});
+            size_t last = 0;
+            bool acted = false;
+            const auto at = [&](size_t sent) {
+                last = sent;
+                if (sent != 4000 || acted) return;
+                acted = true;
+                for (int i = 0; i < 5; ++i) world.http.idle();
+                act(*world.console);
+            };
+            (beforeBlock ? world.http.beforeSink : world.http.onChunk) = at;
+            world->run();
+            CHECK(acted && last == 4000 && world.http.fetches.size() == 1);
+            CHECK(world->state("1") != State::Ready);
+            if (!world.console->queue.items().empty()) CHECK(world.content(partOf1).size() == 4000 && world->item("1").done == 4000);
+        }
+    }
+}
+
+// Whatever blocked for so long: the bytes that arrive after it are not written, and nothing else is.
+TEST(nothing_is_written_after_the_lease_was_lost) {
+    for (const bool beforeBlock : {false, true}) {
+        World world(1 << 30);
+        const Item one = game(world.http, 1, 10'000);
+        world->queue.add({one});
+        std::string lease;
+        size_t last = 0;
+        bool changed = false;
+        const auto at = [&](size_t sent) {
+            last = sent;
+            if (sent != 4000) return;
+            world.clock += 20;
+            lease = "helper\t" + std::to_string(world.clock) + "\t9\theld\n";
+            world.put(leaseFile, lease);
+            world.files.before = [&](std::string_view call, const std::string&) {
+                changed = changed || (call != "read" && call != "drop" && call != "exists" && call != "size" && call != "free_bytes");
+            };
+        };
+        (beforeBlock ? world.http.beforeSink : world.http.onChunk) = at;
+        world->run();
+        CHECK(last == 4000 && !changed && world.content(partOf1).size() == 4000 && world.content(leaseFile) == lease);
+    }
+}
+
+TEST(each_block_is_seen_at_once) {
+    World world(1 << 30);
+    world.http.chunk = 10'000;
+    const Item one = game(world.http, 1, {{"a.sfc", bytes(50'000, 1)}, {"b.sfc", bytes(3'000'000, 2)}});
+    world->queue.add({one});
+    world.http.dropAfter = 1'500'000;
+    world.http.onChunk = [&](size_t sent) {
+        const Item now = world->item("1");
+        const size_t b = world.http.fetches.back().offset + sent;
+        if (now.file == 0) CHECK(now.done == sent && now.fileDone[0] == sent);
+        else CHECK(now.file == 1 && now.done == 50'000 + b && now.fileDone[0] == 50'000 && now.fileDone[1] == b);
+        if (sent > 0) CHECK(world->queue.line() == Line::Running);
+    };
+    world->onWait = [&] { CHECK(world->item("1").done == 1'550'000); };
+    world->run();
+    CHECK(world.complete(one) && world->item("1").done == 3'050'000 && world->waited == 5);
+}
+
 TEST(dead_owner_is_replaced) {
     for (const int64_t jump : {0, -100000}) {
         Both both;

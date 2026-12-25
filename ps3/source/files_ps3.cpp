@@ -19,7 +19,7 @@ namespace {
 #ifdef RB_SPEED_TEST
 const size_t& bufferBytes = speed::switches.writeBytes;
 #else
-constexpr size_t bufferBytes = 1 << 20;
+constexpr size_t bufferBytes = 256 << 10;  // the drive took three times as long for each MB with 1 MB at a time
 #endif
 
 // "/dev_hdd0" of "/dev_hdd0/game/...".

@@ -5,6 +5,9 @@
 #include "rb/sha1.hpp"
 #include "short_memory.hpp"
 
+#include <bit>
+#include <cstring>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -146,6 +149,59 @@ TEST(sha1_saved_and_loaded_at_every_position) {
         CHECK(hex(hash->done()) == whole);
     }
     CHECK(hashed(pattern(63)).save().size() == Sha1::maxSaved);
+}
+
+// queue.tsv holds this text, so another version of the app has to read it and write the same.
+TEST(sha1_saves_the_same_text_as_ever) {
+    const std::pair<size_t, const char*> saved[] = {
+        {0, "1:67452301efcdab8998badcfe10325476c3d2e1f00000000000000000295bc5e5"},
+        {63, "1:67452301efcdab8998badcfe10325476c3d2e1f0000000000000003f00070e151c232a31383f464d545b626970777e858c939aa1a8afb6"
+             "bdc4cbd2d9e0e7eef5fc030a11181f262d343b424950575e656c737a81888f969da4abb23c83c295"},
+        {77, "1:45ad012a3b283a107251a29bb3eed86141a4fd48000000000000004dc0c7ced5dce3eaf1f8ff060d148c3edc8b"},
+        {128, "1:b7b0342a24f1b9fde232a4fa7c99e65c7194326f0000000000000080a739e1a3"},
+    };
+    for (const auto& [size, text] : saved) CHECK(hashed(pattern(size)).save() == text);
+}
+
+// The app's own is written for speed.
+TEST(sha1_agrees_with_a_plain_one_for_random_bytes_anywhere_in_memory) {
+    const auto plain = [](std::string data) {
+        const uint64_t bits = data.size() * 8;
+        data += '\x80';
+        while (data.size() % 64 != 56) data += '\0';
+        for (int i = 56; i >= 0; i -= 8) data += static_cast<char>(bits >> i);
+        uint32_t state[5] = {0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0};
+        for (size_t at = 0; at < data.size(); at += 64) {
+            uint32_t w[80] = {}, v[5];
+            for (size_t i = 0; i < 64; ++i) w[i / 4] = w[i / 4] << 8 | static_cast<uint8_t>(data[at + i]);
+            for (int i = 16; i < 80; ++i) w[i] = std::rotl(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+            std::memcpy(v, state, sizeof v);
+            for (int i = 0; i < 80; ++i) {
+                const uint32_t b = v[1], c = v[2], d = v[3];
+                const uint32_t mixed = i < 20   ? ((b & c) | (~b & d)) + 0x5a827999
+                                       : i < 40 ? (b ^ c ^ d) + 0x6ed9eba1
+                                       : i < 60 ? ((b & c) | (b & d) | (c & d)) + 0x8f1bbcdc
+                                                : (b ^ c ^ d) + 0xca62c1d6;
+                const uint32_t first = std::rotl(v[0], 5) + mixed + v[4] + w[i];
+                v[4] = d, v[3] = c, v[2] = std::rotl(b, 30), v[1] = v[0], v[0] = first;
+            }
+            for (int i = 0; i < 5; ++i) state[i] += v[i];
+        }
+        std::string text;
+        for (const uint32_t word : state)
+            for (int i = 28; i >= 0; i -= 4) text += "0123456789abcdef"[word >> i & 15];
+        return text;
+    };
+    std::mt19937 random(1);
+    std::string memory(1000, '\0');
+    for (int round = 0; round < 5000; ++round) {
+        for (int i = 0; i < 20; ++i) memory[random() % memory.size()] = static_cast<char>(random());
+        const size_t at = random() % 16, size = random() % 300, first = random() % (size + 1);
+        const std::string_view data = std::string_view(memory).substr(at, size);
+        Sha1 hash = hashed(data.substr(0, first));
+        hash.add(data.data() + first, size - first);
+        CHECK(hex(hash.done()) == plain(std::string(data)));
+    }
 }
 
 TEST(sha1_refuses_a_damaged_state) {

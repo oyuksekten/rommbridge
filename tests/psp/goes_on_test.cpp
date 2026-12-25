@@ -232,6 +232,41 @@ TEST(old_bytes_delete_no_game) {
     CHECK(one.finished() && one.psp.disk.has("ms0:/ISO/first.iso"));
 }
 
+// Each block is shown, also when it isn't in the item yet, and after a failure what is recorded.
+TEST(the_shown_amount_is_right) {
+    constexpr uint64_t size = 3 * MB, record = 120'000, more = 2 * MB;
+    Interrupted one(size, record, more, 100 * MB, 10'000);
+    one.restart();
+    CHECK(one.console->item("1").done == record);
+    bool fails = true, writing = false;  // the game's bytes, not the queue's files
+    size_t last = 0;
+    one.http.beforeSink = [&](size_t) { writing = true; };
+    one.http.onRefusal = [&] { writing = false; };
+    one.http.onChunk = [&](size_t sent) {
+        writing = false;
+        const Item now = one.console->item("1");
+        last = sent;
+        CHECK(now.done == record + sent && now.fileDone[0] == now.done);
+        CHECK(rb::bytes_needed(now) == size - std::max(now.done, record + more));
+    };
+    one.psp.disk.before = [&](std::string_view call) {
+        one.psp.disk.failAt = fails && writing && last >= 1'500'000 && call == "write" ? one.psp.disk.calls + 1 : 0;
+    };
+    // After the first failure it is tried again. What had arrived is shown until then.
+    one.console->onWait = [&] {
+        const Item now = one.console->item("1");
+        CHECK(last >= 1'500'000 && now.state == State::Waiting && now.done == record + last && now.fileDone[0] == now.done);
+    };
+    one.console->run();
+    CHECK(one.console->waited == 5 && one.http.fetches.size() == 3 && one.http.fetches.back().offset == record);
+    const Item failed = one.console->item("1");
+    CHECK(failed.state == State::NeedsAttention && failed.done == record && failed.fileDone[0] == record);
+    fails = false;
+    one.console->queue.resume("1");
+    one.seconds(1);
+    CHECK(one.finished() && one.console->item("1").done == size && one.http.fetches.back().offset == record);
+}
+
 TEST(the_game_changed_on_the_server) {
     for (const size_t size : {size_t{200'000}, size_t{260'000}, size_t{900'000}}) {
         Interrupted one(500'000, 120'000, 130'000);
