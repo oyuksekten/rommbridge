@@ -13,6 +13,7 @@
 #include "rb/worker_loop.hpp"
 #include "screen_psp.hpp"
 #include "shell.hpp"
+#include "start_logo.hpp"
 #include "window_psp.hpp"
 
 #include <psp/dns.hpp>
@@ -169,6 +170,9 @@ private:
 // priority none of them gets in between another's call and its look at that.
 constexpr int workerPriority = 50, logPriority = 60;
 constexpr size_t workerStack = 256 * KiB, logStack = 64 * KiB;
+// Before the main thread, as its pictures are due at a time. It mostly waits for the screen.
+constexpr int logoPriority = 28;
+constexpr size_t logoStack = 64 * KiB;
 
 // ---- Small things
 
@@ -203,15 +207,23 @@ public:
         if (callbacks_.power < 0) log_.add("FAIL the callback for power, so the switch isn't locked:", callbacks_.power);
         note_memory();
         full_speed();
-        const bool screen = display_.start() && shell_start();
+        bool screen = display_.start();
+        // Until ready or stop only the logo's thread uses the picture and the screen.
+        if (screen) logo_.start(display_.picture());
+        screen = screen && shell_start();
         log_.write();
         if (screen) {
-            show_message("Starting.", true);
+            if (!logo_.plays()) {
+                log_.add("no memory or no thread for the logo");
+                show_message("Starting.", true);
+            }
             start_app();
             note_memory();
+            logo_.ready();
             log_.write();
             while (!exitAsked) frame();
         } else {
+            logo_.stop();
             log_.add("FAIL the picture or a font");
             log_.write();
         }
@@ -360,6 +372,7 @@ private:
             // This frame is left out, and with it perhaps a key. The next one draws all again.
             ++shortMemory_;
             shell_->forget();
+            logo_.no_fade();
         } catch (const std::exception&) {
             ++frameErrors_;
             shell_->forget();
@@ -379,7 +392,7 @@ private:
             nextView_ = time + viewEvery;
             look_at_app();
         }
-        if (use_windows(time)) look_at_app();
+        if (!logo_.fades() && use_windows(time)) look_at_app();
         requests_.look(time, [this](const char* what, long long value) { log_.add(what, value); });
         watch_drive(time);
         report(time);
@@ -391,7 +404,8 @@ private:
         if (display_.open()) {
             if (!display_.draw_window()) window_gone(now());
         } else if (changed) {
-            display_.show();
+            if (logo_.fade_in()) note_memory();  // the logo's is given back
+            else display_.show();
         }
     }
 
@@ -420,7 +434,8 @@ private:
         SceCtrlData pad = {};
         sceCtrlPeekBufferPositive(&pad, 1);
         const uint32_t held = (pad.Buttons & allButtons) | stick_.arrow(pad.Lx, pad.Ly, time);
-        const std::vector<Press> keys = buttons_.press(held, time, view_, !display_.open() && !choosing_);
+        const bool count = logo_.buttons_count();
+        const std::vector<Press> keys = buttons_.press(held, time, view_, count && !display_.open() && !choosing_);
         if (app_ && problem_.empty())
             for (const Press& press : keys) app_->key(press.key, press.repeated);
         if (buttons_.screen_on()) {
@@ -617,6 +632,24 @@ private:
     std::array<rb::Activity, 3> activities_;  // in the order of rb::Worker
     RequestLog requests_{activities_};
     Display display_;
+    Thread logoThread_;
+    StartLogo logo_{{.show =
+                         [this] {
+                             display_.show();
+                             sceDisplayWaitVblankStart();
+                         },
+                     .spawn = [this](const std::function<void()>& run) { return logoThread_.start(run, logoPriority, logoStack); },
+                     .join = [this] { logoThread_.join(); },
+                     .quits = [] { return exitAsked.load(); },
+                     .end =
+                         [] {
+                             scePowerUnlock(0);
+                             sceKernelExitGame();
+                         },
+                     .longestQuit = longestQuit * 1000,
+                     .microseconds = [] { return static_cast<int64_t>(sceKernelGetSystemTimeWide()); },
+                     .sleep = [](int milliseconds) { sceKernelDelayThread(static_cast<SceUInt>(milliseconds) * 1000); },
+                     .log = [this](const char* what, long long value) { log_.add(what, value); }}};
     Screen screen_{[this](const std::string& line) { log_.add(line); }};
     PspFiles files_;
     std::atomic<bool> stopping_{false};

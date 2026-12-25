@@ -31,7 +31,8 @@ public:
     explicit Mark(int unit);
 
     int size() const { return size_; }  // of its side in pixels; 0 when it is empty
-    // Draws the whole square over the ground colour, all pixels 0xFFRRGGBB. rowPixels: from one row to the next, at least size().
+    // Draws the whole square over the ground colour, all pixels 0xFFRRGGBB, or on the PSP 0xFFBBGGRR. rowPixels: from one row to
+    // the next, at least size().
     void draw(double seconds, bool light, uint32_t* pixels, size_t rowPixels);
 
 private:
