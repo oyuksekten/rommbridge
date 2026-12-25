@@ -39,6 +39,8 @@ struct Item {
     uint64_t checked = 0;  // bytes of it that were read back; while Unpacking, how much of unpackWork is done
     uint64_t unpackWork = 0;
     int silent = 0;        // seconds that the server has sent nothing, without the time that the PS3's drive took
+    // Unfinished, of a PSP or PS1 game, and from a queue.tsv without Rom::fsName and RomFile::discId: it can be any of those games.
+    bool anyGame = false;
 };
 // The game's id in RomM as text. A download of only a game's licence has "-licence" after it, so it stands in the queue
 // beside the finished download of the packages instead of taking its place.

@@ -230,4 +230,71 @@ TEST(a_power_loss_while_the_one_at_the_top_gets_its_name) {
     for (int at = 1; at <= calls && !check::failed; ++at) run(at);
 }
 
+namespace {
+
+std::vector<std::string> records(const std::string& text) {
+    std::vector<std::string> found;
+    for (size_t at = text.find("\n\n"); at != text.npos;) {
+        const size_t next = text.find("\n\n", at + 2);
+        found.push_back(text.substr(at + 2, next == text.npos ? next : next - at - 1));
+        at = next;
+    }
+    return found;
+}
+// The number at the end of a record's first line, over the rest of it.
+std::string check_number(const std::string& record) {
+    uint64_t value = 14695981039346656037ull;
+    for (const char c : record) value = (value ^ static_cast<uint8_t>(c)) * 1099511628211ull;
+    return std::to_string(value);
+}
+
+}  // namespace
+
+// An app from before knows only records that begin with "item", and each has the number of fields that it had then. It leaves out
+// every other record, and keeps the items around it.
+TEST(an_older_app_can_read_an_item_at_the_top) {
+    for (const bool zip : {false, true}) {
+        World world;
+        rb::Entries entries;
+        for (const int size : {700, 800}) {
+            rb::Entry& entry = *entries.emplace_back(std::make_unique<rb::Entry>());
+            entry.item = sized(world.http, size);
+            if (zip) {
+                entry.item.place.files[0].second.check = rb::Check::SizeOnly;
+                entry.item.place.files[0].second.gameFolder = "ms0:/ROMs/snes";
+            }
+            entry.parts.resize(1);
+        }
+        const std::string before = rb::to_text(entries, false);
+        entries[0]->top = true;
+        const std::string text = rb::to_text(entries, false);
+        std::vector<std::string> items = records(text), others = items;
+        std::erase_if(items, [](const std::string& record) { return !record.starts_with("item\t"); });
+        std::erase_if(others, [](const std::string& record) { return record.starts_with("item\t"); });
+        CHECK(others.size() == 1 && text != before);
+        std::vector<std::string> old = records(before);
+        old.back().erase(old.back().find("end\n"));
+        items.back().erase(std::min(items.back().find("end\n"), items.back().size()));
+        for (std::string* one : {&old[0], &old[1], &items[0], &items[1]}) one->erase(one->find_last_not_of('\n') + 1);
+        CHECK(items == old);
+    }
+}
+
+// The first files that knew the top had it in the item, after the number of games from its zips.
+TEST(the_top_in_the_item_is_still_read) {
+    World world;
+    rb::Entries entries, read;
+    rb::Entry& entry = *entries.emplace_back(std::make_unique<rb::Entry>());
+    entry.item = sized(world.http, 700);
+    entry.parts.resize(1);
+    const std::string text = rb::to_text(entries, false);
+    const size_t begin = text.find("item\t"), line = text.find('\n', begin), end = text.find("end\n", line);
+    const std::string item = text.substr(begin, text.rfind('\t', line) - begin) + "\t0\t1", files = text.substr(line + 1, end - line - 1);
+    const std::string old = text.substr(0, begin) + item + '\t' + check_number(item + files) + '\n' + files + "end\n";
+    bool paused = false;
+    CHECK(rb::from_text(old, read, paused) == rb::Loaded::All && read.size() == 1 && read[0]->top && !paused);
+    entry.top = true;
+    CHECK(rb::to_text(read, false) == rb::to_text(entries, false) && rb::to_text(read, false) != old);
+}
+
 TEST_MAIN

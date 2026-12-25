@@ -1,5 +1,6 @@
 // Deleting the games that the player ticked, when a download needs their space. After most tests every other file on the
 // stick has to be as it was.
+#include "../../core/source/making_room.hpp"
 #include "../../core/source/queue_file.hpp"
 #include "games.hpp"
 #include "queue_tools.hpp"
@@ -1119,6 +1120,101 @@ TEST(deletions_in_the_file) {
         CHECK(found.size() < all.size() || found == all);
         for (const Deletion& one : found) CHECK(std::ranges::contains(all, one));
         CHECK(read.size() == 1);
+    }
+}
+
+// ---- Which game a download is, after a restart
+
+namespace {
+
+// A new copy of a ticked game, under names that only the server's own name or the id in its EBOOT.PBP connect with it.
+Item new_copy(Stick& stick, bool disc) {
+    if (disc) {
+        Item item = stick.psp(1, "Alpha.iso", an_iso("ULUS-00001", 45000), false);
+        item.rom.fsName = "Alpha [ULUS-00001].iso";
+        return item;
+    }
+    Item item = ::game(stick.world.http, 1, {{"EBOOT.PBP", an_eboot("ME", "SLUS00001") + bytes(45000, 1)}}, eboots + "Alpha/");
+    item.rom.platformSlug = "psx";
+    item.rom.fsName = "Alpha";
+    item.place.files[0].first.discId = "SLUS00001";
+    return item;
+}
+// The records of queue.tsv with this word, each with the empty line before it.
+std::string without(std::string text, const std::string& word) {
+    for (size_t at; (at = text.find("\n\n" + word + "\t")) != text.npos;) text.erase(at + 1, text.find('\n', at + 2) - at);
+    return text;
+}
+
+}  // namespace
+
+TEST(after_a_restart_a_download_is_still_the_same_game) {
+    for (const bool disc : {true, false})
+        for (const bool old : {false, true}) {  // old: a queue.tsv from before the game was in it
+            Stick stick(100000);
+            if (disc) stick.disc(a, 50000, "ULUS-00001");
+            else stick.eboot(e, 50000, "SLUS00001");
+            stick.disc(b, 60000, "ULUS-00002");
+            const Item item = new_copy(stick, disc);
+            const Drive before = stick.drive();
+            stick.add({item});
+            stick.world.http.onChunk = [&](size_t sent) {
+                if (sent >= 20000) stick->stop = true;
+            };
+            stick->run();
+            stick.world.http.onChunk = {};
+            const rb::Place& place = item.place.files[0].second;
+            CHECK(stick->state("1") == State::Waiting && stick.world.has(place.folder + "/" + place.name + ".part"));
+            if (old) stick.world.put(queueFile, without(stick.world.content(queueFile), "game"));
+            stick.world.files.space = rb::spareBytes + 5000;
+            stick.world.start();
+            for (int i = 0; i < 3; ++i) stick->run();
+            if (old) {  // it can be any of them, so none goes
+                std::erase_if(stick.world.files.files, [](const auto& file) { return file.first.ends_with(".part"); });
+                CHECK(stick->reason("1") == noSpace && stick.removed.empty() && stick.drive() == before);
+            } else {
+                CHECK(stick->all_ready() && stick.removed == Strings{b} && stick.drive() == stick.after(before, {b}, {item}));
+            }
+        }
+}
+
+TEST(the_game_of_a_download_in_the_file) {
+    Stick stick(100000);
+    for (const bool disc : {true, false}) {
+        rb::Entries entries, read;
+        entries.push_back(std::make_unique<rb::Entry>());
+        entries[0]->item = new_copy(stick, disc);
+        entries[0]->parts.resize(1);
+        entries.push_back(std::make_unique<rb::Entry>());
+        entries[1]->item = stick.game(2, 100);
+        entries[1]->parts.resize(1);
+        const std::string text = rb::to_text(entries, false);
+        const std::string path = disc ? iso + "Other name.iso" : eboots + "OTHER";
+        const rb::GameKey same{disc ? "ULUS00001" : "SLUS00001", "x"}, other{"ULUS00002", "y"};
+        bool paused = false;
+        CHECK(rb::from_text(text, read, paused) == rb::Loaded::All && read.size() == 2 && rb::to_text(read, false) == text);
+        CHECK(rb::in_download(read[0]->item, path, same) && !rb::in_download(read[0]->item, path, other));
+        CHECK(!rb::in_download(read[1]->item, path, same));
+        // Without it, or with a damaged one, it can be any game. The other item can't.
+        const std::string old = without(text, "game");
+        CHECK(old != text && rb::from_text(old, read, paused) == rb::Loaded::All && read.size() == 2 && rb::to_text(read, false) == old);
+        CHECK(rb::in_download(read[0]->item, path, other) && !rb::in_download(read[1]->item, path, other));
+        if (old == text) continue;
+        for (size_t at = text.find("\ngame\t") + 1; text[at] != '\n'; ++at) {
+            std::string damaged = text;
+            damaged[at] ^= 1;
+            CHECK(rb::from_text(damaged, read, paused) == rb::Loaded::SomeLost && read.size() == 2);
+            CHECK(rb::in_download(read[0]->item, path, other) && !rb::in_download(read[1]->item, path, other));
+        }
+        // When the item itself is damaged, it isn't taken for the one before it.
+        std::swap(entries[0], entries[1]);
+        std::string damaged = rb::to_text(entries, false);
+        damaged[damaged.find("item\t1\t") + 5] = '2';
+        CHECK(rb::from_text(damaged, read, paused) == rb::Loaded::SomeLost && read.size() == 1 && !rb::in_download(read[0]->item, path, same));
+        // A finished one doesn't need it.
+        entries[1]->stage = rb::Stage::Placed;
+        entries[1]->parts[0] = {.position = entries[1]->item.place.files[0].first.size, .checked = true};
+        CHECK(rb::to_text(entries, false).find("\ngame\t") == text.npos);
     }
 }
 

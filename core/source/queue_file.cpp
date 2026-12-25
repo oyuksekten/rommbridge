@@ -150,8 +150,11 @@ std::string pause_line(bool paused) {
     return line + '\t' + check_number(line, {}) + '\n';
 }
 
+void write_record(std::string& text, const std::string& line) { text += '\n' + line + '\t' + check_number(line, {}) + '\n'; }
+
 // An empty line, the item's line with its check number at the end, and a line for each file. The empty line is there so
-// that a damaged line break joins no two items.
+// that a damaged line break joins no two items. What the first versions don't know comes after it in records of its own, with the
+// item's id: those versions leave them out and keep the item.
 void write_entry(std::string& text, const Entry& entry) {
     std::string line, files;
     Writer out(line), rows(files);
@@ -167,14 +170,30 @@ void write_entry(std::string& text, const Entry& entry) {
     out.add(stages[static_cast<size_t>(entry.stage)]);
     for (const bool flag : {item.replace, item.sizeOnly, entry.removed, entry.clash}) out.add(flag ? "1" : "0");
     out.add(entry.parts.size());
-    const bool top = entry.top && !placed;
-    if (has_zip(item) || top) out.add(entry.games.size());
-    if (top) out.add("1");  // only when it is needed: the first versions don't know it
+    if (has_zip(item)) out.add(entry.games.size());
     for (size_t i = 0; i < entry.parts.size(); ++i)
         write_file(rows, item.place.files[i].first, item.place.files[i].second, entry.parts[i]);
     for (size_t i = 0; i < entry.games.size(); ++i)
         write_file(rows, entry.games[i].first, entry.games[i].second, entry.gameParts[i]);
     text += '\n' + line + '\t' + check_number(line, files) + '\n' + files;
+    if (placed) return;
+    if (entry.top) {
+        std::string record;
+        Writer top(record);
+        top.add("top");
+        top.add(item.id);
+        write_record(text, record);
+    }
+    if (canMakeRoom && of_psp(item.rom.platformSlug) && !item.anyGame) {
+        // The names by which in_download knows the game.
+        std::string record;
+        Writer game(record);
+        game.add("game");
+        game.add(item.id);
+        game.add(item.rom.fsName);
+        for (const auto& [file, place] : item.place.files) game.add(file.discId);
+        write_record(text, record);
+    }
 }
 
 void read_file(Reader& in, std::vector<std::pair<RomFile, Place>>& files, std::vector<Part>& parts) {
@@ -225,7 +244,7 @@ void read_entry(Reader& in, Entry& entry) {
     const size_t files = in.number<size_t>();
     const bool more = in.ok() && !in.line_done();  // only with a zip to unpack, or at the top
     const size_t games = more ? in.number<size_t>() : 0;
-    if (in.ok() && !in.line_done()) {
+    if (in.ok() && !in.line_done()) {  // for a while it was here
         entry.top = in.flag();
         in.require(entry.top);
     }
@@ -240,6 +259,25 @@ void read_entry(Reader& in, Entry& entry) {
         in.require(entry.parts[i].checked || (entry.stage == Stage::Placed && is_unpacked(item.place.files[i].second)));
 }
 
+// What belongs to the item before it. False when it is damaged.
+bool read_top(Reader& in, Entry& entry) {
+    in.require(in.text() == entry.item.id && in.all_done());
+    entry.top = entry.top || in.ok();
+    return in.ok();
+}
+bool read_game(Reader& in, Entry& entry) {
+    Item& item = entry.item;
+    in.require(in.text() == item.id);
+    std::string name = in.text();
+    std::vector<std::string> ids;
+    for (size_t i = 0; i < item.place.files.size(); ++i) ids.push_back(in.text());
+    if (!in.ok() || !in.all_done()) return false;
+    item.rom.fsName = std::move(name);
+    for (size_t i = 0; i < ids.size(); ++i) item.place.files[i].first.discId = std::move(ids[i]);
+    item.anyGame = false;
+    return true;
+}
+
 // Written like an item without files.
 void write_deletion(std::string& text, const Deletion& deletion) {
     std::string line;
@@ -249,7 +287,7 @@ void write_deletion(std::string& text, const Deletion& deletion) {
     for (const std::string* field : {&deletion.path, &deletion.key.id, &deletion.key.stem, &deletion.title}) out.add(*field);
     out.add(deletion.bytes);
     out.add(progress[deletion.revoked ? 2 : deletion.started ? 1 : 0]);
-    text += '\n' + line + '\t' + check_number(line, {}) + '\n';
+    write_record(text, line);
 }
 
 // False when it is damaged, or when no game that may be deleted can be at its path.
@@ -321,6 +359,7 @@ Loaded from_text(std::string_view text, Entries& entries, bool& allPaused, [[may
     allPaused = second != pause_line(false);
     bool lost = allPaused && second != pause_line(true);
 
+    Entry* latest = nullptr;  // the item before, unless it was left out
     while (text != "end\n") {
         if (text.empty()) return Loaded::SomeLost;
         if (text.starts_with('\n')) {
@@ -333,6 +372,10 @@ Loaded from_text(std::string_view text, Entries& entries, bool& allPaused, [[may
         Reader in(record);
         in.next_line();
         const std::string what = in.text();
+        if (what == "top" || (canMakeRoom && what == "game")) {
+            lost = !latest || !(what == "top" ? read_top(in, *latest) : read_game(in, *latest)) || lost;
+            continue;
+        }
         if constexpr (canMakeRoom) {
             if (what == "delete") {
                 std::vector<Deletion> unused;
@@ -346,8 +389,11 @@ Loaded from_text(std::string_view text, Entries& entries, bool& allPaused, [[may
         in.require(in.all_done() && (entry->removed || std::ranges::none_of(entries, [&](const auto& other) {
                                          return !other->removed && other->item.id == entry->item.id;
                                      })));
-        if (in.ok()) entries.push_back(std::move(entry));
-        else lost = true;
+        latest = in.ok() ? entry.get() : nullptr;
+        lost = lost || !in.ok();
+        if (!in.ok()) continue;
+        if constexpr (canMakeRoom) entry->item.anyGame = entry->stage != Stage::Placed && of_psp(entry->item.rom.platformSlug);
+        entries.push_back(std::move(entry));
     }
     return lost ? Loaded::SomeLost : Loaded::All;
 }

@@ -28,7 +28,8 @@ bool still_whole(const Deletion&, const std::vector<std::string>& files);
 
 // Whether the place's file, or one that it is made from, is this game or in its folder. Needs no memory.
 bool touches(const Place&, std::string_view gamePath);
-// Whether the download has a file there, or is of the same game.
+inline bool of_psp(std::string_view platformSlug) { return platformSlug == "psp" || platformSlug == "psx"; }
+// Whether the download has a file there, or is of the same game, or can be.
 bool in_download(const Item&, std::string_view gamePath, const GameKey&);
 
 inline std::string_view drive_of(std::string_view path) { return path.substr(0, path.find(':') + 1); }

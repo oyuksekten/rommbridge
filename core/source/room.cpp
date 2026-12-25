@@ -14,8 +14,6 @@ namespace {
 // All that a game's folder can hold, in the order to delete it. Without the first one it isn't a game any more.
 constexpr std::string_view gameFiles[] = {"EBOOT.PBP", "KEYS.BIN", "DOCUMENT.DAT"};
 
-bool of_psp(const std::string& slug) { return slug == "psp" || slug == "psx"; }
-
 std::string_view name_of(std::string_view path) { return path.substr(path.rfind('/') + 1); }
 std::string_view folder_of(std::string_view path) { return path.substr(0, std::min(path.rfind('/'), path.size())); }
 
@@ -158,7 +156,7 @@ bool touches(const Place& place, std::string_view path) {
 bool in_download(const Item& item, std::string_view path, const GameKey& key) {
     if (std::ranges::any_of(item.place.files, [&](const auto& file) { return touches(file.second, path); })) return true;
     if (!of_psp(item.rom.platformSlug)) return false;
-    if (same_game(key_of_name(item.rom.fsName), key)) return true;
+    if (item.anyGame || same_game(key_of_name(item.rom.fsName), key)) return true;
     return std::ranges::any_of(item.place.files, [&](const auto& one) {
         const auto& [file, place] = one;
         const bool eboot = same_name(place.name, gameFiles[0]);
