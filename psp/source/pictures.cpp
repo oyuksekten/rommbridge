@@ -68,10 +68,14 @@ namespace {
 struct Size {
     int width = 0, height = 0;
 };
-// A PNG starts with its mark and the IHDR chunk, which holds the size. No value when the app doesn't open such a file.
-std::optional<Size> size_of(std::string_view file) {
+// A PNG starts with its mark and the IHDR chunk, which holds the size.
+bool is_png(std::string_view file) {
     constexpr std::string_view start("\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR", 16);
-    if (file.size() > coverBytes || file.size() < 24 || !file.starts_with(start)) return {};
+    return file.size() >= 24 && file.starts_with(start);
+}
+// No value when the app doesn't open such a file.
+std::optional<Size> size_of(std::string_view file) {
+    if (file.size() > coverBytes || !is_png(file)) return {};
     const auto number = [&](size_t at) {
         uint32_t value = 0;
         for (size_t i = 0; i < 4; ++i) value = value << 8 | static_cast<uint8_t>(file[at + i]);
@@ -176,15 +180,21 @@ bool Decoder::work() try {
         wanted_.erase(wanted_.begin());
     }
     bool gone = false;
+    using Counts = rb::CoverCounts;
+    Counts::What what = Counts::Damaged;
     try {
         const std::string file = file_(now.wanted);
         gone = file.empty();
         if (now.wanted.icon) now.pictures.small = decode_icon(file, iconBox, &now.later, memory_);
         else now.pictures = decode_cover(file, decodingBytes, &now.later, memory_);
+        if (now.pictures.large) what = Counts::Opened;
+        else if (!is_png(file)) what = Counts::NotPng;
+        else if (!size_of(file)) what = Counts::TooLarge;
     } catch (const std::bad_alloc&) {
         now.pictures = {};
         now.later = true;
     }
+    if (counts_ && !now.wanted.icon && !gone) counts_->add(what);
     const std::lock_guard<rb::Lock> guard(lock_);
     current_.reset();
     if (!gone) done_.splice(done_.end(), one);

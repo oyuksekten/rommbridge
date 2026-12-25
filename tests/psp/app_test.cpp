@@ -46,6 +46,32 @@ TEST(a_name_that_is_gone_after_pairing) {
     CHECK(psp.start().view().message == "The server can't be reached. Check the network and the server.");
 }
 
+// ---- Covers
+
+// The page keeps the path that RomM gave, and finds the picture under it.
+TEST(webp_covers_have_pictures) {
+    Psp psp;
+    psp.site.games.at(0).webpCover = true;
+    psp.serve();
+    psp.start();
+    psp.open_library().to_game("Alpha");
+    const Cell cell = psp.view().cells.at(static_cast<size_t>(psp.view().cursor));
+    CHECK(cell.cover.ends_with("/cover/small.webp?ts=1") && cell.coverReady);
+    CHECK(has(psp.app->cover(cell.cover), "/cover/small.png?ts=1") && psp.site.count(".webp") == 0);
+}
+
+TEST(covers_are_counted_for_the_log) {
+    rb::CoverCounts counts;
+    CHECK(counts.take().empty());
+    Psp psp;
+    psp.covers = &counts;
+    psp.site.replies["/covers/11.png"] = {404, ""};
+    psp.start();
+    psp.open_library();
+    CHECK(counts.take() == "covers: 2 fetched, 1 failed; 0 opened, 0 not a PNG, 0 too large, 0 damaged or no memory");
+    CHECK(counts.take().empty());
+}
+
 // ---- Tabs
 
 TEST(tabs_go_round_and_there_is_no_menu) {

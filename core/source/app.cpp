@@ -239,7 +239,7 @@ public:
           queue_(files_, *queueHttp_, lease_, [this] { return account_for_queue(); }, std::move(outside.wait), saveEvery,
                  {.keepZips = [this] { return keeps_zips_for_queue(); }, .log = std::move(outside.log)}),
           networkName_(std::move(outside.networkName)), chooseNetwork_(std::move(outside.chooseNetwork)),
-          smallCover_(std::move(outside.smallCover)),
+          smallCover_(std::move(outside.smallCover)), coverCounts_(outside.covers),
           lastSecond_(seconds_()) {
         page(Screen::Address).title = "Your RomM server";
         page(Screen::Downloads).title = "Downloads";
@@ -626,6 +626,7 @@ private:
         PictureFile picture;
         const Api api = Romm(*coversHttp_, account).cover(rom, picture.file);
         picture.failed = api != Api::Ok && api != Api::BadReply;
+        if (coverCounts_) coverCounts_->add(api == Api::Ok ? CoverCounts::Fetched : CoverCounts::Failed);
         const std::lock_guard<Lock> guard(lock_);
         if ((picture.failed && returns != networkReturns_) || account.token != account_now().token) return true;
         if (std::ranges::contains(covers_near(), rom.cover)) covers_[rom.cover] = std::move(picture);
@@ -3253,6 +3254,7 @@ private:
     const std::function<std::string()> networkName_;  // these two are for the main thread, see Outside
     const std::function<void()> chooseNetwork_;
     const std::function<std::string(std::string_view)> smallCover_;  // see Outside
+    CoverCounts* const coverCounts_;
 
     mutable Lock lock_;
     std::deque<std::function<void()>> jobs_;

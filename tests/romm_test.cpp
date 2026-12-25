@@ -624,6 +624,35 @@ TEST(covers) {
     CHECK(http.last().bearer == "rmm_made-up" && http.last().maxBytes == 1u << 20);
 }
 
+// A RomM that converts its covers names the WebP. The PNG stays beside it, and only that can be opened.
+TEST(a_webp_cover_is_asked_for_as_png) {
+    FakeServer http;
+    rb::Romm romm(http, paired());
+    rb::RomPage page{};
+    CHECK(romm.roms({.platformIds = {2}, .search = "small"}, 0, 50, page) == Api::Ok);
+    CHECK(has(page.items.at(0).cover, "/cover/small.webp?ts="));
+    std::string png;
+    CHECK(romm.cover(page.items.at(0), png) == Api::Ok && png.starts_with("\x89PNG\r\n"));
+    CHECK(has(http.last().url, "/cover/small.png?ts=2026-01-02%2003:04:05+00:00"));
+    // The PNG isn't there: no picture, as for every other game without one.
+    CHECK(romm.cover({1, "", "", "/assets/romm/resources/roms/2/77/cover/small.webp?ts=1", {}}, png) == Api::BadReply && png.empty());
+}
+
+TEST(only_paths_of_romms_own_covers_are_changed) {
+    const auto asked = [](const std::string& cover) {
+        Canned http("picture");
+        std::string png;
+        CHECK(rb::Romm(http, paired()).cover({1, "", "", cover, {}}, png) == Api::Ok);
+        return http.asked.at(0).url.substr(main_origin().size());
+    };
+    const std::string own = "/assets/romm/resources/roms/2/77/cover/";
+    CHECK(asked(own + "small.webp") == own + "small.png" && asked(own + "small.webp?ts=1.webp") == own + "small.png?ts=1.webp");
+    for (const std::string& same : {own + "small.png?ts=1", own + "small.png?a=small.webp", own + "small.webp.png", own + "small.webp/x",
+                                    std::string("/assets/romm/resources/roms/2/77/screenshots/1.webp"), std::string("/other/cover/small.webp"),
+                                    std::string("/covers/11.webp?ts=1"), std::string("/other?a=") + own + "small.webp"})
+        CHECK(asked(same) == same);
+}
+
 TEST(cover_elsewhere_is_not_asked_for) {
     for (const std::string& cover :
          {std::string(), "http://127.0.0.1:" + port("AWAY") + "/file/10/a", std::string("https://covers.example.com/1.jpg"),

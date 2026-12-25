@@ -224,6 +224,16 @@ std::optional<bool> is_supported(std::string_view version) {
     return found > least || (found == least && !preRelease);
 }
 
+// A RomM that converts its covers to WebP names that file, and leaves the PNG from which it made it beside it. The consoles open
+// only PNG. Any other path stays as it is.
+std::string png_cover(std::string cover) {
+    constexpr std::string_view webp = ".webp";
+    const std::string_view path = std::string_view(cover).substr(0, cover.find('?'));
+    const std::string_view folder = path.substr(0, path.rfind('/') + 1);
+    if (!folder.starts_with("/assets/romm/resources/roms/") || !folder.ends_with("/cover/") || !path.ends_with(webp)) return cover;
+    return cover.replace(path.size() - webp.size(), webp.size(), ".png");
+}
+
 // A sign-in or error page where data was expected.
 bool is_html(std::string_view body) {
     const size_t start = body.find_first_not_of(" \t\r\n");
@@ -398,7 +408,7 @@ Api Romm::cover(const Rom& rom, std::string& png) {
     png.clear();
     return guarded(Api::BadReply, [&] {
         Reply reply;
-        const Api api = send({"GET", address_on(account_.origin, rom.cover), "", account_.token, maxPictureBytes}, reply);
+        const Api api = send({"GET", address_on(account_.origin, png_cover(rom.cover)), "", account_.token, maxPictureBytes}, reply);
         if (api != Api::Ok) return api;
         png = std::move(reply.body);
         return png.empty() ? Api::BadReply : Api::Ok;

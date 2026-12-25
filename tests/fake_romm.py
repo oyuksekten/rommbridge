@@ -271,6 +271,7 @@ def send_json(answer, value, status=200):
 WHEN = "2026-01-02T03:04:05+00:00"
 SCOPES = {"platforms.read", "roms.read"}
 TOKEN_ID = 41
+WEBP = b"RIFF\x16\0\0\0WEBPmade-up picture"
 PNG = b"\x89PNG\r\n\x1a\n\0made-up picture"
 pairings = {}
 
@@ -308,7 +309,7 @@ def a_file(id, name, size, folder="roms/ps3", top=True, category="game", sha1=No
         "chd_sha1_hash": None, "archive_members": None, "category": category, "track_meta": None, "doc_meta": None}
 
 
-def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False, created=WHEN, released=None, rated=None):
+def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False, created=WHEN, released=None, rated=None, webp=False):
     empty = ("igdb_id", "sgdb_id", "moby_id", "ss_id", "ra_id", "launchbox_id", "hasheous_id", "tgdb_id", "flashpoint_id",
              "hltb_id", "demozoo_id", "pouet_id", "csdb_id", "steam_id", "gamelist_id", "libretro_id",
              "platform_custom_name", "slug", "summary", "youtube_video_id", "igdb_metadata", "moby_metadata",
@@ -323,7 +324,7 @@ def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False, created=
     console = next(p for p in PLATFORMS if p["id"] == platform[0])
     folder = f"roms/{console['fs_slug']}"
     # RomM puts a plain date after ?ts=, with its space.
-    cover = f"/assets/romm/resources/roms/{platform[0]}/{id}/cover/%s.png?ts=2026-01-02 03:04:05+00:00" if name else ""
+    cover = f"/assets/romm/resources/roms/{platform[0]}/{id}/cover/%s.{'webp' if webp else 'png'}?ts=2026-01-02 03:04:05+00:00" if name else ""
     return dict.fromkeys(empty) | {key: [] for key in lists} | dict.fromkeys(no, False) | {
         "id": id, "platform_id": platform[0], "platform_slug": platform[1], "platform_fs_slug": console["fs_slug"],
         "platform_display_name": console["display_name"], "fs_name": fs_name, "fs_name_no_tags": fs_name,
@@ -355,7 +356,7 @@ ROMS = [
           released=1_300_000_000_000, rated=8.0),
     a_rom(13, None, "unmatched.iso", [a_file(105, "unmatched.iso", 10)], missing=True,
           created="2026-01-05T00:00:00+00:00"),
-    a_rom(21, "Small Game", "small.sfc", [a_file(201, "small.sfc", 512, "roms/super nes")], platform=(2, "snes"),
+    a_rom(21, "Small Game", "small.sfc", [a_file(201, "small.sfc", 512, "roms/super nes")], platform=(2, "snes"), webp=True,
           created="2026-01-04T00:00:00+00:00", released=1_200_000_000_000, rated=91.0),
 ]
 ORDERS = {
@@ -462,8 +463,11 @@ def api(answer, *parts):
 @resource
 def assets(answer, *parts):
     path = urlsplit("/".join(parts)).path
-    if any(rom["path_cover_small"].startswith(f"/assets/{path}?") for rom in ROMS):
-        answer.page(200, PNG, "image/png")
+    covers = [rom["path_cover_small"].split("?")[0] for rom in ROMS if rom["path_cover_small"]]
+    if f"/assets/{path}" in covers:
+        answer.page(200, *((WEBP, "image/webp") if path.endswith(".webp") else (PNG, "image/png")))
+    elif path.endswith(".png") and f"/assets/{path[:-4]}.webp" in covers:
+        answer.page(200, PNG, "image/png")  # RomM keeps the picture from which it made the WebP
     elif path in ICONS:
         answer.page(200, ICONS[path], "image/x-icon")
     else:

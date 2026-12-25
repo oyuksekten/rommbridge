@@ -100,7 +100,7 @@ public:
     Api roms(const RomQuery&, int offset, int limit, RomPage&);
     // One game with fresh details. BadReply also when it is no longer on the server.
     Api rom(int id, Rom&);
-    // The picture file as it is, at most 1 MB. RomM names it .png, but it can also be a WebP.
+    // The picture file as it is, at most 1 MB. A PNG when RomM made it, but not surely.
     Api cover(const Rom&, std::string& png);
     // The console's picture as a PNG, at most 1 MB. Asked for without the token.
     // BadReply: there is none, don't ask again. Offline, BadCertificate, Busy and NoMemory: it isn't known yet.

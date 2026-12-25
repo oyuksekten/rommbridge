@@ -1,5 +1,6 @@
 #pragma once
 #include "rb/console.hpp"
+#include "rb/cover_counts.hpp"
 #include "rb/files.hpp"
 #include "rb/http.hpp"
 
@@ -131,6 +132,8 @@ struct Outside {
     // Settings. chooseNetwork: the player wants another one, so open the PSP's own window after App::key has returned.
     std::function<std::string()> networkName = {};
     std::function<void()> chooseNetwork = {};
+    // Counts the covers from the server, on the Covers thread. It has to live as long as App.
+    CoverCounts* covers = nullptr;
 };
 
 // Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures, and saves those

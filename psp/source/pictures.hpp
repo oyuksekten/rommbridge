@@ -63,7 +63,9 @@ class Decoder {
 public:
     // file gives the picture's file. When it is empty, the picture can be asked for again. Both are called by the thread that
     // calls work.
-    explicit Decoder(std::function<std::string(const Wanted&)> file, FreeMemory memory = {}) : file_(std::move(file)), memory_(std::move(memory)) {}
+    // counts: optional, for the log. Only covers count.
+    explicit Decoder(std::function<std::string(const Wanted&)> file, FreeMemory memory = {}, rb::CoverCounts* counts = nullptr)
+        : file_(std::move(file)), memory_(std::move(memory)), counts_(counts) {}
 
     bool ready() const { return lock_.ready(); }
     // For the main thread. What is on the screen and not decoded yet, the most important first. Replaces what was wanted before.
@@ -76,6 +78,7 @@ public:
 private:
     const std::function<std::string(const Wanted&)> file_;
     const FreeMemory memory_;
+    rb::CoverCounts* const counts_;
     rb::Lock lock_;
     std::vector<Wanted> wanted_;
     std::optional<Wanted> current_;

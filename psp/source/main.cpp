@@ -279,7 +279,8 @@ private:
             .random = random_,
             .log = [this](const char* what, long long value) { log_.add(what, value); },
             .networkName = [this] { return choice_.network(); },
-            .chooseNetwork = [this] { choose_network(); }});
+            .chooseNetwork = [this] { choose_network(); },
+            .covers = &coverCounts_});
         app_->rejoin_with([this] {
             log_.add("Wi-Fi: leaving and joining again");
             pilot_.wifi().rejoin([] { sceKernelDelayThread(100'000); });
@@ -522,11 +523,12 @@ private:
         log_.add("battery in percent, -1 is none:", battery_);
         note_errors();
     }
-    // Without the errors' own texts, because those can have something from the server.
+    // At most once a minute, and at the end. Without the errors' own texts, because those can have something from the server.
     void note_errors() {
         if (const int count = shortMemory_.exchange(0); count > 0) log_.add("too little memory, times:", count);
         if (const int count = threadErrors_.exchange(0); count > 0) log_.add("FAIL other errors in the threads, times:", count);
         if (const int count = std::exchange(frameErrors_, 0); count > 0) log_.add("FAIL other errors in a frame, times:", count);
+        if (const std::string line = coverCounts_.take(); !line.empty()) log_.add(line);
     }
 
     // ---- Sleep, for pilot.hpp
@@ -619,9 +621,11 @@ private:
     std::atomic<int> shortMemory_{0}, threadErrors_{0};  // since the last report
     int frameErrors_ = 0;
     std::array<uint8_t, 16> random_ = {};
+    rb::CoverCounts coverCounts_;
     std::unique_ptr<rb::App> app_;
     std::string problem_;
-    Decoder decoder_{[this](const Wanted& w) { return w.icon ? app_->icon(w.name) : app_->cover(w.name); }, [this] { return heap_.free(); }};
+    Decoder decoder_{[this](const Wanted& w) { return w.icon ? app_->icon(w.name) : app_->cover(w.name); }, [this] { return heap_.free(); },
+                     &coverCounts_};
     const bool circleIsOk_ = circle_is_ok();
     std::optional<Shell> shell_;
     Buttons buttons_{circleIsOk_};

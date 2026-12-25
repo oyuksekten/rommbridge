@@ -128,6 +128,28 @@ TEST(a_cover_that_had_too_little_memory_comes_later) {
     CHECK(files == before + 1 && picture() != name_only);
 }
 
+TEST(why_a_cover_has_no_picture) {
+    rb::CoverCounts counts;
+    std::string file;
+    size_t memory = 100'000'000;
+    Decoder decoder([&](const Wanted&) { return file; }, [&] { return memory; }, &counts);
+    const auto line = [&](std::string now, bool icon = false) {
+        file = std::move(now);
+        decoder.want({{"a", icon}});
+        decoder.work();
+        decoder.take();
+        return counts.take();
+    };
+    const std::string start = "covers: 0 fetched, 0 failed; ";
+    CHECK(line(png(240, 360)) == start + "1 opened, 0 not a PNG, 0 too large, 0 damaged or no memory");
+    CHECK(line("RIFF....WEBP") == start + "0 opened, 1 not a PNG, 0 too large, 0 damaged or no memory");
+    CHECK(line(png(1001, 100)) == start + "0 opened, 0 not a PNG, 1 too large, 0 damaged or no memory");
+    CHECK(line(png(60, 90).substr(0, 70)) == start + "0 opened, 0 not a PNG, 0 too large, 1 damaged or no memory");
+    CHECK(line("").empty() && line(png(32, 32), true).empty());  // it is gone, and an icon
+    memory = 1'000'000;
+    CHECK(line(png(240, 360)) == start + "0 opened, 0 not a PNG, 0 too large, 1 damaged or no memory");
+}
+
 // Memory from new runs out as well.
 TEST(short_memory_in_the_decoder) {
     const std::string file = png(60, 90);

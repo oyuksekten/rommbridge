@@ -42,6 +42,7 @@ struct Game {
     std::vector<GameFile> files;
     bool cover = true;
     std::string fsName = "x";  // its file or folder on the server
+    bool webpCover = false;  // of a RomM that converts its covers
 };
 
 // An icon file that holds only this PNG.
@@ -160,7 +161,7 @@ private:
         return R"({"id":)" + id + R"(,"name":")" + game.name + R"(","fs_name":")" + game.fsName + R"(","platform_slug":")" + game.slug +
                R"(","platform_display_name":")" + console +
                R"(","full_path":"roms/x/)" + id + R"(","path_cover_small":)" +
-               (game.cover ? "\"/covers/" + id + ".png\"" : "null") + R"(,"missing_from_fs":false,"files":[)" + files + "]}";
+               (!game.cover ? "null" : game.webpCover ? "\"/assets/romm/resources/roms/1/" + id + "/cover/small.webp?ts=1\"" : "\"/covers/" + id + ".png\"") + R"(,"missing_from_fs":false,"files":[)" + files + "]}";
     }
     // The games are in the order of their names. A game with a higher id came later.
     static void sort(std::vector<const Game*>& found, const std::string& by, bool down) {
@@ -249,6 +250,7 @@ struct Ps3 {
     std::function<void()> onWait;
     std::function<std::string(std::string_view)> smallCover;
     std::function<void(const char*, long long)> log;
+    rb::CoverCounts* covers = nullptr;
     std::unique_ptr<App> app;
 
     explicit Ps3(bool paired = true) {
@@ -281,7 +283,7 @@ struct Ps3 {
                                                     app->tick();
                                                     if (onWait) onWait();
                                                 },
-                                                {1, 2, 3}, log, smallCover});
+                                                {1, 2, 3}, log, smallCover, {}, {}, covers});
         return settle();
     }
     Ps3& settle() {
