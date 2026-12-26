@@ -92,14 +92,15 @@ RowText lay_out(const Measure& measure, const rb::Row& row, int width) {
     return result;
 }
 
-int first_row(const std::vector<rb::Row>& rows, const std::vector<int>& heights, int cursor, int before, int area) {
+int first_row(const std::vector<rb::Row>& rows, const std::vector<int>& heights, int cursor, int before, int area, int answers) {
     const int count = static_cast<int>(std::min(rows.size(), heights.size()));
     if (count == 0 || cursor < 0 || cursor >= count) return 0;
     const auto height = [&](int from, int to) { return std::accumulate(heights.begin() + from, heights.begin() + to, 0); };
     int top = cursor;
     while (top > 0 && !rb::takes_cursor(rows[static_cast<size_t>(top - 1)])) --top;
     int first = std::clamp(before, 0, top);
-    while (first < cursor && height(first, cursor + 1) > area) ++first;
+    const int last = cursor + answers >= count ? count - 1 : cursor;
+    while (first < cursor && height(first, last + 1) > area) ++first;
     while (first > 0 && height(first - 1, count) <= area) --first;
     return first;
 }
@@ -231,6 +232,39 @@ DownloadText lay_out_download(const Measure& measure, const rb::Row& row, int wi
     text.height = std::max(92, 2 * padding + textLine + static_cast<int>(text.status.size() + text.note.size()) * smallLine +
                                    (row.percent >= 0 ? bar : 0) +
                                    (row.files.empty() ? 0 : filesGap + static_cast<int>(row.files.size()) * fileLine));
+    return text;
+}
+
+RoomRow room_row(int y, int height) {
+    constexpr int size = 30;
+    const Rect box = {300, y, 920, height};
+    return {box, {box.x + 17, y + (height - size) / 2, size, size}, box.x + 67, box.x + box.w - 16};
+}
+
+// Cut in the middle, with a bit more of the end than of the start.
+static std::string fit_with_end(const Measure& measure, int size, int width, std::string_view text) {
+    if (measure(size, text) <= width) return std::string(text);
+    constexpr std::string_view ellipsis = "\u2026";
+    const int room = width - measure(size, ellipsis);
+    if (room < 0) return {};
+    size_t from = 0, to = text.size();  // the end begins at `to` or before it
+    while (from < to) {
+        const size_t middle = from + (to - from) / 2;
+        if (measure(size, text.substr(middle)) <= room * 3 / 5) to = middle;
+        else from = middle + 1;
+    }
+    while (to < text.size() && (inside_character(text[to]) || text[to] == ' ')) ++to;
+    const std::string_view end = text.substr(to);
+    const std::string_view start = text.substr(0, longest(measure, size, room - measure(size, end), text));
+    return std::string(without_spaces_at_the_end(start)).append(ellipsis).append(end);
+}
+
+RoomText lay_out_room(const Measure& measure, const rb::Row& row) {
+    constexpr int padding = 10, gap = 24;
+    const RoomRow place = room_row(0, 0);
+    const int width = place.sizeEnd - place.text - gap - measure(smallSize, row.detail);
+    RoomText text{fit_with_end(measure, downloadNameSize, width, row.text), wrap(measure, smallSize, width, 2, row.note)};
+    text.height = 2 * padding + textLine + static_cast<int>(text.note.size()) * smallLine;
     return text;
 }
 

@@ -1,6 +1,7 @@
 // Pictures of the app's screens, see preview.sh. The real App and Shell draw them. All games and covers are made up.
 #include "app_tools.hpp"
 #include "ps/gfx.hpp"
+#include "ps3_games.hpp"
 #include "sbui/theme.hpp"
 #include "sbui/widgets.hpp"
 #include "shell.hpp"
@@ -736,6 +737,115 @@ void options_card(Preview& preview) {
     CHECK(ps3.view().title == longName && ps3.view().rows.size() == 2);
 }
 
+// Making room for Iron Tide.
+void put_file(Ps3& ps3, const std::string& path, const std::string& content) { ps3.files.files[path] = {content, content.size(), true}; }
+void making_room(Preview& preview) {
+    const std::string isos = "/dev_hdd0/PS3ISO/";
+    // MB stands for GB here: free is what is over the 1 GB that always stays free.
+    const auto set_up_room = [&](Ps3& ps3, uint64_t free) {
+        set_up(ps3);
+        ps3.files.files[data + "/reminded.txt"] = {"1", 1, true};
+        ps3.site.platforms = R"([{"id":1,"slug":"ps3","name":"PlayStation 3","rom_count":4},{"id":11,"slug":"nds","name":"Nintendo DS","rom_count":1},
+            {"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":1}])";
+        ps3.site.games = {{1, "Iron Tide", "ps3", {{11, "Iron Tide.iso", 74 * MB / 10}}},
+                          {2, "Stone Valley", "ps3", {{21, "Stone Valley.iso", 41 * MB / 10}}},
+                          {3, "Lost Lake", "ps3", {{31, "Lost Lake.pkg", 9 * MB / 10}}},
+                          {4, "Cloud Courier", "nds", {{41, "Cloud Courier.nds", 64 * 1024}}},
+                          {5, "Other", "psp", {{51, "Other.iso", 3 * MB}}}};
+        ps3.start();
+        ps3.files.space = GB + free;
+    };
+    const auto put_all = [&](Ps3& ps3) {
+        put_file(ps3, "/dev_hdd0/packages/Brick Harbor.pkg", a_package({.size = 2 * MB}));
+        put_file(ps3, "/dev_hdd0/packages/Lost Lake.pkg", a_package({.id = "UP9999-BLUS00002_00-MADEUPGAME000002", .size = 9 * MB / 10}));
+        put_file(ps3, isos + "Stone Valley.iso", a_disc(41 * MB / 10));
+        put_file(ps3, "/dev_hdd0/PSPISO/River Kings.iso", a_disc(13 * MB / 10));
+        put_file(ps3, "/dev_hdd0/salsads/Cloud Courier.nds", std::string(64 * 1024, 'n'));
+        put_file(ps3, "/dev_hdd0/game/BLUS00001/PARAM.SFO", a_sfo("BLUS00001"));
+        put_file(ps3, "/dev_hdd0/game/BLUS00001/USRDIR/EBOOT.BIN", "program");
+    };
+    const auto open = [](Ps3& ps3) -> Ps3& { return ps3.open_platform("PlayStation 3").press({Key::Ok, Key::Ok}); };
+    const std::string server = "https://";
+    {
+        Ps3 ps3;
+        set_up_room(ps3, 32 * MB / 10);
+        put_all(ps3);
+        ps3.open_platform("PlayStation 3").press(Key::Ok).app->key(Key::Ok);
+        ps3.app->work(Worker::Jobs);  // the look at the game's own place
+        CHECK(ps3.view().kind == Kind::Room && ps3.view().waiting);
+        preview.draw("room-looking", ps3);
+        preview.draw("room-nothing-ticked", ps3.settle());
+        preview.draw("room-not-enough", ps3.go_to("Stone Valley").press({Key::Ok, Key::Select}));
+        ps3.go_to("Brick Harbor").press(Key::Ok).go_to("Stone Valley");
+        CHECK(ps3.view().space && ps3.view().space->enough);
+        preview.draw("room-enough", ps3);
+        preview.draw("room-question", ps3.go_to("River Kings").press({Key::Ok, Key::Select}));
+        preview.draw("room-menu-marks-downloads", ps3.press(Key::Back));
+        preview.draw("room-agreed", ps3.press(Key::Select).go_to("Delete and download").press(Key::Ok));
+    }
+    {
+        Ps3 ps3;  // a server that is away, long names and many files
+        set_up_room(ps3, 32 * MB / 10);
+        put_all(ps3);
+        ps3.site.games[0].name = longName;
+        ps3.start();
+        for (int i = 0; i < 9; ++i)
+            put_file(ps3, "/dev_hdd0/PSPISO/" + std::string(i % 2 ? longName : "Paper Boat") + " " + std::to_string(i) + " (Europe) (En,Fr,De,Es,It).iso", a_disc(MB + static_cast<size_t>(i) * 90000));
+        ps3.open_platform("PlayStation 3").press(Key::Ok);
+        for (int i = 0; i < 6 && ps3.view().title != longName; ++i) ps3.press({Key::Back, Key::Right, Key::Ok});
+        CHECK(ps3.view().title == longName);
+        ps3.site.nets[server] = rb::Net::Offline;
+        ps3.files.before = [&](std::string_view call, const std::string& path) {
+            if (call == "list" && has(path, "PSXISO")) ps3.files.failAt = ps3.files.calls + 1;
+        };
+        put_file(ps3, "/dev_hdd0/PSXISO/a.iso", a_disc());
+        ps3.press(Key::Ok);
+        ps3.files.before = nullptr;
+        preview.draw("room-server-away-long-names", ps3.press({Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down}));
+        for (int i = 0; i < 14; ++i) ps3.press({Key::Ok, Key::Up});
+        preview.draw("room-question-unknown", ps3.press(Key::Select));
+        preview.draw("room-question-names", ps3.press({Key::Up, Key::Previous, Key::Previous}));
+    }
+    {
+        Ps3 ps3;
+        set_up_room(ps3, 32 * MB / 10);
+        std::erase_if(ps3.files.files, [](const auto& file) { return has(file.first, "/dev_hdd0/ROMS/"); });
+        open(ps3);
+        CHECK(ps3.view().kind == Kind::Room && ps3.view().rows.empty() && !ps3.view().waiting);
+        preview.draw("room-empty", ps3);
+    }
+    {
+        Ps3 ps3;  // twelve that would be gone for good, some with long names
+        set_up_room(ps3, 32 * MB / 10);
+        for (int i = 10; i < 22; ++i)
+            put_file(ps3, "/dev_hdd0/PSPISO/" + std::string(i % 3 ? "Paper Boat" : longName) + " (Europe) (Rev " + std::to_string(i) + ").iso", a_disc(MB));
+        open(ps3);
+        for (int i = 10; i < 22; ++i) ps3.go_to("(Rev " + std::to_string(i) + ")").press(Key::Ok);
+        preview.draw("room-names-that-end-differently", ps3);
+        ps3.press(Key::Select);
+        CHECK(ps3.view().title == "Delete 12 files?");
+        preview.draw("room-question-many", ps3);
+        preview.draw("room-question-many-yes", ps3.press(Key::Down));
+    }
+    {
+        Ps3 ps3;  // a zip that isn't here yet
+        set_up_room(ps3, 25 * MB / 10);
+        put_all(ps3);
+        ps3.site.platforms = R"([{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":1}])";
+        ps3.site.games = {{1, "Amber Road", "snes", {{11, "Amber Road.zip", 26 * MB / 10}}}};
+        ps3.start().open_platform("Super Nintendo").press({Key::Ok, Key::Ok});
+        CHECK(ps3.view().kind == Kind::Room);
+        for (const char* name : {"Stone Valley", "Brick Harbor", "River Kings"}) ps3.go_to(name).press(Key::Ok);
+        CHECK(ps3.view().space && ps3.view().space->state == "Probably enough space");
+        preview.draw("room-probably-enough", ps3);
+        preview.draw("room-question-estimated", ps3.press(Key::Select));
+    }
+    Ps3 ps3;  // several games
+    set_up_room(ps3, 6 * MB);
+    put_file(ps3, "/dev_hdd0/PSPISO/River Kings.iso", a_disc(13 * MB / 10));
+    preview.draw("room-summary", ps3.open_platform("PlayStation 3").select_games(3).press(Key::Downloads));
+}
+
 void many_downloads(Preview& preview) {
     Ps3 ps3;
     set_up(ps3);
@@ -829,6 +939,7 @@ int main(int count, char** arguments) {
         game_pages(preview);
         downloads(preview);
         options_card(preview);
+        making_room(preview);
         zips(preview);
         long_steps(preview);
     } catch (const std::exception& error) {

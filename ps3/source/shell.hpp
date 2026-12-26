@@ -41,6 +41,7 @@ private:
     void draw_scroll_bar(int x, int y, int height, int first, int shown, int total);
     void draw_list(int x, int y, int width);
     void draw_message_in_the_middle(int x, int width);
+    void draw_room();
     void draw_notice(int x, const std::string& text);
     void draw_download(const rb::Row& row, const layout::DownloadText& text, const sbui::Rect& box, const sbui::Rect& area, bool focused);
     void draw_progress(const sbui::Rect& track, int percent, sb::gfx::Color color);

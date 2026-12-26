@@ -36,6 +36,7 @@ std::vector<rb::Key> Buttons::press(uint32_t held, int64_t milliseconds, bool li
     }
     last_ = milliseconds;
     before_ = down;
+    repeats_ = now & ~fresh;
 
     const std::pair<uint32_t, rb::Key> meanings[] = {
         {PadUp, rb::Key::Up},          {PadDown, rb::Key::Down},
@@ -51,4 +52,16 @@ std::vector<rb::Key> Buttons::press(uint32_t held, int64_t milliseconds, bool li
     for (const auto& [button, key] : meanings)
         if (now & button) keys.push_back(key);
     return keys;
+}
+
+bool Buttons::repeated(rb::Key key) const {
+    switch (key) {
+        case rb::Key::Up: return repeats_ & PadUp;
+        case rb::Key::Down: return repeats_ & PadDown;
+        case rb::Key::Left: return repeats_ & PadLeft;
+        case rb::Key::Right: return repeats_ & PadRight;
+        case rb::Key::Previous: return repeats_ & PadL1;
+        case rb::Key::Next: return repeats_ & PadR1;
+        default: return false;  // no other one repeats
+    }
 }

@@ -29,6 +29,12 @@ Look look_again(Files&, const Deletion&, std::vector<std::string>& files);
 // Whether these files still have the one that makes it a game.
 bool still_whole(const Deletion&, const std::vector<std::string>& files);
 
+#ifndef RB_PSP
+// For queue.tsv, which grows before a download looks at the free space. The page for making room adds it to what is needed. A
+// file or a tick takes at most about 1 KB in there, mostly far less, so this is enough for a thousand of them.
+inline constexpr uint64_t ownFileBytes = 1 << 20;
+#endif
+
 // Whether the place's file, or one that it is made from, is this game or in its folder. Needs no memory.
 bool touches(const Place&, std::string_view gamePath);
 inline bool of_psp(std::string_view platformSlug) { return platformSlug == "psp" || platformSlug == "psx"; }

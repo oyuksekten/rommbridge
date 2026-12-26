@@ -175,6 +175,7 @@ private:
                                     : game.slug == "psx" ? "PlayStation"
                                     : game.slug == "gb"  ? "Game Boy"
                                     : game.slug == "psp" ? "PlayStation Portable"
+                                    : game.slug == "nds" ? "Nintendo DS"
                                                          : "Super Nintendo";
         return R"({"id":)" + id + R"(,"name":")" + game.name + R"(","fs_name":")" + game.fsName + R"(","platform_slug":")" + game.slug +
                R"(","platform_display_name":")" + console +
@@ -197,7 +198,7 @@ private:
         std::set<std::string> slugs;
         for (size_t at = url.find(name); at != url.npos; at = url.find(name, at + 1)) {
             const int id = std::atoi(url.c_str() + at + name.size());
-            slugs.insert(id == 1 ? "ps3" : id == 4 ? "gb" : id == 5 ? "psx" : id == 6 ? "gbc" : id == 7 ? "gba" : id == 8 ? "n64" : id == 9 ? "ps2" : id == 10 ? "psp" : "snes");
+            slugs.insert(id == 1 ? "ps3" : id == 4 ? "gb" : id == 5 ? "psx" : id == 6 ? "gbc" : id == 7 ? "gba" : id == 8 ? "n64" : id == 9 ? "ps2" : id == 10 ? "psp" : id == 11 ? "nds" : "snes");
         }
         return slugs;
     }
@@ -306,6 +307,7 @@ struct SharedFiles final : rb::Files {
     bool remove_folder(S p) override { return alone([&] { return files.remove_folder(p); }); }
     R free_bytes(S p, uint64_t& b) override { return alone([&] { return files.free_bytes(p, b); }); }
     R list(S p, std::vector<std::string>& n) override { return alone([&] { return files.list(p, n); }); }
+    R list_kinds(S p, std::vector<rb::Listed>& n) override { return alone([&] { return files.list_kinds(p, n); }); }
 };
 
 inline const std::string accountFile = data + "/account.txt";
