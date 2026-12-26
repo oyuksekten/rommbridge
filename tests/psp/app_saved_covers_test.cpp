@@ -99,7 +99,7 @@ TEST(a_second_visit_asks_for_nothing) {
     CHECK(first.starts_with("packed picture") && psp.asked() == 6 && psp.parts() == 1);
     psp.restart().open_library();
     CHECK(psp.shown() == first && psp.asked() == 6);
-    CHECK(has(psp.counted.take(), "6 saved, 0 not saved; 6 read, average "));
+    CHECK(has(psp.counted.take(), "6 saved, 0 not saved; 1 read, average "));
     // Also when only the covers don't come.
     psp.site.nets[origin + "/assets/romm"] = rb::Net::Offline;
     psp.restart().open_library();
@@ -235,7 +235,7 @@ TEST(a_saved_cover_is_unpacked_before_it_is_shown) {
     psp.restart().open_library();
     CHECK(psp.shown().starts_with("shown packed picture") && psp.asked() == 6);
     const std::string line = psp.counted.take();
-    CHECK(has(line, "; 6 read, average ") && has(line, "; 6 unpacked, average ") && has(line, " ms, longest "));
+    CHECK(has(line, "; 1 read, average ") && has(line, "; 6 unpacked, average ") && has(line, " ms, longest "));
 }
 
 // Only one of all is wrong, though its checksum is right. It comes from the server again, once, and nothing wrong is shown.

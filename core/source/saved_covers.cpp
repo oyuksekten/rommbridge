@@ -56,6 +56,13 @@ SavedCovers::Read SavedCovers::read(const std::string& origin, const CoverName& 
     const std::lock_guard<Lock> guard(lock_);
     return parts_.read(origin, name.console, key_of(name.path), picture);
 }
+SavedCovers::Read SavedCovers::read_near(const std::string& origin, const CoverName& name, std::string& picture, const std::vector<std::string>& others,
+                                         std::vector<std::optional<std::string>>& more) {
+    std::vector<Parts::Key> keys;
+    for (const std::string& path : others) keys.push_back(key_of(path));
+    const std::lock_guard<Lock> guard(lock_);
+    return parts_.read_near(origin, name.console, key_of(name.path), picture, keys, more);
+}
 void SavedCovers::spoiled(const std::string& origin, const CoverName& name) {
     const std::lock_guard<Lock> guard(lock_);
     parts_.spoiled(origin, name.console, key_of(name.path));

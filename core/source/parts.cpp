@@ -384,6 +384,52 @@ Parts::Read Parts::read(const std::string& origin, const std::string& name, cons
     return Read::Failed;
 }
 
+Parts::Read Parts::read_near(const std::string& origin, const std::string& name, const Key& key, std::string& data, const std::vector<Key>& others,
+                             std::vector<std::optional<std::string>>& more) {
+    more.assign(others.size(), std::nullopt);
+    data.clear();
+    Shelf& shelf = shelf_of(origin, name);
+    const auto here = [&](const Key& one) {
+        const Entry* const entry = find(shelf, one);
+        return entry && entry->version == one.version ? entry : nullptr;
+    };
+    const Entry* const entry = away() || !shelf.known ? nullptr : here(key);
+    if (!entry) return Read::Failed;
+    const uint32_t number = part_at(*entry);
+    const auto at_of = [&](const Entry& one) { return uint64_t{sector_at(one)} * sectorBytes; };
+    uint64_t from = at_of(*entry), to = from + usualRead;
+    for (const Key& other : others) {
+        const Entry* const one = here(other);
+        if (!one || part_at(*one) != number) continue;
+        const uint64_t first = std::min(from, at_of(*one)), last = std::max(to, at_of(*one) + usualRead);
+        if (last - first <= atOnce) from = first, to = last;
+    }
+    if (to - from <= usualRead) return read(origin, name, key, data);
+
+    std::string window;
+    size_t got = 0;
+    try {
+        window.resize(static_cast<size_t>(to - from));
+    } catch (const std::bad_alloc&) {
+        return read(origin, name, key, data);  // which needs less
+    }
+    if (read_file(path_of(shelf, number), from, window.data(), window.size(), got) != FileResult::Ok) return read(origin, name, key, data);
+    const auto take = [&](const Entry* one, const Key& wanted, std::string& to_) {
+        if (!one || part_at(*one) != number || at_of(*one) < from || at_of(*one) + headBytes > from + got) return false;
+        const char* const at = window.data() + (at_of(*one) - from);
+        const auto head = read_head(at);
+        if (!head || head->kind != Full || head->key != wanted || at + headBytes + head->length > window.data() + got ||
+            sum_of(at + headBytes, head->length) != head->sum)
+            return false;
+        to_.assign(at + headBytes, head->length);
+        return true;
+    };
+    if (!take(entry, key, data)) return read(origin, name, key, data);  // a long one, an empty one, or it is damaged and this notes it
+    for (size_t i = 0; i < others.size(); ++i)
+        if (std::string one; take(here(others[i]), others[i], one)) more[i] = std::move(one);
+    return Read::Ok;
+}
+
 void Parts::spoiled(const std::string& origin, const std::string& name, const Key& key) {
     if (Entry* const entry = find(shelf_of(origin, name), key); entry && entry->version == key.version) entry->version = damaged;
 }

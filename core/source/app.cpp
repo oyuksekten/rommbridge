@@ -58,6 +58,7 @@ constexpr size_t coversKept = sideMenu ? 24 : 45;
 // A PSP shows one at a time. For a held button it has some more ready, as far as this memory goes; the largest one takes largestCover.
 constexpr size_t coverMemory = sideMenu ? SIZE_MAX : 2 << 20, largestCover = sideMenu ? 0 : 46'132;
 constexpr int coversAhead = 24, coversBehind = 8;
+constexpr int coversReadAhead = 8;  // after those: only read, when they come with another one, and not unpacked
 constexpr size_t coversAsked = sideMenu ? coversKept : 6;  // of the server: only the first ones, because each takes long
 constexpr size_t namesShown = 5;        // of a question that is longer than one page, below its message
 constexpr size_t downloadsShown = 5;    // on a PSP, because each has two lines; one less below a message
@@ -781,40 +782,43 @@ private:
     // waits for such an answer.
     bool next_saved_cover(Worker worker) {
         if (!packCover_) return false;
-        std::string cover;
+        std::string cover, saved;
+        std::vector<std::string> others;
         Account account;
         {
             const std::lock_guard<Lock> guard(lock_);
             account = account_now();
             const std::vector<std::string> near = covers_near();
             drop_far_covers(near);
-            const auto wanted = std::ranges::find_if(near, [&](const std::string& one) {
+            const auto from_drive = [&](const std::string& one) {
                 const auto here = covers_.find(one);
                 return here == covers_.end() ? !notSaved_.contains(one) : here->second.saved && is_due(here->second);
-            });
+            };
+            const auto wanted = std::ranges::find_if(near, from_drive);
             if (wanted == near.end()) return false;
             // The one that the player is at doesn't wait for saved ones after it. Jobs goes on with them meanwhile.
             if (worker == Worker::Covers && server_has_to_give(near.front()) && !server_is_silent()) return false;
             cover = *wanted;
+            if (worker == Worker::Jobs && packed_.contains(cover) && !coversAsk_) return false;
+            if (const auto here = packed_.find(cover); here != packed_.end()) saved = std::move(packed_.extract(here).mapped());
+            else std::ranges::copy_if(covers_to_read(near), std::back_inserter(others), [&](const std::string& one) { return one != cover && from_drive(one); });
         }
         const CoverName name = cover_name(cover);
         if (read_about_covers(account.origin, name.console)) return true;
         PictureFile picture;
         bool found = false;
-        if (saved_.look(account.origin, name) == SavedCovers::Known::Here) {
+        if (!saved.empty()) {
+            found = unpack(account.origin, name, saved, picture);
+        } else if (saved_.look(account.origin, name) == SavedCovers::Known::Here) {
             if (worker == Worker::Jobs && !coversAsk_) return false;
             const auto start = std::chrono::steady_clock::now();
-            std::string saved;
-            const SavedCovers::Read result = saved_.read(account.origin, name, saved);
+            std::erase_if(others, [&](const std::string& other) { return cover_name(other).console != name.console; });
+            std::vector<std::optional<std::string>> more;
+            const SavedCovers::Read result = saved_.read_near(account.origin, name, saved, others, more);
+            keep_packed(others, std::move(more));
             found = result != SavedCovers::Read::Failed;
             if (coverCounts_ && found) coverCounts_->add_reading(microseconds_since(start));
-            if (result == SavedCovers::Read::Ok) {
-                bool later = false;
-                picture.file = unpacked(saved, later);
-                if (later) picture = {.again = seconds_() + memorySeconds, .saved = true};
-                else if (picture.file.empty()) found = false;
-                if (!found) saved_.spoiled(account.origin, name);
-            }
+            if (result == SavedCovers::Read::Ok) found = unpack(account.origin, name, saved, picture);
         }
         const std::lock_guard<Lock> guard(lock_);
         if (account.token != account_now().token || !std::ranges::contains(covers_near(), cover)) return true;
@@ -824,6 +828,21 @@ private:
             notSaved_.insert(cover);
             covers_.erase(cover);
         }
+        return true;
+    }
+    // Those that came with the one that was read. Never more than from one read, which is 64 KB. Locks.
+    void keep_packed(const std::vector<std::string>& covers, std::vector<std::optional<std::string>> packed) {
+        const std::lock_guard<Lock> guard(lock_);
+        packed_.clear();
+        for (size_t i = 0; i < packed.size(); ++i)
+            if (packed[i]) packed_.emplace(covers[i], std::move(*packed[i]));
+    }
+    // False when it can't be opened: then it isn't saved any more.
+    bool unpack(const std::string& origin, const CoverName& name, const std::string& saved, PictureFile& picture) {
+        bool later = false;
+        picture.file = unpacked(saved, later);
+        if (later) picture = {.again = seconds_() + memorySeconds, .saved = true};
+        else if (picture.file.empty()) return saved_.spoiled(origin, name), false;
         return true;
     }
     // From what is saved to what App::cover gives.
@@ -2287,6 +2306,13 @@ private:
             for (const int place : sideMenu ? games_.pictures() : games_.pictures_around(coversAhead, coversBehind)) add(games_.at(place)->rom.cover);
         return covers;
     }
+    // near, and those after them.
+    std::vector<std::string> covers_to_read(std::vector<std::string> near) const {
+        if (list_open() && !asList_.value)
+            for (const int place : games_.pictures_around(coversAhead + coversReadAhead, 0))
+                if (const std::string& cover = games_.at(place)->rom.cover; !cover.empty() && !std::ranges::contains(near, cover)) near.push_back(cover);
+        return near;
+    }
     // While there is room. bytes: what those before it take, or can take once they are here.
     void add_cover(std::vector<std::string>& covers, size_t& bytes, const std::string& cover) const {
         if (cover.empty() || covers.size() >= coversKept || std::ranges::contains(covers, cover)) return;
@@ -2320,6 +2346,7 @@ private:
         const std::vector<std::string> kept = covers_kept(near);
         std::erase_if(covers_, [&](const auto& cover) { return !std::ranges::contains(kept, cover.first); });
         std::erase_if(notSaved_, [&](const std::string& cover) { return !std::ranges::contains(near, cover); });
+        if (!packed_.empty()) std::erase_if(packed_, [read = covers_to_read(near)](const auto& cover) { return !std::ranges::contains(read, cover.first); });
     }
     bool cover_ready(const std::string& cover) const {
         const auto found = covers_.find(cover);
@@ -2980,6 +3007,7 @@ private:
         leftOut_.clear();
         covers_.clear();
         notSaved_.clear();
+        packed_.clear();
         search_.clear();
     }
     void forget_library() {
@@ -4881,6 +4909,7 @@ private:
     int networkReturns_ = 0;   // how often network_back was called
     std::map<std::string, PictureFile> covers_;  // by Rom::cover, for covers_near only
     std::set<std::string> notSaved_;  // those of covers_near that aren't on the drive; only on a PSP
+    std::map<std::string, std::string> packed_;  // those that were read with another one and have still to be unpacked; only on a PSP
     // For the Covers thread. Look: there can be new games for ps3gba. Go: it may ask the server for their covers.
     bool ps3gbaLook_ = false, ps3gbaGo_ = false;
     std::vector<Finished> ps3gbaGames_;  // those that need a cover, the next one last

@@ -109,6 +109,41 @@ TEST(a_saved_cover_comes_back) {
     CHECK(covers.start().here(3));
 }
 
+// With one call for the drive. A damaged one, one without a picture, one of another part and one that isn't there have to be read alone.
+TEST(covers_come_with_one_that_is_near) {
+    Covers covers;
+    const auto small = [](int number) { return picture(number, 9'000 + static_cast<size_t>(number)); };
+    covers.read_all();
+    for (int i = 1; i <= 230; ++i) CHECK(covers.saved->save(home, cover(i), i == 7 ? "" : small(i), From::All) == Saved::Ok);
+    covers.start().read_all();
+    int reads = 0;
+    covers.files.before = [&](std::string_view call, const std::string&) { reads += call == "read"; };
+    const auto near = [&](int number, const std::vector<int>& others) {
+        std::vector<std::string> paths;
+        for (const int other : others) paths.push_back(cover(other).path);
+        std::string one;
+        std::vector<std::optional<std::string>> more;
+        reads = 0;
+        CHECK(covers.saved->read_near(home, cover(number), one, paths, more) == Read::Ok && one == small(number) && more.size() == others.size());
+        std::vector<int> came;
+        for (size_t i = 0; i < more.size(); ++i)
+            if (more[i]) CHECK(*more[i] == small(others[i])), came.push_back(others[i]);
+        return came;
+    };
+    CHECK(near(4, {5, 6, 7, 8, 9, 10, 11, 12}) == (std::vector{5, 6, 8, 9, 10}) && reads == 1);
+    CHECK(near(20, {19, 18, 21, 300}) == (std::vector{19, 18, 21}) && reads == 1);
+    CHECK(near(200, {201, 100, 1}).empty() && reads == 1);
+    CHECK(near(3, {}).empty() && reads == 1);
+    std::string& part = covers.part(0);
+    part[part.find(small(5)) + 100] ^= 1;
+    CHECK(near(4, {5, 6}) == std::vector{6} && reads == 1);
+    std::string one;
+    std::vector<std::optional<std::string>> more;
+    CHECK(covers.saved->read_near(home, cover(5), one, {cover(6).path}, more) == Read::Failed && one.empty());
+    CHECK(covers.saved->look(home, cover(5)) == Known::Missing);
+    CHECK(covers.saved->read_near(home, cover(7), one, {cover(8).path}, more) == Read::None);
+}
+
 TEST(a_game_without_a_picture_is_known) {
     Covers covers;
     CHECK(covers.save_to(home, cover(1), "", From::Browsing) == Saved::Ok);

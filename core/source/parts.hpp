@@ -75,6 +75,10 @@ public:
     // Uses no files.
     Known look(const std::string& origin, const std::string& name, const Key&);
     Read read(const std::string& origin, const std::string& name, const Key&, std::string& data);
+    // The same, and with that one read also what lies near it of these: as many of them as 64 KB can have. more: one for each of them,
+    // without a value for those that weren't read or have no data.
+    Read read_near(const std::string& origin, const std::string& name, const Key&, std::string& data, const std::vector<Key>& others,
+                   std::vector<std::optional<std::string>>& more);
     // It was read, but it is of no use: it is Missing from now on, and the next one that is saved takes its place.
     void spoiled(const std::string& origin, const std::string& name, const Key&);
     // row: 0 or 1. Records of different rows are never in one part.

@@ -162,6 +162,19 @@ TEST(the_order_at_a_change_of_direction) {
     CHECK(order == (std::vector{turned, turned - 1, turned - 2, turned - 3, turned - 4, turned - 5}));
 }
 
+// Those that lie beside each other on the stick come with one call.
+TEST(neighbours_are_read_together) {
+    Shelf psp;
+    psp.open_library();
+    psp.settle();
+    std::printf("  at first: %d reads, %d unpacked\n", psp.reads, psp.unpacked);
+    CHECK(psp.unpacked == 25 && psp.reads <= 16);  // 11 of them tell what is saved
+    const int reads = psp.reads, unpacked = psp.unpacked;
+    for (int i = 0; i < 100; ++i) psp.press(Key::Down);
+    std::printf("  in 100 rows: %d reads\n", psp.reads - reads);
+    CHECK(psp.unpacked == unpacked + 100 && psp.reads - reads <= 100 / 4);
+}
+
 // The others come from the server only as far as the player can see them soon.
 TEST(few_covers_are_asked_for) {
     Shelf psp;

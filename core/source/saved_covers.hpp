@@ -14,7 +14,9 @@
 
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace rb {
 
@@ -55,6 +57,9 @@ public:
     // Uses no files.
     Known look(const std::string& origin, const CoverName&);
     Read read(const std::string& origin, const CoverName&, std::string& picture);
+    // The same, and with one call for the drive also those of the others, of the same console, that lie near it. more: one for each of them.
+    Read read_near(const std::string& origin, const CoverName&, std::string& picture, const std::vector<std::string>& others,
+                   std::vector<std::optional<std::string>>& more);
     // It was read, but it can't be shown: it is Missing from now on, and the next one that is saved takes its place.
     void spoiled(const std::string& origin, const CoverName&);
     // An empty picture says that there is none. Failed too while the console is Unread, see Parts::Saved.
