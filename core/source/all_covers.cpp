@@ -75,7 +75,7 @@ std::optional<AllCovers::Page> AllCovers::wanted_page(uint64_t now) const {
 }
 
 void AllCovers::page_came(int total, std::vector<std::string> missing, size_t without) {
-    failedInARow_ = failedRounds_ = 0;
+    step_came();
     Console& console = consoles_[at_];
     console.games -= std::min(console.games, without);
     for (std::string& name : missing) covers_.push_back({std::move(name)});
@@ -92,6 +92,7 @@ void AllCovers::next_console() {
     if (++at_ == consoles_.size()) end(Stage::Done);
 }
 
+void AllCovers::step_came() { failedInARow_ = failedRounds_ = 0; }
 void AllCovers::page_failed(Failure failure, uint64_t now) { round_failed(failure, now); }
 
 // ---- Covers

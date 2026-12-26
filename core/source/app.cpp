@@ -1612,7 +1612,8 @@ private:
         else if (*answer != Api::Ok) all.page_failed(AllCovers::Failure::Server, seconds_());
         else if (saved == Parts::Saved::NoRoom) all.no_room();
         else if (saved == Parts::Saved::Failed) all.page_failed(AllCovers::Failure::Saving, seconds_());
-        else if (!prepares) all.page_came(static_cast<int>(walk_.ids.size()), {}, games);
+        else if (prepares) all.step_came();
+        else all.page_came(static_cast<int>(walk_.ids.size()), {}, games);
         all_changed(listsHalf_);
     }
     // One write of the lists' walk. False when it is no longer wanted.

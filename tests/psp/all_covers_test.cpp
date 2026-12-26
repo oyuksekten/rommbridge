@@ -126,6 +126,18 @@ TEST(a_page_that_fails) {
     CHECK(all.stage() == Stage::NoServer);
 }
 
+// Failures only count when nothing good comes between them.
+TEST(failures_far_apart) {
+    AllCovers all = loading();
+    for (int i = 0; i < 9; ++i) {
+        all.page_failed(Failure::Server, 1000 + 200 * static_cast<uint64_t>(i));
+        CHECK(all.going());
+        all.step_came();
+    }
+    for (int i = 0; i < 3; ++i) all.page_failed(Failure::Server, 9000 + 200 * static_cast<uint64_t>(i));
+    CHECK(all.stage() == Stage::NoServer);
+}
+
 // The server always fails for this one. It must not hold up the others.
 TEST(one_cover_that_always_fails) {
     AllCovers all = loading();

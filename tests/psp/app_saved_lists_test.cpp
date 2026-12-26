@@ -896,6 +896,27 @@ TEST(the_walk_through_a_failure) {
     CHECK(psp.others(100, "x").empty());
 }
 
+// The server fails now and then, and what is between goes well.
+TEST(the_walk_through_many_failures) {
+    Shelves psp(400);
+    const auto choose = [&] { psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press(Key::Ok); };
+    choose();
+    psp.press({Key::Right, Key::Ok});
+    psp.change_all(40);
+    choose();
+    psp.app->key(Key::Right);
+    psp.app->key(Key::Ok);
+    int failures = 0;
+    for (int i = 0, asked = psp.site.count(newer); i < 3000; ++i) {
+        psp.site.nets.clear();
+        if (psp.site.count(newer) >= asked + 3) psp.go_offline(), ++failures, asked = psp.site.count(newer) + 1;
+        psp.app->work(Worker::Jobs) || psp.app->work(Worker::Covers);
+        ++psp.clock;
+        psp.app->tick();
+    }
+    CHECK(failures >= 4 && row(psp.view(), "Download all game lists").detail == "Done");
+}
+
 // ---- Memory and threads
 
 TEST(a_list_that_is_short_of_memory) {

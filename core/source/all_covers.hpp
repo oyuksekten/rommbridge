@@ -52,6 +52,7 @@ public:
     // total: how many games the console has. missing: the names of the covers to load. without: how many games are done
     // without one, for the lists all.
     void page_came(int total, std::vector<std::string> missing, size_t without);
+    void step_came();  // something else that this page needs first: it gets on, so earlier failures don't count any more
     void page_failed(Failure, uint64_t now);
 
     // It stays the next one until one of the others is called.
