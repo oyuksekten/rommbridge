@@ -60,5 +60,10 @@ case "$targets" in *starter*) ;; *) exit 0 ;; esac
 image=rb-ps5-starter:1
 docker image inspect "$image" >/dev/null 2>&1 || docker build -f "$here/docker/ps5-starter.Dockerfile" -t "$image" "$here/docker"
 export MSYS_NO_PATHCONV=1
-[ -e "$here/build/ps5-starter-src/all-fetched" ] || docker run --rm -v "$root:/work" "$image" bash /work/ps5/starter/fetch.sh
+# all-fetched is the pins that the tools there were fetched with. The container with the network can only write there.
+if ! cmp -s "$here/ps5/starter/pins" "$here/build/ps5-starter-src/all-fetched"; then
+    mkdir -p "$here/build/ps5-starter-src"
+    docker run --rm -v "$root/build/ps5-starter-src:/tools" -v "$root/ps5/starter/fetch.sh:/fetch/fetch.sh:ro" \
+        -v "$root/ps5/starter/pins:/fetch/pins:ro" "$image" bash /fetch/fetch.sh
+fi
 docker run --rm --network none -e VERSION="$version" -v "$root:/work:ro" -v "$root/out/ps5:/out" "$image" bash /work/ps5/starter/build.sh

@@ -1,0 +1,4 @@
+# What fetch.sh fetches. After a change here ps5/build.sh fetches again.
+boilerplate=1b8dc0181f8cbfefdea43985cdc84967f5500ee1
+pkgkit=0.3.0
+pkgkit_hash=71e087cb516503c3c47d255d7be665dfa4f9c858c8f47d78ad41b41f08c49759
