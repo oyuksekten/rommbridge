@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the PS5's test programs in Docker (docs/ps5-install-test.md). From Git Bash:  bash ps5/build.sh [helper|test-app|starter|standalone|offline|check|controller|sdl|all]
+# Builds the PS5's test programs in Docker (docs/ps5-install-test.md). From Git Bash:  bash ps5/build.sh [helper|test-app|starter|standalone|offline|check|controller|sdl|sdl-check|all]
 #   helper    out/ps5/rommbridge-helper.elf, which goes to the PS5's ELF loader
 #   test-app  out/ps5/RomMBridgeTest/eboot.elf, which goes to /data/rommbridge-test/RomMBridgeTest/eboot.elf
 #   starter   out/ps5/RomMBridgeStarter.pkg, the tile with our own id, installed with a package installer
@@ -8,15 +8,16 @@
 #   check     out/ps5/RomMBridgeCheck.pkg, standalone version check without account support
 #   controller   out/ps5/RomMBridgeController.pkg, separate offline controller lifecycle diagnostic
 #   sdl   out/ps5/RomMBridgeSDL.pkg, offline screen and input comparison
+#   sdl-check   out/ps5/RomMBridgeSDLCheck.pkg, SDL with HTTPS version check only
 # The first build also makes the libraries in ps5/prefix and fetches the starter's tools into build/, which takes some minutes and the
 # network.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 what=${1:-all}
 case "$what" in
-    helper | test-app | starter | standalone | offline | check | controller | sdl) targets=$what ;;
+    helper | test-app | starter | standalone | offline | check | controller | sdl | sdl-check) targets=$what ;;
     all) targets="helper test-app starter" ;;
-    *) echo "usage: ps5/build.sh [helper|test-app|starter|standalone|offline|check|controller|sdl|all]" >&2; exit 2 ;;
+    *) echo "usage: ps5/build.sh [helper|test-app|starter|standalone|offline|check|controller|sdl|sdl-check|all]" >&2; exit 2 ;;
 esac
 
 # Before anything can fail, so a failed build leaves no older program there.
@@ -24,6 +25,7 @@ for target in $targets; do
     case "$target" in
         helper) rm -f "$here/out/ps5/rommbridge-helper.elf" ;;
         test-app) rm -rf "$here/out/ps5/RomMBridgeTest" ;;
+        sdl-check) rm -f "$here/out/ps5/RomMBridgeSDLCheck.pkg" ;;
         sdl) rm -f "$here/out/ps5/RomMBridgeSDL.pkg" ;;
         controller) rm -f "$here/out/ps5/RomMBridgeController.pkg" ;;
         check) rm -f "$here/out/ps5/RomMBridgeCheck.pkg" ;;
@@ -42,8 +44,8 @@ The Docker image $image is missing. Build it once, from the repository's folder:
 END
     exit 1
 fi
-programs=$(echo "$targets" | sed 's/ *starter//;s/standalone//;s/offline//;s/check//;s/controller//;s/sdl//')
-if [ "$what" = sdl ] && [ ! -f "$here/ps5/prefix/lib/libSDL2.a" ]; then
+programs=$(echo "$targets" | sed 's/sdl-check//;s/ *starter//;s/standalone//;s/offline//;s/check//;s/controller//;s/sdl//')
+if { [ "$what" = sdl ] || [ "$what" = sdl-check ]; } && [ ! -f "$here/ps5/prefix/lib/libSDL2.a" ]; then
     bash "$here/ps5/toolchain/build-libs.sh"
 fi
 [ -z "$programs" ] || [ -e "$here/ps5/prefix/all-built" ] || bash "$here/ps5/toolchain/build-libs.sh"
@@ -71,13 +73,13 @@ done'
 
 case "$targets" in
     *starter*) package=starter ;;
-    standalone | offline | check | controller | sdl) package=$targets ;;
+    standalone | offline | check | controller | sdl | sdl-check) package=$targets ;;
     *) exit 0 ;;
 esac
 image=rb-ps5-starter:1
 docker image inspect "$image" >/dev/null 2>&1 || docker build -f "$here/docker/ps5-starter.Dockerfile" -t "$image" "$here/docker"
 export MSYS_NO_PATHCONV=1
-if [ "$package" = standalone ] || [ "$package" = check ]; then
+if [ "$package" = standalone ] || [ "$package" = check ] || [ "$package" = sdl-check ]; then
     json="$root/build/ps5-libs-src/json-c"
     pin=b4c371fa0cbc4dcbaccc359ce9e957a22988fb34
     if [ ! -d "$json/.git" ]; then

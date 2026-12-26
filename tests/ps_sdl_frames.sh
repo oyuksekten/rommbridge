@@ -11,9 +11,13 @@ if [ ! -f /out/linux/lib/libSDL2.a ]; then
 fi
 python3 /work/ps5/standalone/make-fonts.py /work/shared/fonts fonts.hpp
 echo '#define RB_VERSION "PC simulation"' > version.hpp
-clang++-18 -std=c++20 -O2 -Wall -Wextra -Werror -I/work -I/tmp -I/out/linux/include \
+for variant in offline check; do
+flags=()
+if [ "$variant" = check ]; then flags+=(-DRB_PS_VERSION_ONLY); fi
+clang++-18 "${flags[@]}" -std=c++20 -O2 -Wall -Wextra -Werror -I/work -I/tmp -I/out/linux/include \
     /work/tests/ps_sdl_frames.cpp /work/shared/ui/ps/preview.cpp /out/linux/lib/libSDL2.a -lm -pthread -ldl -o screens
-SDL_VIDEODRIVER=dummy ./screens
+SDL_VIDEODRIVER=dummy timeout 20 ./screens
+done
 python3 - <<'PY'
 from pathlib import Path
 from PIL import Image

@@ -91,6 +91,23 @@ source already in `build/ps5-libs-src/SDL`. The first run builds the Linux SDL l
 The test uses a software renderer with synthetic input and exports three 1080p frames. It
 does not call the PS5 system exit function.
 
+### SDL HTTPS check
+
+Build with `bash ps5/build.sh sdl-check`. The output is `out/ps5/RomMBridgeSDLCheck.pkg`
+(01.000.014, **RomMBridge SDL HTTPS**). The offline target remains separate. The new build
+uses the same display buffers, renderer and controls. Its additional runtime dependencies
+are Net, SSL and HTTP2. It includes the version parser and excludes account pairing.
+
+Open Settings and select RomM server with Cross. Enter only a host and optional port.
+Options requests the server version once on a background thread. No address is saved.
+Circle cancels the editor before submission. The UI remains usable while checking.
+The sample library stays in place even on success. Close through the PS5 menu.
+
+The SDL frame test runs both builds. A simulated heartbeat checks that the screen remains
+responsive, retries work and pairing stays unavailable. The separate heartbeat tests use a
+local HTTPS fixture and substitute the PS5 HTTP functions. Native TLS still needs hardware
+verification.
+
 ### Isolated controller test
 
 `bash ps5/build.sh controller` builds `out/ps5/RomMBridgeController.pkg` (01.000.011). This is a

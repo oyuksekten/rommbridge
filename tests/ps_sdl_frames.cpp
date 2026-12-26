@@ -4,6 +4,19 @@
 #include <cassert>
 #include <cstdio>
 
+#ifdef RB_PS_VERSION_ONLY
+#include "ps_server_keys.hpp"
+static std::atomic<int> calls{0};
+static std::atomic<bool> respond{false};
+rb::preview::CheckResult rb::preview::heartbeat(const ServerAddress& target) {
+    assert(std::string_view(target.host) == "romm.example.org");
+    const int n = ++calls;
+    while (!respond.load()) SDL_Delay(1);
+    if (n == 1) return {CheckState::Failed};
+    return {CheckState::Ready, "5.5.2"};
+}
+#endif
+
 int main() {
     using namespace rb::sdl_memory;
     assert(!zeroed(SIZE_MAX, 2));
@@ -76,6 +89,46 @@ int main() {
     assert(!press(circle) && !app.confirming);
     press(circle);
     assert(press(square));
+    for (int i = 0; i < 3; ++i) press(SDL_CONTROLLER_BUTTON_DPAD_DOWN);
+    press(SDL_CONTROLLER_BUTTON_A);
+    assert(app.screens.page() == Page::Settings);
+    press(SDL_CONTROLLER_BUTTON_A);
+#ifdef RB_PS_VERSION_ONLY
+    assert(app.screens.card() == Card::Server);
+    rb::preview::enter_address(app.screens, "romm.example.org");
+    assert(!calls);
+    press(SDL_CONTROLLER_BUTTON_START);
+    app.tick(9);
+    assert(app.screens.checking());
+    save("checking.rgba");
+    press(SDL_CONTROLLER_BUTTON_A);
+    assert(app.screens.card() == Card::None);
+    press(SDL_CONTROLLER_BUTTON_DPAD_DOWN);
+    assert(app.screens.row() == 1);
+    press(SDL_CONTROLLER_BUTTON_DPAD_UP);
+    respond = true;
+    auto wait = [&] {
+        for (int i = 0; i < 2000 && app.screens.checking(); ++i) {
+            SDL_Delay(1);
+            app.tick(9);
+        }
+        assert(!app.screens.checking() && !app.screens.can_pair());
+    };
+    wait();
+    assert(calls == 1 && app.screens.check().state == CheckState::Failed);
+    save("failed.rgba");
+    press(SDL_CONTROLLER_BUTTON_A);
+    press(SDL_CONTROLLER_BUTTON_START);
+    app.tick(9);
+    wait();
+    assert(calls == 2 && app.screens.check().state == CheckState::Ready);
+    save("ready.rgba");
+    press(SDL_CONTROLLER_BUTTON_Y);
+    app.tick(10);
+    assert(calls == 2 && !app.screens.can_pair());
+#else
+    assert(app.screens.card() == Card::None);
+#endif
     SDL_DestroyTexture(texture);
     SDL_DestroyRenderer(renderer);
     SDL_FreeSurface(surface);

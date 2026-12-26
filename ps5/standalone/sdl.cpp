@@ -1,9 +1,14 @@
-// Offline SDL comparison. Keep the shared TV screens and the same pixel format as the preview.
+// SDL comparison with an optional read-only version check. Keep the shared TV screens and the same pixel format as the preview.
 #define SDL_MAIN_HANDLED
 #include <SDL2/SDL.h>
 #include "canvas.hpp"
 #include "sdl_memory.hpp"
 #include "version.hpp"
+#ifdef RB_PS_VERSION_ONLY
+#include "heartbeat.hpp"
+#include <atomic>
+#include <pthread.h>
+#endif
 
 #ifndef RB_SDL_PC
 // As in SaveBridge test D, report USB keyboard support unavailable to SDL.
@@ -50,7 +55,35 @@ Key key(Uint8 b) {
     }
 }
 
+#ifdef RB_PS_VERSION_ONLY
+constexpr bool offline = false;
+#else
+constexpr bool offline = true;
+#endif
 struct App {
+#ifdef RB_PS_VERSION_ONLY
+    // The native app lives until process exit. Only the frame loop mutates Screens.
+    ServerAddress target{};
+    CheckResult reply{};
+    std::atomic<bool> completed{false};
+    static void* check_server(void* arg) noexcept {
+        auto& app = *static_cast<App*>(arg);
+        app.reply = heartbeat(app.target);
+        app.completed.store(true, std::memory_order_release);
+        return nullptr;
+    }
+    void update_check() {
+        if (completed.exchange(false, std::memory_order_acquire)) {
+            screens.checked(reply);
+            dirty = true;
+        }
+        if (!screens.take_check(target)) return;
+        pthread_t thread{};
+        if (pthread_create(&thread, nullptr, check_server, this) == 0) pthread_detach(thread);
+        else screens.checked({CheckState::Unavailable});
+        dirty = true;
+    }
+#endif
     Screens screens{true, false};
     SDL_GameController* pad = nullptr;
     SDL_JoystickID id = -1;
@@ -65,6 +98,9 @@ struct App {
         triggers[0] = triggers[1] = false;
     }
     void tick(unsigned now) {
+#ifdef RB_PS_VERSION_ONLY
+        update_check();
+#endif
         if (now == seconds) return;
         screens.advance(now - seconds);
         seconds = now;
@@ -112,7 +148,7 @@ struct App {
             confirming = true;
             until = seconds + 8;
         } else {
-            if (screens.page() == Page::Settings && !screens.in_menu() && screens.row() == 0 && k == Key::Cross)
+            if (offline && screens.page() == Page::Settings && !screens.in_menu() && screens.row() == 0 && k == Key::Cross)
                 return false;
             screens.press(k);
         }
@@ -124,7 +160,7 @@ struct App {
         int pitch = 0;
         if (SDL_LockTexture(texture, nullptr, &pixels, &pitch)) return false;
         Canvas<Surface> canvas{{static_cast<uint32_t*>(pixels), pitch / 4}};
-        draw(canvas, screens, {"PS5 SDL", RB_VERSION, last, seconds, true, confirming});
+        draw(canvas, screens, {"PS5 SDL", RB_VERSION, last, seconds, true, confirming, offline});
         if (confirming) {
             using UI = TvControls<Canvas<Surface>>;
             UI ui(canvas);

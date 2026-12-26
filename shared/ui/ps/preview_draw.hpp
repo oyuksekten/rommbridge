@@ -13,7 +13,7 @@ struct Status {
     const char* version;
     const char* lastButton;
     unsigned seconds;
-    bool sdlTest = false, confirmClose = false;
+    bool sdlTest = false, confirmClose = false, offline = false;
 };
 
 inline const char* method_name(Method method) { return method == Method::Stream ? "Stream" : "Save first"; }
@@ -353,11 +353,11 @@ class ScreenPainter : private TvControls<Canvas> {
         const auto* host = s.server().host;
         const auto n = std::strlen(host);
         const char* label = !n ? "Enter address" : n > 40 ? format("...%s", host + n - 37) : host;
-        row(140, "RomM server", status.sdlTest ? "Offline" : label, 0);
+        row(140, "RomM server", status.offline ? "Offline" : label, 0);
         const char* note = "";
         uint32_t color = 0xFFC078;
         switch (result.state) {
-            case CheckState::Idle: note = status.sdlTest ? "Server access is disabled in this test." :
+            case CheckState::Idle: note = status.offline ? "Server access is disabled in this test." :
                 "Check the server version over HTTPS. No account is needed."; color = quiet; break;
             case CheckState::Queued:
             case CheckState::Checking: note = "Checking the server over HTTPS..."; color = mint; break;
@@ -469,7 +469,7 @@ class ScreenPainter : private TvControls<Canvas> {
                 case Page::Installed: if (s.rows()) hint("X", "Open"); break;
                 case Page::Settings:
                     if (s.row()) hint("X", "Change");
-                    else if (!s.checking() && !status.sdlTest) {
+                    else if (!s.checking() && !status.offline) {
                         hint("X", "Edit server");
                         if (s.can_pair()) hint("T", "Pair with RomM");
                     }
