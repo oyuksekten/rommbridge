@@ -130,19 +130,31 @@ TEST(the_first_page_follows) {
     CHECK(psp.the(gameLists) == psp.the(deleteLists) + " saved" && psp.view().rows[0].percent == -1);
 }
 
-// The question's answer comes when the player is on another page.
+// The files are deleted when the player is on another page. That of the other part says nothing, and the first one tells it then.
 TEST(a_late_answer_is_only_told_where_it_belongs) {
-    for (const bool other : {true, false}) {
-        Shelves psp;
-        psp.restart().at(deleteCovers);
-        psp.choose(allCovers).agree();
-        psp.settle();
-        psp.keys_to(deleteCovers);
-        for (const Key key : {Key::Ok, Key::Right, Key::Ok}) psp.app->key(key);
-        psp.keys_to(other ? allLists : byBoth);
-        psp.settle();
-        CHECK(psp.covers().empty() && (psp.view().message == "The saved covers are deleted.") != other);
-    }
+    for (const bool lists : {true, false})
+        for (const bool fails : {true, false})
+            for (const bool other : {true, false}) {
+                Shelves psp;
+                psp.restart().choose(byBoth).agree();
+                psp.settle();
+                psp.keys_to(lists ? deleteLists : deleteCovers);
+                for (const Key key : {Key::Ok, Key::Right, Key::Ok}) psp.app->key(key);
+                psp.keys_to(other ? (lists ? allCovers : allLists) : byBoth);
+                const std::string rest = psp.view().message;
+                psp.files.before = [&](std::string_view call, const std::string& path) {
+                    if (fails && call == "remove" && has(path, lists ? "/lists/" : "/covers/")) psp.files.failAt = psp.files.calls + 1;
+                };
+                psp.settle();
+                CHECK((lists ? psp.lists() : psp.covers()).empty() == !fails);
+                if (other) {
+                    CHECK(psp.view().message == rest);
+                    psp.app->key(Key::Back);
+                }
+                const std::string told = lists ? fails ? "Some game lists couldn't be deleted." : "The saved game lists are deleted."
+                                               : fails ? "Some covers couldn't be deleted." : "The saved covers are deleted.";
+                CHECK(psp.view().title == "Lists and covers" && psp.view().message == told);
+            }
 }
 
 // ---- The switches

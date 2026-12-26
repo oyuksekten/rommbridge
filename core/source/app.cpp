@@ -2148,8 +2148,10 @@ private:
                       if (stop_) return;  // counting them can take a moment, and nobody would see it
                       count_used();
                       const std::lock_guard<Lock> guard(lock_);
-                      // The player can have left the page where it was asked for.
-                      if (CoversPage* page = own_page<CoversPage>(); page && page->about(&half == &listsHalf_)) page->tell(all ? done : failed);
+                      // The player can be on the page of the other one now. Then the first page tells it.
+                      for (auto own = own_.rbegin(); own != own_.rend(); ++own)
+                          if (auto* page = dynamic_cast<CoversPage*>(own->get()); page && page->about(&half == &listsHalf_))
+                              return page->tell(all ? done : failed);
                   });
                   stop_all(half);
                   half.noRoom = false;
