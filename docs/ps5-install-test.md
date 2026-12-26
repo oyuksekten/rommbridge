@@ -89,7 +89,7 @@ missing or refused there: log its code. To remove a tile: its options on the hom
 
 | Step | What | Expected | Result |
 | --- | --- | --- | --- |
-| 5 | Send the helper, let it open the test app, close it with Circle, send the helper again | "Helper" both times, and its time goes on | |
+| 5 | Send the helper, let it open the test app, close it with Circle, send the helper again | "Helper" both times, and its time goes on | Passed on firmware 14.00 with build `58cf334`: opened in under 3 s each time, the time went on from 35 s to 1 min 20 s. All buttons work. With the test app still open, the helper refused to open it again. `stop` ended the helper in 0.2 s |
 | 6a | Start the helper without a PC after a restart and a jailbreak | a new `start` line in the log | |
 | 6b | A tile whose page asks the helper to open the test app | the test app opens | |
 | 7 | An app of our own id from `/user/app` | it starts, or the code | |
