@@ -182,8 +182,38 @@ TEST(a_finished_game_that_is_not_on_the_stick) {
         else start_offline(psp, false);
         open(psp, "Alpha");
         CHECK(!shows(psp, "On this PSP") && !shows(psp, again) && shows(psp, "Download"));
+        psp.pass(3);  // the queue still has it as finished
+        CHECK(!shows(psp, "On this PSP") && !shows(psp, again) && shows(psp, "Download"));
         if (server) CHECK(psp.press(Key::Ok).view().title == "Downloads" && row(psp.view(), "Alpha").note == "Next");
     }
+}
+
+// It finished while no list was open, and its file is gone when the page opens.
+TEST(finished_under_home_and_gone_from_the_stick) {
+    Psp psp;
+    psp.start();
+    psp.download_one("Alpha").press({Key::Back, Key::Back, Key::Back});
+    CHECK(psp.view().kind == Kind::Home);
+    psp.download().pass(3);
+    CHECK(psp.holds("ms0:/ISO/Alpha.iso"));
+    psp.files.files.erase("ms0:/ISO/Alpha.iso");
+    psp.to_tab("Downloads");
+    open(psp, "Alpha");
+    CHECK(!shows(psp, "On this PSP"));
+    psp.pass(3);
+    CHECK(!shows(psp, "On this PSP") && !shows(psp, again) && shows(psp, "Download"));
+}
+
+TEST(it_finishes_while_its_page_is_open) {
+    Psp psp;
+    psp.start();
+    psp.download_one("Alpha");
+    open(psp, "Alpha");
+    CHECK(shows(psp, queued) && !shows(psp, "On this PSP"));
+    psp.download();
+    CHECK(shows(psp, "On this PSP") && shows(psp, again) && !shows(psp, queued));
+    psp.pass(3);
+    CHECK(shows(psp, "On this PSP"));
 }
 
 // A game whose folder has the id that was read from its file. After a restart the queue doesn't have that id.
@@ -292,8 +322,11 @@ TEST(gone_from_the_server_and_from_the_stick) {
     std::erase_if(psp.site.games, [](const auto& game) { return game.name == "Alpha"; });
     psp.start().press(Key::NextTab);
     open(psp, "Alpha");
-    CHECK(psp.view().message == gone && !psp.view().rows.empty() && !shows(psp, "On this PSP"));
-    for (const Row& one : psp.view().rows) CHECK(one.kind != rb::RowKind::Button);
+    for (int i = 0; i < 2; ++i) {
+        CHECK(psp.view().message == gone && !psp.view().rows.empty() && !shows(psp, "On this PSP"));
+        for (const Row& one : psp.view().rows) CHECK(one.kind != rb::RowKind::Button);
+        psp.pass(3);
+    }
 }
 
 // An error never makes a game gone.

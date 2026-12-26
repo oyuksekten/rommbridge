@@ -3337,9 +3337,15 @@ private:
         std::vector<Rom> roms;
         for (const std::optional<Rom>& rom : read.roms)
             if (rom) roms.push_back(*rom);
+        std::set<std::string> arrived;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            arrived = arrived_;
+        }
         // With an empty queue this only finds out what is on the drive.
         const Stick* stick = stick_for(roms, false);
         const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick);
+        const bool sure = saw_all(stick);
         GamePart loaded{.games = {}, .total = read.total, .letters = {}};
         if (part.query.letters) loaded.letters = std::move(read.letters);
         for (std::optional<Rom>& rom : read.roms) {
@@ -3359,6 +3365,10 @@ private:
         for (std::optional<Game>& game : loaded.games)
             if (game) measure(*game);
         games_.put(part.first, std::move(loaded));
+        for (const Rom& rom : roms) {
+            const std::string id = std::to_string(rom.id);
+            if (sure && arrived.contains(id)) arrived_.erase(id);
+        }
         refresh();
     }
 
@@ -4369,6 +4379,8 @@ private:
             return same_name(game.path, game.kind == OnStick::Eboot ? to.folder : to.folder + "/" + to.name);
         });
     }
+    // For jobs. Whether a game that a look with this didn't find isn't there.
+    bool saw_all(const Stick* stick) const { return !stick || stickScanned_; }
     // For jobs, after a look at the stick. plan: what that found.
     void find_on_stick(Game& game, const Stick* stick, const BatchPlan& plan) const {
         const Installed* found = stick && game.onThisPs3 ? stick->find(game.rom) : nullptr;
@@ -4476,16 +4488,19 @@ private:
     // For jobs: where the game is on the stick.
     void look_at_queue_game(int visit) {
         Rom rom;
+        bool arrived = false;
         {
             const std::lock_guard<Lock> guard(lock_);
             if (!queueGame_ || visit != queueGame_->visit) return;
             rom = queueGame_->game.rom;
+            arrived = queueGame_->origin == account_now().origin && arrived_.contains(std::to_string(rom.id));
         }
         const int id = rom.id;
         const Looked looked = look_for({std::move(rom)});
         const std::lock_guard<Lock> guard(lock_);
         if (!queueGame_ || visit != queueGame_->visit) return;
         looked.tell(queueGame_->game, id);
+        if (arrived && looked.sure) arrived_.erase(std::to_string(id));
         list_files(*queueGame_);
     }
 
@@ -4503,7 +4518,7 @@ private:
     Looked look_for(std::vector<Rom> roms) {
         const Stick* stick = stick_for(roms, false);
         const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick, true);
-        Looked looked{.sure = !stick || stickScanned_};
+        Looked looked{.sure = saw_all(stick)};
         if (here.spaceKnown) looked.free = here.freeBytes;
         for (Rom& rom : roms) {
             const int id = rom.id;
@@ -4876,6 +4891,7 @@ private:
     static void ask_for_folders() {}
     static void open_folders() {}
     static void find_on_stick(Game&, const Stick*, const BatchPlan&) {}
+    static bool saw_all(const Stick*) { return true; }
     static bool needs_room(const Offer&) { return false; }
     static void find_room(Offer&) {}
     static void find_room(std::optional<Offer>&, const Item&) {}
@@ -5240,7 +5256,8 @@ private:
     std::optional<QueueGame> queueGame_;  // for Screen::QueueGame, only while place_ is Downloads
 #endif
     int choiceChanged_ = 0;          // the game whose sizes don't follow leftOut_ yet
-    std::set<std::string> arrived_;  // ids of the items that finished since this list was opened
+    // Ids of the items that finished since this list was opened, until a look at the drive has found out whether they are there.
+    std::set<std::string> arrived_;
 
     std::optional<Offer> offer_;  // while the summary is open
     // Those that came while their page wasn't on top: that of screen_, which go_to drops, and Downloads.

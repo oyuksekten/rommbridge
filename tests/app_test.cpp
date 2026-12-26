@@ -1359,6 +1359,18 @@ TEST(a_game_that_finished_out_of_sight) {
     CHECK(looked && ps3.view().cells.at(1).onThisPs3);
 }
 
+// Its part is loaded again after its file is gone.
+TEST(a_game_that_finished_out_of_sight_and_is_gone) {
+    Ps3 ps3;
+    open_games(ps3, a_to_z()).press({Key::Select, Key::Downloads, Key::Ok, Key::Downloads, Key::NextLetter});
+    const auto before = ps3.files.files;
+    ps3.download();
+    CHECK(ps3.files.files.size() > before.size());
+    std::erase_if(ps3.files.files, [&](const auto& file) { return !before.contains(file.first) && !file.first.starts_with(data); });
+    ps3.press(Key::PreviousLetter).pass(3);
+    CHECK(ps3.view().cells.at(0).name == "AGame 100" && !ps3.view().cells.at(0).onThisPs3);
+}
+
 TEST(a_long_way_down_during_a_download) {
     Ps3 ps3;
     open_games(ps3, many_games(300)).press({Key::Select, Key::Downloads, Key::Ok, Key::Downloads});

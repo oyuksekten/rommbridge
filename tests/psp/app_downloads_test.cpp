@@ -346,6 +346,24 @@ TEST(the_seconds_after_a_stall_count_no_silence) {
 
 // ---- Texts
 
+// It finished while the open search had no games yet, and its file is gone when they come.
+TEST(a_search_shows_what_is_on_the_stick) {
+    Psp psp;
+    psp.start();
+    psp.download_one("Alpha").press({Key::Back, Key::Back, Key::Back});
+    psp.site.nets[origin] = rb::Net::Offline;
+    psp.press(Key::Search).type("Alpha");
+    CHECK(has(psp.view().message, "can't be reached"));
+    psp.download().pass(1);
+    CHECK(psp.holds("ms0:/ISO/Alpha.iso"));
+    psp.files.files.erase("ms0:/ISO/Alpha.iso");
+    psp.site.nets.clear();
+    psp.app->network_back();
+    psp.settle().pass(3);
+    psp.to_game("Alpha");
+    CHECK(!psp.view().cells.at(static_cast<size_t>(psp.view().cursor)).onThisPs3);
+}
+
 TEST(retro_games_name_their_console) {
     Psp psp;
     psp.add("Copper Kid 2", 1000, "snes", ".sfc");
