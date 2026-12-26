@@ -3,6 +3,7 @@
 #include "rb/cover_counts.hpp"
 #include "rb/files.hpp"
 #include "rb/http.hpp"
+#include "rb/play.hpp"
 
 #include <array>
 #include <cstdint>
@@ -144,6 +145,10 @@ struct Outside {
     std::function<std::string(const std::string& saved, bool& later)> unpackCover = {};
     // Only on a PSP and for the log: the free bytes. Called by any thread.
     std::function<uint64_t()> freeMemory = {};
+    // Only on a PSP: its custom firmware can start a game in place of this app, see App::take_start. Without it no page has "Play".
+    bool startsGames = false;
+    // Whether the custom firmware is known to give programs no extra memory. Called by the main thread.
+    std::function<bool()> extraMemoryOff = {};
 };
 
 // Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures, and saves those
@@ -191,6 +196,10 @@ public:
     bool should_sleep() const;
     // Given to Queue::on_rejoin, so it is called by the Downloads thread. Call this before the first work(Worker::Downloads).
     void rejoin_with(std::function<void()>);
+#ifdef RB_PSP
+    // The game that the player wants to start in place of the app, once each time: end the app, and start it as the last step.
+    std::optional<GameStart> take_start();
+#endif
 
     // Does one piece of work, which can take long. After false there was nothing left to do: wait before the next call, about
     // 0.1 seconds for Jobs and Covers, and 1 second for Downloads.

@@ -15,6 +15,8 @@
 #include "lock.hpp"
 #include "making_room.hpp"
 #include "options_page.hpp"
+#include "play.hpp"
+#include "play_page.hpp"
 #include "own_page.hpp"
 #include "pace.hpp"
 #include "page.hpp"
@@ -212,6 +214,7 @@ struct GamePage {
     Game game = {};
     std::vector<GameRow> rows = {};  // one for each row of the page
     std::string note = {};           // its message, when it has no other
+    bool moved = false;              // the player has moved the cursor since it was opened
 };
 #ifdef RB_PSP
 // The one from Downloads also has what screen_ has: a page that is shown can wait for a job.
@@ -334,6 +337,9 @@ public:
           networkName_(std::move(outside.networkName)), chooseNetwork_(std::move(outside.chooseNetwork)),
           smallCover_(std::move(outside.smallCover)), coverCounts_(outside.covers), packCover_(std::move(outside.packCover)),
           unpackCover_(std::move(outside.unpackCover)),
+#ifdef RB_PSP
+          startsGames_(canStartGames && outside.startsGames), extraMemoryOff_(std::move(outside.extraMemoryOff)),
+#endif
           lastSecond_(seconds_()) {
         page(Screen::Address).title = "Your RomM server";
         page(Screen::Downloads).title = "Downloads";
@@ -538,6 +544,12 @@ public:
         return (didSomething_ && queueDone_ && !items_.empty()) || all_ended();
     }
     void rejoin_with(std::function<void()> rejoin) { queue_.on_rejoin(std::move(rejoin)); }
+#ifdef RB_PSP
+    std::optional<GameStart> take_start() {
+        const std::lock_guard<Lock> guard(lock_);
+        return std::exchange(start_, std::nullopt);
+    }
+#endif
 
 private:
     bool ready() const { return lock_.ready() && accountLock_.ready() && queue_.ready() && covers_ready(); }
@@ -3112,11 +3124,11 @@ private:
             if (screen == Screen::Games) return move_in_games(key);
             if (screen == Screen::Home) return move_in_home(key);
             if (key == Key::Left) return open_menu();
-            if (key != Key::Right) move_in_list(page(screen), key == Key::Up ? -1 : 1);
+            if (key != Key::Right) move_in_page(screen, key == Key::Up ? -1 : 1);
             return;
         }
         if ((key == Key::Previous || key == Key::Next) && screen != Screen::Games && screen != Screen::Home)
-            return move_in_list(page(screen), key == Key::Previous ? -listStep : listStep);
+            return move_in_page(screen, key == Key::Previous ? -listStep : listStep);
         switch (screen) {
             case Screen::Address: return key_on_address(key);
             case Screen::Pairing: return key_on_pairing(key);
@@ -3131,6 +3143,10 @@ private:
             case Screen::Question: return key_on_question(key);
             case Screen::Own: return;  // above
         }
+    }
+    void move_in_page(Screen screen, int by) {
+        if (screen == Screen::Game || screen == Screen::QueueGame) game_page_of(screen).moved = true;
+        move_in_list(page(screen), by);
     }
     void key_on_own(Key key) {
         OwnPage& own = *own_.back();
@@ -4151,6 +4167,8 @@ private:
             });
             if (same != shown.rows.end()) on.cursor = static_cast<size_t>(same - shown.rows.begin());
             else if (before.file == 0) on.cursor = 0;
+            // It is what the page is for, but it can come only after the look at the drive.
+            if (!shown.moved && !shown.rows.empty() && shown.rows[0].kind == GameRow::Play) on.cursor = 0;
         }
         set_rows(on, std::move(rows));
     }
@@ -4208,6 +4226,9 @@ private:
         return {};
     }
     void press_button(const GamePage& shown, GameRow::Kind kind) {
+#ifdef RB_PSP
+        if (kind == GameRow::Play) return play(shown);
+#endif
         if (kind == GameRow::Licence) download_licence();
         if (kind == GameRow::Download) choose({chosen(shown.game.rom)}, From::GamePage);
     }
@@ -4822,6 +4843,7 @@ private:
             case Screen::QueueGame:
                 if (const GamePage& shown = game_page_of(screen); at_row(shown)) {
                     const GameRow::Kind kind = shown.rows[page.cursor].kind;
+                    if (kind == GameRow::Play) add(Key::Ok, "Play");
                     if (kind == GameRow::Queued) add(Key::Ok, "Open Downloads");
                     if (kind == GameRow::Download) add(Key::Ok, shown.game.onThisPs3 ? "Download again" : "Download");
                 }
@@ -4900,9 +4922,76 @@ private:
         const Item* queued = queued_game(shown);
         const bool own = queueGame_ && &shown == &*queueGame_;
         const bool offered = !own || queueGame_->says.offered();
-        game_page(shown.game, place(shown.game.rom, folders_), queued, progress(), expected_speed(), offered, rows, gameRows);
+        game_page(shown.game, place(shown.game.rom, folders_), queued, progress(), expected_speed(), offered, can_play(shown, queued), rows,
+                  gameRows);
         show_game_rows(shown, std::move(rows), std::move(gameRows), own ? missing_text(queueGame_->says, queueGame_->origin) : "");
     }
+
+    // ---- Play, see play.hpp. The app only says what it wants to start: the shell ends the app and does it.
+
+    // Only a game that is wholly here.
+    bool can_play(const GamePage& shown, const Item* queued) const {
+        return startsGames_ && shown.game.onThisPs3 && !queued && can_start(shown.game.rom.platformSlug);
+    }
+    // Does `job` on the Jobs thread, and then `done` with what it gave, on the same page. Not when the drive was out or the player has
+    // gone on.
+    template <typename Job, typename Done>
+    void look_for_play(Screen screen, Job job, Done done) {
+        wait_for(screen, about_drive("Looking at the " RB_STORAGE, drive()), [this, job = std::move(job), done = std::move(done)](int visit) {
+            bool there = drive_is_there();  // without it every file seems to exist
+            const auto found = job();
+            there = there && drive_is_there();
+            const std::lock_guard<Lock> guard(lock_);
+            const std::optional<Screen> at = screen_of(visit);
+            if (!at) return;
+            go_to(*at);
+            if (!there) page(*at).message = about_drive("The " RB_STORAGE " can't be read now.", drive());
+            else if (top() == *at) done(*at, found);
+        });
+    }
+    void play(const GamePage& shown) {
+        const auto look = [this, rom = shown.game.rom, placed = place(shown.game.rom, folders_)] {
+            const Stick* stick = stick_for({rom}, false);
+            return find_game_files(files_, rom, placed, stick ? stick->find(rom) : nullptr);
+        };
+        look_for_play(shown.screen, look, [this, rom = shown.game.rom](Screen at, const GameFiles& found) {
+            if (found.files.empty()) {
+                page(at).message = found.problem;
+            } else if (found.files.size() == 1) {
+                prepare_start(at, rom, found.files[0]);
+            } else {
+                own_.push_back(std::make_unique<PlayPage>(rom.name, found.files, [this, at, rom](const GameFile& file) {
+                    close_own();
+                    if (open_screen() == at) prepare_start(at, rom, file);
+                }));
+            }
+        });
+    }
+    void prepare_start(Screen screen, const Rom& rom, const GameFile& file) {
+        look_for_play(screen, [this, rom, file] { return how_to_start(files_, rom, file); },
+                      [this](Screen at, const std::expected<GameStart, std::string>& start) {
+                          if (!start) page(at).message = start.error();
+                          else ask_about_downloads(at, *start);
+                      });
+    }
+    void ask_about_downloads(Screen screen, const GameStart& start) {
+        if (to_go(items_) == 0 && !any_going()) return ask_about_memory(screen, start);
+        ask("Play " + start.game + "?", stopsDownloads, {{"Back", nullptr}, {"Play", [this, screen, start] { ask_about_memory(screen, start); }}});
+    }
+    void ask_about_memory(Screen screen, const GameStart& start) {
+        if (start.kind != StartKind::RetroArch || !extraMemoryOff_ || !extraMemoryOff_()) return end_for(screen, start);
+        ask("Play " + start.game + "?", memoryIsOff, {{"Back", nullptr}, {"Play anyway", [this, screen, start] { end_for(screen, start); }}});
+    }
+    // The questions can have taken a while, so the file is looked at once more.
+    void end_for(Screen screen, const GameStart& start) {
+        if (open_screen() != screen) return;
+        look_for_play(screen, [this, file = start.from] { return changed_text(files_, file); }, [this, start](Screen at, const std::string& why) {
+            page(at).message = why.empty() ? "Starting " + start.game : why;
+            if (why.empty()) start_ = start;
+            else later([this] { look_at_games_again(); });
+        });
+    }
+
     // Empty when it isn't known.
     std::string console_of(const Rom& rom) const {
         if (!rom.console.empty()) return rom.console;
@@ -5724,6 +5813,7 @@ private:
     ServerCheck serverCheck_;
     const std::function<void(const char*, long long)> log_;
     FilterLog filterLog_;  // needs lock_ held
+    std::optional<GameStart> start_;  // the same: what take_start gives
 #endif
     std::atomic<bool> stop_ = false;
     std::atomic<bool> queueStop_ = false;  // also while hold wants it
@@ -5747,6 +5837,10 @@ private:
     const std::function<std::string(std::string_view)> smallCover_;  // see Outside
     CoverCounts* const coverCounts_;
     const std::function<std::string(const std::string&, bool&)> packCover_, unpackCover_;  // see Outside
+#ifdef RB_PSP
+    const bool startsGames_;                        // the same
+    const std::function<bool()> extraMemoryOff_;    // the same
+#endif
 
     mutable Lock lock_;
     std::deque<std::function<void()>> jobs_;
@@ -5934,5 +6028,8 @@ void App::hold(std::string why) { work_->hold(std::move(why)); }
 bool App::holding() const { return work_->holding(); }
 bool App::should_sleep() const { return work_->should_sleep(); }
 void App::rejoin_with(std::function<void()> rejoin) { work_->rejoin_with(std::move(rejoin)); }
+#ifdef RB_PSP
+std::optional<GameStart> App::take_start() { return work_->take_start(); }
+#endif
 
 }  // namespace rb

@@ -2,13 +2,14 @@
 
 #ifdef RB_PSP
 #include "app_text.hpp"
+#include "play.hpp"
 #include "rb/batch.hpp"
 #include "text.hpp"
 
 namespace rb {
 
 void game_page(const Game& game, const Placement& placed, const Item* queued, const Progress& progress, uint64_t bytesPerSecond, bool offered,
-               std::vector<Row>& rows, std::vector<GameRow>& gameRows) {
+               bool plays, std::vector<Row>& rows, std::vector<GameRow>& gameRows) {
     const auto add = [&](Row row, GameRow::Kind kind, int file = 0) {
         rows.push_back(std::move(row));
         gameRows.push_back({kind, file});
@@ -30,11 +31,13 @@ void game_page(const Game& game, const Placement& placed, const Item* queued, co
         while (rest && !rest->empty()) {
             const size_t end = rest->find(". ");
             const std::string_view one = rest->substr(0, end);
-            if (one.starts_with("Open") || one.starts_with("Start")) fact(first_sentence(one));
+            if (const std::string how = plays ? play_text(game.rom.platformSlug) : ""; one.starts_with("Open") && !how.empty()) fact(first_sentence(how));
+            else if (one.starts_with("Open") || one.starts_with("Start")) fact(first_sentence(one));
             else fact(std::string(one) + (one.ends_with('.') ? "" : "."), Tone::Warning);
             rest = end == rest->npos ? std::nullopt : std::optional(rest->substr(end + 2));
         }
     };
+    if (plays) add({.text = "Play", .kind = RowKind::Button}, GameRow::Play);
     if (queued) {
         Row row = download_rows({*queued}, progress)[0];
         row.text = "In your downloads";
