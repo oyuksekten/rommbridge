@@ -401,7 +401,13 @@ inline std::vector<Shot> all_shots() {
                 keep(psp, "downloads-running", {.battery = 90, .charger = true});
                 psp.press(Key::Ok);
                 keep(psp, "options-running");
-                psp.press(Key::Back);
+                psp.go_to("Game page").press(Key::Ok);
+                keep(psp, "queue-game-downloading", {.battery = 90, .charger = true});
+                psp.press(Key::Back).go_to("Quiet Signal");
+                keep(psp, "downloads-waiting", {.battery = 90, .charger = true});
+                psp.press(Key::Ok);
+                keep(psp, "options-waiting");
+                psp.press(Key::Back).go_to("Copper Lamp");
                 psp.press(Key::PreviousTab);
                 keep(psp, "home-downloading");
                 psp.press(Key::NextTab);
@@ -448,14 +454,53 @@ inline std::vector<Shot> all_shots() {
         psp.press(Key::Ok);
         keep(psp, "options-attention");
         psp.press(Key::Back);
-        psp.go_to("Copper Lamp").press(Key::Ok);
+        psp.go_to("Copper Lamp").press(Key::Select);
         keep(psp, "options-ready");
+        psp.press({Key::Back, Key::Ok});
+        keep(psp, "queue-game-ready");
+        psp.press(Key::Back);
+        psp.app->key(Key::Ok);
+        keep(psp, "queue-game-asking");
+        psp.settle().press(Key::Back);
         psp.home().open_platform("PSP");
         for (const char* name : {"Moon Courier", "Tin Soldiers"}) psp.to_game(name).press(Key::Select);
         psp.press({Key::Downloads, Key::Ok}).go_to("Moon Courier").press(Key::Select);
         keep(psp, "downloads-paused");
         psp.press(Key::Ok);
         keep(psp, "options-paused");
+    }
+
+    // ---- A game's page from Downloads, when the server doesn't say all
+    for (const bool finished : {true, false}) {
+        Sample psp;
+        psp.small("Copper Lamp", 8'310'000);
+        psp.start();
+        psp.open_library().to_game("Copper Lamp").press({Key::Ok, Key::Ok});
+        if (!finished) psp.press(Key::Select);
+        psp.download();
+        const auto show = [&](const std::string& name) {
+            psp.press(Key::Ok);
+            if (!finished) psp.go_to("Game page").press(Key::Ok);
+            CHECK(psp.view().kind == Kind::Game);
+            keep(psp, ("queue-game-" + name + (finished ? "" : "-paused")).c_str());
+            psp.press(Key::Back);
+        };
+        const std::vector<Game> all = psp.site.games;
+        psp.site.games.clear();
+        show("gone");
+        psp.site.games = all;
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.start().press(Key::NextTab);
+        show("offline-saved-list");
+        std::erase_if(psp.files.files, [](const auto& file) { return file.first.starts_with(data + "/lists/") || file.first.starts_with(data + "/covers/"); });
+        psp.start().press(Key::NextTab);
+        show("offline");
+        if (finished) {
+            rb::save_account(psp.files, {"https://other.example.com:443", oldToken, "device-7", std::string(32, 'a'), 40});
+            psp.site.nets.clear();
+            psp.start().press(Key::NextTab);
+            show("other-server");
+        }
     }
 
     // ---- Settings

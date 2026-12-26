@@ -22,7 +22,8 @@ std::string time_of(Psp& psp, const std::string& game) {
     return psp.view().cells.at(static_cast<size_t>(psp.view().cursor)).time;
 }
 void choose_option(Psp& psp, const std::string& game, const std::string& option) {
-    psp.go_to(game).press(Key::Ok).go_to(option).press(Key::Ok);
+    psp.go_to(game);
+    psp.press(label(psp.view(), Key::Ok) == "Options" ? Key::Ok : Key::Select).go_to(option).press(Key::Ok);
 }
 
 }  // namespace
@@ -167,6 +168,8 @@ TEST(every_key_that_does_something_is_named) {
         {"downloads", [](Psp& psp) { psp.download_one("Alpha"); }},
         {"a finished one", [](Psp& psp) { psp.download_one("Alpha").download(); }},
         {"options", [](Psp& psp) { psp.download_one("Alpha").press(Key::Ok); }},
+        {"the page of a finished one", [](Psp& psp) { psp.download_one("Alpha").download().press(Key::Ok); }},
+        {"the page of a waiting one", [](Psp& psp) { psp.download_one("Alpha").press(Key::Ok).go_to("Game page").press(Key::Ok); }},
         {"the summary", [](Psp& psp) { psp.open_library().select({"Alpha", "Beta"}).press(Key::Downloads); }},
         {"room", [](Psp& psp) { psp.download_one("Large"); }},
         {"the question", [](Psp& psp) { psp.download_one("Large").press({Key::Ok, Key::Downloads}); }},

@@ -245,7 +245,10 @@ TEST(hints_of_the_pages) {
     // START turns the screen off on Downloads, which App doesn't know.
     CHECK((hints("downloads-running") == Strings{"Options", "Pause", "Screen off", "Clear finished"}));
     CHECK((hints("downloads-battery-low") == Strings{"Options", "Pause", "Screen off"}));
-    CHECK((hints("downloads-finished") == Strings{"Options", "Clear finished", "Menu", "Home"}));
+    CHECK((hints("downloads-finished") == Strings{"Game page", "Options", "Clear finished", "Menu"}));
+    CHECK((hints("downloads-waiting") == Strings{"Options", "Pause", "To the top", "Screen off"}));
+    CHECK((hints("queue-game-downloading") == Strings{"Open Downloads", "Back", "Downloads"}));
+    CHECK((hints("queue-game-ready") == Strings{"Download again", "Back", "Downloads"}));
     CHECK(hints("downloads-none").back() == "Screen off");
 }
 

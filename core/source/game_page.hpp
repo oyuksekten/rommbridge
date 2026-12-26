@@ -17,8 +17,9 @@ struct GameRow {
 };
 
 #ifdef RB_PSP
-// The page on a PSP. queued: its unfinished download, or null. Each row gets one in gameRows.
-void game_page(const Game&, const Placement&, const Item* queued, const Progress&, uint64_t bytesPerSecond, std::vector<Row>& rows,
+// The page on a PSP. queued: its unfinished download, or null. offered: false when the server doesn't have it, so that nothing can be
+// downloaded. Each row gets one in gameRows.
+void game_page(const Game&, const Placement&, const Item* queued, const Progress&, uint64_t bytesPerSecond, bool offered, std::vector<Row>& rows,
                std::vector<GameRow>& gameRows);
 #endif
 

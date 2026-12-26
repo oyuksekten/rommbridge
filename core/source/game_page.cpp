@@ -7,7 +7,7 @@
 
 namespace rb {
 
-void game_page(const Game& game, const Placement& placed, const Item* queued, const Progress& progress, uint64_t bytesPerSecond,
+void game_page(const Game& game, const Placement& placed, const Item* queued, const Progress& progress, uint64_t bytesPerSecond, bool offered,
                std::vector<Row>& rows, std::vector<GameRow>& gameRows) {
     const auto add = [&](Row row, GameRow::Kind kind, int file = 0) {
         rows.push_back(std::move(row));
@@ -41,14 +41,16 @@ void game_page(const Game& game, const Placement& placed, const Item* queued, co
         add(std::move(row), GameRow::Queued);
         if (!folder.empty()) where_it_goes();
         how_to_start();
-    } else if (!game.downloadable) {
+    } else if (!offered && !game.onThisPs3) {
+        fact("Not on this " RB_DEVICE);
+    } else if (!game.downloadable && !game.onThisPs3) {
         fact(why_not(game.rom, placed), Tone::Warning);
     } else if (game.onThisPs3) {
         fact("On this " RB_DEVICE, Tone::Good);
         if (game.hereBytes > 0) fact(size_text(game.hereBytes) + " in " + folder_text(game.hereIn));
-        else fact("In " + folder_text(folder));
+        else if (!folder.empty()) fact("In " + folder_text(folder));
         how_to_start();
-        if (!game.hereElsewhere) add({.text = "Download again", .kind = RowKind::Button}, GameRow::Download);
+        if (offered && game.downloadable && !game.hereElsewhere) add({.text = "Download again", .kind = RowKind::Button}, GameRow::Download);
     } else {
         fact(size_text(game.bytes) + ", " + about_time(game.bytes, bytesPerSecond));
         add({.text = "Download", .kind = RowKind::Button}, GameRow::Download);

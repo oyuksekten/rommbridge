@@ -363,7 +363,10 @@ TEST(options_for_each_state) {
     psp.start();
     psp.open_library().select({"Alpha", "Beta", "Gamma"}).press({Key::Downloads, Key::Ok});
     const auto options = [&](const std::string& game) {
-        psp.go_to(game).press(Key::Ok);
+        psp.go_to(game);
+        const bool finished = row(psp.view(), game).note.starts_with("Ready");
+        CHECK(label(psp.view(), finished ? Key::Select : Key::Ok) == "Options");
+        psp.press(finished ? Key::Select : Key::Ok);
         const View view = psp.view();
         CHECK(view.title == game && view.detail == "Downloads" && about_a_psp(view));
         psp.press(Key::Back);
@@ -372,14 +375,14 @@ TEST(options_for_each_state) {
         for (const Row& row : view.rows) texts.push_back(row.text);
         return texts;
     };
-    CHECK((options("Alpha") == Strings{"Pause", "Move to the top", "Remove from the list", "Pause all"}));
+    CHECK((options("Alpha") == Strings{"Pause", "Move to the top", "Game page", "Remove from the list", "Pause all"}));
     psp.go_to("Beta").press({Key::Ok, Key::Ok});
     CHECK(psp.view().title == "Downloads" && row(psp.view(), "Beta").note == "Paused");
-    CHECK((options("Beta") == Strings{"Resume", "Move to the top", "Remove from the list", "Pause all"}));
+    CHECK((options("Beta") == Strings{"Resume", "Move to the top", "Game page", "Remove from the list", "Pause all"}));
     psp.downloads.refuses[rb::file_address(origin, 11, 110, "Alpha.iso")] = FetchEnd::Missing;
     psp.download().download();
     CHECK(row(psp.view(), "Alpha").note.starts_with("Needs attention: ") && row(psp.view(), "Alpha").tone == rb::Tone::Warning);
-    CHECK((options("Alpha") == Strings{"Try again", "Move to the top", "Remove from the list"}));
+    CHECK((options("Alpha") == Strings{"Try again", "Move to the top", "Game page", "Remove from the list"}));
     CHECK((options("Gamma") == Strings{"Remove from the list"}));
 }
 
@@ -388,7 +391,7 @@ TEST(options_act_on_their_game) {
     psp.start();
     psp.open_library().select({"Alpha", "Beta", "Gamma"}).press({Key::Downloads, Key::Ok});
     const auto choose = [&](const std::string& game, const std::string& option) {
-        psp.go_to(game).press(Key::Ok).go_to(option).press(Key::Ok);
+        psp.go_to(game).press(row(psp.view(), game).note.starts_with("Ready") ? Key::Select : Key::Ok).go_to(option).press(Key::Ok);
         CHECK(psp.view().title == "Downloads");
     };
     choose("Gamma", "Move to the top");

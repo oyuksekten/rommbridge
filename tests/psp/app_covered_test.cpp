@@ -122,7 +122,7 @@ TEST(a_started_game_can_not_go_to_the_top) {
         psp.app->tick();
         ++psp.clock;
         psp.app->tick();
-        CHECK((texts_of(psp.view()) == Strings{"Pause", "Remove from the list", "Pause all"}));
+        CHECK((texts_of(psp.view()) == Strings{"Pause", "Game page", "Remove from the list", "Pause all"}));
         psp.app->key(Key::Back);
         CHECK(label(psp.view(), Key::Search).empty());
         psp.app->key(Key::Search);

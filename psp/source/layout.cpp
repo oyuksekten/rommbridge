@@ -200,9 +200,11 @@ private:
             all.push_back(hint(key, what));
         }
         if (view.kind != Kind::Downloads) return all;
-        // START belongs to the shell there. After what the buttons do with the chosen game.
+        // START belongs to the shell there. After what the buttons do with the chosen game, and last when that one is finished: Square
+        // doesn't pause it then.
         const auto of_game = [](const auto& one) { return one.first == Key::Ok || one.first == Key::Select || one.first == Key::Search; };
-        auto at = std::ranges::contains(view.keys, Key::Select, &std::pair<Key, std::string>::first)
+        const auto square = std::ranges::find(view.keys, Key::Select, &std::pair<Key, std::string>::first);
+        auto at = square != view.keys.end() && square->second != "Options"
                       ? all.begin() + std::ranges::count_if(view.keys, of_game)
                       : all.end();
         all.insert(at, {"START", {}, "Screen off"});
