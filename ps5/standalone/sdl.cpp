@@ -6,13 +6,14 @@
 #include "version.hpp"
 #ifdef RB_PS_VERSION_ONLY
 #include "heartbeat.hpp"
+#include "system_keyboard.hpp"
 #include <atomic>
 #include <pthread.h>
 #endif
 
 #ifndef RB_SDL_PC
 // As in SaveBridge test D, report USB keyboard support unavailable to SDL.
-// The TV keyboard is drawn and controlled entirely by the app.
+// System text dialogs work independently of USB input.
 extern "C" int sceKeyboardInit() { return -1; }
 extern "C" int sceKeyboardOpen(int, int, int, void*) { return -1; }
 extern "C" int sceKeyboardReadState(int, void*) { return -1; }
@@ -63,6 +64,9 @@ constexpr bool offline = true;
 struct App {
 #ifdef RB_PS_VERSION_ONLY
     // The native app lives until process exit. Only the frame loop mutates Screens.
+    SystemKeyboard keyboard{};
+    Uint32 resume_at = 0;
+    bool settling = false;
     ServerAddress target{};
     CheckResult reply{};
     std::atomic<bool> completed{false};
@@ -99,6 +103,11 @@ struct App {
     }
     void tick(unsigned now) {
 #ifdef RB_PS_VERSION_ONLY
+        if (keyboard.poll(screens)) {
+            dirty = true;
+            settling = true;
+            resume_at = SDL_GetTicks() + 250;
+        }
         update_check();
 #endif
         if (now == seconds) return;
@@ -125,6 +134,11 @@ struct App {
             id = -1;
         }
         if (!focused || id < 0) return false;
+#ifdef RB_PS_VERSION_ONLY
+        if (keyboard.active) return false;
+        if (settling && !SDL_TICKS_PASSED(SDL_GetTicks(), resume_at)) return false;
+        settling = false;
+#endif
         Key k = Key::Other;
         if (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.which == id) {
             k = key(e.cbutton.button);
@@ -150,11 +164,26 @@ struct App {
         } else {
             if (offline && screens.page() == Page::Settings && !screens.in_menu() && screens.row() == 0 && k == Key::Cross)
                 return false;
+            const bool opening = screens.card() == Card::None;
             screens.press(k);
+#ifdef RB_PS_VERSION_ONLY
+            if (opening && (!pad || !SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)))
+                keyboard.open(screens);
+#else
+            (void)opening;
+#endif
         }
         return false;
     }
+    bool dialog_active() const {
+#ifdef RB_PS_VERSION_ONLY
+        return keyboard.active;
+#else
+        return false;
+#endif
+    }
     bool paint(SDL_Texture* texture) {
+        if (dialog_active()) return true;
         if (!dirty) return true;
         void* pixels = nullptr;
         int pitch = 0;
@@ -200,7 +229,8 @@ void run() {
     static App app;
     for (;;) {
         app.tick(SDL_GetTicks() / 1000);
-        for (SDL_Event event{}; SDL_PollEvent(&event);) {
+        // SDL's PS5 event pump would consume and terminate our dialog.
+        for (SDL_Event event{}; !app.dialog_active() && SDL_PollEvent(&event);) {
             if (app.event(event)) {
                 if (sceSystemServiceLoadExec("exit", nullptr) >= 0) SDL_Delay(1000);
                 app.cancel();

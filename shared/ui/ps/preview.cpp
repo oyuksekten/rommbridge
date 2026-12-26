@@ -111,6 +111,21 @@ void Screens::library(bool all) {
     filter();
 }
 
+void Screens::submit_text(std::string_view text) {
+    const bool host = card_ == Card::Server;
+    if (!host && card_ != Card::Search) return;
+    if (text.size() >= (host ? sizeof editor_.draft.host : sizeof draft_)) return;
+    for (char c : text) if (c < 32 || c > 126) return;
+    char* out = host ? editor_.draft.host : draft_;
+    for (char c : text) {
+        if (host && c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (!host && c >= 'a' && c <= 'z') c -= 'a' - 'A';
+        *out++ = c;
+    }
+    *out = 0;
+    press(Key::Options);
+}
+
 void Screens::search(Key key) {
     if (key == Key::Circle) {
         card_ = Card::None;

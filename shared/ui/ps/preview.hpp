@@ -58,6 +58,7 @@ class Screens {
 public:
     constexpr explicit Screens(bool ps5, bool pairing = true) : consoles_(ps5 ? 2 : 1), pairing_(pairing) {}
     void press(Key key);
+    void submit_text(std::string_view text);
     void advance(unsigned seconds);
     Page page() const { return page_; }
     bool in_menu() const { return menu_; }

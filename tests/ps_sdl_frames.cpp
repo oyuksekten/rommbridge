@@ -6,6 +6,26 @@
 
 #ifdef RB_PS_VERSION_ONLY
 #include "ps_server_keys.hpp"
+static bool available = false;
+static wchar_t* input = nullptr;
+static SceImeDialogStatus dialog{};
+static SceImeDialogResult result{};
+int sceUserServiceGetForegroundUser(int* id) { *id = 5; return 0; }
+int sceImeDialogInit(const SceImeDialogParam* p, void*) {
+    assert(!input && p->userId == 5);
+    if (!available) return -1;
+    input = p->inputTextBuffer;
+    dialog = SCE_IME_DIALOG_STATUS_RUNNING;
+    return 0;
+}
+SceImeDialogStatus sceImeDialogGetStatus() { return dialog; }
+int sceImeDialogGetResult(SceImeDialogResult* out) { *out = result; return 0; }
+int sceImeDialogTerm() {
+    assert(input);
+    input = nullptr;
+    dialog = SCE_IME_DIALOG_STATUS_NONE;
+    return 0;
+}
 static std::atomic<int> calls{0};
 static std::atomic<bool> respond{false};
 rb::preview::CheckResult rb::preview::heartbeat(const ServerAddress& target) {
@@ -61,6 +81,35 @@ int main() {
     };
     constexpr auto circle = SDL_CONTROLLER_BUTTON_B;
     constexpr auto square = SDL_CONTROLLER_BUTTON_X;
+#ifdef RB_PS_VERSION_ONLY
+    auto finish = [&](const wchar_t* value, bool cancel = false) {
+        assert(app.dialog_active() && input);
+        app.tick(app.seconds);
+        assert(app.dialog_active());
+        std::wcscpy(input, value);
+        result.outcome = cancel ? SceImeDialogResult::SCE_IME_DIALOG_END_STATUS_USER_CANCELED
+                                : SceImeDialogResult::SCE_IME_DIALOG_END_STATUS_OK;
+        dialog = SCE_IME_DIALOG_STATUS_FINISHED;
+        app.tick(app.seconds);
+        assert(!app.dialog_active() && !input);
+        press(circle);
+        assert(!app.confirming);
+        app.resume_at = SDL_GetTicks();
+    };
+    available = true;
+    press(SDL_CONTROLLER_BUTTON_Y);
+    finish(L"Test", true);
+    assert(app.screens.page() == Page::Home && app.screens.card() == Card::None);
+    press(SDL_CONTROLLER_BUTTON_Y);
+    finish(L"Game 2");
+    assert(app.screens.page() == Page::Library && std::string_view(app.screens.query()) == "GAME 2");
+    press(SDL_CONTROLLER_BUTTON_Y);
+    assert(std::wstring_view(input) == L"GAME 2");
+    finish(L"different", true);
+    assert(std::string_view(app.screens.query()) == "GAME 2");
+    press(circle);
+    available = false;
+#endif
     save("home.rgba");
     press(SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
     press(SDL_CONTROLLER_BUTTON_A);
@@ -117,8 +166,21 @@ int main() {
     wait();
     assert(calls == 1 && app.screens.check().state == CheckState::Failed);
     save("failed.rgba");
+    available = true;
     press(SDL_CONTROLLER_BUTTON_A);
-    press(SDL_CONTROLLER_BUTTON_START);
+    assert(std::wstring_view(input) == L"romm.example.org");
+    finish(L"other.example.org", true);
+    assert(calls == 1 && std::string_view(app.screens.server().host) == "romm.example.org");
+    press(SDL_CONTROLLER_BUTTON_A);
+    finish(L"https://invalid");
+    assert(app.screens.card() == Card::Server && !app.screens.checking());
+    press(circle);
+    press(SDL_CONTROLLER_BUTTON_A);
+    finish(L"host\u00e9");
+    assert(app.screens.card() == Card::Server && calls == 1);
+    press(circle);
+    press(SDL_CONTROLLER_BUTTON_A);
+    finish(L"RomM.Example.ORG");
     app.tick(9);
     wait();
     assert(calls == 2 && app.screens.check().state == CheckState::Ready);

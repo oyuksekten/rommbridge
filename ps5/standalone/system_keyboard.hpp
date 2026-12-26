@@ -1,0 +1,143 @@
+/*
+  Simple DirectMedia Layer
+  Copyright (C) 1997-2018 Sam Lantinga <slouken@libsdl.org>
+
+  This software is provided 'as-is', without any express or implied
+  warranty.  In no event will the authors be held liable for any damages
+  arising from the use of this software.
+
+  Permission is granted to anyone to use this software for any purpose,
+  including commercial applications, and to alter it and redistribute it
+  freely, subject to the following restrictions:
+
+  1. The origin of this software must not be misrepresented; you must not
+     claim that you wrote the original software. If you use this software
+     in a product, an acknowledgment in the product documentation would be
+     appreciated but is not required.
+  2. Altered source versions must be plainly marked as such, and must not be
+     misrepresented as being the original software.
+  3. This notice may not be removed or altered from any source distribution.
+*/
+// Adapted declarations from SDL ee4c47d, src/video/ps5/SDL_ps5keyboard.c.
+// Keep the input buffer alive across frames and distinguish cancellation from failure.
+#pragma once
+#include <cstdint>
+#include <string_view>
+
+typedef enum SceImeDialogStatus
+{
+    SCE_IME_DIALOG_STATUS_NONE,
+    SCE_IME_DIALOG_STATUS_RUNNING,
+    SCE_IME_DIALOG_STATUS_FINISHED
+} SceImeDialogStatus;
+
+typedef int (*SceImeTextFilter)(wchar_t*, uint32_t*, const wchar_t*, uint32_t);
+
+typedef struct SceImeDialogParam
+{
+    int userId;
+    enum {
+    SCE_IME_TYPE_DEFAULT,
+    SCE_IME_TYPE_BASIC_LATIN,
+    SCE_IME_TYPE_URL,
+    SCE_IME_TYPE_MAIL,
+    SCE_IME_TYPE_NUMBER
+    } type;
+    uint64_t supportedLanguages;
+    enum {
+    SCE_IME_ENTER_LABEL_DEFAULT,
+    SCE_IME_ENTER_LABEL_SEND,
+    SCE_IME_ENTER_LABEL_SEARCH,
+    SCE_IME_ENTER_LABEL_GO,
+    } enterLabel;
+    enum {
+    SCE_IME_INPUT_METHOD_DEFAULT
+    } inputMethod;
+    SceImeTextFilter filter;
+    uint32_t option;
+    uint32_t maxTextLength;
+    wchar_t *inputTextBuffer;
+    float posx;
+    float posy;
+    enum {
+    SCE_IME_HALIGN_LEFT,
+    SCE_IME_HALIGN_CENTER,
+    SCE_IME_HALIGN_RIGHT
+    } halign;
+    enum {
+    SCE_IME_VALIGN_TOP,
+    SCE_IME_VALIGN_CENTER,
+    SCE_IME_VALIGN_BOTTOM
+    } valign;
+    const wchar_t *placeholder;
+    const wchar_t *title;
+    int8_t reserved[16];
+} SceImeDialogParam;
+
+typedef struct SceImeDialogResult
+{
+    enum {
+    SCE_IME_DIALOG_END_STATUS_OK,
+    SCE_IME_DIALOG_END_STATUS_USER_CANCELED,
+    SCE_IME_DIALOG_END_STATUS_ABORTED,
+    } outcome;
+    int8_t reserved[12];
+} SceImeDialogResult;
+
+extern "C" {
+int sceUserServiceGetForegroundUser(int*);
+int sceImeDialogInit(const SceImeDialogParam*, void*);
+int sceImeDialogGetResult(SceImeDialogResult*);
+int sceImeDialogTerm();
+SceImeDialogStatus sceImeDialogGetStatus();
+}
+
+namespace rb::preview {
+struct SystemKeyboard {
+    SceImeDialogParam param{};
+    wchar_t text[ServerAddress::capacity + 1]{};
+    bool active = false;
+
+    void open(const Screens& screens) {
+        const bool host = screens.card() == Card::Server;
+        if (active || (!host && screens.card() != Card::Search)) return;
+        param = {};
+        if (sceUserServiceGetForegroundUser(&param.userId)) return;
+        param.type = SceImeDialogParam::SCE_IME_TYPE_BASIC_LATIN;
+        param.enterLabel = host ? SceImeDialogParam::SCE_IME_ENTER_LABEL_GO
+                                : SceImeDialogParam::SCE_IME_ENTER_LABEL_SEARCH;
+        param.title = host ? L"RomM host (no https://) - Go to check" : L"Search games";
+        param.maxTextLength = host ? ServerAddress::capacity : 24;
+        param.inputTextBuffer = text;
+        std::fill_n(text, ServerAddress::capacity + 1, 0);
+        const char* initial = host ? screens.server().host :
+            (screens.page() == Page::Library ? screens.query() : "");
+        for (unsigned i = 0; i < param.maxTextLength && initial[i]; ++i) text[i] = initial[i];
+        active = sceImeDialogInit(&param, nullptr) == 0;
+    }
+
+    bool poll(Screens& screens) {
+        if (!active) return false;
+        const auto status = sceImeDialogGetStatus();
+        if (status == SCE_IME_DIALOG_STATUS_RUNNING) return false;
+        SceImeDialogResult result{};
+        const bool finished = status == SCE_IME_DIALOG_STATUS_FINISHED &&
+                              sceImeDialogGetResult(&result) == 0;
+        active = false;
+        if (sceImeDialogTerm() || !finished) return true; // Keep the controller editor.
+        if (result.outcome != SceImeDialogResult::SCE_IME_DIALOG_END_STATUS_OK) {
+            screens.press(Key::Circle);
+            return true;
+        }
+        char ascii[ServerAddress::capacity + 1]{};
+        unsigned length = 0;
+        while (length <= param.maxTextLength && text[length]) {
+            if (text[length] < 32 || text[length] > 126) return true;
+            ascii[length] = static_cast<char>(text[length]);
+            ++length;
+        }
+        if (length <= param.maxTextLength) screens.submit_text({ascii, length});
+        return true;
+    }
+};
+} // namespace rb::preview

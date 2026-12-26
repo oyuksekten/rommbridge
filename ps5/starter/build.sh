@@ -26,7 +26,7 @@ case "${1:-starter}" in
         files=(ps5/standalone/{sdl.cpp,canvas.hpp,sdl_memory.hpp} shared/ui/ps/{preview.cpp,preview.hpp,preview_draw.hpp,server.hpp})
         if [ "$1" = sdl-check ]; then
             name=RomMBridgeSDLCheck
-            files+=(ps5/standalone/{heartbeat.cpp,heartbeat.hpp} core/include/rb/romm_version.hpp)
+            files+=(ps5/standalone/{heartbeat.cpp,heartbeat.hpp,system_keyboard.hpp} core/include/rb/romm_version.hpp)
         fi
         cp -R "$repo/ps5/prefix/include/SDL2" src/
         cp "$repo/ps5/prefix/lib/libSDL2.a" .
@@ -109,7 +109,7 @@ with open(sys.argv[1]) as source:
 title, version = {
     "RomMBridgeOffline": ("RomMBridge offline test", "01.000.008"),
     "RomMBridgeCheck": ("RomMBridge HTTPS test", "01.000.009"),
-    "RomMBridgeSDLCheck": ("RomMBridge SDL HTTPS", "01.000.014"),
+    "RomMBridgeSDLCheck": ("RomMBridge SDL HTTPS", "01.000.015"),
     "RomMBridgeSDL": ("RomMBridge SDL test", "01.000.013"),
     "RomMBridgeController": ("RomMBridge controller test", "01.000.011"),
 }[sys.argv[2]]

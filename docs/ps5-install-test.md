@@ -99,13 +99,17 @@ successful request path only. Invalid certificates, redirects, pairing and libra
 not exercised on the console.
 
 Build with `bash ps5/build.sh sdl-check`. The output is `out/ps5/RomMBridgeSDLCheck.pkg`
-(01.000.014, **RomMBridge SDL HTTPS**). The offline target remains separate. The new build
+(01.000.015, **RomMBridge SDL HTTPS**). The offline target remains separate. The new build
 uses the same display buffers, renderer and controls. Its additional runtime dependencies
 are Net, SSL and HTTP2. It includes the version parser and excludes account pairing.
 
 Open Settings and select RomM server with Cross. Enter only a host and optional port.
-Options requests the server version once on a background thread. No address is saved.
-Circle cancels the editor before submission. The UI remains usable while checking.
+The PS5 keyboard's Go action requests the version once on a background thread.
+Triangle on Home or in the library searches sample titles. Cancel preserves the current
+host or search. Text is limited to printable ASCII, 96 characters for hosts and 24 for search.
+Hold L1 while opening either field for the controller editor, then use Options to submit.
+That editor also appears if the dialog fails to open. No address is saved to disk.
+Check native prefill, cancellation, PS menu access and normal close on hardware.
 The sample library stays in place even on success. Close through the PS5 menu.
 
 The SDL frame test runs both builds. A simulated heartbeat checks that the screen remains
