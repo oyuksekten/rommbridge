@@ -7,7 +7,11 @@
 #ifdef RB_PS_LIBRARY
 #include "session.hpp"
 #include "art.hpp"
+#if defined(RB_SDL_PC) && defined(RB_TV_SERVICE)
+#include "host/tv/remote_preferences.hpp"
+#else
 #include "preferences.hpp"
+#endif
 #include "shared/ui/ps/tv_paint.hpp"
 #endif
 #if defined(RB_PS_VERSION_ONLY) || defined(RB_PS_LIBRARY)
@@ -205,7 +209,11 @@ struct App {
 #ifdef RB_PS_LIBRARY
     static constexpr bool libraryBuild = true;
     Screens screens{true, true};
+#if defined(RB_SDL_PC) && defined(RB_TV_SERVICE)
+    rb::tv::RemotePreferences preferences;
+#else
     rb::tv::Preferences preferences;
+#endif
     rb::tv::PageCache recent;
     App() { browser.cache(recent); screens.connection(preferences.saved()); }
 #else

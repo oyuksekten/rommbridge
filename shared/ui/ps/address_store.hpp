@@ -1,0 +1,113 @@
+#pragma once
+#include "shared/ui/ps/server.hpp"
+#include <cerrno>
+#include <cstdio>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace rb::tv {
+// One file per profile in a directory selected by the application.
+// Only explicit Save persists the HTTPS host. Loading does not connect.
+class AddressStore {
+    char path_[128]{}, probe_[128]{};
+    preview::ServerAddress saved_{};
+    bool readable_ = true;
+    char message_[144]{};
+
+    bool fail(const char* what, int code = 0) {
+        if (code) std::snprintf(message_, sizeof message_, "%s (error %d)", what, code);
+        else std::snprintf(message_, sizeof message_, "%s", what);
+        return false;
+    }
+    bool read(const char* path, preview::ServerAddress& out, bool first = false) {
+        struct stat info{};
+        if (lstat(path, &info) == 0 && !S_ISREG(info.st_mode)) return fail("Invalid settings file.");
+        auto* file = std::fopen(path, "rb");
+        if (!file) {
+            if (first && errno == ENOENT) return true;
+            return fail(first ? "Could not load settings." : "Could not reopen the file.", errno);
+        }
+        char input[preview::ServerAddress::capacity + 1]{};
+        const size_t size = std::fread(input, 1, sizeof input, file);
+        const bool ok = !std::ferror(file);
+        if (std::fclose(file) || !ok) return fail("Could not read the file.");
+        if (size && !preview::ServerAddress::valid({input, size}))
+            return fail("Invalid saved address. Enter it again.");
+        std::memcpy(out.host, input, size);
+        return true;
+    }
+    bool writeVerified(const char* path, const char* host) {
+        if (!*path_) return false;
+        const size_t n = std::strlen(host);
+        if (n && !preview::ServerAddress::valid(host)) return fail("Check the server address.");
+        char temp[136];
+        std::snprintf(temp, sizeof temp, "%s.tmp", path);
+        constexpr int flags = O_WRONLY | O_CREAT | O_EXCL;
+        int fd = open(temp, flags, 0600);
+        if (fd < 0 && errno == EEXIST) {
+            // Recover an incomplete write only for this profile's own temporary file.
+            struct stat info{};
+            if (lstat(temp, &info) || !S_ISREG(info.st_mode) || std::remove(temp))
+                return fail("Could not clear the temporary file.");
+            fd = open(temp, flags, 0600);
+        }
+        if (fd < 0) {
+            const int code = errno;
+            if (code == ENOENT) return fail("App storage is missing.", code);
+            if (code == EACCES || code == EPERM) return fail("File creation denied in app storage.", code);
+            if (code == EROFS) return fail("App storage is read-only.", code);
+            return fail("Could not create the temporary file.", code);
+        }
+        bool ok = true;
+        for (size_t pos = 0; pos < n;) {
+            const auto count = ::write(fd, host + pos, n - pos);
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) { ok = fail("File write failed.", errno); break; }
+            pos += size_t(count);
+        }
+        if (ok && fsync(fd)) ok = fail("File sync failed.", errno);
+        if (close(fd) && ok) ok = fail("File close failed.", errno);
+        if (ok && std::rename(temp, path)) ok = fail("File rename failed.", errno);
+        if (!ok) { std::remove(temp); return false; }
+        preview::ServerAddress verified{};
+        if (!read(path, verified)) return false;
+        if (std::strcmp(host, verified.host)) return fail("File verification failed.");
+        message_[0] = 0;
+        return true;
+    }
+public:
+    AddressStore(const char* root, int user) {
+        if (user <= 0) {
+            fail("No active user. Reopen RomMBridge after signing in.");
+            return;
+        }
+        if (!root || !*root || std::strlen(root) + sizeof "/server-v1-00000000.txt" > sizeof path_) {
+            fail("Invalid settings directory.");
+            return;
+        }
+        std::snprintf(path_, sizeof path_, "%s/server-v1-%08x.txt", root, unsigned(user));
+        std::snprintf(probe_, sizeof probe_, "%s/check-v1-%08x.txt", root, unsigned(user));
+        if (!read(path_, saved_, true)) readable_ = false;
+    }
+    bool readable() const { return readable_ && *path_; }
+    const preview::ServerAddress& saved() const { return saved_; }
+    const char* status() const {
+        if (*message_) return message_;
+        if (*saved_.host) return "Server address saved on this console. Pairing is temporary.";
+        return "Press Options to test storage, or Square after connecting to save the address.";
+    }
+    bool test() {
+        if (!writeVerified(probe_, "storage.invalid")) return false;
+        if (std::remove(probe_)) return fail("Test file cleanup failed.", errno);
+        std::snprintf(message_, sizeof message_, "Storage test passed. The test file was removed.");
+        return true;
+    }
+    bool remember(const preview::ServerAddress& address) {
+        if (!writeVerified(path_, address.host)) return false;
+        readable_ = true;
+        saved_ = address;
+        return true;
+    }
+};
+}

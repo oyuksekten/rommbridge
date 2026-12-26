@@ -30,7 +30,7 @@ case "${1:-starter}" in
         fi
         if [ "$1" = sdl-library ]; then
             name=RomMBridgeSDLLibrary
-            files+=(ps5/standalone/{session.cpp,session.hpp,art.hpp,preferences.hpp} shared/stb/stb_image.h shared/ui/ps/{browser.cpp,browser.hpp,tv_paint.hpp}
+            files+=(ps5/standalone/{session.cpp,session.hpp,art.hpp,preferences.hpp} shared/stb/stb_image.h shared/ui/ps/{browser.cpp,browser.hpp,tv_paint.hpp,address_store.hpp}
                     shared/qrcodegen/{qrcodegen.c,qrcodegen.h} core/include/rb/{view_keys,tv_files}.hpp)
         fi
         cp -R "$repo/ps5/prefix/include/SDL2" src/

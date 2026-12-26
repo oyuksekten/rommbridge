@@ -75,6 +75,9 @@ rb::preview::CheckResult rb::preview::heartbeat(const ServerAddress& target) {
 }
 #endif
 
+#ifdef RB_TV_SERVICE
+#include "tv_service_ui.hpp"
+#else
 int main() {
     using namespace rb::sdl_memory;
     assert(!zeroed(SIZE_MAX, 2));
@@ -506,3 +509,4 @@ int main() {
     for (auto& slot : slots) assert(!slot.used);
     std::puts("SDL screens, navigation, focus, cancellation and explicit close passed.");
 }
+#endif
