@@ -641,6 +641,7 @@ private:
                              sceKernelDelayThread(20'000);
                          }
                      },
+                 .closeFiles = [this] { files_.drop(); },
                  .unlock = [this] { lock_switch(false); },
                  // Only when no thread can hang in the stick: this one would wait for it too, and the app never end. So the log can miss
                  // these lines.
@@ -654,11 +655,13 @@ private:
                          disk::sync(own);
                          if (other != own) disk::sync(other);
                      },
-                 .start = [this](const rb::GameStart& game) { starter_.start(game); },
+                 .start = [this](const rb::GameStart& game) { return starter_.start(game); },
                  .sayFailed =
-                     [this] {
+                     [this](const char* text) {
                          shell_->forget();
-                         for (const int64_t from = now(); now() - from < failureShown && !exitAsked;) show_message(didNotStart, false);
+                         const int64_t from = now();
+                         do show_message(text, false);  // once at least: it stays on the screen when the end hangs
+                         while (now() - from < failureShown && !exitAsked);
                      },
                  .exit = [] { sceKernelExitGame(); }},
                 ended, game_ ? &*game_ : nullptr);

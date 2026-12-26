@@ -3,6 +3,8 @@
 #include "ending.hpp"
 
 #include <algorithm>
+#include <semaphore>
+#include <thread>
 #include <vector>
 
 using rb::GameStart;
@@ -17,17 +19,23 @@ GameStart a_disc() {
 
 struct Ending {
     Strings done;
-    std::function<void(const GameStart&)> start = [this](const GameStart&) { done.push_back("start"); };
+    bool ended = true;  // the thread of the start
+    std::function<bool(const GameStart&)> start = [this](const GameStart&) {
+        done.push_back("start");
+        return ended;
+    };
     LastSteps steps() {
         const auto step = [this](const char* name) { return [this, name] { done.push_back(name); }; };
-        return {.letGo = step("let go"), .screenOn = step("screen"), .unlock = step("unlock"), .writeLog = step("log"), .sync = step("sync"),
-                .start = [this](const GameStart& game) { start(game); }, .sayFailed = step("say"), .exit = step("exit")};
+        return {.letGo = step("let go"), .screenOn = step("screen"), .closeFiles = step("close"), .unlock = step("unlock"), .writeLog = step("log"), .sync = step("sync"),
+                .start = [this](const GameStart& game) { return start(game); },
+                .sayFailed = [this](const char* text) { done.push_back(text == std::string(didNotStart) ? "say" : text == std::string(startHangs) ? "say hold" : text); },
+                .exit = step("exit")};
     }
 };
 
 struct Ark {
     Strings done, lines;
-    int answer = -1, ended = 0;
+    int answer = -1, error = 0;
     bool answers = true;
     int waited = 0;
     GameStarter starter{{.discType = [this](int type) { done.push_back("type " + std::to_string(type)); },
@@ -42,7 +50,7 @@ struct Ark {
                              [this](const std::function<void()>& run, int milliseconds) {
                                  waited = milliseconds;
                                  if (answers) run();
-                                 return ended;
+                                 return GameStarter::Run{error, answers};
                              },
                          .log = [this](const char* line) { lines.push_back(line); }}};
 };
@@ -62,7 +70,45 @@ TEST(a_game_starts_last) {
     Ending app;
     const GameStart game = a_disc();
     end_app(app.steps(), true, &game);
-    CHECK((app.done == Strings{"let go", "screen", "log", "sync", "unlock", "start", "log", "say", "exit"}));
+    CHECK((app.done == Strings{"let go", "screen", "close", "log", "sync", "unlock", "start", "log", "say", "exit"}));
+}
+
+// Its thread can hold the stick's driver, so nothing may ask for the stick any more. The end itself can hang too: the text comes first.
+TEST(a_start_that_still_runs) {
+    Ending app;
+    app.ended = false;
+    const GameStart game = a_disc();
+    end_app(app.steps(), true, &game);
+    CHECK((app.done == Strings{"let go", "screen", "close", "log", "sync", "unlock", "start", "say hold", "exit"}));
+}
+
+// The same with a thread that really is still in the PSP's call.
+TEST(a_thread_that_hangs) {
+    std::binary_semaphore inside{0}, letGo{0};
+    std::thread thread;
+    Strings lines;
+    GameStarter starter({.discType = [](int) {}, .driver = [](int) {}, .disc = [](const char*) {},
+                         .load =
+                             [&](const GameStart&) {
+                                 inside.release();
+                                 letGo.acquire();
+                                 return -1;
+                             },
+                         .run =
+                             [&](const std::function<void()>& run, int) {
+                                 thread = std::thread(run);
+                                 inside.acquire();
+                                 return GameStarter::Run{static_cast<int>(0x800201A8), false};
+                             },
+                         .log = [&](const char* line) { lines.push_back(line); }});
+    Ending app;
+    app.start = [&](const GameStart& game) { return starter.start(game); };
+    const GameStart game = a_disc();
+    end_app(app.steps(), true, &game);
+    CHECK((app.done == Strings{"let go", "screen", "close", "log", "sync", "unlock", "say hold", "exit"}));
+    CHECK((lines == Strings{"FAIL the game didn't start: no answer, its thread: 0x800201a8"}));
+    letGo.release();
+    thread.join();
 }
 
 TEST(no_game_starts_over_a_thread_that_still_runs) {
@@ -76,7 +122,7 @@ TEST(the_psp_refuses) {
     Ark ark;
     ark.answer = static_cast<int>(0x80020148);
     const GameStart game = a_disc();
-    ark.starter.start(game);
+    CHECK(ark.starter.start(game));
     CHECK((ark.done == Strings{"type 16", "driver 3", "disc ms0:/ISO/Alpha.iso", "load ms0:/ISO/Alpha.iso", "driver 0", "disc "}));
     CHECK((ark.lines == Strings{"FAIL the game didn't start: the PSP refused it, 0x80020148"}));
 }
@@ -90,9 +136,9 @@ TEST(no_disc_for_the_others) {
 TEST(no_answer) {
     Ark ark;
     ark.answers = false;
-    ark.ended = static_cast<int>(0x800201A8);
+    ark.error = static_cast<int>(0x800201A8);
     const GameStart game = a_disc();
-    ark.starter.start(game);
+    CHECK(!ark.starter.start(game));
     CHECK(ark.waited == 30'000 && (ark.done == Strings{"driver 0", "disc "}));
     CHECK((ark.lines == Strings{"FAIL the game didn't start: no answer, its thread: 0x800201a8"}));
 }

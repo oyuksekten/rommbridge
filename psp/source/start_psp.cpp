@@ -1,6 +1,7 @@
 #include "start_psp.hpp"
 
 #include <pspkernel.h>
+#include <pspkerror.h>
 #include <psploadexec_kernel.h>
 #include <systemctrl.h>
 #include <systemctrl_ark.h>
@@ -26,13 +27,22 @@ int load(const rb::GameStart& game) {
     return sctrlKernelLoadExecVSHWithApitype(game.apitype, game.file.c_str(), &parameters);
 }
 
-int run(const std::function<void()>& what, int milliseconds) {
+bool has_ended(SceUID thread) {
+    SceKernelThreadInfo info = {};
+    info.size = sizeof info;
+    const int code = sceKernelReferThreadStatus(thread, &info);
+    if (code < 0) return code == static_cast<int>(SCE_KERNEL_ERROR_UNKNOWN_THID);
+    return (info.status & (PSP_THREAD_STOPPED | PSP_THREAD_KILLED)) != 0;
+}
+
+GameStarter::Run run(const std::function<void()>& what, int milliseconds) {
     running = &what;
     const SceUID thread = sceKernelCreateThread("rb-start", run_it, 30, 0x8000, THREAD_ATTR_USER, nullptr);
-    if (thread < 0) return thread;
-    if (const int code = sceKernelStartThread(thread, 0, nullptr); code < 0) return code;
+    if (thread < 0) return {thread, true};
+    if (const int code = sceKernelStartThread(thread, 0, nullptr); code < 0) return {code, true};
     SceUInt timeout = static_cast<SceUInt>(milliseconds) * 1000;
-    return sceKernelWaitThreadEnd(thread, &timeout);
+    const int code = sceKernelWaitThreadEnd(thread, &timeout);
+    return {code, has_ended(thread)};
 }
 
 }  // namespace

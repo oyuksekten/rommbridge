@@ -550,6 +550,8 @@ inline std::vector<Shot> all_shots() {
         end.waiting = false;
         end.warns = true;
         shots.push_back({"play-failed", end, {.wifi = {}}, {}});
+        end.message = startHangs;
+        shots.push_back({"play-hangs", end, {.wifi = {}}, {}});
     }
 
     // ---- Settings
