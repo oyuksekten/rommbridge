@@ -52,14 +52,18 @@ size_t to_go(const std::vector<Item>&);  // those that are waiting or on their w
 std::string item_name(const Item&);
 // "less than a minute", "about 14 min" or "about 1 h 5 min".
 std::string duration_text(uint64_t seconds);
+#ifndef RB_PSP
 // "About 18 min: 16 to download, 2 to check". The parts always make the whole.
 std::string expected_text(const JobSeconds&);
+#endif
 // "10 ready, 2 need attention" when all is finished.
 std::string queue_text(const std::vector<Item>&);
 // bytesPerSecond: of the download or the check, 0 when it isn't known. stalled: no byte has come for a while.
 Row item_row(const Item&, uint64_t bytesPerSecond, bool stalled = false);
+#ifndef RB_PSP
 // The same on the PS3, with the time: a game on its way has two bars, for all of it and for its step.
 Row timed_row(const Item&, WholeJob&, const Speeds&, uint64_t bytesPerSecond, bool stalled);
+#endif
 // The same in two or three words, such as "Downloading, 45%". For an item that isn't finished.
 std::string item_state(const Item&);
 // The files of an unfinished item that has several: at most 4 lines, around the file that is on its way.

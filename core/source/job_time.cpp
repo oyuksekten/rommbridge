@@ -1,3 +1,5 @@
+// Only for the PS3: a PSP has other texts, and little memory.
+#ifndef RB_PSP
 #include "job_time.hpp"
 
 #include "text.hpp"
@@ -179,3 +181,4 @@ bool StepTimer::look(const std::vector<Item>& items, uint64_t second, Speeds& sp
 }
 
 }  // namespace rb
+#endif

@@ -440,7 +440,9 @@ public:
         }
 #endif
         refresh();
+#ifndef RB_PSP
         follow_options();
+#endif
         run_after_question();
         if (!answers_.empty()) return;  // the open question comes first
         const Account account = account_now();
@@ -3181,7 +3183,11 @@ private:
             case Screen::Downloads: return key_on_downloads(key);
             case Screen::Settings: return key_on_settings(key);
             case Screen::Sort: return key_on_sort(key);
+#ifdef RB_PSP
+            case Screen::Options: return;  // it has a page of its own for this
+#else
             case Screen::Options: return key_on_options(key);
+#endif
             case Screen::Summary: return key_on_summary(key);
             case Screen::Question: return key_on_question(key);
             case Screen::Own: return;  // above
@@ -4824,7 +4830,9 @@ private:
     }
 
     void key_on_downloads(Key key) {
-        if (!sideMenu) return key_on_tab_downloads(key);
+#ifdef RB_PSP
+        key_on_tab_downloads(key);
+#else
         Page& shown = page(Screen::Downloads);
         if (key == Key::Downloads) return close_downloads();
         if (key == Key::Back) return downloads_go_back() ? close_downloads() : open_menu();
@@ -4837,8 +4845,10 @@ private:
         if (item.state == State::Paused) resume_one(item.id);
         else if (item.state != State::Ready) queue_.pause(item.id);
         refresh();
+#endif
     }
 
+#ifndef RB_PSP
     void open_options(const Item& item) {
         OptionsCard card{.id = item.id};
         Page shown{item_name(item), "", {}};
@@ -4867,6 +4877,7 @@ private:
         options_.reset();
         refresh();
     }
+#endif
 
     // "Pause all" stays in the queue after its last paused game is gone. The player can't see that, and new downloads
     // would never start.
@@ -5978,7 +5989,6 @@ private:
     static bool changes_are_lost() { return false; }
     static std::string next_try_text() { return {}; }
     static void name_consoles(std::vector<Item>&) {}
-    static void key_on_tab_downloads(Key) {}
     static std::string time_for(const Game&) { return {}; }
     static std::string in_list(const Item& item) { return item_state(item); }
     static void finish_view(View&, Screen) {}

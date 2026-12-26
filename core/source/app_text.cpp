@@ -232,6 +232,7 @@ std::string duration_text(uint64_t seconds) {
     return seconds < 60 ? "less than a minute" : "about " + minutes_text((seconds + 30) / 60);
 }
 
+#ifndef RB_PSP
 std::string expected_text(const JobSeconds& time) {
     if (time.all() < 60) return "Less than a minute";
     const uint64_t total = (time.all() + 30) / 60;
@@ -306,6 +307,7 @@ Row timed_row(const Item& item, WholeJob& whole, const Speeds& speeds, uint64_t 
     if (!then.empty()) step.then = "Then: " + then;
     return row;
 }
+#endif
 
 std::string item_state(const Item& item) {
     switch (item.state) {
