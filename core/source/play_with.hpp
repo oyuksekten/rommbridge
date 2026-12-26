@@ -55,13 +55,14 @@ struct PlayConsole {
     std::string slug, name;
     std::vector<Program> programs = {};  // that are installed for it
     std::string set = {};                // see PlayChoices::of
+    std::string gone = {};               // the name of the set program, when it isn't one of those
 };
 // It waits until fill.
 class PlaySettingsPage final : public OwnPage {
 public:
     PlaySettingsPage(std::string_view drive, std::function<void(const PlayConsole&)> choose);
-    // Only those are shown for which there is something to choose, or that have a setting.
-    void fill(std::vector<PlayConsole>);
+    // Only those are shown for which there is something to choose, or that have a setting. homeLoaded: whether these are all.
+    void fill(std::vector<PlayConsole>, bool homeLoaded);
     void set(const std::string& slug, const std::string& id);
 
     Keys keys() const override { return consoles_.empty() ? Keys() : Keys{{Key::Ok, "Change"}}; }
@@ -72,6 +73,7 @@ private:
 
     std::vector<PlayConsole> consoles_;
     std::function<void(const PlayConsole&)> choose_;
+    bool homeLoaded_ = true;
 };
 
 // The programs for one of them.

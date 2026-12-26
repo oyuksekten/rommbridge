@@ -1,6 +1,7 @@
 #include "play_with.hpp"
 
 #ifdef RB_PSP
+#include "app_text.hpp"
 #include "place_names.hpp"
 #include "text.hpp"
 
@@ -81,7 +82,7 @@ PlayWithPage::PlayWithPage(const std::string& game, Programs found, const std::s
     page_.title = game;
     page_.detail = "Play with";
     if (const Program* const other = find(found.others, set)) page_.message = other->name + " can't open this file.";
-    else if (!set.empty()) page_.message = program_name(set) + " isn't there now.";
+    else if (!found.gone.empty()) page_.message = found.gone + " isn't there now.";
     if (!page_.message.empty()) page_.shown = 6;
     std::vector<Row> rows;
     for (const Program& program : programs_) rows.push_back(row_of(program));
@@ -102,8 +103,9 @@ PlaySettingsPage::PlaySettingsPage(std::string_view drive, std::function<void(co
     waiting_ = true;
 }
 
-void PlaySettingsPage::fill(std::vector<PlayConsole> consoles) {
+void PlaySettingsPage::fill(std::vector<PlayConsole> consoles, bool homeLoaded) {
     consoles_ = std::move(consoles);
+    homeLoaded_ = homeLoaded;
     list();
     waiting_ = false;
 }
@@ -121,10 +123,12 @@ void PlaySettingsPage::list() {
     for (const PlayConsole& console : consoles_) {
         const Program* const program = find(console.programs, console.set);
         rows.push_back({.text = console.name,
-                        .detail = console.set.empty() ? askEachTime : program ? program->name : program_name(console.set) + ", isn't there"});
+                        .detail = console.set.empty() ? askEachTime : program ? program->name : console.gone + ", isn't there"});
     }
     page_.shown = 6;  // below the message
-    page_.message = rows.empty() ? "No console has more than one program to choose from." : "The program that Play starts a console's games with.";
+    page_.message = !rows.empty() ? "The program that Play starts a console's games with."
+                    : homeLoaded_ ? "No console has more than one program to choose from."
+                                  : noConsolesYet;
     set_rows(page_, std::move(rows));
 }
 
@@ -142,7 +146,7 @@ PickProgramPage::PickProgramPage(const PlayConsole& console, std::function<void(
         ids_.push_back(program.id);
     }
     if (!console.set.empty() && !find(console.programs, console.set)) {
-        page_.message = program_name(console.set) + " isn't there now.";
+        page_.message = console.gone + " isn't there now.";
         page_.shown = 6;
     }
     set_rows(page_, std::move(rows));

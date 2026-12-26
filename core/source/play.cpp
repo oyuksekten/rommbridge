@@ -46,6 +46,19 @@ constexpr std::string_view sharedEndings = "bin lnx";
 constexpr std::pair<std::string_view, std::string_view> databases[] = {
     {"genesis", "Sega - Mega Drive - Genesis"}, {"lynx", "Atari - Lynx"}, {"atari2600", "Atari - 2600"}, {"atari5200", "Atari - 5200"}};
 
+// Of the consoles whose games are placed: see places_psp.cpp.
+constexpr std::pair<std::string_view, std::string_view> consoleNames[] = {
+    {"gb", "Game Boy"},           {"gbc", "Game Boy Color"},
+    {"gba", "Game Boy Advance"},  {"nes", "NES"},
+    {"famicom", "Famicom"},       {"fds", "Famicom Disk System"},
+    {"snes", "Super Nintendo"},   {"sfam", "Super Famicom"},
+    {"genesis", "Mega Drive"},    {"sms", "Master System"},
+    {"gamegear", "Game Gear"},    {"sg1000", "SG-1000"},
+    {"wonderswan", "WonderSwan"}, {"wonderswan-color", "WonderSwan Color"},
+    {"lynx", "Atari Lynx"},       {"atari7800", "Atari 7800"},
+    {"tg16", "PC Engine"},        {"neo-geo-pocket", "Neo Geo Pocket"},
+    {"neo-geo-pocket-color", "Neo Geo Pocket Color"}};
+
 std::string name_of(const std::string& path) { return path.substr(path.rfind('/') + 1); }
 std::string folder_of(const std::string& path) { return path.substr(0, path.rfind('/')); }
 bool on_go(std::string_view path) { return path.starts_with("ef0:"); }
@@ -341,10 +354,21 @@ bool can_start(std::string_view slug) { return has_word("psp psx", slug) || need
 std::string play_text(std::string_view slug, bool zip) {
     return needs_program(slug) ? "Play opens it in " + programs_text(slug, zip) + "." : "";
 }
-std::string program_name(std::string_view id) {
+std::string_view console_name(std::string_view slug) {
+    const auto found = std::ranges::find(consoleNames, slug, [](const auto& one) { return one.first; });
+    return found == std::end(consoleNames) ? "" : found->second;
+}
+std::string program_name(Files& files, CoreInfos& infos, std::string_view id) {
     for (const Own& own : ownPrograms)
         if (id == own.id) return std::string(own.name);
-    return std::string(retro) + ": " + std::string(id.substr(std::min(id.size(), coreId.size())));
+    const std::string core(id.substr(std::min(id.size(), coreId.size()))), before = std::string(retro) + ": ";
+    // The drives don't mind that the id is in small letters.
+    for (const std::string& root : program_folders(files, games_drive()))
+        for (const std::string& name : names_in(files, root))
+            if (lower(name).starts_with(lower(retro)))
+                if (const CoreInfo* const info = infos.of(files, root + "/" + name, core); info && !info->name.empty()) return before + info->name;
+    const auto known = std::ranges::find(knownCores, core, &KnownCore::core);
+    return before + (known == std::end(knownCores) ? core : std::string(known->name));
 }
 bool is_program_id(std::string_view id) {
     if (std::ranges::contains(ownPrograms, id, &Own::id)) return true;
@@ -355,7 +379,7 @@ GameFiles find_game_files(Files& files, const Rom& rom, const Placement& placed,
     return needs_program(rom.platformSlug) ? retro_files(files, rom.platformSlug, placed) : psp_files(files, placed, found);
 }
 
-Programs find_programs(Files& files, CoreInfos& infos, const Rom& rom, const GameFile& game) {
+Programs find_programs(Files& files, CoreInfos& infos, const Rom& rom, const GameFile& game, std::string_view set) {
     const std::string& slug = rom.platformSlug;
     const Wanted file = wanted_for(rom, game.path), any = any_game_of(slug);
     Programs found;
@@ -365,6 +389,7 @@ Programs find_programs(Files& files, CoreInfos& infos, const Rom& rom, const Gam
     for (const Installation& one : all.programs)
         (takes(one.takes, file) ? found.programs : found.others).push_back(one.program);
     if (found.programs.empty()) found.problem = missing_text(slug, game, file.zip, all);
+    if (!set.empty() && !all.has(set)) found.gone = program_name(files, infos, set);
     return found;
 }
 

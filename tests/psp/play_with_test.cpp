@@ -92,7 +92,7 @@ TEST(the_page_before_a_game) {
     used.clear();
     press(page, Key::Search);
     CHECK(used.empty());
-    CHECK(rb::PlayWithPage("Alpha", {.programs = {gpsp}}, "core vba", use).page().message == "RetroArch: vba isn't there now.");
+    CHECK(rb::PlayWithPage("Alpha", {.programs = {gpsp}, .gone = "RetroArch: VBA"}, "core vba", use).page().message == "RetroArch: VBA isn't there now.");
     CHECK(rb::PlayWithPage("Alpha", {.programs = {gpsp}, .others = {adhoc}}, "gbadhoc", use).page().message == "GBAdhoc can't open this file.");
 }
 
@@ -103,11 +103,12 @@ TEST(the_page_in_settings) {
     page.fill({{"gb", "Game Boy", {adhoc, mgba}, ""},
                {"gba", "Game Boy Advance", {adhoc, gpsp}, "core gpsp"},
                {"nes", "NES", {gpsp}, ""},
-               {"snes", "SNES", {}, "core snes9x2005"},
+               {"snes", "SNES", {}, "core snes9x2005", "RetroArch: Snes9x 2005"},
                {"gbc", "Game Boy Color", {mgba}, ""},
-               {"lynx", "Lynx", {}, ""}});
+               {"lynx", "Lynx", {}, ""}},
+              true);
     CHECK(!page.waiting());
-    CHECK((details(page) == Strings{"Game Boy: Ask each time", "Game Boy Advance: RetroArch: gpSP", "SNES: RetroArch: snes9x2005, isn't there",
+    CHECK((details(page) == Strings{"Game Boy: Ask each time", "Game Boy Advance: RetroArch: gpSP", "SNES: RetroArch: Snes9x 2005, isn't there",
                                     "Game Boy Color: Ask each time"}));
     page.move(1);
     press(page, Key::Ok);
@@ -116,8 +117,15 @@ TEST(the_page_in_settings) {
     CHECK(details(page)[1] == "Game Boy Advance: GBAdhoc" && page.page().cursor == 1);
     page.set("snes", "");
     CHECK(details(page).size() == 3);
-    page.fill({});
+    page.fill({}, true);
     CHECK(page.page().rows.empty() && page.page().message == "No console has more than one program to choose from." && page.keys().empty());
+    page.fill({}, false);
+    CHECK(page.page().message == "Your consoles aren't loaded yet. Open Home first.");
+    // One that has a setting is there all the same, until it has none.
+    page.fill({{"snes", "SNES", {}, "gbadhoc", "GBAdhoc"}}, false);
+    CHECK(page.page().rows.size() == 1 && page.page().message == "The program that Play starts a console's games with.");
+    page.set("snes", "");
+    CHECK(page.page().message == "Your consoles aren't loaded yet. Open Home first.");
 }
 
 TEST(the_programs_of_one_console) {
@@ -131,8 +139,8 @@ TEST(the_programs_of_one_console) {
     page.move(-1);
     press(page, Key::Ok);
     CHECK(picked.empty());
-    const rb::PickProgramPage gone({"gba", "Game Boy Advance", {adhoc}, "core gpsp"}, pick);
-    CHECK(gone.page().cursor == 0 && gone.page().message == "RetroArch: gpsp isn't there now.");
+    const rb::PickProgramPage gone({"gba", "Game Boy Advance", {adhoc}, "core gpsp", "RetroArch: gpSP"}, pick);
+    CHECK(gone.page().cursor == 0 && gone.page().message == "RetroArch: gpSP isn't there now.");
 }
 
 TEST_MAIN

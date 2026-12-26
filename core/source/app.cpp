@@ -5475,7 +5475,12 @@ private:
         if (!needs_program(rom.platformSlug)) return prepare_start(screen, rom, file, {});
         const auto look = [this, rom, file] {
             load_play_choices();
-            return find_programs(files_, coreInfos_, rom, file);
+            std::string set;
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                set = playChoices_.of(rom.platformSlug);
+            }
+            return find_programs(files_, coreInfos_, rom, file, set);
         };
         look_for_play(screen, look, [this, rom, file](Screen at, const Programs& found) {
             const std::string set = playChoices_.of(rom.platformSlug);
@@ -5565,27 +5570,34 @@ private:
                 consoles.push_back({.slug = slug, .name = name, .set = playChoices_.of(slug)});
         };
         for (const Console& console : consoles_) add(console.platform.slug, console.platform.name);
-        for (const std::string& slug : playChoices_.consoles()) add(slug, slug);
+        for (const std::string& slug : playChoices_.consoles()) add(slug, std::string(console_name(slug)));
         return consoles;
     }
     void open_play_settings() {
         later([this, visit = ownVisit_] {
             const bool before = drive_is_there();
             load_play_choices();
-            std::vector<std::string> slugs;
+            std::vector<PlayConsole> consoles;
+            bool homeLoaded = false;
             {
                 const std::lock_guard<Lock> guard(lock_);
-                for (const PlayConsole& console : consoles_to_play()) slugs.push_back(console.slug);
+                consoles = consoles_to_play();
+                homeLoaded = !consoles_.empty();
             }
+            std::vector<std::string> slugs;
+            for (const PlayConsole& console : consoles) slugs.push_back(console.slug);
             auto programs = programs_of(files_, coreInfos_, slugs);
+            for (PlayConsole& console : consoles) {
+                console.programs = std::move(programs[console.slug]);
+                if (!console.set.empty() && !std::ranges::contains(console.programs, console.set, &Program::id))
+                    console.gone = program_name(files_, coreInfos_, console.set);
+            }
             const bool there = before && drive_is_there();
             const std::lock_guard<Lock> guard(lock_);
             PlaySettingsPage* const shown = own_page<PlaySettingsPage>();
             if (!shown || visit != ownVisit_) return;
             if (!there) return shown->fail(about_drive("The " RB_STORAGE " can't be read now.", drive()));
-            std::vector<PlayConsole> consoles = consoles_to_play();
-            for (PlayConsole& console : consoles) console.programs = std::move(programs[console.slug]);
-            shown->fill(std::move(consoles));
+            shown->fill(std::move(consoles), homeLoaded);
         });
         own_.push_back(std::make_unique<PlaySettingsPage>(drive(), [this](const PlayConsole& console) {
             own_.push_back(std::make_unique<PickProgramPage>(console, [this, slug = console.slug](const std::string& id) {
@@ -6359,7 +6371,6 @@ private:
     static constexpr char foldersText[] = "Folders";
     static constexpr char coversText[] = "Lists and covers";
     static constexpr char playText[] = "Play with";
-    static constexpr char noConsolesYet[] = "Your consoles aren't loaded yet. Open Home first.";
     static inline const std::string searchAll = "Search all consoles";
 
     Files& files_;

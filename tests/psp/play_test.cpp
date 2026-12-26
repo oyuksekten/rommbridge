@@ -322,6 +322,21 @@ TEST(a_core_on_both_drives) {
     CHECK(found.size() == 2 && found[0].file.starts_with("ef0:") && found[1].file.starts_with("ms0:"));
 }
 
+TEST(the_name_of_a_program_that_is_gone) {
+    Psp psp;
+    psp.put("ms0:/ROMs/gba/Alpha.gba");
+    psp.core("mgba", "mGBA", "gba");
+    psp.core("gpsp", "gpSP", "gba");
+    const auto gone = [&](const std::string& set) {
+        return rb::find_programs(psp.files, psp.infos, psp.rom("gba", {"Alpha.gba"}), psp.file("ms0:/ROMs/gba/Alpha.gba"), set).gone;
+    };
+    CHECK(gone("").empty() && gone("core gpsp").empty() && gone("gbadhoc") == "GBAdhoc");
+    psp.files.files.erase("ms0:/PSP/GAME/CAT_EMULATORS/retroarch/cores/gpsp_libretro.PBP");
+    CHECK(gone("core gpsp") == "RetroArch: gpSP");
+    // Without its info file only what we know, or the name of its file.
+    CHECK(gone("core snes9x2005") == "RetroArch: Snes9x 2005" && gone("core other") == "RetroArch: other");
+}
+
 TEST(each_info_file_is_read_once) {
     Psp psp;
     psp.put("ms0:/ROMs/gba/Alpha.gba");
@@ -410,6 +425,9 @@ TEST(names_that_the_psp_refuses) {
 TEST(which_consoles) {
     for (const char* slug : {"psp", "psx", "gb", "gbc", "gba", "snes", "sfam", "nes", "famicom", "genesis", "sms", "gamegear", "fds", "tg16", "lynx"})
         CHECK(rb::can_start(slug) && rb::needs_program(slug) == !std::string_view(slug).starts_with("ps"));
+    for (const char* slug : {"gb", "gbc", "gba", "nes", "famicom", "fds", "snes", "sfam", "genesis", "sms", "gamegear", "sg1000", "wonderswan",
+                             "wonderswan-color", "lynx", "atari7800", "tg16", "neo-geo-pocket", "neo-geo-pocket-color"})
+        CHECK(rb::needs_program(slug) && !rb::console_name(slug).empty());
     for (const char* slug : {"n64", "atari2600", "ps3", ""}) CHECK(!rb::can_start(slug) && !rb::needs_program(slug));
     CHECK(rb::play_text("gba", false) == "Play opens it in GBAdhoc or RetroArch." && rb::play_text("gba", true) == "Play opens it in RetroArch.");
     CHECK(rb::play_text("genesis", true) == "Play opens it in PicoDrive or RetroArch." && rb::play_text("nes", false) == "Play opens it in RetroArch.");

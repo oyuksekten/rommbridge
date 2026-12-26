@@ -38,6 +38,7 @@ std::string shown_address(std::string_view url);
 std::string shown_server(std::string_view origin);
 
 inline constexpr char outOfMemory[] = "The " RB_DEVICE " ran out of memory. Try again.";
+inline constexpr char noConsolesYet[] = "Your consoles aren't loaded yet. Open Home first.";  // on a PSP
 std::string certificate_text(std::string_view origin);
 // What to tell the player when the server at `origin` didn't give what was asked. Not for Ok, SignedOut and TooOld.
 std::string problem_text(Api, std::string_view origin);

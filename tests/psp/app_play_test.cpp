@@ -222,7 +222,7 @@ TEST(the_program_that_was_set_is_gone) {
     psp.files.files.erase(other);
     // Never another one without asking, also when it is the only one.
     psp.press(Key::Ok);
-    CHECK(psp.asks_which() && psp.message() == "RetroArch: gpsp isn't there now." && (psp.row_texts() == Strings{"GBAdhoc"}));
+    CHECK(psp.asks_which() && psp.message() == "RetroArch: gpSP isn't there now." && (psp.row_texts() == Strings{"GBAdhoc"}));
     psp.press(Key::Ok);
     CHECK(psp.wanted()->kind == StartKind::GbAdhoc && psp.setting() == "play with 1\ngba\tcore gpsp\n");
     psp.put(core, "core");
@@ -483,9 +483,9 @@ TEST(settings_for_play_without_the_program_or_the_stick) {
     psp.put(playFile, "play with 1\nsnes\tcore gone\ngb\tgbadhoc\n");
     psp.open_pocket();
     psp.to_tab("Settings").go_to("Play with").press(Key::Ok);
-    // gb isn't on Home.
-    CHECK((psp.row_texts() == Strings{"Game Boy Advance", "gb", "snes"}));
-    CHECK(row(psp.view(), "snes").detail == "RetroArch: gone, isn't there" && row(psp.view(), "gb").detail == "GBAdhoc");
+    // The last two aren't on Home.
+    CHECK((psp.row_texts() == Strings{"Game Boy Advance", "Game Boy", "Super Nintendo"}));
+    CHECK(row(psp.view(), "Super Nintendo").detail == "RetroArch: gone, isn't there" && psp.view().rows[1].detail == "GBAdhoc");
     psp.press(Key::Back);
     psp.files.losePowerAt = psp.files.calls + 1;
     psp.press(Key::Ok);
@@ -494,6 +494,26 @@ TEST(settings_for_play_without_the_program_or_the_stick) {
     psp.press(Key::Back);
     psp.press(Key::Ok);
     CHECK(psp.view().rows.size() == 3);
+}
+
+// The name that the list had, for as long as it can be found.
+TEST(settings_for_a_program_that_is_gone) {
+    Player psp;
+    psp.put(playFile, "play with 1\ngba\tcore gpsp\n");
+    psp.open_pocket();
+    psp.files.files.erase("ms0:/PSP/GAME/RETROARCH/cores/gpsp_libretro.PBP");
+    psp.to_tab("Settings").go_to("Play with").press(Key::Ok);
+    CHECK(row(psp.view(), "Game Boy Advance").detail == "RetroArch: gpSP, isn't there");
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "Game Boy Advance" && psp.message() == "RetroArch: gpSP isn't there now.");
+}
+
+TEST(settings_for_play_before_home_has_its_consoles) {
+    Player psp;
+    psp.site.nets[origin] = rb::Net::Offline;
+    psp.start();
+    psp.to_tab("Settings").go_to("Play with").press(Key::Ok);
+    CHECK(psp.view().title == "Play with" && psp.view().rows.empty() && psp.message() == "Your consoles aren't loaded yet. Open Home first.");
 }
 
 TEST(no_setting_where_the_psp_cannot_start_games) {

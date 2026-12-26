@@ -18,6 +18,8 @@ namespace rb {
 
 // Whether games of this console need another program: a retro console whose games are placed.
 bool needs_program(std::string_view slug);
+// For a console that needs one, when RomM's own name isn't known. Else empty.
+std::string_view console_name(std::string_view slug);
 // Whether the app can start games of this console at all. Of those that need a program also a zip.
 bool can_start(std::string_view slug);
 // For the game's page, such as "Play opens it in GBAdhoc or RetroArch." Empty for a game that needs no other program.
@@ -42,14 +44,15 @@ struct Program {
 struct Programs {
     std::vector<Program> programs = {};  // that take the file. Those that are known to work first, then by name
     std::vector<Program> others = {};    // for the same console, but not for this file
+    std::string gone = {};               // the name of the program that was set, when that is neither here nor above
     std::string problem = {};            // for the player, when none takes it
 };
-// Looks in PSP/GAME and its CAT_ folders on both drives. Only for a game that needs a program.
-Programs find_programs(Files&, CoreInfos&, const Rom&, const GameFile&);
+// Looks in PSP/GAME and its CAT_ folders on both drives. Only for a game that needs a program. set: the id of the setting, if any.
+Programs find_programs(Files&, CoreInfos&, const Rom&, const GameFile&, std::string_view set = {});
 // Those for any game of these consoles, by console.
 std::map<std::string, std::vector<Program>> programs_of(Files&, CoreInfos&, const std::vector<std::string>& slugs);
-// For an id whose program isn't there: "RetroArch: gpsp".
-std::string program_name(std::string_view id);
+// For an id whose program isn't there: "RetroArch: gpSP" while the core's info file still is, else "RetroArch: gpsp".
+std::string program_name(Files&, CoreInfos&, std::string_view id);
 bool is_program_id(std::string_view id);
 
 // Or the reason for the player. program: null for a PSP's own game. It isn't told that the drive is out: ask that before and after.
