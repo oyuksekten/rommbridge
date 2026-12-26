@@ -136,10 +136,6 @@ std::vector<Rom> LocalFilter::games_here() {
     return roms;
 }
 
-void LocalFilter::room(std::optional<uint64_t> bytes) {
-    if (bytes) room_ = bytes;
-}
-
 bool LocalFilter::matches(int id) const {
     const Fact* const known = fact(id);
     if (!known || known->out) return false;

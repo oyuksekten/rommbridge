@@ -133,6 +133,12 @@ private:
             right = write_to(right, 0, headerHeight, Style::SmallBold, accent, 100, std::string_view(detail).substr(number));
             right = write_to(right - 4, 0, headerHeight, Style::Small, quiet, 60, "chosen");
             right = write_to(right - 10, 0, headerHeight, Style::Small, quiet, 160, std::string_view(detail).substr(0, chosen));
+        } else if (const size_t games = detail.rfind(": "); view.kind == Kind::Library && !loads && games != detail.npos) {
+            // Of a filtered list. How many games there are stays whole.
+            const std::string_view all = detail;
+            const int end = right;
+            right = write_to(right, 0, headerHeight, Style::Small, quiet, 260, all.substr(games));
+            right = write_to(right, 0, headerHeight, Style::Small, quiet, 260 - (end - right), all.substr(0, games));
         } else if (!detail.empty()) {
             right = write_to(right, 0, headerHeight, Style::Small, quiet, view.kind == Kind::Game ? 180 : 260, detail);
         }
@@ -175,7 +181,7 @@ private:
             case Key::NextLetter: return {"", Symbol::Arrows, what};
             case Key::Downloads: return {"START", {}, what};
             case Key::ChangeView: return {"SELECT", {}, what};
-            case Key::Sort: return {"SELECT", {}, "hold: Sort"};
+            case Key::Sort: return {"SELECT", {}, what == "Sort" ? "hold: Sort" : "hold: Filter"};
             default: return {"L R", {}, what};
         }
     }
@@ -195,7 +201,7 @@ private:
     std::vector<Hint> hints(const View& view) const {
         std::vector<Hint> all;
         for (const auto& [key, what] : view.keys) {
-            // Beside the cover there is room for this one, and without games there is nothing to sort.
+            // Beside the cover there is room for this one. Without games there is nothing to sort, and the message tells of the filter.
             if (key == Key::Sort && (!view.asList || view.cells.empty())) continue;
             all.push_back(hint(key, what));
         }
@@ -378,7 +384,8 @@ private:
         if (!downloadable && !cell.state.empty()) what += (what.empty() ? "" : "\n") + cell.state;
         const std::vector<std::string> lines = wrap(Style::Small, widest, 2, what);
         write_lines(x, 192, 16, Style::Small, quiet, lines);
-        if (std::ranges::contains(view.keys, Key::Sort, &std::pair<Key, std::string>::first)) draw_hint(x, lines.size() > 1 ? 227 : 218, hint(Key::Sort, ""));
+        const auto sort = std::ranges::find(view.keys, Key::Sort, &std::pair<Key, std::string>::first);
+        if (sort != view.keys.end()) draw_hint(x, lines.size() > 1 ? 227 : 218, hint(Key::Sort, sort->second));
     }
     void draw_game_row(const rb::Cell& cell, Rect at, bool chosen, bool asList) {
         box(at, chosen);

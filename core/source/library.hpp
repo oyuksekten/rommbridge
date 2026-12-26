@@ -76,9 +76,9 @@ public:
         std::vector<int> ids;  // of all games in the part
     };
     // Another order can come at any time: the cursor stays on its game, and that where it is on the screen. When the game is gone,
-    // the cursor stays at its place. Games that are here stay, and `more` are added when they are near, marked as perhaps too old. When
-    // it throws, nothing has changed.
-    void order(RomOrder, std::vector<Game> more = {});
+    // the cursor stays at its place. Games that are here stay, and `more` are added when they are near, marked as perhaps too old unless
+    // they are fresh. When it throws, nothing has changed.
+    void order(RomOrder, std::vector<Game> more = {}, bool fresh = false);
     bool ordered() const { return ordered_; }
     const std::vector<int>& ids() const { return ids_; }
     // Those that would be missing around the cursor with this order.

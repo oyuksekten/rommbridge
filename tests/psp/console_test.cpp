@@ -185,10 +185,11 @@ TEST(sorting_on_a_psp) {
     psp.site.platforms = R"([{"id":7,"slug":"gba","name":"Game Boy Advance","rom_count":2}])";
     psp.site.games = {{11, "Alpha", "gba", {{111, "alpha.gba", 1000}}}, {12, "Beta", "gba", {{121, "beta.gba", 2000}}}};
     psp.start().open_platform("Game Boy Advance").press(Key::Sort);
-    const View card = psp.view();
-    CHECK(card.kind == Kind::Card && card.rows.size() == 6 && card.under.size() == 1);
-    for (const std::string& text : {all_text(card), all_text(card.under.at(0))}) CHECK(about_a_psp(text) && !has(text, "R3"));
-    psp.go_to("Largest first").press(Key::Ok);
+    const View page = psp.view();
+    CHECK(page.kind == Kind::Rows && about_a_psp(all_text(page)) && !has(all_text(page), "R3"));
+    psp.press(Key::Ok);
+    CHECK(psp.view().rows.size() == 6);
+    psp.press({Key::Back, Key::Back}).sort_by("Largest first");
     CHECK(psp.view().cells.at(0).name == "Beta");
     CHECK(psp.files.files.at(internal + "/sort.txt").data == "largest\n" && !psp.files.files.contains(usual + "/sort.txt"));
     psp.start().open_platform("Game Boy Advance");

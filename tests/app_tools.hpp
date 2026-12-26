@@ -425,6 +425,14 @@ struct Ps3 {
         CHECK(false);
         return *this;
     }
+    // Another order for the open list. On a PSP that of one console has a page for it, which shows the list when it closes.
+    Ps3& sort_by(const std::string& order) {
+        press(Key::Sort);
+        const bool ownPage = view().kind != Kind::Card;
+        if (ownPage) go_to("Sort by").press(Key::Ok);
+        go_to(order).press(Key::Ok);
+        return ownPage ? press(Key::Back) : *this;
+    }
     Ps3& open_platform(const std::string& name) { return go_to_tile(name).press(Key::Ok); }
     // From a page with a menu, also where Start does something else.
     Ps3& open_downloads() {

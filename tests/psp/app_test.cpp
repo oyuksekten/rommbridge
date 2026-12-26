@@ -268,11 +268,18 @@ TEST(sorting_works_in_the_psps_library) {
     psp.serve();
     psp.start();
     psp.open_library().press(Key::Sort);
-    CHECK(psp.view().kind == Kind::Card && psp.view().under.size() == 1 && about_a_psp(psp.view()));
+    CHECK(psp.view().title == "Sort and filter" && psp.view().detail == "PSP" && about_a_psp(psp.view()));
     psp.press(Key::NextTab);  // not from there
+    CHECK(psp.view().title == "Sort and filter" && row(psp.view(), "Sort by").detail == "Name A-Z");
+    psp.press(Key::Back).sort_by("Largest first");
+    CHECK(psp.view().kind == Kind::Library && psp.view().cells.at(0).name == "Beta" && psp.view().detail == "3 games");
+    // A search over all consoles has only the order, on a card.
+    psp.press(Key::Back).press(Key::Search).type("a").press(Key::Sort);
+    CHECK(psp.view().kind == Kind::Card && psp.view().under.size() == 1 && about_a_psp(psp.view()));
+    psp.press(Key::NextTab);
     CHECK(psp.view().kind == Kind::Card);
-    psp.go_to("Largest first").press(Key::Ok);
-    CHECK(psp.view().cells.at(0).name == "Beta");
+    psp.go_to("Name Z-A").press(Key::Ok);
+    CHECK(psp.view().kind == Kind::Library && psp.view().cells.at(0).name == "Gamma");
 }
 
 // ---- One game

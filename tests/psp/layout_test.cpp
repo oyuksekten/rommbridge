@@ -178,7 +178,7 @@ TEST(no_row_is_left_out) {
         }
 }
 
-// At the right of a row that opens a page, after its value: only on the first page of "Lists and covers".
+// At the right of a row that opens a page, after its value: on the first page of "Lists and covers" and on "Sort and filter".
 TEST(arrows) {
     const auto arrows_of = [](const std::vector<Piece>& pieces) {
         std::vector<Piece> arrows;
@@ -191,7 +191,9 @@ TEST(arrows) {
     for (const Shot& one : shots()) {
         const bool first = one.view.title == "Lists and covers";
         pages += first;
-        CHECK(arrows_of(laid_out(one.view, one.around)).size() == (first ? 2u : 0u));
+        const auto opens = static_cast<size_t>(std::ranges::count(one.view.rows, true, &Row::opens));
+        CHECK(arrows_of(laid_out(one.view, one.around)).size() == opens && (opens == 2 || !first));
+        CHECK(opens == 0 || first || one.view.title == "Sort and filter");
         if (!first) continue;
         for (const std::string& longer : {std::string(), std::string("Stopped, 123,456 covers left"), repeated("A long value ", 200)}) {
             View view = one.view;
@@ -302,7 +304,7 @@ TEST(hints_are_whole_and_in_their_order) {
                 if (key != Key::Sort) all.push_back(label);
             size_t at = 0;
             for (const std::string& hint : shown) {
-                if (hint == "Screen off" || hint == "hold: Sort") continue;
+                if (hint == "Screen off" || hint.starts_with("hold: ")) continue;
                 CHECK(at < all.size() && hint == all[at]);
                 ++at;
             }
@@ -311,8 +313,31 @@ TEST(hints_are_whole_and_in_their_order) {
 }
 
 TEST(the_order_has_its_hint) {
-    CHECK(shows(laid_out(shot("library-nothing-selected").view), "hold: Sort") && shows(laid_out(shot("library-cover").view), "hold: Sort"));
-    CHECK(!shows(laid_out(shot("game-psp").view), "hold: Sort"));
+    for (const char* library : {"library-nothing-selected", "library-cover", "filtered-cover"})
+        CHECK(shows(laid_out(shot(library).view), "hold: Filter"));
+    CHECK(!shows(laid_out(shot("game-psp").view), "hold: Filter"));
+    // Over all consoles there is only the order.
+    View all = shot("library-cover").view;
+    for (auto& [key, label] : all.keys)
+        if (key == Key::Sort) label = "Sort";
+    CHECK(shows(laid_out(all), "hold: Sort"));
+}
+
+// What is on is shortened, not how many games there are.
+TEST(the_top_of_a_filtered_list) {
+    CHECK(shows(laid_out(shot("filtered-list").view), "Puzzle, Europe"));
+    View view = shot("filtered-much").view;
+    CHECK(view.detail.starts_with("Not on this PSP, Fits, Hack and slash/Beat 'em up, 1-4 players, Europe: "));
+    view.detail = "Not on this PSP, Fits, " + repeated("Long genre ", 200) + ": 1234 games";
+    for (const std::string& title : {std::string("PSP"), std::string("Search: A very long name of a game")}) {
+        view.title = title;
+        const std::vector<Piece> pieces = laid_out(view);
+        const Piece* const count = text_of(pieces, ": 1234 games");
+        const Piece* const what = text_of(pieces, "Not on this PSP, Fits, ");
+        CHECK(count && what && count->text == ": 1234 games" && what->text.ends_with("\u2026") && what->box.right() == count->box.x);
+        CHECK(text_of(pieces, title.substr(0, 3)));
+        check_page("the longest", view, {});
+    }
 }
 
 TEST(what_the_shell_adds) {

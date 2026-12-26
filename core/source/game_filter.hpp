@@ -41,12 +41,14 @@ public:
         uint64_t need = never;
     };
 
-    // Forgets everything, unless it is about this console already. console: an id that isn't 0.
+    // Forgets everything, unless it is about this console already. 0: about none.
     void open(int console);
+    int console() const { return console_; }
     void choose(GameFilter::Here here, bool fits);
     bool on() const { return here_ != GameFilter::Here::Any || fits_; }
     // The games that it chooses from. An order can come again and again.
     void list(RomOrder all) { all_ = std::move(all); }
+    const RomOrder& list() const { return all_; }
     void close_list() { all_ = {}; }
 
     // The next games of the list that have to be looked at, in its order and at most so many. from: only those for which it says yes.
@@ -54,6 +56,7 @@ public:
     size_t looked() const;  // how many games of the list it knows
     size_t total() const { return all_.ids.size(); }
     bool done() const { return looked() == total(); }
+    bool used() const { return on() || !facts_.empty(); }  // else there is nothing to keep up to date
 
     // sure: false when not all of the drive could be read. Then a game that wasn't found can still be here.
     void found(const std::vector<Found>&, bool sure);
@@ -65,8 +68,8 @@ public:
     void look_again_at_unsure();  // once all of the drive could be read
     // What has to be looked for after something on the drive has changed. Those that weren't kept come with next().
     std::vector<Rom> games_here();
-    // For new games. Without a value it isn't known, and then the last one counts.
-    void room(std::optional<uint64_t> bytes);
+    // For new games. False when it is the same as before.
+    bool room(uint64_t bytes) { return std::exchange(room_, bytes) != bytes; }
 
     // Those of a list that match, in its order, with its letters.
     RomOrder matching(const RomOrder&) const;

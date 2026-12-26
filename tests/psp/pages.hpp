@@ -242,7 +242,10 @@ inline std::vector<Shot> all_shots() {
             psp.press(Key::ChangeView);
             keep(psp, "library-cover-end");
             psp.press(Key::Sort);
-            keep(psp, "sort");
+            keep(psp, "sort-and-filter");
+            psp.press(Key::Ok);
+            keep(psp, "sort-by");
+            psp.press({Key::Back, Key::Back});
         };
         psp.download();
         CHECK(seen);
@@ -537,8 +540,55 @@ inline std::vector<Shot> all_shots() {
         keep(psp, "library-saved");
         psp.press(Key::ChangeView);
         keep(psp, "library-saved-list");
-        psp.press(Key::Sort).go_to("Largest").press(Key::Ok);
+        psp.sort_by("Largest");
         keep(psp, "order-not-saved");
+    }
+
+    // ---- Sort and filter
+    {
+        Sample psp;
+        for (size_t i = 0; i < psp.site.games.size(); ++i) {
+            Game& game = psp.site.games[i];
+            game.genres = {i % 3 == 0 ? "Puzzle" : i % 3 == 1 ? "Role-playing (RPG)" : "Hack and slash/Beat 'em up"};
+            game.regions = {i % 2 == 0 ? "Europe" : "Japan"};
+            game.players = i % 5 == 0 ? "1-4" : "1";
+            game.favourite = i % 10 == 0;
+        }
+        psp.open();
+        const auto choose = [&](const char* row, const char* value) { psp.go_to(row).press(Key::Ok).go_to(value).press(Key::Ok); };
+        psp.press(Key::Sort);
+        choose("Genre", "Puzzle");
+        keep(psp, "filter-changed");
+        psp.go_to("Genre").press(Key::Ok);
+        keep(psp, "filter-genre");
+        psp.press(Key::Back);
+        choose("Region", "Europe");
+        psp.go_to("Clear filters");
+        keep(psp, "filter-end");
+        psp.press(Key::Back);
+        keep(psp, "filtered-cover");
+        psp.press(Key::ChangeView);
+        keep(psp, "filtered-list");
+        psp.press(Key::Sort);
+        choose("Genre", "Hack and slash/Beat 'em up");
+        choose("Players", "1-4");
+        psp.go_to("On this PSP").press({Key::Ok, Key::Ok}).go_to("Fits").press(Key::Ok);
+        keep(psp, "filter-much");
+        psp.press(Key::Back);
+        keep(psp, "filtered-much");
+        psp.press(Key::Sort).go_to("Only favourites").press({Key::Ok, Key::Back});
+        keep(psp, "filter-none");
+        psp.press(Key::Ok).press(Key::Sort).go_to("On this PSP").press(Key::Ok);
+        psp.app->key(Key::Back);
+        for (int i = 0; i < 20 && !has(psp.view().bar, "Looked at 25"); ++i) psp.app->work(Worker::Jobs);
+        CHECK(has(psp.view().bar, "Looked at 25"));
+        keep(psp, "filter-looks");
+        psp.settle();
+        keep(psp, "filter-here");
+        psp.press(Key::Sort).go_to("Only favourites").press(Key::Ok);
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.press(Key::Back);
+        keep(psp, "filter-offline");
     }
 
     // ---- The consoles that all of it is for

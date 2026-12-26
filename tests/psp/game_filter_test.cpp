@@ -75,9 +75,7 @@ TEST(what_fits) {
     CHECK(six.matching().ids.empty());  // nobody knows how much is free
     six.room(13 * 1024);
     CHECK(six.matching().ids == Ids({11, 13, 12}));
-    six.room(13 * 1024 - 1);
-    CHECK(six.matching().ids == Ids({11, 12}));
-    six.room({});
+    CHECK(six.room(13 * 1024 - 1) && !six.room(13 * 1024 - 1));
     CHECK(six.matching().ids == Ids({11, 12}));
     six.room(0);
     CHECK(six.matching().ids.empty());

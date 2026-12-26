@@ -177,7 +177,7 @@ TEST(another_order_without_the_server) {
     psp.visit();
     psp.go_offline();
     psp.visit();
-    psp.press(Key::Sort).go_to("Largest").press(Key::Ok);
+    psp.sort_by("Largest");
     CHECK(psp.view().kind != Kind::Rows && has(psp.view().message, "This order isn't saved.") && !psp.view().waiting);
     psp.go_online();
     CHECK(psp.view().total == 60 && !psp.name().empty() && psp.view().message.empty());
@@ -874,10 +874,10 @@ TEST(all_lists_work_without_the_server) {
     psp.go_offline();
     psp.visit();
     for (int i = 0; i < 6; ++i) {
-        psp.press(Key::Sort);
+        psp.press({Key::Sort, Key::Ok});
         for (int k = 0; k < 6; ++k) psp.press(Key::Up);
         for (int k = 0; k < i; ++k) psp.press(Key::Down);
-        psp.press(Key::Ok);
+        psp.press({Key::Ok, Key::Back});
         CHECK(psp.view().total == 60 && !psp.name().empty() && psp.view().bar == noAnswer);
         psp.down(15);
         CHECK(!psp.name().empty());

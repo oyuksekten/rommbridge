@@ -151,7 +151,7 @@ std::vector<int> GameList::missing_with(const RomOrder& order) const {
     return missing;
 }
 
-void GameList::order(RomOrder order, std::vector<Game> more) {
+void GameList::order(RomOrder order, std::vector<Game> more, bool fresh) {
     GameList list = with_order(std::move(order));
     for (const int first : list.near()) list.parts_[first].games.resize(perLoad);
     // Nothing throws from here.
@@ -170,7 +170,7 @@ void GameList::order(RomOrder order, std::vector<Game> more) {
                 if (!part.games[at] && game.rom.id == id) {
                     part.games[at] = std::move(game);
                     game.rom.id = 0;
-                    part.ask.set(at);
+                    part.ask.set(at, !fresh);
                 }
             part.look = part.look || !part.games[at];
         }

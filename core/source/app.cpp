@@ -6,7 +6,9 @@
 #include "consoles_page.hpp"
 #include "covers_page.hpp"
 #include "disc_ids.hpp"
+#include "filter_page.hpp"
 #include "folder_page.hpp"
+#include "game_filter.hpp"
 #include "game_page.hpp"
 #include "library.hpp"
 #include "lock.hpp"
@@ -74,6 +76,8 @@ constexpr uint64_t closingSeconds = 5;  // for deleting covers once the app is t
 constexpr uint64_t listBytes = 640;     // about what a game takes in the saved lists
 constexpr uint64_t restSeconds = 3;     // so long after the server's answer that nothing is still being written there
 constexpr int mostChanges = 100;        // games. More of them aren't loaded at once while the player looks at the list
+constexpr uint64_t spaceSeconds = 10;   // between two looks at the free space while the list has only what fits
+constexpr uint64_t walkSeconds = 10;    // until the server is asked again for the games that a filter still has to look at
 constexpr uint64_t serverSeconds = 10;  // between two tries to get the server's games for making room
 
 #ifdef RB_PSP
@@ -609,7 +613,8 @@ private:
                 server = server_wanted();
                 space = !server && std::exchange(spaceWanted_, false);
             }
-            if (!job && !part && !server && !space) return next_saved_cover(Worker::Jobs) || next_notes() || next_count_of_all() || next_change();
+            if (!job && !part && !server && !space)
+                return next_saved_cover(Worker::Jobs) || next_to_filter() || next_notes() || next_count_of_all() || next_change();
             begun = true;
             if (part) load(*part);
             else if (server) check_server();
@@ -1036,6 +1041,7 @@ private:
     void ask_lists_again() {
         if (consolesFromCopy_) later([this] { ask_for_consoles(); });
         if (copy_.stage == Copy::Here) copy_.stage = Copy::Ask;  // Failed: see try_failed_again
+        walkAgain_ = 0;
     }
     // The server can't be asked, but there is something to show.
     void note_silence(Api api) {
@@ -1058,6 +1064,7 @@ private:
     // The server's newest: everywhere the player can see it.
     void take_fresh(const std::vector<Rom>& roms, bool saved) {
         for (const Rom& rom : roms) {
+            local_.look_again({rom.id});
             if (saved) copy_.fresh.insert(rom.id);
             const auto take = [&](Game& game) {
                 if (game.rom.id != rom.id) return;
@@ -1110,7 +1117,7 @@ private:
             {
                 const std::lock_guard<Lock> guard(lock_);
                 if (visit != listVisit_) return true;
-                if (found) games_.order(std::move(order));
+                if (found) take_order(std::move(order));
                 copy_.stage = Copy::Ask;
             }
             if (found && log_) {
@@ -1128,7 +1135,7 @@ private:
         std::vector<std::optional<Game>> games;
         GameList::Marks ask;
         for (size_t i = 0; i < roms.size(); ++i) {
-            ask[i] = !roms[i] || !(copy_.sure || copy_.fresh.contains(wanted->ids[i]));
+            ask[i] = !roms[i] || !as_on_server(wanted->ids[i]);
             if (roms[i]) games.push_back(as_game(std::move(*roms[i])));
             else games.emplace_back();
         }
@@ -1142,8 +1149,10 @@ private:
     bool next_from_server() {
         std::optional<GameList::Wanted> wanted;
         int visit = 0, console = 0;
+        bool whole = false;
         {
             const std::lock_guard<Lock> guard(lock_);
+            whole = whole_list();
             if (!list_open()) return false;
             if (copy_.stage == Copy::Here) wanted = games_.wanted_from_server();
             if (copy_.stage != Copy::Ask && !wanted) return false;
@@ -1151,14 +1160,16 @@ private:
             console = platform_.id;
         }
         try {
-            if (wanted) load_games(*wanted, visit, console);
-            else check_list(visit, console);
+            if (wanted) load_games(*wanted, visit, console, whole);
+            else if (whole) check_list(visit, console);
+            else ask_for_order(visit, console);
         } catch (const std::bad_alloc&) {
             list_failed(Api::NoMemory, visit, console);
         }
         return true;
     }
-    void load_games(const GameList::Wanted& wanted, int visit, int console) {
+    // whole: see whole_list. Nothing of another one is saved.
+    void load_games(const GameList::Wanted& wanted, int visit, int console, bool whole) {
         const Account account = account_now();
         std::vector<Rom> roms;
         Romm romm(*jobsHttp_, account);
@@ -1166,7 +1177,7 @@ private:
         const std::optional<Api> api = read_these(romm, wanted.ids, [&] { return still_open(visit); }, roms, &unread);
         if (!api) return;
         if (*api != Api::Ok) return list_failed(*api, visit, console);
-        const bool saved = save_seen_games(account, console, roms);
+        const bool saved = whole && save_seen_games(account, console, roms);
         const std::lock_guard<Lock> guard(lock_);
         note_answer();
         if (visit != listVisit_) return;
@@ -1197,23 +1208,29 @@ private:
             return after_question([this] { sign_in_again(); });
         }
         const std::string problem = problem_text(api, origin);
-        listProblem_ = games_.ordered() ? "This game isn't saved. " + problem : others ? "This order isn't saved. " + problem : problem;
+        listProblem_ = games_.ordered()       ? "This game isn't saved. " + problem
+                       : filter_.server.any() ? "This filter needs the server. " + problem
+                       : !whole_list()        ? "This search needs the server. " + problem
+                       : others               ? "This order isn't saved. " + problem
+                                              : problem;
+        walkAgain_ = seconds_() + walkSeconds;
         if (games_.ordered() || consolesFromCopy_) note_silence(api);
     }
     void check_list(int visit, int console) {
         Sort sort{};
-        bool shown = false;
+        bool shown = false, local = false;
         {
             const std::lock_guard<Lock> guard(lock_);
             sort = sort_.value;
             shown = games_.ordered();
+            local = filter_.local();
         }
         const Account account = account_now();
         const int64_t start = milliseconds();
         Romm romm(*jobsHttp_, account);
         std::optional<RomOrder> order;
         const Api api = romm.order(console, sort, order);
-        if (!order && (api == Api::Ok || api == Api::BadReply)) {
+        if (!order && (api == Api::Ok || (api == Api::BadReply && !local))) {
             {
                 const std::lock_guard<Lock> guard(lock_);
                 noOrders_ = noOrders_ || api == Api::Ok;
@@ -1255,8 +1272,9 @@ private:
         {
             const std::lock_guard<Lock> guard(lock_);
             if (visit != listVisit_) return;
-            same = shown && games_.ids() == order->ids && games_.letters() == order->letters;
-            if (shown && !same) missing = games_.missing_with(*order);
+            const bool local = filter_.local();
+            same = shown && (local ? local_.list() == *order : games_.ids() == order->ids && games_.letters() == order->letters);
+            if (shown && !same) missing = games_.missing_with(local ? local_.matching(*order) : *order);
         }
         if (!same) {
             std::vector<Rom> roms;
@@ -1279,7 +1297,7 @@ private:
             std::vector<Game> more;
             for (Rom& rom : roms) more.push_back(as_game(std::move(rom)));
             if (!more.empty()) later([this] { look_at_games_again(false); });
-            games_.order(std::move(*order), std::move(more));
+            take_order(std::move(*order), std::move(more));
             refresh();
         }
         // The player doesn't wait for many of them: until next_change has them all, the server is asked for the games that are seen.
@@ -1320,6 +1338,283 @@ private:
         if (saved) copy_.behind = std::move(changes);
         if (sure) games_.forget_marks();
     }
+    // The same for a list that only the server can give, by a search together with a filter, or by its part of a filter. Nothing of it is
+    // saved. What the copy has of its games is used when it is as the server has them.
+    void ask_for_order(int visit, int console) {
+        RomQuery query;
+        bool local = false;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            query = {.platformIds = platformsAsked_, .search = search_, .sort = sort_.value, .filter = filter_.server};
+            local = filter_.local();
+        }
+        const Account account = account_now();
+        Romm romm(*jobsHttp_, account);
+        std::optional<RomOrder> order;
+        const Api api = romm.order(query, order);
+        if (!order && (api == Api::Ok || (api == Api::BadReply && !local))) {
+            const std::lock_guard<Lock> guard(lock_);
+            noOrders_ = noOrders_ || api == Api::Ok;
+            if (visit == listVisit_ && !games_.ordered()) copy_ = {};  // page by page
+            else if (visit == listVisit_) copy_.stage = Copy::Here;
+            return;
+        }
+        if (!order) return list_failed(api, visit, console);
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            note_answer();
+            if (visit != listVisit_) return;
+            take_order(std::move(*order));
+            refresh();
+        }
+        while (!stop_ && lists_.read_on(account.origin, console)) {}
+        std::vector<Rom> roms;
+        std::vector<int> unread;
+        bool sure = false;
+        if (Changes changes = changes_of(account.origin, console); lists_.count(account.origin, console) > 0 && !changes.since().empty()) {
+            const Api answer = changes.next(romm, console, roms, unread);
+            if (answer != Api::Ok && answer != Api::BadReply && answer != Api::NoMemory) return list_failed(answer, visit, console);
+            sure = answer == Api::Ok && changes.done();
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        if (visit != listVisit_) return;
+        std::set<int> old(unread.begin(), unread.end());
+        for (const Rom& rom : roms) old.insert(rom.id);
+        copy_.old = std::move(old);
+        copy_.sure = sure;
+        if (sure) games_.forget_marks();
+        take_fresh(roms, false);
+        copy_.stage = Copy::Here;
+    }
+
+    // ---- The part of a filter that only this PSP can answer, see game_filter.hpp. These need lock_ held.
+
+    // The saved list is the one of all the console's games. Any other one comes from the server, and isn't saved.
+    bool whole_list() const { return search_.empty() && !filter_.server.any(); }
+    // Whether what the copy has of a game is the newest.
+    bool as_on_server(int game) const { return (copy_.sure && !copy_.old.contains(game)) || copy_.fresh.contains(game); }
+
+    // An order of the server, or the saved one.
+    void take_order(RomOrder order, std::vector<Game> more = {}) {
+        walkStuck_ = false;
+        if (!filter_.local()) return games_.order(std::move(order), std::move(more));
+        games_.order(local_.matching(order), std::move(more));
+        local_.list(std::move(order));
+    }
+    // more: some of those that match now. fresh: as the server has them.
+    void show_matching(std::vector<Game> more = {}, bool fresh = false) {
+        if (!filter_.local() || !games_.ordered()) return;
+        RomOrder now = local_.matching();
+        if (now.ids != games_.ids()) games_.order(std::move(now), std::move(more), fresh);
+    }
+    uint64_t need_of(const Rom& rom) const {
+        Item item;
+        item.place = place(chosen(rom), folders_);
+        item.total = size_of(item.place);
+        return item.place.files.empty() ? LocalFilter::never : bytes_needed(item);
+    }
+    // What the queue still needs isn't free.
+    void measure_room() {
+        if (!filter_.fits || !list_open()) return;
+        if (lastSecond_ >= spaceAgain_) {
+            spaceWanted_ = true;
+            spaceAgain_ = lastSecond_ + spaceSeconds;
+        }
+        if (freeBytes_ == 0) return;
+        const uint64_t taken = taken_by(items_, "", drive());
+        if (local_.room(freeBytes_ - std::min(freeBytes_, taken))) show_matching();
+    }
+    // A download ended or a game was deleted: only those that are here or can be are looked at again. Locks, for jobs.
+    void look_at_found_games_again() {
+        std::vector<Rom> roms;
+        int console = 0;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            roms = std::move(newHere_);
+            newHere_.clear();
+            console = local_.console();
+            if (console == 0 || !local_.used()) return;
+            walkStuck_ = false;
+            for (Rom& rom : local_.games_here())
+                if (!std::ranges::contains(roms, rom.id, &Rom::id)) roms.push_back(std::move(rom));
+        }
+        const std::string origin = account_now().origin;
+        while (!roms.empty() && !stop_) {
+            const auto some = roms.end() - static_cast<std::ptrdiff_t>(std::min<size_t>(roms.size(), 2 * GameList::perLoad));
+            std::vector<Rom> part(std::make_move_iterator(some), std::make_move_iterator(roms.end()));
+            roms.erase(some, roms.end());
+            const Looked looked = look_for(std::move(part), origin, true);
+            const std::lock_guard<Lock> guard(lock_);
+            if (console != local_.console()) return;
+            learn(looked);
+            show_matching();
+        }
+    }
+
+    enum class Walking { No, Goes, Waits };  // Waits: until the server answers
+    Walking walking() const {
+        if (!filter_.local() || !games_.ordered() || local_.done()) return Walking::No;
+        return walkStuck_ || copy_.stage == Copy::Failed ? Walking::Waits : Walking::Goes;
+    }
+    std::string walk_text() const {
+        if (walking() == Walking::No) return "";
+        const std::string all = number_text(local_.looked()) + " of " + games_text(local_.total());
+        return walking() == Walking::Goes ? "Looked at " + all : "Only " + all + " are known";
+    }
+    // The filter asks for what the server doesn't make possible.
+    bool cannot_filter() const { return filter_.local() && !copy_waits(); }
+    // Why the list is empty.
+    std::string filter_message() const {
+        if (cannot_filter()) return "This server gives no list of all games, so they can't be filtered by what is on this PSP or fits.";
+        switch (walking()) {
+            case Walking::No: return "No game matches the filters.\nHold SELECT to change them.";
+            case Walking::Goes: return walk_text();
+            case Walking::Waits: break;
+        }
+        const size_t left = local_.total() - local_.looked();
+        return "No game found. The server doesn't answer, and " + games_text(left) + (left == 1 ? " isn't" : " aren't") + " saved here.";
+    }
+    // Without any game: what X and Square do.
+    enum class Without { Nothing, TryAgain, Clear };
+    std::pair<Without, Without> without_games() const {
+        const bool filtered = filter_.any(), problem = !listProblem_.empty() && games_missing();
+        if (problem || (games_.total() == 0 && filtered && walking() == Walking::Waits))
+            return {Without::TryAgain, filtered ? Without::Clear : Without::Nothing};
+        if (cannot_filter()) return {Without::Clear, Without::Nothing};
+        if (games_.total() == 0 && filtered) return {walking() == Walking::Goes ? Without::Nothing : Without::Clear, Without::Nothing};
+        return {games_.total() == 0 ? Without::TryAgain : Without::Nothing, Without::Nothing};
+    }
+    void clear_filters() {
+        filters_.erase({account_now().origin, platform_.id});
+        show_games(platform_, search_);
+    }
+    GameFilter filter_of(int console) const {
+        const auto found = filters_.find({account_now().origin, console});
+        return found == filters_.end() ? GameFilter() : found->second;
+    }
+
+    void open_filter() {
+        auto shown = std::make_unique<FilterPage>(
+            short_console(platform_.name), SortAndFilter{sort_.value, filter_},
+            [this](const FilterPage::Values& all) {
+                own_.push_back(std::make_unique<PickPage>(all, [this, all](size_t place) {
+                    close_own();
+                    if (FilterPage* const page = own_page<FilterPage>()) page->picked(all, place);
+                }));
+            },
+            [this](const SortAndFilter& chosen) {
+                filters_[{account_now().origin, platform_.id}] = chosen.filter;
+                if (chosen.sort != sort_.value) change(sort_, chosen.sort, &Work::sort_by);  // the list begins again with it
+                else show_games(platform_, search_);
+            });
+        if (valuesOf_ == platform_.id) shown->fill(values_);
+        else later([this, console = platform_.id] { ask_for_values(console); });
+        own_.push_back(std::move(shown));
+    }
+    // Locks. Without an answer the page has none, and the next time it is asked for again.
+    void ask_for_values(int console) {
+        RomValues values;
+        const Api api = Romm(*jobsHttp_, account_now()).values(console, values);
+        const std::lock_guard<Lock> guard(lock_);
+        if (console != platform_.id) return;
+        if (api == Api::Ok || api == Api::BadReply) {
+            valuesOf_ = console;
+            values_ = values;
+        }
+        if (FilterPage* const page = own_page<FilterPage>()) page->fill(std::move(values));
+    }
+
+    // Locks. For the Jobs thread, after what the player sees: looks at the next games of the list. When the server doesn't answer it goes on
+    // with those that the copy has.
+    bool next_to_filter() {
+        try {
+            return look_at_next();
+        } catch (const std::bad_alloc&) {
+            const std::lock_guard<Lock> guard(lock_);
+            walkAgain_ = seconds_() + walkSeconds;
+            walkStuck_ = true;  // until then
+            return false;
+        }
+    }
+    bool look_at_next() {
+        std::vector<int> ids;
+        std::vector<bool> newest;
+        int visit = 0, console = 0;
+        bool ask = false, whole = false;
+        const uint64_t now = seconds_();
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!list_open() || place_ != MenuPlace::Home || !held_.empty() || !filter_.local() || !games_.ordered() || local_.done()) return false;
+            if (copy_.stage != Copy::Here && copy_.stage != Copy::Failed) return false;
+            const bool rested = now >= walkAgain_;
+            if (copy_.stage == Copy::Failed && silent_ && rested) {  // next_from_server begins again
+                walkAgain_ = now + walkSeconds;
+                copy_.stage = Copy::Ask;
+                return true;
+            }
+            ask = copy_.stage == Copy::Here && rested;
+            if (walkStuck_ && !ask) return false;
+            ids = local_.next(ask ? GameList::perLoad : local_.total());
+            for (const int id : ids) newest.push_back(as_on_server(id));
+            visit = listVisit_;
+            console = platform_.id;
+            whole = whole_list();
+        }
+        const Account account = account_now();
+        while (!stop_ && lists_.read_on(account.origin, console)) {}
+        if (!ask) {
+            std::erase_if(ids, [&](int id) { return !lists_.holds(account.origin, console, id); });
+            ids.resize(std::min<size_t>(ids.size(), GameList::perLoad));
+        }
+        std::vector<Rom> roms;
+        std::vector<int> missing, unread;
+        std::vector<std::optional<Rom>> saved = lists_.games(account.origin, console, ids);
+        for (size_t i = 0; i < ids.size(); ++i) {
+            if (saved[i] && (!ask || newest[i])) roms.push_back(std::move(*saved[i]));
+            else missing.push_back(ids[i]);
+        }
+        saved.clear();
+        if (ask && !missing.empty()) {
+            Romm romm(*jobsHttp_, account);
+            std::vector<Rom> loaded;
+            const std::optional<Api> answer = read_these(romm, missing, [&] { return still_open(visit); }, loaded, &unread);
+            if (!answer) return true;
+            const bool kept = *answer == Api::Ok && whole && save_seen_games(account, console, loaded);
+            if (*answer == Api::SignedOut) return list_failed(*answer, visit, console), true;
+            const std::lock_guard<Lock> guard(lock_);
+            if (*answer == Api::Ok) note_answer();
+            if (visit != listVisit_) return true;
+            if (*answer != Api::Ok) {
+                // Those that the copy has come next.
+                walkAgain_ = seconds_() + walkSeconds;
+                return true;
+            }
+            std::erase_if(missing, [&](int id) { return std::ranges::contains(loaded, id, &Rom::id); });
+            local_.leave_out(missing);
+            if (kept)
+                for (const Rom& rom : loaded) copy_.fresh.insert(rom.id);
+            std::ranges::move(loaded, std::back_inserter(roms));
+        }
+        if (!ask && roms.empty()) {
+            const std::lock_guard<Lock> guard(lock_);
+            if (visit == listVisit_) walkStuck_ = true;
+            return false;
+        }
+        Looked looked = look_for(std::move(roms), account.origin, true);
+        const std::lock_guard<Lock> guard(lock_);
+        if (visit != listVisit_) return true;
+        learn(looked);
+        if (looked.free) freeBytes_ = *looked.free;
+        measure_room();
+        std::vector<Game> more;
+        for (auto& [id, game] : looked.games) {
+            measure(game);
+            more.push_back(std::move(game));
+        }
+        show_matching(std::move(more), ask);
+        return true;
+    }
+
     // Where the copy of this console's games stands.
     Changes changes_of(const std::string& origin, int console) {
         const uint64_t now = seconds_();
@@ -1365,7 +1660,7 @@ private:
         if (visit != listVisit_) return true;
         copy_.behind.reset();
         if (!saved) return true;
-        take_fresh(roms, false);
+        take_fresh(roms, filter_.local());  // a filter looks at all of them, and needn't ask the server again
         if (!changes->done()) {
             copy_.behind = std::move(changes);
         } else {
@@ -2185,6 +2480,7 @@ private:
     static void delete_old_covers() {}
     static bool next_count_of_all() { return false; }
     static bool next_change() { return false; }
+    static bool next_to_filter() { return false; }
     static void note_answer() {}
     static bool next_of_all() { return false; }
     static bool covers_go_on() { return false; }
@@ -2368,6 +2664,9 @@ private:
         }
         const std::lock_guard<Lock> guard(lock_);
         freeBytes_ = bytes;
+#ifdef RB_PSP
+        measure_room();
+#endif
     }
 
     // The covers to have here, the most urgent first: of the page on top, then of the library.
@@ -2445,8 +2744,7 @@ private:
     // can have changed it since the last scan.
     const Stick* stick_for([[maybe_unused]] const std::vector<Rom>& roms, [[maybe_unused]] bool again) {
 #ifdef RB_PSP
-        if (std::ranges::none_of(roms, [](const Rom& rom) { return rom.platformSlug == "psp" || rom.platformSlug == "psx"; }))
-            return nullptr;
+        if (!stick_for_psp(roms)) return nullptr;
         scan_stick(again);
         return &stick_;
 #else
@@ -2454,6 +2752,11 @@ private:
 #endif
     }
 #ifdef RB_PSP
+    // As the last scan has left it.
+    const Stick* stick_for_psp(const std::vector<Rom>& roms) const {
+        const bool any = std::ranges::any_of(roms, [](const Rom& rom) { return rom.platformSlug == "psp" || rom.platformSlug == "psx"; });
+        return any ? &stick_ : nullptr;
+    }
     // at: the drive, or the one where new games go.
     void scan_stick(bool again, std::string at = {}) {
         if (at.empty()) at = drive();
@@ -2461,6 +2764,7 @@ private:
         Folders folders = folders_;
         folders.drive = stickDrive_ = std::move(at);
         stickScanned_ = stick_.scan(folders, stop_);
+        stickTried_ = !stickScanned_;
         if (!stickScanned_ && !stop_ && log_)
             log_("memory stick not read fully, games found:", static_cast<long long>(stick_.games().size()));
     }
@@ -2530,6 +2834,8 @@ private:
         listProblem_.clear();
 #ifdef RB_PSP
         if (copy_.stage == Copy::Failed) copy_.stage = Copy::Ask;
+        walkAgain_ = 0;
+        walkStuck_ = false;
 #endif
         std::erase_if(covers_, [](const auto& cover) { return cover.second.failed; });
     }
@@ -2714,7 +3020,10 @@ private:
         if (key == Key::Up || key == Key::Down) return own.move(key == Key::Up ? -1 : 1);
         if (key == Key::Previous || key == Key::Next) return own.move(key == Key::Previous ? -listStep : listStep);
         if (key == Key::Back) {
-            if (own.can_close()) close_own();
+            if (!own.can_close()) return;
+            const OwnPage::Action action = own.leave();
+            close_own();
+            if (action) action();
             return;
         }
         if (const OwnPage::Action action = own.press(key)) action();
@@ -3160,6 +3469,12 @@ private:
         notSaved_.clear();
         packed_.clear();
         search_.clear();
+#ifdef RB_PSP
+        filter_ = {};  // filters_ keeps it
+        local_.open(0);
+        newHere_.clear();
+        valuesOf_ = 0;
+#endif
     }
     void forget_library() {
         close_library();
@@ -3298,6 +3613,8 @@ private:
         listProblem_.clear();
 #ifdef RB_PSP
         copy_ = {};
+        local_.close_list();
+        walkStuck_ = false;
 #endif
         sorting_ = false;
         arrived_.clear();  // the look at the drive that comes with each part finds what is there
@@ -3317,6 +3634,9 @@ private:
             for (size_t i = 0; i < count; ++i) asked.push_back(consoles_[i].platform.id);
             if (asked.empty()) games.put(0, {});  // nothing to find, and without a number the server looks everywhere
         }
+#ifdef RB_PSP
+        GameFilter filter = platform.id == 0 ? GameFilter() : filter_of(platform.id);
+#endif
         close_list();
         platform_ = std::move(platform);
         platformsAsked_ = std::move(asked);
@@ -3324,7 +3644,14 @@ private:
         games_ = std::move(games);
 #ifdef RB_PSP
         if (!asList_.value) listOpened_ = milliseconds();
-        if (platform_.id != 0 && search_.empty() && !noOrders_) copy_.stage = Copy::Open;
+        filter_ = std::move(filter);
+        local_.open(platform_.id);
+        local_.choose(filter_.here, filter_.fits);
+        spaceAgain_ = walkAgain_ = 0;
+        if (platform_.id != 0 && !noOrders_) {
+            if (whole_list()) copy_.stage = Copy::Open;
+            else if (filter_.any()) copy_.stage = Copy::Ask;
+        }
 #endif
         page(Screen::Games).title = std::move(title);
         go_to(Screen::Games);
@@ -3333,7 +3660,12 @@ private:
     std::optional<WantedPart> wanted_part() const {
         const std::optional<int> first = list_open() && listProblem_.empty() && !copy_waits() ? games_.wanted() : std::nullopt;
         if (!first) return {};
-        return WantedPart{listVisit_, networkReturns_, *first, {platformsAsked_, search_, sort_.value, games_.letters_wanted()}};
+        WantedPart part{listVisit_, networkReturns_, *first, {platformsAsked_, search_, sort_.value, games_.letters_wanted()}};
+#ifdef RB_PSP
+        if (cannot_filter()) return {};
+        part.query.filter = filter_.server;
+#endif
+        return part;
     }
     // Whether its games would still be kept.
     bool of_use(const WantedPart& part) const {
@@ -3433,6 +3765,9 @@ private:
     bool games_missing() const { return games_.total() != 0 && !games_.loaded(games_.cursor()); }
 
     std::string games_message() const {
+#ifdef RB_PSP
+        if (cannot_filter() || (filter_.any() && games_.total() == 0)) return filter_message();
+#endif
         if (games_.total() == 0) return search_.empty() ? "This console has no games." : "No games found.";
         if (!games_missing()) return "";
         return listProblem_.empty() ? "Loading the games" : listProblem_;
@@ -3479,12 +3814,26 @@ private:
             return;
         }
         if (key == Key::ChangeView) return change(asList_, !asList_.value, &Work::show_as_list);
+#ifdef RB_PSP
+        if (key == Key::Sort && !all_consoles()) return open_filter();
+#endif
         if (key == Key::Sort) return open_sort();
         if (key == Key::Downloads && selected_.empty()) return open_downloads();
         if (key == Key::Next || key == Key::Previous || key == Key::NextLetter || key == Key::PreviousLetter)
             return move_in_games(key);
         if (busy_) return;
         if (key == Key::Downloads) return choose(roms_selected(), From::Selection);
+#ifdef RB_PSP
+        if (!games_.at(games_.cursor()) && (key == Key::Ok || key == Key::Select)) {
+            const auto [ok, square] = without_games();
+            const Without what = key == Key::Ok ? ok : square;
+            if (what == Without::Clear) return clear_filters();
+            if (filter_.any() && games_.total() == 0) {
+                if (what == Without::TryAgain) try_failed_again();
+                return;
+            }
+        }
+#endif
         if (games_.total() == 0 && key == Key::Ok) return show_games(platform_, search_);
         if (games_missing() && key == Key::Ok) try_failed_again();
         if ((key == Key::Ok || key == Key::Select) && games_.cursor_changed()) return games_.cursor_seen();
@@ -3990,6 +4339,7 @@ private:
                 if (item.origin == origin) arrived_.insert(item.id);  // of only a licence, this is no game's id
 #ifdef RB_PSP
                 std::ranges::move(disc_ids_of(item), std::back_inserter(newDiscIds_));
+                if (item.origin == origin && local_.used()) newHere_.push_back(rom_of(item));
 #endif
                 spaceWanted_ = ps3gbaLook_ = ps3gbaGo_ = true;
                 lookAgain = lookAgain || canMakeRoom || item.rom.platformSlug == "ps3";
@@ -4021,6 +4371,7 @@ private:
         update_options();
 #ifdef RB_PSP
         update_covers();
+        measure_room();
         if (packCover_ && (any_going() || all_ended())) list_settings();
 #endif
     }
@@ -4293,7 +4644,7 @@ private:
             case Screen::Sort: {
                 uint64_t bytes = 0;
                 for (const Game& game : selected_) bytes += game.bytes;
-                if (selected_.empty()) return copyNote_;
+                if (selected_.empty()) return games_.total() > 0 && walking() != Walking::No ? walk_text() : copyNote_;
                 return selection_text(selected_.size(), bytes, {});
             }
             case Screen::Game:
@@ -4333,15 +4684,17 @@ private:
                 if (games_.at(games_.cursor())) {
                     add(Key::Ok, "Open");
                     add(Key::Select, "Select");
-                } else if (games_.total() == 0 || (games_missing() && !listProblem_.empty())) {
-                    add(Key::Ok, "Try again");
+                } else {
+                    const auto [ok, square] = without_games();
+                    if (ok != Without::Nothing) add(Key::Ok, ok == Without::TryAgain ? "Try again" : "Clear filters");
+                    if (square != Without::Nothing) add(Key::Select, "Clear filters");
                 }
                 if (!selected_.empty()) add(Key::Downloads, "Download");
                 add(Key::Search, search_.empty() ? "Search" : "New search");
                 if (!games_.letters().empty()) add(Key::NextLetter, "Letter");
                 add(Key::Back, "Back");
                 add(Key::ChangeView, asList_.value ? "Covers" : "List");
-                add(Key::Sort, "Sort");
+                add(Key::Sort, all_consoles() ? "Sort" : "Filter");
                 if (games_.total() > shape().page()) add(Key::Next, "Page");
                 if (selected_.empty()) add(Key::Downloads, "Downloads");
                 break;
@@ -4382,7 +4735,7 @@ private:
                 break;
             case Screen::Own:
                 keys = own_.back()->keys();
-                if (own_.back()->can_close()) add(Key::Back, "Back");
+                if (own_.back()->can_close() && !std::ranges::contains(keys, Key::Back, &std::pair<Key, std::string>::first)) add(Key::Back, "Back");
                 break;
             case Screen::Summary:
                 if (page.cursor < choices_.size()) add(Key::Ok, "Download");
@@ -4562,9 +4915,10 @@ private:
         }
     };
     // For jobs. origin: of the server that the roms are from.
-    Looked look_for(std::vector<Rom> roms, const std::string& origin) {
+    // patient: a stick that couldn't be read fully isn't read again until something on it has changed or another look needs it.
+    Looked look_for(std::vector<Rom> roms, const std::string& origin, bool patient = false) {
         tell_disc_ids(origin, roms);
-        const Stick* stick = stick_for(roms, false);
+        const Stick* stick = patient && stickTried_ ? stick_for_psp(roms) : stick_for(roms, false);
         const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick, true);
         Looked looked{.sure = saw_all(stick)};
         if (here.spaceKnown) looked.free = here.freeBytes;
@@ -4576,20 +4930,28 @@ private:
         }
         return looked;
     }
+    // For the part of a filter that only this PSP can answer. Needs lock_ held.
+    void learn(const Looked& looked) {
+        std::vector<LocalFilter::Found> found;
+        for (const auto& [id, game] : looked.games) found.push_back({game.rom, game.onThisPs3, need_of(game.rom)});
+        local_.found(found, looked.sure);
+        if (looked.sure) local_.look_again_at_unsure();
+    }
     // For jobs: what is on the stick has changed, or where games go. Looks again for the games that are here.
     // changed: false when only the games in the list are others.
     void look_at_games_again(bool changed = true) {
         std::vector<Rom> roms;
         std::set<std::string> arrived;
-        int visit = 0;
+        int visit = 0, console = 0;
         {
             const std::lock_guard<Lock> guard(lock_);
+            console = local_.used() ? local_.console() : 0;
             games_.each([&](const Game& game) { roms.push_back(game.rom); });
             if (screen_ == Screen::Game) roms.push_back(library_.game.rom);
             if (queueGame_) visit = queueGame_->visit;
             arrived = arrived_;
         }
-        if (changed) stickScanned_ = false;
+        if (changed) stickScanned_ = stickTried_ = false;
         if (!roms.empty()) {
             const Looked looked = look_for(std::move(roms), account_now().origin);
             const std::lock_guard<Lock> guard(lock_);
@@ -4598,8 +4960,13 @@ private:
             take(library_.game);
             for (const std::string& id : arrived) arrived_.erase(id);
             if (looked.free) freeBytes_ = *looked.free;
+            if (console != 0 && console == local_.console()) {
+                learn(looked);
+                show_matching();
+            }
             list_open_games();
         }
+        if (changed) look_at_found_games_again();
         if (changed && visit != 0) look_at_queue_game(visit);
         if (changed) plan_room_again();
     }
@@ -4845,6 +5212,7 @@ private:
             {
                 const std::lock_guard<Lock> guard(lock_);
                 folders_ = folders;
+                local_.look_again_at_all();
                 list_open_games();
                 if (!saved) tell_unsaved_folders();
             }
@@ -4874,6 +5242,7 @@ private:
             const std::lock_guard<Lock> guard(lock_);
             if (!std::exchange(foldersUnread_, false)) return;
             folders_ = chosenFolders_ = *found;
+            local_.look_again_at_all();
             list_settings();
         }
         look_at_games_again();
@@ -5020,7 +5389,16 @@ private:
             if (view.message.empty()) {
                 view.message = games_message();
                 view.waiting = games_missing() && listProblem_.empty();
+#ifdef RB_PSP
+                view.waiting = (view.waiting && !cannot_filter()) || (total == 0 && walking() == Walking::Goes);
+#endif
             }
+#ifdef RB_PSP
+            if (filter_.any() && games_.total() >= 0) {
+                view.detail = filter_text(filter_) + ": " + (walking() == Walking::No ? games_text(static_cast<size_t>(total))
+                                                                                    : number_text(static_cast<size_t>(total)) + " so far");
+            }
+#endif
         }
         if (game) view.cells.push_back(cell(game_page_of(screen).game));
         if (screen == Screen::Pairing && pairing_) view.qr = shown_address(pairing_->code.pageWithCode);
@@ -5211,6 +5589,7 @@ private:
     SavedCovers saved_{files_, std::string(data_folder()) + "/covers", seconds_};  // for any thread, see there
     SavedLists lists_{files_, std::string(data_folder()) + "/lists", seconds_};    // the same
     bool stickScanned_ = false;  // all of it, and nothing is known to have changed since
+    bool stickTried_ = false;    // that didn't work, and nothing is known to have changed since
     std::string stickDrive_;     // the drive of the last scan
     ServerCheck serverCheck_;
     const std::function<void(const char*, long long)> log_;
@@ -5350,9 +5729,19 @@ private:
         enum Stage { Off, Open, Ask, Here, Failed } stage = Off;
         bool reading = false;      // by one of the workers
         bool sure = false;         // the games in the copy are as the server has them
+        std::set<int> old = {};    // except these
         std::optional<Changes> behind = {};  // while it isn't: the changes that next_change still has to get
         std::set<int> fresh = {};  // while it isn't: those that the server was asked for since the list was opened
     } copy_;
+    std::map<std::pair<std::string, int>, GameFilter> filters_;  // by the server and the console, until the app closes
+    GameFilter filter_;            // of the open list, empty for a search over all consoles
+    LocalFilter local_;
+    bool walkStuck_ = false;       // without the server nothing more can be looked at for local_
+    uint64_t walkAgain_ = 0;       // the second for asking the server again after it didn't answer
+    uint64_t spaceAgain_ = 0;      // the same for the free space while the filter needs it
+    std::vector<Rom> newHere_;     // the games of the downloads that have finished, for local_
+    RomValues values_;             // that a filter can have for the console valuesOf_
+    int valuesOf_ = 0;
     std::string copyNote_;           // that the server doesn't answer, over what the copy has
     bool silent_ = false;            // it is because the server can't be reached
     bool consolesFromCopy_ = false;  // and the server hasn't said yet whether they are still right
