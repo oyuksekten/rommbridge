@@ -50,7 +50,16 @@ struct Entry {
 };
 struct FileRow { Label<192> text; Label<160> detail; };
 struct KeyboardTitle { Label<40> title; };
+struct Ordering { const char* label; const char* field; };
+inline constexpr Ordering orders[] = {
+    {"Name A-Z", "name"}, {"Name Z-A", "name"}, {"Newest added", "created_at"},
+    {"Largest first", "fs_size_bytes"}, {"Release date", "first_release_date"}, {"Best rated", "average_rating"}
+};
 struct Panel {
+    const char* sortName(int index) const { return orders[index].label; }
+    bool grid = false;
+    int sorting = -1, order = 0;
+    Lines<int, 64> starts;
     Kind kind = Kind::Rows;
     Label<192> title, message;
     Label<48> detail, bar;
@@ -60,14 +69,14 @@ struct Panel {
     Lines<Shelf, 2> tiles;
     Lines<Entry, 8> cells;
     Lines<FileRow, 8> rows;
-    Lines<std::pair<Key, Label<24>>, 6> keys;
+    Lines<std::pair<Key, Label<24>>, 8> keys;
     std::optional<KeyboardTitle> keyboard;
     void hint(Key key, const char* name) { keys.add({key, name}); }
 };
 enum class Action { None, Start, Poll, Shelves, List, Details, Disconnect };
 struct Query {
     int ps4 = 0, ps5 = 0, offset = 0;
-    bool reverse = false;
+    int order = 0, focus = 0;
     char search[25]{};
 };
 struct Request {
@@ -104,6 +113,9 @@ public:
 private:
     void submit(Request request);
     void home();
+    void hints();
+    bool grid_ = false;
+    int order_ = 0;
     void browse(Query query);
     void files(int first);
     void leave();

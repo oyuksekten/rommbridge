@@ -497,7 +497,7 @@ class ScreenPainter : private TvControls<Canvas> {
             }
         }
         const char* info = s.selected_count() && s.page() == Page::Library ?
-            format("%d selected, %u GB", s.selected_count(), s.selected_size()) : "Sample data";
+            format("%d selected, %u GB", s.selected_count(), s.selected_size()) : status.connectOnly ? "HTTPS" : "Sample data";
         if (72 + c.measure(small, info) < edge) text(72, 989, info, small, quiet);
     }
 

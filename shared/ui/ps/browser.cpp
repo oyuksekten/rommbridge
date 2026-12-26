@@ -55,7 +55,23 @@ void Browser::leave() {
 void Browser::home() {
     panel_ = home_;
     query_ = {};
+    query_.order = order_;
     list_ = {};
+}
+
+void Browser::hints() {
+    panel_.keys.count = 0;
+    panel_.grid = grid_;
+    panel_.order = query_.order;
+    panel_.hint(Key::Back, "Home");
+    panel_.hint(Key::Search, "Search");
+    panel_.hint(Key::Sort, "Sort");
+    if (panel_.starts.size() > 1) panel_.hint(Key::NextLetter, "Letter");
+    if (panel_.total > 8) panel_.hint(Key::Next, "Page");
+    if (panel_.cursor >= 0) {
+        panel_.hint(Key::ChangeView, grid_ ? "List" : "Grid");
+        panel_.hint(Key::Ok, "Open");
+    }
 }
 
 void Browser::browse(Query query) {
@@ -165,11 +181,10 @@ void Browser::accept(const Answer& reply, uint64_t now) {
         panel_ = reply.panel;
         query_ = request_.query;
         if (panel_.title.empty()) panel_.title = home_.tiles[home_.cursor].name.c_str();
-        panel_.hint(Key::Back, "Home");
-        panel_.hint(Key::Search, "Search");
-        panel_.hint(Key::Sort, query_.reverse ? "A-Z" : "Z-A");
-        if (panel_.total > 8) panel_.hint(Key::Next, "Page");
-        if (panel_.cursor >= 0) panel_.hint(Key::Ok, "Open");
+        order_ = query_.order;
+        if (!panel_.cells.empty()) panel_.cursor = std::min(query_.focus, panel_.cells.size() - 1);
+        query_.focus = 0;
+        hints();
     } else if (action == Action::Details) {
         if (panel_.kind == Kind::Library) {
             list_ = panel_;
@@ -210,6 +225,22 @@ void Browser::press(Button button) {
         if (button == Button::Circle || button == Button::Cross) {
             confirm_ = false;
             panel_ = beforeConfirm_;
+        }
+        return;
+    }
+    if (panel_.sorting >= 0) {
+        int& row = panel_.sorting;
+        if (button == Button::Up && row) --row;
+        if (button == Button::Down && row + 1 < int(std::size(orders))) ++row;
+        if (button == Button::Circle) row = -1;
+        if (button == Button::Cross) {
+            auto q = query_;
+            q.order = row;
+            row = -1;
+            if (q.order != query_.order) {
+                q.offset = 0;
+                browse(q);
+            }
         }
         return;
     }
@@ -261,6 +292,7 @@ void Browser::press(Button button) {
         home_.cursor = cursor;
         if (button == Button::Cross) {
             Query q;
+            q.order = order_;
             const auto& shelf = panel_.tiles[cursor];
             (shelf.ps5 ? q.ps5 : q.ps4) = shelf.id;
             return browse(q);
@@ -268,8 +300,37 @@ void Browser::press(Button button) {
     } else if (panel_.kind == Kind::Library || panel_.kind == Kind::Game) {
         const bool game = panel_.kind == Kind::Game;
         const int count = game ? panel_.rows.size() : panel_.cells.size();
-        if (button == Button::Up && cursor > 0) --cursor;
-        if (button == Button::Down && cursor + 1 < count) ++cursor;
+        if (!game && button == Button::View) {
+            grid_ = !grid_;
+            return hints();
+        }
+        const auto jump = [&](int absolute) {
+            if (absolute < 0 || absolute >= panel_.total) return;
+            auto q = query_;
+            q.offset = absolute / 8 * 8;
+            q.focus = absolute % 8;
+            if (q.offset == panel_.first) cursor = q.focus;
+            else browse(q);
+        };
+        if (!game && (button == Button::L2 || button == Button::R2)) {
+            const int here = panel_.first + cursor;
+            int target = -1;
+            for (int first : panel_.starts) {
+                if (button == Button::L2 && first < here) target = first;
+                if (button == Button::R2 && first > here) { target = first; break; }
+            }
+            return jump(target);
+        }
+        if (!game && cursor >= 0) {
+            const int here = panel_.first + cursor, step = grid_ ? 4 : 1;
+            if (grid_ && button == Button::Left) return jump(here - 1);
+            if (grid_ && button == Button::Right && here < panel_.total - 1) return jump(here + 1);
+            if (button == Button::Up) return jump(here - step);
+            if (button == Button::Down && here / step < (panel_.total - 1) / step)
+                return jump(here + std::min(step, panel_.total - 1 - here));
+        }
+        if (game && button == Button::Up && cursor > 0) --cursor;
+        if (game && button == Button::Down && cursor + 1 < count) ++cursor;
         if ((button == Button::L1 && panel_.first) || (button == Button::R1 && panel_.total - panel_.first > 8)) {
             const int first = panel_.first + (button == Button::R1 ? 8 : -8);
             if (game) return files(first);
@@ -278,10 +339,8 @@ void Browser::press(Button button) {
             return browse(q);
         }
         if (!game && button == Button::Sort) {
-            auto q = query_;
-            q.reverse = !q.reverse;
-            q.offset = 0;
-            return browse(q);
+            panel_.sorting = query_.order;
+            return;
         }
         if (!game && button == Button::Cross && cursor >= 0) files(0);
     }

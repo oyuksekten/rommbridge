@@ -178,6 +178,16 @@ bool library(json_object* root, const Query& q, Panel& panel) {
     panel.total = number(root, "total");
     if (!items || panel.total < q.offset || (q.offset && panel.total == q.offset) ||
         json_object_array_length(items) != size_t(std::min(8, panel.total - q.offset))) return false;
+    auto* index = field(root, "char_index", json_type_object);
+    if (index && q.order < 2 && json_object_object_length(index) <= 64) {
+        json_object_object_foreach(index, key, value) {
+            (void)value;
+            const int offset = number(index, key);
+            if (offset < 0 || offset >= panel.total) { panel.starts.count = 0; break; }
+            panel.starts.add(offset);
+        }
+        std::sort(panel.starts.items, panel.starts.items + panel.starts.size());
+    }
     panel.detail.format("%d game%s", panel.total, panel.total == 1 ? "" : "s");
     if (*q.search) panel.title.format("Search results for %s", q.search);
     for (size_t i = 0; i < json_object_array_length(items); ++i) {
@@ -324,9 +334,10 @@ Answer Session::load(const Request& request) {
             }
             char extra[48]{};
             if (q.ps4 && q.ps5) std::snprintf(extra, sizeof extra, "&platform_ids=%d", q.ps5);
-            std::snprintf(path, sizeof path, "/api/roms?with_files=true&with_char_index=false&with_rom_id_index=false"
-                "&with_provider_metadata=false&order_by=name&order_dir=%s&offset=%d&limit=8&platform_ids=%d%s%s%s",
-                q.reverse ? "desc" : "asc", q.offset, q.ps4 ? q.ps4 : q.ps5, extra, *search ? "&search_term=" : "", search);
+            if (q.order < 0 || q.order >= int(std::size(orders))) return {};
+            std::snprintf(path, sizeof path, "/api/roms?with_files=true&with_char_index=%s&with_rom_id_index=false"
+                "&with_provider_metadata=false&order_by=%s&order_dir=%s&offset=%d&limit=8&platform_ids=%d%s%s%s",
+                q.order < 2 ? "true" : "false", orders[q.order].field, q.order ? "desc" : "asc", q.offset, q.ps4 ? q.ps4 : q.ps5, extra, *search ? "&search_term=" : "", search);
         }
     }
     Response response;

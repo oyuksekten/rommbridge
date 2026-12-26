@@ -55,6 +55,7 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
         }
     };
     canvas.dimmed = view.keyboard.has_value();
+    if constexpr (requires { view.sorting; }) canvas.dimmed |= view.sorting >= 0;
     canvas.clear(ground);
     canvas.fill(0, 960, 1920, 2, ui.line);
     if (view.kind == Kind::Pairing) {
@@ -123,6 +124,21 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
             const bool files = view.kind == Kind::Game;
             const int rows = static_cast<int>(files ? view.rows.size() : view.cells.size());
             for (int i = 0; i < rows; ++i) {
+                if constexpr (requires { view.grid; }) {
+                    if (!files && view.grid) {
+                        const auto& entry = view.cells[i];
+                        const int x = ui.left + i % 4 * 354, y = 138 + i / 4 * 373;
+                        const auto bg = ui.focus(x, y, 333, 350, i == view.cursor);
+                        ui.cover(x + 16, y + 16, 301, 186, entry.id % 997);
+                        wrap(x + 16, y + 218, 301, entry.name, ui.small, 2, 35, bg);
+                        line(x + 16, y + 300, 301, entry.size, ui.small, quiet, bg);
+                        if (i == view.cursor) {
+                            ui.text(48, 265, entry.console.c_str(), ui.small, mint, side);
+                            wrap(48, 318, 312, entry.name, ui.small, 14, 39, side);
+                        }
+                        continue;
+                    }
+                }
                 const int y = 138 + i * 93;
                 const auto bg = ui.focus(ui.left, y, ui.width, 84, i == view.cursor);
                 const auto& title = files ? view.rows[i].text : view.cells[i].name;
@@ -143,9 +159,27 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
         }
         if (!view.message.empty())
             line(ui.left, view.cells.empty() && view.rows.empty() ? 448 : 896, 1080, view.message, ui.small, quiet, ground);
-        ui.text(72, 989, view.bar.c_str(), ui.small, mint);
+        if constexpr (requires { view.order; }) {
+            if (view.kind == Kind::Library) ui.text(72, 989, view.sortName(view.order), ui.small, mint);
+            else ui.text(72, 989, view.bar.c_str(), ui.small, mint);
+        } else ui.text(72, 989, view.bar.c_str(), ui.small, mint);
     }
     canvas.dimmed = false;
+    if constexpr (requires { view.sorting; }) {
+        if (view.sorting >= 0) {
+            ui.round(550, 160, 820, 690, 26, ui.panel);
+            ui.text(602, 201, "Sort by", Font::Brand, white, ui.panel);
+            for (int i = 0; i < 6; ++i) {
+                const int y = 291 + i * 85;
+                const auto bg = ui.focus(596, y, 728, 72, i == view.sorting, ui.panel);
+                ui.text(626, y + 13, view.sortName(i), ui.bold, white, bg);
+                if (i == view.order) ui.tick(1244, y + 16, true, bg);
+            }
+            ui.hint("O", "Cancel");
+            ui.hint("X", "Apply");
+            return;
+        }
+    }
     if (view.keyboard) {
         ui.search_box(view.keyboard->title.c_str(), pad.draft(), pad.option());
         return ui.search_hints();
@@ -156,6 +190,8 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
             case Key::Back: ui.hint("O", label.c_str()); break;
             case Key::Ok: ui.hint("X", label.c_str()); break;
             case Key::Search: ui.hint("T", label.c_str()); break;
+            case Key::ChangeView: ui.hint("L3", label.c_str()); break;
+            case Key::NextLetter: ui.hint("L2 R2", label.c_str()); break;
             case Key::Sort: ui.hint("R3", label.c_str()); break;
             case Key::Next: ui.hint("L1 R1", label.c_str()); break;
             default: break;

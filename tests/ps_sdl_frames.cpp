@@ -234,6 +234,15 @@ int main() {
     drain(21);
     assert(v.kind == rb::Kind::Library && v.total == 10);
     save("library-games.rgba");
+    press(SDL_CONTROLLER_BUTTON_LEFTSTICK);
+    assert(v.grid);
+    save("library-grid.rgba");
+    press(SDL_CONTROLLER_BUTTON_RIGHTSTICK);
+    press(SDL_CONTROLLER_BUTTON_DPAD_DOWN);
+    assert(v.sorting == 1);
+    save("library-sort.rgba");
+    press(circle);
+    press(SDL_CONTROLLER_BUTTON_LEFTSTICK);
     available = true;
     press(SDL_CONTROLLER_BUTTON_Y);
     finish(L"A&B + 2");

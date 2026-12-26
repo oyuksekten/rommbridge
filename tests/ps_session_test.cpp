@@ -65,6 +65,35 @@ TEST(native_tv_paging_and_search) {
         t.press(Button::L1);
         t.step(Action::List);
         CHECK(!t.v.first);
+        CHECK(t.v.starts.size() > 1);
+        t.press(Button::R2);
+        CHECK(t.v.cursor == t.v.starts[1]);
+        t.press(Button::L2);
+        CHECK(t.v.cursor == 0);
+        t.press(Button::View);
+        t.press(Button::Down);
+        CHECK(t.v.grid && t.v.cursor == 4);
+        t.press(Button::Down);
+        t.step(Action::List);
+        CHECK(t.v.grid && t.v.first == 8);
+        t.press(Button::View);
+        t.press(Button::Up);
+        t.step(Action::List);
+        CHECK(!t.v.grid && t.v.cursor == 7);
+        t.press(Button::Sort);
+        t.press(Button::Down);
+        t.press(Button::Circle);
+        CHECK(t.v.sorting == -1 && t.v.order == 0 && !t.browser.busy());
+        for (int i = 1; i <= 6; ++i) {
+            t.press(Button::Sort);
+            if (i == 6) for (int j = 0; j < 5; ++j) t.press(Button::Up);
+            else t.press(Button::Down);
+            t.press(Button::Cross);
+            t.step(Action::List);
+            CHECK(t.v.order == i % 6 && t.v.cursor == 0);
+            CHECK(fixture.url.find(std::string("order_by=") + rb::tv::orders[i % 6].field) != fixture.url.npos);
+            CHECK(t.v.starts.empty() == (i >= 2 && i <= 5));
+        }
         for (auto k : {Button::Triangle, Button::Cross, Button::Down, Button::Right, Button::Right,
                        Button::Right, Button::Cross, Button::Options}) t.press(k);
         t.step(Action::List);
@@ -76,6 +105,8 @@ TEST(native_tv_paging_and_search) {
         CHECK(t.v.total == 1 + ps5);
         CHECK((fixture.url.find("platform_ids=45") != fixture.url.npos) == ps5);
         t.press(Button::Sort);
+        t.press(Button::Down);
+        t.press(Button::Cross);
         t.step(Action::List);
         CHECK(std::string_view(t.v.cells[0].name) == "Amber Sky");
         t.press(Button::Circle);
