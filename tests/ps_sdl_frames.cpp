@@ -6,21 +6,31 @@
 
 #ifdef RB_PS_LIBRARY
 #include "ps_session_fixture.hpp"
-// Intercept only the diagnostic's random source. Success uses the real OS device.
+#include <cstdarg>
+// Inject storage failures only in the simulated title mount.
 static bool short_read = false;
 static int addressError = 0;
 static bool denyRead = false;
+extern "C" int __real_open(const char*, int, ...);
+extern "C" int __wrap_open(const char* path, int flags, ...) {
+    if (!(flags & O_CREAT)) return __real_open(path, flags);
+    if (addressError && std::string_view(path).starts_with("/tmp/download0/")) {
+        errno = addressError;
+        return -1;
+    }
+    va_list args;
+    va_start(args, flags);
+    const int mode = va_arg(args, int);
+    va_end(args);
+    return __real_open(path, flags, mode);
+}
 extern "C" FILE* __real_fopen(const char*, const char*);
 extern "C" FILE* __wrap_fopen(const char* path, const char* mode) {
     if (std::strcmp(path, "/dev/urandom") == 0) {
         if (fixture.randomFails) return nullptr;
         if (short_read) return __real_fopen("/dev/null", mode);
     }
-    if (addressError && std::string_view(path).ends_with("/server-v1.txt.tmp")) {
-        errno = addressError;
-        return nullptr;
-    }
-    if (denyRead && std::string_view(path).ends_with("/server-v1.txt")) {
+    if (denyRead && std::string_view(path).starts_with("/tmp/download0/")) {
         errno = EACCES;
         return nullptr;
     }
@@ -161,6 +171,21 @@ int main() {
 #endif
 #ifdef RB_PS_LIBRARY
     save("library-start.rgba");
+    struct stat info{};
+    assert(lstat("/tmp/download0", &info) != 0 && errno == ENOENT);
+    press(SDL_CONTROLLER_BUTTON_START);
+    assert(std::string_view(app.preferences.status()).find("missing") != std::string_view::npos);
+    assert(lstat("/tmp/download0", &info) != 0 && errno == ENOENT);
+    assert(mkdir("/tmp/download0", 0700) == 0);
+    addressError = EACCES;
+    press(SDL_CONTROLLER_BUTTON_START);
+    assert(std::string_view(app.preferences.status()).find("denied") != std::string_view::npos);
+    addressError = 0;
+    press(SDL_CONTROLLER_BUTTON_START);
+    assert(std::string_view(app.preferences.status()).starts_with("Storage test passed"));
+    assert(lstat("/tmp/download0/check-v1-00000005.txt", &info) != 0 && errno == ENOENT);
+    assert(!fixture.sends && !*app.preferences.saved().host);
+    save("library-storage.rgba");
     press(SDL_CONTROLLER_BUTTON_DPAD_DOWN);
     press(SDL_CONTROLLER_BUTTON_Y);
     assert(!app.browser.active() && app.screens.row() == 0);
@@ -221,13 +246,7 @@ int main() {
     finish(std::wstring(url.begin(), url.end()).c_str());
     drain(9);
     assert(app.screens.can_pair() && fixture.sends == 1 && !app.browser.active());
-    struct stat info{};
-    assert(lstat("/tmp/download0", &info) != 0 && errno == ENOENT);
-    press(square);
-    assert(std::string_view(app.preferences.status()).find("unavailable") != std::string_view::npos);
-    assert(lstat("/tmp/download0", &info) != 0 && errno == ENOENT);
-    // Simulate the system providing the title mount. Only the fixture creates it.
-    assert(mkdir("/tmp/download0", 0700) == 0);
+
     profile = -1;
     assert(!rb::tv::Preferences{}.remember(app.screens.server()));
     profile = 5;
@@ -246,7 +265,9 @@ int main() {
     press(square);
     assert(std::string_view(app.preferences.saved().host) == host());
     save("library-ready.rgba");
-    assert(lstat("/tmp/download0/user-00000005", &info) == 0 && S_ISDIR(info.st_mode));
+    assert(lstat("/tmp/download0/server-v1-00000005.txt", &info) == 0 && S_ISREG(info.st_mode));
+    press(SDL_CONTROLLER_BUTTON_START);
+    assert(std::string_view(app.preferences.saved().host) == host());
     assert((info.st_mode & 077) == 0);
     profile = 6;
     assert(!app.preferences.remember({}));

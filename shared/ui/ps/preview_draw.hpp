@@ -453,6 +453,7 @@ class ScreenPainter : private TvControls<Canvas> {
         } else if (status.connectOnly) {
             hint("O", "Close...");
             if (s.can_pair()) hint("T", "Pair");
+            if (!s.checking()) hint("OPTIONS", "Test storage");
             if (status.remembered) hint("S", "Forget address");
             else if (s.can_pair()) hint("S", "Save address");
             hint("X", "Server address");

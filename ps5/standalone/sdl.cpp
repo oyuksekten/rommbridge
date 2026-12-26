@@ -319,6 +319,7 @@ struct App {
             return false;
         }
         if (screens.card() == Card::None) {
+            if (k == Key::Options && !screens.checking()) preferences.test();
             if (k == Key::Square && !screens.checking()) {
                 if (*preferences.saved().host) {
                     if (preferences.remember({})) screens.connection();

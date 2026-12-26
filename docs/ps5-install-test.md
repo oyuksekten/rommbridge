@@ -169,13 +169,18 @@ showed a single file marked missing. One filename also appeared on an available
 record with a different game title. Equal filenames alone cannot identify a file.
 
 Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
-(01.000.033, **RomMBridge Library**). This diagnostic uses the same test tile.
+(01.000.034, **RomMBridge Library**). This diagnostic uses the same test tile.
 On .031 Square reported a missing folder. The .032 attempt to use
 `/data/RomMBridge` returned access denied. The .033 library build follows the
 [pinned template's application storage notes](https://github.com/BlackBearRevived/ps5-native-app-boilerplate/blob/1b8dc0181f8cbfefdea43985cdc84967f5500ee1/docs/PLATFORM_NOTES.md).
 It sets `downloadDataSize` to 256 and expects the system to mount `/download0`.
-The app only creates a profile folder on explicit save. It flushes, renames
-and verifies the address file. This is title-local storage. Removing the app
+The installed .033 retained the reservation. The app could see the mount but
+reported access denied while checking or creating the profile directory.
+In .034 each profile gets a separate settings file directly under the mount.
+Before entering an address, press Options on Connect to RomM. The app writes
+a dummy value to a separate test file, syncs, renames, reads and removes it.
+Record the operation and error number on failure. If it passes, try saving
+with Square after the version check. This is title-local storage. Removing the app
 or clearing its data may erase settings. No game saves are involved.
 If the installer requests deletion, stop. If the mount is missing, record
 the connection screen message. Pairing still works without storage.
