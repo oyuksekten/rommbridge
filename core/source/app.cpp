@@ -197,6 +197,14 @@ void keep_chosen_files(const Item& item, Rom& fresh) {
     for (RomFile& file : fresh.files) file.leftOut = !wanted(file);
 }
 
+// A game's page.
+struct GamePage {
+    Screen screen = Screen::Game;  // which has its Page
+    Game game = {};
+    std::vector<GameRow> rows = {};  // one for each row of the page
+    std::string note = {};           // its message, when it has no other
+};
+
 // A part of a list, for the Jobs thread to load.
 struct WantedPart {
     int visit = 0, networkReturns = 0;  // listVisit_ and networkReturns_ when it was asked for
@@ -1036,9 +1044,9 @@ private:
             };
             games_.each(take);
             std::ranges::for_each(selected_, take);
-            take(game_);
+            take(library_.game);
         }
-        if (screen_ == Screen::Game) list_files();
+        list_open_games();
     }
 
     // These lock.
@@ -2351,7 +2359,7 @@ private:
                 if (away > 0 && page.cursor >= page.first + away) add(page.rows[page.cursor - away].cover);
             }
         }
-        if (screen_ == Screen::Game) add(game_.rom.cover);
+        if (screen_ == Screen::Game) add(library_.game.rom.cover);
         if (list_open() && (sideMenu || !asList_.value))
             for (const int place : sideMenu ? games_.pictures() : games_.pictures_around(coversAhead, coversBehind)) add(games_.at(place)->rom.cover);
         return covers;
@@ -2494,7 +2502,7 @@ private:
                 if (!game.licences.empty()) games.emplace(game.rom.id, game.licences);
             };
             games_.each(add);
-            add(game_);
+            add(library_.game);
         }
         for (const auto& [id, licences] : games) {
             const std::set<int> here = licences_here(licences);
@@ -2502,10 +2510,10 @@ private:
             games_.each([&](Game& game) {
                 if (game.rom.id == id) game.licencesHere = here;
             });
-            if (game_.rom.id == id) game_.licencesHere = here;
+            if (library_.game.rom.id == id) library_.game.licencesHere = here;
         }
         const std::lock_guard<Lock> guard(lock_);
-        if (screen_ == Screen::Game) list_files();
+        list_open_games();
     }
 
     // ---- Screens
@@ -3388,9 +3396,7 @@ private:
         } else if (key == Key::Ok) {
             Game copy = game;
             page(Screen::Game) = {copy.rom.name, "", {}, 0};
-            game_ = std::move(copy);
-            gameRows_.clear();
-            gameNote_.clear();
+            library_ = {.game = std::move(copy)};
             go_to(Screen::Game);
             refresh();  // lists the files, with the newest state of its download
         }
@@ -3434,24 +3440,29 @@ private:
         return found == items_.end() ? nullptr : &*found;
     }
 
-    // The download of the game whose page it is, or of its licence, while it isn't finished.
-    const Item* queued_game() const {
-        const std::string id = std::to_string(game_.rom.id), origin = account_now().origin;
+    // The download of the page's game, or of its licence, while it isn't finished.
+    const Item* queued_game(const GamePage& shown) const {
+        const std::string id = std::to_string(shown.game.rom.id), origin = account_now().origin;
         const auto found = std::ranges::find_if(items_, [&](const Item& item) {
             return game_id(item) == id && item.origin == origin && item.state != State::Ready;
         });
         return found == items_.end() ? nullptr : &*found;
     }
 
-    void list_files() {
+    // Those that are open, with the newest state.
+    void list_open_games() {
+        if (screen_ == Screen::Game) list_files(library_);
+    }
+    void list_files(GamePage& shown) {
 #ifdef RB_PSP
-        list_game();
+        list_game(shown);
 #else
-        const Placement placed = place(game_.rom, folders_), wanted = place(chosen(game_.rom), folders_);
-        const Item* queued = queued_game();
+        const Game& game = shown.game;
+        const Placement placed = place(game.rom, folders_), wanted = place(chosen(game.rom), folders_);
+        const Item* queued = queued_game(shown);
         // What is in the queue can't be changed here.
         const bool choice = !queued && has_choice(placed);
-        const auto out = leftOut_.find(game_.rom.id);
+        const auto out = leftOut_.find(game.rom.id);
         std::set<int> downloading;
         if (queued)
             for (const auto& [file, to] : queued->place.files) downloading.insert(file.id);
@@ -3472,20 +3483,20 @@ private:
                             .note = state.note,
                             .percent = state.percent});
             gameRows.push_back({GameRow::Queued});
-        } else if (game_.downloadable) {
+        } else if (game.downloadable) {
             const bool onlyLicence = only_licences(wanted);
-            const uint64_t licences = size_of(missing_licences(wanted));
-            if (licences > 0 && (game_.onThisPs3 || onlyLicence)) {
+            const uint64_t licences = size_of(missing_licences(game, wanted));
+            if (licences > 0 && (game.onThisPs3 || onlyLicence)) {
                 rows.push_back({.text = licenceButton, .detail = size_text(licences), .kind = RowKind::Button});
                 gameRows.push_back({GameRow::Licence});
             }
             if (!onlyLicence) {
-                rows.push_back({.text = game_.onThisPs3 ? "Download again" : "Download",
-                                .detail = size_text(game_.bytes),
+                rows.push_back({.text = game.onThisPs3 ? "Download again" : "Download",
+                                .detail = size_text(game.bytes),
                                 .kind = RowKind::Button});
                 gameRows.push_back({GameRow::Download});
             }
-            if (game_.onThisPs3) {
+            if (game.onThisPs3) {
                 const std::string& how = (onlyLicence ? placed : wanted).whenReady;
                 note = "This game is on this " RB_DEVICE "." + (how.empty() ? "" : " " + how);
                 howIsSaid = true;
@@ -3493,13 +3504,13 @@ private:
             if (onlyLicence && licences == 0)
                 note += std::string(note.empty() ? "" : " ") + licenceIsHere;
         } else {
-            note = why_not(game_.rom, wanted);
+            note = why_not(game.rom, wanted);
         }
         const auto add_fact = [&](const char* name, const std::string& value, const std::string& hint) {
             rows.push_back({.text = name, .detail = value, .note = hint, .kind = RowKind::Fact});
             gameRows.push_back({GameRow::Fact});
         };
-        add_fact("Console", game_.rom.console.empty() ? platform_.name : game_.rom.console, "");
+        add_fact("Console", game.rom.console.empty() ? platform_.name : game.rom.console, "");
         const auto main = std::ranges::find_if(placed.files, [](const auto& file) { return !is_licence(file.second); });
         if (main != placed.files.end()) {
             const Place& place = main->second;
@@ -3519,41 +3530,42 @@ private:
             rows.push_back({file.name, said ? size_text(file.size) : why});
             gameRows.push_back({GameRow::File, file.id});
         }
-        show_game_rows(std::move(rows), std::move(gameRows), std::move(note));
+        show_game_rows(shown, std::move(rows), std::move(gameRows), std::move(note));
 #endif
     }
-    // The page of game_. gameRows: one for each row.
-    void show_game_rows(std::vector<Row> rows, std::vector<GameRow> gameRows, std::string note) {
-        const bool any = at_row();
-        const GameRow before = any ? gameRows_[page(Screen::Game).cursor] : GameRow{GameRow::Fact};
-        gameRows_ = std::move(gameRows);
-        gameNote_ = std::move(note);
+    // gameRows: one for each row.
+    void show_game_rows(GamePage& shown, std::vector<Row> rows, std::vector<GameRow> gameRows, std::string note) {
+        Page& on = page(shown.screen);
+        const bool any = at_row(shown);
+        const GameRow before = any ? shown.rows[on.cursor] : GameRow{GameRow::Fact};
+        shown.rows = std::move(gameRows);
+        shown.note = std::move(note);
         // The cursor stays on its row, although others can have come or gone above it. From a button that is gone it goes to
         // what is in its place.
         if (any) {
-            const auto same = std::ranges::find_if(gameRows_, [&](const GameRow& row) {
+            const auto same = std::ranges::find_if(shown.rows, [&](const GameRow& row) {
                 return before.file != 0 ? row.file == before.file : row.kind == before.kind;
             });
-            if (same != gameRows_.end()) page(Screen::Game).cursor = static_cast<size_t>(same - gameRows_.begin());
-            else if (before.file == 0) page(Screen::Game).cursor = 0;
+            if (same != shown.rows.end()) on.cursor = static_cast<size_t>(same - shown.rows.begin());
+            else if (before.file == 0) on.cursor = 0;
         }
-        set_rows(page(Screen::Game), std::move(rows));
+        set_rows(on, std::move(rows));
     }
 
-    // Whether the cursor of the game's page is on a row.
-    bool at_row() const { return pages_[static_cast<size_t>(Screen::Game)].cursor < gameRows_.size(); }
+    // Whether the page's cursor is on a row.
+    bool at_row(const GamePage& shown) const { return page_of(shown.screen).cursor < shown.rows.size(); }
 
     // Of those the player wants.
-    Placement missing_licences(Placement wanted) const {
+    static Placement missing_licences(const Game& game, Placement wanted) {
         std::erase_if(wanted.files, [&](const auto& file) {
-            return !is_licence(file.second) || game_.licencesHere.contains(file.first.id);
+            return !is_licence(file.second) || game.licencesHere.contains(file.first.id);
         });
         return wanted;
     }
 
     void download_licence() {
-        Rom rom = chosen(game_.rom);
-        const Placement wanted = missing_licences(place(rom, folders_));
+        Rom rom = chosen(library_.game.rom);
+        const Placement wanted = missing_licences(library_.game, place(rom, folders_));
         for (RomFile& file : rom.files)
             file.leftOut = std::ranges::none_of(wanted.files, [&](const auto& other) { return other.first.id == file.id; });
         choose({std::move(rom)}, From::Licence);
@@ -3561,56 +3573,57 @@ private:
 
     void toggle_file(int file) {
         if (choiceChanged_ != 0) follow_choice();
-        std::set<int>& out = leftOut_[game_.rom.id];
+        std::set<int>& out = leftOut_[library_.game.rom.id];
         if (out.erase(file) == 0) {
-            const Placement placed = place(game_.rom, folders_);
+            const Placement placed = place(library_.game.rom, folders_);
             if (out.size() + 1 == placed.files.size()) {
                 page(Screen::Game).message = "At least one file has to stay.";
                 return;
             }
             out.insert(file);
         }
-        choiceChanged_ = game_.rom.id;
+        choiceChanged_ = library_.game.rom.id;
         page(Screen::Game).message.clear();
         follow_choice();
-        list_files();
+        list_files(library_);
     }
     // The sizes of the game after toggle_file.
     void follow_choice() {
         const auto again = [this](Game& game) {
             if (game.rom.id == choiceChanged_) measure(game);
         };
-        again(game_);
+        again(library_.game);
         games_.each(again);
         std::ranges::for_each(selected_, again);
         choiceChanged_ = 0;
     }
 
     // The first button of the page. Start does the same as that one.
-    std::optional<GameRow::Kind> button() const {
-        for (const GameRow& row : gameRows_)
+    static std::optional<GameRow::Kind> button(const GamePage& shown) {
+        for (const GameRow& row : shown.rows)
             if (row.kind == GameRow::Licence || row.kind == GameRow::Download) return row.kind;
         return {};
     }
-    void press_button(GameRow::Kind kind) {
+    void press_button(const GamePage& shown, GameRow::Kind kind) {
         if (kind == GameRow::Licence) download_licence();
-        if (kind == GameRow::Download) choose({chosen(game_.rom)}, From::GamePage);
+        if (kind == GameRow::Download) choose({chosen(shown.game.rom)}, From::GamePage);
     }
 
     void key_on_game(Key key) {
-        if (key == Key::Downloads && (!sideMenu || !button())) return open_downloads();  // on a PSP only X downloads
+        const GamePage& shown = library_;
+        if (key == Key::Downloads && (!sideMenu || !button(shown))) return open_downloads();  // on a PSP only X downloads
         if (key == Key::Back) {
             go_to(Screen::Games);
             return;
         }
         if (busy_) return;
-        if (key == Key::Downloads) return press_button(*button());
-        if (!at_row() || (key != Key::Ok && key != Key::Select)) return;
-        const GameRow row = gameRows_[page(Screen::Game).cursor];
+        if (key == Key::Downloads) return press_button(shown, *button(shown));
+        if (!at_row(shown) || (key != Key::Ok && key != Key::Select)) return;
+        const GameRow row = shown.rows[page(shown.screen).cursor];
         if (row.kind == GameRow::Choice) return toggle_file(row.file);
         if (key != Key::Ok) return;
-        press_button(row.kind);
-        const Item* queued = queued_game();
+        press_button(shown, row.kind);
+        const Item* queued = queued_game(shown);
         if (row.kind == GameRow::Queued && queued) show_download(queued->id);
     }
 
@@ -3624,7 +3637,7 @@ private:
 
     void choose(std::vector<Rom> roms, From from) {
         // The button said "Download again".
-        const bool again = canMakeRoom && from == From::GamePage && game_.onThisPs3;
+        const bool again = canMakeRoom && from == From::GamePage && library_.game.onThisPs3;
         wait_for(screen_, about_drive("Looking at the " RB_STORAGE, drive()),
                  [this, from, again, roms = std::move(roms), origin = account_now().origin](int visit) mutable {
             const Account account = account_now();
@@ -3659,12 +3672,9 @@ private:
             }
             if (canMakeRoom && from == From::GamePage && !offer.replacing && !offer.keep.existing.empty()) {
                 // It has come since the page was opened. Now its button says so.
-                game_.rom = std::move(here.rom);  // with the ids that were read, so that a later look finds it too
-                game_.onThisPs3 = true;
-                game_.hereIn = here.hereIn;
-                game_.hereBytes = here.hereBytes;
-                game_.hereElsewhere = here.hereElsewhere;
-                list_files();
+                library_.game.rom = std::move(here.rom);  // with the ids that were read, so that a later look finds it too
+                take_place(library_.game, here);
+                list_files(library_);
                 page(screen_).message = "This game is already on this " RB_DEVICE ".";
                 return;
             }
@@ -3681,6 +3691,13 @@ private:
         here.onThisPs3 = canMakeRoom && !offer.keep.existing.empty();
         find_on_stick(here, canMakeRoom ? stick_for({rom}, false) : nullptr, offer.keep);
         return here;
+    }
+    // Where it is, from the same game after a look.
+    static void take_place(Game& game, const Game& now) {
+        game.onThisPs3 = now.onThisPs3;
+        game.hereIn = now.hereIn;
+        game.hereBytes = now.hereBytes;
+        game.hereElsewhere = now.hereElsewhere;
     }
     bool replaceable(const Rom& rom, const Offer& offer) {
         const Game here = found_again(rom, offer);
@@ -3852,9 +3869,9 @@ private:
             if (arrived_.contains(std::to_string(game.rom.id))) game.onThisPs3 = true;
         };
         games_.each(mark);
-        mark(game_);
+        mark(library_.game);
         if (choiceChanged_ != 0) follow_choice();
-        if (screen_ == Screen::Game) list_files();
+        list_open_games();
         update_options();
 #ifdef RB_PSP
         update_covers();
@@ -4098,7 +4115,7 @@ private:
         view.detail = view.detail.empty() ? page_of(screen).detail : view.detail;
         if (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Summary) view.detail = free;
         if (screen == Screen::Own && own_page<FirstFoldersPage>()) view.detail = free;
-        if (screen == Screen::Game) view.detail = short_console(game_.rom.console.empty() ? platform_.name : game_.rom.console);
+        if (screen == Screen::Game) view.detail = short_console(library_.game.rom.console.empty() ? platform_.name : library_.game.rom.console);
         if (screen == Screen::Games) view.title = short_console(view.title);
         for (Tile& tile : view.tiles) tile.name = short_console(tile.name);
         if (screen == Screen::Downloads) {
@@ -4184,10 +4201,10 @@ private:
                 if (selected_.empty()) add(Key::Downloads, "Downloads");
                 break;
             case Screen::Game:
-                if (at_row()) {
-                    const GameRow::Kind kind = gameRows_[page.cursor].kind;
+                if (at_row(library_)) {
+                    const GameRow::Kind kind = library_.rows[page.cursor].kind;
                     if (kind == GameRow::Queued) add(Key::Ok, "Open Downloads");
-                    if (kind == GameRow::Download) add(Key::Ok, game_.onThisPs3 ? "Download again" : "Download");
+                    if (kind == GameRow::Download) add(Key::Ok, library_.game.onThisPs3 ? "Download again" : "Download");
                 }
                 if (pages) add(Key::Next, "Page");
                 add(Key::Back, "Back");
@@ -4251,12 +4268,12 @@ private:
         game.hereElsewhere = found ? is_elsewhere(*found, place(game.rom, folders_)) : plan.otherEnding.contains(game.rom.id);
     }
 
-    void list_game() {
+    void list_game(GamePage& shown) {
         std::vector<Row> rows;
         std::vector<GameRow> gameRows;
-        const Item* queued = queued_game();
-        game_page(game_, place(game_.rom, folders_), queued, progress(), expected_speed(), rows, gameRows);
-        show_game_rows(std::move(rows), std::move(gameRows), "");
+        const Item* queued = queued_game(shown);
+        game_page(shown.game, place(shown.game.rom, folders_), queued, progress(), expected_speed(), rows, gameRows);
+        show_game_rows(shown, std::move(rows), std::move(gameRows), "");
     }
 
     // For jobs: what is on the stick has changed, or where games go. Looks again for the games that are here.
@@ -4267,7 +4284,7 @@ private:
         {
             const std::lock_guard<Lock> guard(lock_);
             games_.each([&](const Game& game) { roms.push_back(game.rom); });
-            if (screen_ == Screen::Game) roms.push_back(game_.rom);
+            if (screen_ == Screen::Game) roms.push_back(library_.game.rom);
             arrived = arrived_;
         }
         if (changed) stickScanned_ = false;
@@ -4286,16 +4303,13 @@ private:
             const auto take = [&](Game& game) {
                 const auto now = found.find(game.rom.id);
                 if (now == found.end() || (!sure && game.onThisPs3)) return;
-                game.onThisPs3 = now->second.onThisPs3;
-                game.hereIn = now->second.hereIn;
-                game.hereBytes = now->second.hereBytes;
-                game.hereElsewhere = now->second.hereElsewhere;
+                take_place(game, now->second);
             };
             games_.each(take);
-            take(game_);
+            take(library_.game);
             for (const std::string& id : arrived) arrived_.erase(id);
             if (here.spaceKnown) freeBytes_ = here.freeBytes;
-            if (screen_ == Screen::Game) list_files();
+            list_open_games();
         }
         if (changed) plan_room_again();
     }
@@ -4533,7 +4547,7 @@ private:
             {
                 const std::lock_guard<Lock> guard(lock_);
                 folders_ = folders;
-                if (screen_ == Screen::Game) list_files();
+                list_open_games();
                 if (!saved) tell_unsaved_folders();
             }
             look_at_games_again();
@@ -4664,7 +4678,7 @@ private:
         }
         view.title = page.title;
         view.message = screen == Screen::Downloads ? downloads_message() : page.message;
-        if (screen == Screen::Game && view.message.empty()) view.message = gameNote_;
+        if (screen == Screen::Game && view.message.empty()) view.message = library_.note;
         if (screen == Screen::Home && view.message.empty() && !busy_ && !consoles_.empty() && shown_consoles() == 0)
             view.message = "Your RomM server has no games for this " RB_DEVICE ".\nSettings can show all consoles.";
         if (screen == Screen::Address && view.message.empty())
@@ -4708,7 +4722,7 @@ private:
                 view.waiting = games_missing() && listProblem_.empty();
             }
         }
-        if (screen == Screen::Game) view.cells.push_back(cell(game_));
+        if (screen == Screen::Game) view.cells.push_back(cell(library_.game));
         if (screen == Screen::Pairing && pairing_) view.qr = shown_address(pairing_->code.pageWithCode);
         view.bar = bar(screen);
         view.keys = keys(screen);
@@ -4827,16 +4841,16 @@ private:
                 add(Key::Back, search_.empty() || all_consoles() ? "Home" : "End the search");
                 return keys;
             case Screen::Game:
-                if (at_row()) {
-                    const GameRow::Kind kind = gameRows_[at].kind;
+                if (at_row(library_)) {
+                    const GameRow::Kind kind = library_.rows[at].kind;
                     if (kind == GameRow::Choice) add(Key::Select, "Choose");
                     if (kind == GameRow::Queued) add(Key::Ok, "Open Downloads");
                     if (kind == GameRow::Licence || kind == GameRow::Download) add(Key::Ok, "Download");
                 }
                 add_pages();
                 add(Key::Back, "Back");
-                if (!button()) break;
-                add(Key::Downloads, *button() == GameRow::Licence ? licenceButton : "Download");
+                if (!button(library_)) break;
+                add(Key::Downloads, *button(library_) == GameRow::Licence ? licenceButton : "Download");
                 return keys;
             case Screen::Downloads:
                 if (at < items_.size()) {
@@ -4982,9 +4996,7 @@ private:
     std::map<int, std::set<int>> leftOut_;  // game -> its packages and licences that the player doesn't want
     uint64_t freeBytes_ = 0;                // 0 when it isn't known
     bool spaceWanted_ = false;              // the Jobs thread is to look it up, after all else
-    Game game_{};
-    std::vector<GameRow> gameRows_;  // one for each row of the game's page
-    std::string gameNote_;           // the game page's message, when it has no other
+    GamePage library_;               // for Screen::Game
     int choiceChanged_ = 0;          // the game whose sizes don't follow leftOut_ yet
     std::set<std::string> arrived_;  // ids of the items that finished since this list was opened
 
