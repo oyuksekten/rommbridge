@@ -1198,7 +1198,7 @@ private:
             if (changes->done()) {
                 sure = saved;
                 changes.reset();
-            } else if (changes->left() > mostChanges) {
+            } else if (changes->went_back() || changes->left() > mostChanges) {
                 break;
             }
         }

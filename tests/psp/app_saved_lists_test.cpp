@@ -401,6 +401,45 @@ TEST(many_games_with_the_newest_time) {
     CHECK(psp.others(100, "x").empty());
 }
 
+// A scan marks many games with one time, and later it marks them again, or the player deletes them. Then nobody waits for the server,
+// and it isn't asked again for the same at each start.
+TEST(many_games_of_one_time_that_change_or_go) {
+    struct Asked {
+        size_t most = 0, all = 0;
+    };
+    for (const bool deleted : {false, true}) {
+        Shelves psp(1000);
+        const auto mark = [&](const std::string& time) {
+            for (Game& game : psp.site.games)
+                if (!deleted || game.name >= "Game 1400") game.changed = time;
+        };
+        const auto open = [&] {  // until nothing is left to do
+            psp.restart().begin_library();
+            Asked asked;
+            const size_t start = psp.site.asked.size();
+            for (bool more = true; more;) {
+                const size_t before = psp.site.asked.size();
+                more = psp.app->work(Worker::Jobs);
+                asked.most = std::max(asked.most, psp.site.asked.size() - before);
+                more = psp.app->work(Worker::Covers) || more;
+            }
+            asked.all = psp.site.asked.size() - start;
+            return asked;
+        };
+        mark("2026-03-01T00:00:00+00:00");
+        for (int i = 0; i < 3; ++i) open();
+        const Asked usual = open();
+        CHECK(usual.most <= 2 && usual.all == 2);
+        if (deleted) std::erase_if(psp.site.games, [](const Game& game) { return game.name >= "Game 1400" && game.name < "H"; });
+        else mark("2026-03-05T00:00:00+00:00");
+        const Asked first = open(), second = open(), third = open();
+        std::printf("  most in a step %zu %zu %zu, all %zu %zu %zu\n", first.most, second.most, third.most, first.all, second.all, third.all);
+        CHECK(first.most <= 3 && first.all <= (deleted ? 8u : 1000u / 24 + 48));
+        CHECK(second.most <= 3 && second.all <= (deleted ? 2u : 1000u / 24 + 8));  // that second was perhaps not over
+        CHECK(third.most <= 2 && third.all == 2);
+    }
+}
+
 // One of the first page is changed again before the second page comes.
 TEST(a_change_between_two_pages) {
     Shelves psp;

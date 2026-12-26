@@ -2,6 +2,7 @@
 #include "../core/source/changes.hpp"
 #include "app_tools.hpp"
 
+#include <functional>
 #include <random>
 
 using rb::Api;
@@ -127,6 +128,53 @@ TEST(many_games_with_one_time) {
     }
 }
 
+// A scan or a delete changes many games of one time at once. Then the last game that was read isn't in its place any more.
+TEST(the_place_is_found_with_one_question) {
+    const auto start_with_all = [](Library& library) {
+        for (Game& game : library.site.games) game.changed = time_of(9000);
+        std::string since;
+        for (int i = 0; i < 2; ++i) {
+            Changes all(since);
+            CHECK(library.finish(all));
+            since = all.since();
+        }
+        return since;
+    };
+    const std::function<void(Library&)> changes[] = {
+        [](Library& library) { for (int id = 1; id <= 1000; ++id) library.change(id); },
+        [](Library& library) { for (int id = 401; id <= 1000; ++id) library.change(id); },
+        [](Library& library) { std::erase_if(library.site.games, [](const Game& game) { return game.id > 400; }); },
+        [](Library& library) { std::erase_if(library.site.games, [](const Game& game) { return game.id <= 600; }); },
+        [](Library& library) { library.site.games.clear(); },
+    };
+    for (const auto& change : changes) {
+        for (const int stepsOfAStart : {1, 1000}) {
+            Library library(1000);
+            std::string since = start_with_all(library);
+            change(library);
+            library.steps = 0;
+            size_t most = 0;
+            for (bool done = false; !done && library.steps < 100;) {
+                Changes one(since);
+                for (int i = 0; i < stepsOfAStart && !one.done() && library.steps < 100; ++i) {
+                    const size_t before = library.site.asked.size();
+                    CHECK(library.step(one) == Api::Ok);
+                    most = std::max(most, library.site.asked.size() - before);
+                }
+                since = one.since();
+                done = one.done();
+            }
+            CHECK(most <= 2 && library.steps <= 1000 / 24 + 5 && library.wrong().empty());
+            // Once more, for those of a second that perhaps wasn't over, and then nothing is left of it.
+            Changes second(since);
+            CHECK(library.finish(second));
+            library.steps = 0;
+            Changes third(second.since());
+            CHECK(library.finish(third) && library.steps == 1 && third.since() == second.since());
+        }
+    }
+}
+
 // Those of the same time move away while they are read.
 TEST(games_with_one_time_that_change) {
     Library library(200, 1000);
@@ -248,6 +296,31 @@ TEST(whatever_happens_meanwhile) {
         Changes rest(since);
         CHECK(done && library.finish(rest, 200) && library.wrong().empty());
     }
+}
+
+// Next to a game that can't be read only its id tells its place. It can be in the same place again after it was changed, with others
+// that were changed behind it.
+TEST(a_changed_game_that_can_not_be_read) {
+    constexpr unsigned runs = 1000;
+    unsigned wrong = 0;
+    for (unsigned seed = 1; seed <= runs; ++seed) {
+        std::mt19937 random(seed);
+        const auto one_of = [&](int count) { return static_cast<int>(random() % static_cast<unsigned>(count)); };
+        const int count = 3 + one_of(4);
+        Library library(count);
+        library.site.monsters = {1 + one_of(count)};
+        Changes all("");
+        int left = 6;
+        for (int i = 0; i < 300 && !all.done(); ++i) {
+            CHECK(library.step(all) == Api::Ok);
+            for (; left > 0 && one_of(3) == 0; --left) library.now += 5, library.change(1 + one_of(count));
+        }
+        Changes rest(all.since());
+        CHECK(all.done() && library.finish(rest, 200));
+        if (!library.wrong().empty() && ++wrong == 1) std::printf("  seed %u: %s\n", seed, library.wrong().c_str());
+    }
+    std::printf("  wrong in %u of %u\n", wrong, runs);
+    CHECK(wrong == 0);
 }
 
 TEST_MAIN

@@ -47,7 +47,6 @@ Changes::Changes(std::string_view since, bool rested) {
     newest_ = is_time(fields[4]) ? fields[4] : sure_.time.empty() ? sure_.from : sure_.time;
     over_ = rested ? newest_ : sure_.time;
     now_ = sure_;
-    inFront_ = now_.id;
 }
 
 std::string Changes::since() const {
@@ -57,10 +56,31 @@ std::string Changes::since() const {
     return text;
 }
 
-void Changes::go_back() {
+// The last game isn't in its place. It is in the one that it has in these, or nothing is known but the time to begin with.
+void Changes::go_back(const std::vector<int>& ids) {
+    const auto found = std::ranges::find(ids, now_.id);
+    if (found == ids.end()) return start_over(static_cast<int>(ids.size()));
+    const int at = static_cast<int>(found - ids.begin()) + 1;
+    if (sure_.from == now_.from && sure_.id == now_.id) sure_.at = at;
+    now_.at = at;
     passed_.clear();
-    now_.at = std::max(now_.at - perPage, 0);
-    inFront_ = 0;
+    left_ = static_cast<int>(ids.size()) - at;
+    wentBack_ = true;
+}
+Api Changes::go_back(Romm& romm, int platform) {
+    std::vector<int> ids;
+    const Api api = romm.changed_ids(platform, now_.from, ids);
+    if (api == Api::Ok) go_back(ids);
+    return api;
+}
+// All that was changed before that time is in the copy.
+void Changes::start_over(int games) {
+    std::string from = now_.from;
+    if (sure_.from == from) sure_ = {std::move(sure_.from)};
+    now_ = {std::move(from)};
+    passed_.clear();
+    left_ = games;
+    wentBack_ = true;
 }
 
 // When there is more than a page, so that all but the newest ones needn't be read once more the next time.
@@ -75,7 +95,6 @@ Api Changes::look_at_newest(Romm& romm, int platform) {
         Place start = sure_;
         over_ = std::move(over);
         now_ = std::move(start);
-        inFront_ = now_.id;
         passed_.clear();
     }
     if (newest_.empty() || is_later(newest, newest_)) newest_ = std::move(newest);
@@ -85,9 +104,9 @@ Api Changes::look_at_newest(Romm& romm, int platform) {
 Api Changes::next(Romm& romm, int platform, std::vector<Rom>& roms, std::vector<int>& unread) {
     roms.clear();
     unread.clear();
-    done_ = false;
+    done_ = wentBack_ = false;
     if (!looked_ && (left_ > 0 || (now_.from.empty() && over_.empty()))) return look_at_newest(romm, platform);
-    // The last one once more. Behind one that can't be read that isn't possible, and then its id has to be in its place.
+    // The last one once more. Behind one that can't be read the page has to begin with the game that was behind it.
     const int again = now_.at > 0 && passed_.empty() ? 1 : 0;
     const int offset = now_.at + static_cast<int>(passed_.size()) - again;
     RomPage page{};
@@ -100,22 +119,19 @@ Api Changes::next(Romm& romm, int platform, std::vector<Rom>& roms, std::vector<
     if (api != Api::Ok) return api;
     std::vector<Rom>& games = page.items;
     if (games.empty() && offset < page.total) return Api::BadReply;
-    if (!passed_.empty()) {
-        std::vector<int> ids;
-        if (const Api order = romm.changed_ids(platform, now_.from, ids); order != Api::Ok) return order;
-        const auto last = static_cast<size_t>(offset);
-        if (ids.size() < last || ids[last - 1] != passed_.back()) return go_back(), Api::Ok;
+    if (again > 0) {
+        if (games.empty() || (games.front().id != now_.id && is_behind(games.front(), now_.time, now_.id))) return go_back(romm, platform);
+        if (is_later(games.front().updatedAt, now_.time)) return start_over(page.total), Api::Ok;  // it has changed
+    } else if (!passed_.empty()) {
+        if ((games.empty() ? 0 : games.front().id) != behind_) return go_back(romm, platform);
         if (games.empty()) return left_ = 0, done_ = true, Api::Ok;
-    } else if (again > 0 && (games.empty() || is_behind(games.front(), now_.time, now_.id))) {
-        return go_back(), Api::Ok;
     }
 
     const int end = offset + static_cast<int>(games.size());
     Place place = now_, sure = sure_;
     std::string newest = newest_;
     place.at = end;
-    const auto comes_after = [](const Rom& rom, const Place& last) { return last.time.empty() || is_behind(rom, last.time, last.id); };
-    if (!games.empty() && comes_after(games.back(), now_)) {
+    if (!games.empty()) {
         place.time = games.back().updatedAt;
         place.id = games.back().id;
         // The server is asked with this time from now on, once it is known how many it then has up to here.
@@ -129,12 +145,11 @@ Api Changes::next(Romm& romm, int platform, std::vector<Rom>& roms, std::vector<
     }
     const auto is_over = [&](const Rom& rom) { return !over_.empty() && !is_later(rom.updatedAt.substr(0, 19), over_); };
     const auto last = std::ranges::find_if(games | std::views::reverse, is_over).base();  // behind that one
-    if (last != games.begin() && comes_after(*(last - 1), sure_)) {
-        if (last == games.end() && place.id == games.back().id) sure = place;
+    if (last != games.begin() && (sure_.time.empty() || is_behind(*(last - 1), sure_.time, sure_.id))) {
+        if (last == games.end()) sure = place;
         else sure = {now_.from, offset + static_cast<int>(last - games.begin()), (last - 1)->updatedAt, (last - 1)->id};
     }
-    if (!games.empty()) inFront_ = games.back().id;
-    if (again > 0 && games.front().id == now_.id && !is_later(games.front().updatedAt, now_.time)) games.erase(games.begin());
+    if (again > 0 && games.front().id == now_.id) games.erase(games.begin());
     roms = std::move(games);
     now_ = std::move(place);
     sure_ = std::move(sure);
@@ -150,14 +165,25 @@ Api Changes::next(Romm& romm, int platform, std::vector<Rom>& roms, std::vector<
 Api Changes::pass_one(Romm& romm, int platform, std::vector<Rom>& roms, std::vector<int>& unread) {
     std::vector<int> ids;
     if (const Api api = romm.changed_ids(platform, now_.from, ids); api != Api::Ok) return api;
-    const size_t next = static_cast<size_t>(now_.at) + passed_.size();
-    if (next > 0 && (ids.size() < next || ids[next - 1] != (passed_.empty() ? inFront_ : passed_.back()))) return go_back(), Api::Ok;
+    const auto at = static_cast<size_t>(now_.at);
+    const size_t next = at + passed_.size();
+    if (ids.size() < next || (at > 0 && ids[at - 1] != now_.id) || !std::equal(passed_.begin(), passed_.end(), ids.begin() + now_.at))
+        return go_back(ids), Api::Ok;
+    if (at > 0 && passed_.empty()) {  // it is in its place, and with its time?
+        RomPage page{};
+        const Api api = romm.changed(platform, now_.from, now_.at - 1, 1, page);
+        if (api != Api::Ok && api != Api::BadReply) return api;
+        if (api == Api::BadReply || page.items.empty() || page.items[0].id != now_.id || is_later(page.items[0].updatedAt, now_.time))
+            return start_over(static_cast<int>(ids.size())), Api::Ok;
+    }
     if (next < ids.size()) {
         const Api api = romm.games({ids[next]}, roms);
         if (api != Api::Ok && api != Api::BadReply) return api;
+        passed_.reserve(passed_.size() + 1);
         if (api == Api::BadReply) unread.push_back(ids[next]);
         passed_.push_back(ids[next]);
     }
+    behind_ = next + 1 < ids.size() ? ids[next + 1] : 0;
     left_ = static_cast<int>(ids.size() - std::min(ids.size(), next + 1));
     done_ = left_ == 0;
     return Api::Ok;
