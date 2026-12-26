@@ -165,7 +165,8 @@ struct App {
     static constexpr bool libraryBuild = true;
     Screens screens{true, true};
     rb::tv::Preferences preferences;
-    App() { screens.connection(preferences.saved()); }
+    rb::tv::PageCache recent;
+    App() { browser.cache(recent); screens.connection(preferences.saved()); }
 #else
     static constexpr bool libraryBuild = false;
     Screens screens{true, false};

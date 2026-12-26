@@ -124,6 +124,14 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
                 else line(x + 15, 296, 296, tile.name, ui.normal, white, bg);
                 ui.center(x + 163, 338, tile.detail.c_str(), ui.small, white, bg);
             }
+        } else if (view.kind == Kind::Card) {
+            for (int i = 0; i < int(view.rows.size()); ++i) {
+                const auto& row = view.rows[i];
+                const int y = 152 + i * 105;
+                const auto bg = ui.focus(ui.left, y, ui.width, 88, i == view.cursor);
+                line(ui.left + 32, y + 21, 820, row.text, ui.bold, white, bg);
+                ui.end(1800, y + 25, row.detail.c_str(), ui.small, mint, bg);
+            }
         } else if (view.kind == Kind::Library || view.kind == Kind::Game || view.kind == Kind::Downloads) {
             const bool files = view.kind != Kind::Library;
             const int rows = static_cast<int>(files ? view.rows.size() : view.cells.size());
@@ -169,7 +177,9 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
             }
             if (rows) ui.end(ui.right, 894, ui.format("%d of %d", view.first + view.cursor + 1, view.total));
         }
-        if (!view.message.empty())
+        if (view.kind == Kind::Card && !view.message.empty())
+            wrap(ui.left, 655, ui.width, view.message, ui.small, 3, 44, ground);
+        else if (!view.message.empty())
             line(ui.left, view.cells.empty() && view.rows.empty() ? 448 : 896, 1080, view.message, ui.small, quiet, ground);
         if constexpr (requires { view.order; }) {
             if (view.kind == Kind::Library) ui.text(72, 989, view.sortName(view.order), ui.small, mint);

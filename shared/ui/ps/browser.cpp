@@ -9,7 +9,10 @@ bool Browser::start(const preview::Screens& screens) {
         screens.card() != preview::Card::None || !screens.can_pair()) return false;
     // Copy from static storage so resetting four panels needs no Browser-sized stack temporary.
     static constexpr Browser empty{};
+    auto* storage = pages_;
+    if (storage) storage->clear();
     *this = empty;
+    pages_ = storage;
     active_ = true;
     panel_.title = "Pair with RomM";
     panel_.who = screens.server().host;
@@ -20,6 +23,15 @@ bool Browser::start(const preview::Screens& screens) {
 void Browser::submit(Request request) {
     request_ = request;
     queued_ = true;
+    cached_ = false;
+    if (pages_ && cacheOn_ && !loading_) {
+        if (auto* page = pages_->find(request_)) {
+            show(page->panel);
+            cached_ = true;
+            panel_.message = "Showing a recent page while RomM checks for changes...";
+            return;
+        }
+    }
     if (request.action != Action::Poll) panel_.message =
         request.action == Action::Disconnect ? "Disconnecting..." : "Contacting RomM...";
 }
@@ -36,7 +48,10 @@ bool Browser::take(Request& request, uint64_t now) {
 void Browser::end(const char* message) {
     // Copy from static storage so resetting four panels needs no Browser-sized stack temporary.
     static constexpr Browser empty{};
+    auto* storage = pages_;
+    if (storage) storage->clear();
     *this = empty;
+    pages_ = storage;
     if (!message) return;
     active_ = true;
     panel_.title = "RomM server";
@@ -221,9 +236,90 @@ bool Browser::tick(uint64_t now) {
     return false;
 }
 
+void Browser::settings(int cursor, const char* message) {
+    panel_ = {};
+    panel_.kind = Kind::Card;
+    panel_.title = "Library settings";
+    panel_.who = home_.who;
+    panel_.cursor = cursor;
+    panel_.rows.add({"Keep recent pages in memory", cacheOn_ ? "On" : "Off"});
+    for (const auto& shelf : home_.tiles) {
+        FileRow row;
+        row.text.format("Load %.120s", shelf.name.c_str());
+        row.detail = cacheOn_ ? shelf.detail.c_str() : "Turn on recent pages first";
+        panel_.rows.add(row);
+    }
+    FileRow clear;
+    clear.text = "Clear recent pages";
+    clear.detail.format("%d of %d pages", pages_->count, PageCache::capacity);
+    panel_.rows.add(clear);
+    panel_.message = message ? message : "Up to 64 pages stay in memory until disconnect. Games are never downloaded here.";
+    panel_.hint(Key::Back, "Home");
+    panel_.hint(Key::Ok, "Choose");
+}
+
+void Browser::settingsKey(Button key) {
+    int& row = panel_.cursor;
+    if (clearPending_) {
+        if (key == Button::Square || key == Button::Circle) {
+            if (key == Button::Square) pages_->clear();
+            clearPending_ = false;
+            settings(row, key == Button::Square ? "Recent pages cleared." : nullptr);
+        }
+        return;
+    }
+    if (key == Button::Circle) return home();
+    if (key == Button::Up && row > 0) --row;
+    if (key == Button::Down && row + 1 < panel_.rows.size()) ++row;
+    if (key != Button::Cross) return;
+    if (!row) {
+        cacheOn_ = !cacheOn_;
+        return settings(row);
+    }
+    if (row == panel_.rows.size() - 1) {
+        clearPending_ = true;
+        panel_.message = "Clear the game lists and file details held in memory?";
+        panel_.keys.count = 0;
+        panel_.hint(Key::Back, "Cancel");
+        panel_.hint(Key::Select, "Clear");
+        return;
+    }
+    if (!cacheOn_) return;
+    const auto& shelf = home_.tiles[row - 1];
+    Query q;
+    (shelf.ps5 ? q.ps5 : q.ps4) = shelf.id;
+    q.order = order_;
+    loading_ = true;
+    cancelLoad_ = false;
+    panel_.keys.count = 0;
+    panel_.hint(Key::Back, "Cancel");
+    browse(q);
+}
+
+void Browser::loaded(const Answer& reply) {
+    const int cursor = panel_.cursor;
+    loading_ = false;
+    if (cancelLoad_) return settings(cursor, "Stopped. Completed pages are still available.");
+    if (reply.result != Result::Ok) return settings(cursor, "Could not load the next page. Try again.");
+    auto q = request_.query;
+    const int total = reply.panel.total;
+    if (total > PageCache::capacity * 8)
+        return settings(cursor, "This shelf exceeds 512 games. Browse it to keep recent pages instead.");
+    pages_->save(request_, reply.panel);
+    q.offset += reply.panel.cells.size();
+    if (q.offset >= total) return settings(cursor, "Game list loaded for this session. Covers load in grid view.");
+    loading_ = true;
+    browse(q);
+    panel_.message.format("Loading game list   /   %d of %d games", q.offset, total);
+}
+
 void Browser::worker_failed() {
     // No worker is running. Keep the signed-in session available for a disconnect retry.
     sent_ = queued_ = false;
+    if (loading_) {
+        loading_ = false;
+        return settings(panel_.cursor, "Could not start loading this shelf.");
+    }
     if (request_.action == Action::Start) return end("Could not start pairing.");
     if (request_.action == Action::Disconnect) {
         panel_.message = "Could not start sign-out. Press Cross to retry.";
@@ -272,7 +368,16 @@ void Browser::accept(const Answer& reply, uint64_t now) {
         return submit({Action::Shelves});
     }
 
+    if (loading_) return loaded(reply);
     if (reply.result != Result::Ok) {
+        if (cached_) {
+            if (reply.result == Result::Retry || reply.result == Result::Offline) {
+                panel_.message = "RomM unavailable. Showing a recent copy.";
+                return;
+            }
+            pages_->clear();
+            home();
+        }
         panel_.message = reply.result == Result::Retry ? "Could not reach RomM. Try again." : "Could not read this page.";
         return;
     }
@@ -282,6 +387,10 @@ void Browser::accept(const Answer& reply, uint64_t now) {
         home_ = reply.panel;
         for (int i = 0; i < home_.tiles.size(); ++i)
             if (home_.tiles[i].id == selected) home_.cursor = i;
+        if (pages_) {
+            pages_->clear();
+            home_.hint(Key::ChangeView, "Settings");
+        }
         home_.hint(Key::Back, "Disconnect");
         if (home_.tiles.empty()) home_.hint(Key::Ok, "Refresh");
         else {
@@ -291,8 +400,14 @@ void Browser::accept(const Answer& reply, uint64_t now) {
         }
         return home();
     }
+    if (pages_ && cacheOn_) pages_->save(request_, reply.panel);
+    show(reply.panel);
+}
+
+void Browser::show(const Panel& data) {
+    const auto action = request_.action;
     if (action == Action::List) {
-        panel_ = reply.panel;
+        panel_ = data;
         query_ = request_.query;
         if (panel_.title.empty()) panel_.title = home_.tiles[home_.cursor].name.c_str();
         order_ = query_.order;
@@ -304,7 +419,7 @@ void Browser::accept(const Answer& reply, uint64_t now) {
             list_ = panel_;
             list_.message = {};
         }
-        panel_ = reply.panel;
+        panel_ = data;
         panel_.hint(Key::Select, "Select");
         mark();
     }
@@ -326,6 +441,10 @@ void Browser::press(Button button) {
         return;
     }
     if (busy()) {
+        if (loading_ && button == Button::Circle) {
+            cancelLoad_ = true;
+            panel_.message = "Stopping after the current request...";
+        }
         if (button == Button::Circle && !signedIn_) leave();
         return;
     }
@@ -336,6 +455,7 @@ void Browser::press(Button button) {
         }
         return;
     }
+    if (panel_.kind == Kind::Card) return settingsKey(button);
     if (panel_.kind == Kind::Downloads) return reviewKey(button);
     if (confirm_) {
         if (button == Button::Square) return leave();
@@ -408,6 +528,7 @@ void Browser::press(Button button) {
     }
     auto& cursor = panel_.cursor;
     if (panel_.kind == Kind::Home) {
+        if (button == Button::View && pages_) return settings(0);
         if (button == Button::Square) return submit({Action::Shelves});
         if (button == Button::Left && cursor > 0) --cursor;
         if (button == Button::Right && cursor + 1 < panel_.tiles.size()) ++cursor;

@@ -148,7 +148,14 @@ showed a single file marked missing. One filename also appeared on an available
 record with a different game title. Equal filenames alone cannot identify a file.
 
 Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
-(01.000.026, **RomMBridge Library**). This diagnostic uses the same test tile.
+(01.000.027, **RomMBridge Library**). This diagnostic uses the same test tile.
+In .027 L3 at Home opens Library settings. The connected client keeps up to 64
+recent pages of lists and file details in memory. A repeat visit shows a recent
+copy during refresh and labels it if RomM becomes unreachable. Choose a shelf
+to load its game list in the current sort (up to 512 games). Circle stops after
+the current page. Clearing the recent pages asks first. A successful Home refresh
+or disconnect also drops them. This cache is separate from the 16 cover slots.
+
 In .026 Square after the version check saves only the host and optional port to
 the active user's SDL preference directory. Square again forgets it. Check that
 after reopening the app the host is prefilled and the user must still press Cross

@@ -79,7 +79,7 @@ int main() {
     auto* texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, width, height);
     assert(texture);
     assert(slots[0].used && slots[1].used);
-    App app;
+    static App app;
     app.id = 7;
     auto press = [&](Uint8 button, int id = 7) {
         SDL_Event event{};
@@ -199,7 +199,7 @@ int main() {
     assert(app.screens.can_pair() && fixture.sends == 1 && !app.browser.active());
     press(square);
     {
-        App reopened;
+        static App reopened;
         assert(std::string_view(reopened.screens.server().host) == host());
         assert(!reopened.screens.can_pair() && !reopened.screens.checking() && fixture.sends == 1);
         assert(reopened.preferences.remember({}));
@@ -234,6 +234,10 @@ int main() {
     assert(v.kind == rb::Kind::Pairing);
     drain(20);
     assert(v.kind == rb::Kind::Home && v.tiles.size() == 2 && v.qr.empty());
+    press(SDL_CONTROLLER_BUTTON_LEFTSTICK);
+    assert(v.kind == rb::Kind::Card);
+    save("library-settings.rgba");
+    press(circle);
     press(square);
     drain(20);
     assert(v.kind == rb::Kind::Home && v.tiles.size() == 2 && fixture.url.ends_with("/platforms"));

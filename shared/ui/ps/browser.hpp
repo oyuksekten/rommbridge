@@ -117,8 +117,47 @@ struct Answer {
     int interval = 0, expires = 0;
 };
 
+// These are validated display pages, scoped to a single authenticated session.
+// Keep the large backing store outside Browser and off the console's thread stack.
+struct PageCache {
+    struct Page { Request key; Panel panel; };
+    static constexpr int capacity = 64;
+    Page pages[capacity]{};
+    int count = 0, next = 0;
+    void clear() {
+        static constexpr Page blank{};
+        for (int i = 0; i < count; ++i) pages[i] = blank;
+        count = next = 0;
+    }
+    Page* find(const Request& job) {
+        for (int i = 0; i < count; ++i) {
+            const auto& key = pages[i].key;
+            const auto& a = key.query;
+            const auto& b = job.query;
+            if (job.action != key.action || a.ps4 != b.ps4 || a.ps5 != b.ps5) continue;
+            if (job.action == Action::List && a.offset == b.offset && a.order == b.order &&
+                std::strcmp(a.search, b.search) == 0) return &pages[i];
+            if (job.action == Action::Details && key.game == job.game && key.firstFile == job.firstFile)
+                return &pages[i];
+        }
+        return nullptr;
+    }
+    void save(const Request& job, const Panel& panel) {
+        if (job.action != Action::List && job.action != Action::Details) return;
+        Page* page = find(job);
+        if (!page) {
+            page = &pages[next];
+            next = (next + 1) % capacity;
+            if (count < capacity) ++count;
+        }
+        page->key = job;
+        page->panel = panel;
+    }
+};
+
 class Browser {
 public:
+    void cache(PageCache& storage) { pages_ = &storage; }
     bool active() const { return active_; }
     bool busy() const { return queued_ || sent_; }
     const Panel& view() const { return panel_; }
@@ -137,6 +176,12 @@ public:
 private:
     void submit(Request request);
     void home();
+    PageCache* pages_ = nullptr;
+    bool cacheOn_ = true, loading_ = false, cancelLoad_ = false, clearPending_ = false, cached_ = false;
+    void show(const Panel&);
+    void settings(int cursor, const char* message = nullptr);
+    void settingsKey(preview::Key key);
+    void loaded(const Answer&);
     void hints();
     int find(const Package&) const;
     void remove(int index);

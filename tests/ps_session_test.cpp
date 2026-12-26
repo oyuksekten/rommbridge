@@ -114,6 +114,54 @@ TEST(native_tv_paging_and_search) {
     }
 }
 
+TEST(native_tv_recent_pages) {
+    Trip t;
+    static rb::tv::PageCache pages;
+    t.browser.cache(pages);
+    t.pair();
+    t.press(Button::View);
+    t.press(Button::Down);
+    t.press(Button::Cross);
+    t.step(Action::List);
+    CHECK(t.v.kind == Kind::Card && t.browser.busy());
+    t.press(Button::Circle);
+    t.step(Action::List);
+    CHECK(!t.browser.busy() && pages.count == 1);
+    t.press(Button::Cross);
+    t.step(Action::List);
+    t.step(Action::List);
+    CHECK(pages.count == 2);
+    t.press(Button::Circle);
+    t.press(Button::Cross);
+    CHECK(t.v.kind == Kind::Library && t.v.total == 10 && t.browser.busy());
+    fixture.substitute(503);
+    t.step(Action::List);
+    CHECK(t.v.cells.size() == 8 && !t.v.message.empty());
+    t.press(Button::Cross);
+    t.step(Action::Details);
+    t.press(Button::Circle);
+    t.press(Button::Cross);
+    CHECK(t.v.kind == Kind::Game && t.browser.busy());
+    t.step(Action::Details);
+    t.press(Button::Circle);
+    t.press(Button::Circle);
+    t.press(Button::View);
+    for (int i = 0; i < 3; ++i) t.press(Button::Down);
+    t.press(Button::Cross);
+    t.press(Button::Circle);
+    CHECK(pages.count == 3);
+    t.press(Button::Cross);
+    t.press(Button::Square);
+    CHECK(!pages.count);
+    t.press(Button::Circle);
+    t.press(Button::Cross);
+    t.step(Action::List);
+    CHECK(pages.count == 1);
+    t.press(Button::Circle);
+    t.disconnect();
+    CHECK(!pages.count);
+}
+
 TEST(native_tv_cross_page_selection) {
     Trip t;
     t.pair();
