@@ -1,5 +1,7 @@
 // The PS3 download test (docs/ps3-download-test.md). It runs what data/probe.json lists and writes data/probe.log.
+// "Turn off the PS3" is a test of its own, which never starts by itself.
 // It never shows or logs a token, or an address's query.
+#include "hold.hpp"
 #include "probe_plan.hpp"
 #include "rsxutil.h"
 
@@ -45,6 +47,7 @@ SYS_PROCESS_PARAM(1001, 0x100000);
 
 namespace {
 
+using probe::Hold;
 using probe::Kind;
 using probe::Position;
 using probe::Run;
@@ -182,12 +185,14 @@ std::string time_stamp() {
 class Log {
 public:
     void open() { file_.open(dataFolder + "/probe.log", SYS_O_WRONLY | SYS_O_CREAT | SYS_O_APPEND); }
-    void add(const std::string& text) {
+    void close() { file_.close(); }
+    // False when the line isn't on the disk.
+    bool add(const std::string& text) {
         const std::string line = time_stamp() + "  " + text;
         const std::lock_guard lock(mutex_);
         lines_.push_back(line.substr(11));
         if (lines_.size() > 60) lines_.pop_front();
-        if (file_.is_open() && file_.write((line + "\n").data(), line.size() + 1)) file_.sync();
+        return file_.is_open() && file_.write((line + "\n").data(), line.size() + 1) && file_.sync();
     }
     std::vector<std::string> last(size_t count) {
         const std::lock_guard lock(mutex_);
@@ -208,6 +213,21 @@ std::string network() {
     netCtlGetState(&state);
     const bool link = netCtlGetInfo(NET_CTL_INFO_LINK, &info) == 0 && info.link == NET_CTL_LINK_CONNECTED;
     return format("cable %s, network state %d (3 = ready)", link ? "in" : "out", static_cast<int>(state));
+}
+
+// Once, because the test that turns the PS3 off does it early.
+void end_network() {
+    static bool ended = false;
+    if (ended) return;
+    ended = true;
+    netCtlTerm();
+    netDeinitialize();
+}
+
+// Turns the PS3 off and usually doesn't come back. This is sys_sm_shutdown: 0x1100 is off, and other numbers restart.
+int turn_off() {
+    lv2syscall4(379, 0x1100, 0, 0, 0);
+    return_to_user_prog(int);
 }
 
 const char* name_of(rb::FetchEnd end) {
@@ -666,22 +686,34 @@ void system_event(u64 status, u64, void*) {
 struct Buttons {
     bool up = false, down = false, cross = false, circle = false, square = false, triangle = false;
 };
+// Cross is down on a controller that is still there. While the PS menu is open, it gets the buttons.
+bool crossDown = false;
 // The buttons that went down since the last call.
 Buttons new_presses() {
     static Buttons held[MAX_PORT_NUM];
+    crossDown = false;
     Buttons fresh;
     padInfo2 info = {};
     ioPadGetInfo2(&info);
     for (int port = 0; port < MAX_PORT_NUM; ++port) {
         padData data = {};
-        if (!(info.port_status[port] & 1) || ioPadGetData(static_cast<u32>(port), &data) != 0 || data.len == 0) continue;
+        if (!(info.port_status[port] & 1) || ioPadGetData(static_cast<u32>(port), &data) != 0) {
+            held[port] = {};
+            continue;
+        }
+        if (data.len == 0) {  // nothing changed
+            crossDown |= held[port].cross;
+            continue;
+        }
         const Buttons down = {data.BTN_UP != 0,     data.BTN_DOWN != 0,   data.BTN_CROSS != 0,
                               data.BTN_CIRCLE != 0, data.BTN_SQUARE != 0, data.BTN_TRIANGLE != 0};
         for (const auto button : {&Buttons::up, &Buttons::down, &Buttons::cross, &Buttons::circle, &Buttons::square,
                                   &Buttons::triangle})
             fresh.*button |= down.*button && !(held[port].*button);
         held[port] = down;
+        crossDown |= down.cross;
     }
+    if (menuOpen) crossDown = false;
     return fresh;
 }
 
@@ -697,6 +729,8 @@ public:
             if (exitAsked && !job_) break;
             if (exitAsked) stop_job("leaving the app");
             press(new_presses());
+            if (off_ == Off::Asking && hold_.update(crossDown, now())) turn_off_now();
+            if (off_ == Off::Called && now() >= noteResultAt_) note_result();
             if (automatic_) start_next();
             log_progress();
             // The PS menu is drawn on our frames, so it needs more of them.
@@ -706,9 +740,81 @@ public:
             }
             usleep(10000);
         }
+        if (off_ == Off::Called) note_result();
     }
 
 private:
+    // Called: the call came back, but the PS3 may still turn off. Failed: it stays on.
+    enum class Off { No, Asking, Turning, Called, Failed };
+
+    // No run is going on, because the test only opens without one. So what is left is the network and the log.
+    void turn_off_now() {
+        off_ = Off::Turning;
+        if (!logFile.add("turning off the PS3: Cross was held for 3 s")) return stay_on("the log can't be written");
+        draw();
+        finish_rsx(100);
+        end_network();
+
+        // The system's sign that the PS3 is on. If it is still there at the next start, the PS3 asks to check its drive.
+        constexpr s32 notThere = static_cast<s32>(0x80010006);
+        const s32 removed = sysLv2FsUnlink("/dev_hdd0/tmp/turnoff");
+        if (removed != 0 && removed != notThere)
+            return stay_on(format("/dev_hdd0/tmp/turnoff can't be removed, 0x%08x", static_cast<unsigned>(removed)));
+        note(removed == 0 ? "/dev_hdd0/tmp/turnoff was there and is removed" : "/dev_hdd0/tmp/turnoff was not there");
+        if (!logFile.add("the call that turns off the PS3 comes now: 379, 0x1100, 0, 0, 0"))
+            return stay_on("the log can't be written");
+        logFile.close();
+        result_ = turn_off();
+        off_ = Off::Called;
+        // After a yes the PS3 may be closing its drive, so the log has to wait.
+        noteResultAt_ = now() + (result_ == 0 ? 15000000 : 0);
+    }
+    void note_result() {
+        logFile.open();
+        stay_on(result_text());
+    }
+    void stay_on(const std::string& reason) {
+        off_ = Off::Failed;
+        note("FAIL the PS3 stays on: " + reason);
+    }
+    std::string result_text() const { return format("the call returned 0x%08x", static_cast<unsigned>(result_)); }
+
+    void press_off(const Buttons& pressed) {
+        if (!pressed.circle) return;
+        // The network is gone after a try, so there is no way back to the runs.
+        if (off_ == Off::Asking)
+            off_ = Off::No;
+        else
+            exitAsked = true;
+    }
+
+    void draw_off() {
+        constexpr u32 white = 0x00ffffff, red = 0x00ff6060, yellow = 0x00ffff80;
+        int row = 0;
+        text(row++, "Turn off the PS3", white);
+        ++row;
+        if (off_ == Off::Asking) {
+            text(row++, "This turns off the whole console. Nothing may be downloading, copying or installing.", white);
+            ++row;
+            switch (hold_.phase()) {
+                case Hold::Phase::LetGoFirst: text(row++, "Let go of Cross first", yellow); break;
+                case Hold::Phase::Ready: text(row++, "Hold Cross for 3 seconds to turn off the PS3", yellow); break;
+                case Hold::Phase::Holding:
+                    text(row++, format("Keep holding Cross: %.1f s", static_cast<double>(hold_.left()) / 1e6), yellow);
+                    break;
+            }
+            text(row++, "Circle: back, the PS3 stays on", white);
+        } else if (off_ == Off::Called) {
+            text(row++, "Wait 15 s, the PS3 should turn off: " + result_text(), yellow);
+        } else if (off_ == Off::Failed) {
+            text(row++, "The PS3 stays on. The last line below says why", red);
+            text(row++, "Circle: leave the app. Then turn off the PS3 from its own menu", white);
+        } else {
+            text(row++, "Turning off", yellow);
+        }
+        draw_log(row + 1);
+    }
+
     void check_roots() {
         mbedtls_x509_crt roots;
         mbedtls_x509_crt_init(&roots);
@@ -745,6 +851,7 @@ private:
     void press(const Buttons& pressed) {
         const bool any = pressed.up || pressed.down || pressed.cross || pressed.circle || pressed.square || pressed.triangle;
         if (!any) return;
+        if (off_ != Off::No) return press_off(pressed);
         if (picture_) {
             picture_.reset();
             return;
@@ -753,17 +860,20 @@ private:
             if (pressed.circle) stop_job("Circle");
             return;
         }
-        const size_t count = plan_.runs.size();
-        if (pressed.up && count) selected_ = (selected_ + count - 1) % count;
-        if (pressed.down && count) selected_ = (selected_ + 1) % count;
+        const size_t runs = plan_.runs.size(), count = runs + 1;  // the last one turns off the PS3
+        if (pressed.up) selected_ = (selected_ + count - 1) % count;
+        if (pressed.down) selected_ = (selected_ + 1) % count;
         if (pressed.square) {
             if (confirmDelete_) delete_files();
             confirmDelete_ = !confirmDelete_;
             return;
         }
         confirmDelete_ = false;
-        if (pressed.triangle) load_plan();
-        if (pressed.cross && count) start(plan_.runs[selected_]);
+        if (pressed.triangle) return load_plan();
+        if (!pressed.cross || automatic_) return;
+        if (selected_ < runs) return start(plan_.runs[selected_]);
+        off_ = Off::Asking;
+        hold_ = {};
     }
 
     void start(const Run& run) {
@@ -846,9 +956,10 @@ private:
             canvas_ = picture_->pixels;
         else
             std::ranges::fill(canvas_, 0x00101820);
-        const int rows = (static_cast<int>(display_height) - 60) / 20;
-        if (picture_) {
-            text(rows - 1, "Press a button to go back", 0x00e0e0e0);
+        if (off_ != Off::No) {
+            draw_off();
+        } else if (picture_) {
+            text(rows() - 1, "Press a button to go back", 0x00e0e0e0);
         } else {
             int row = 0;
             text(row++, "RomMBridge download test", 0x00ffffff);
@@ -858,6 +969,8 @@ private:
             }
             for (size_t i = 0; i < plan_.runs.size(); ++i)
                 text(row++, (i == selected_ ? "> " : "  ") + plan_.runs[i].name, i == selected_ ? 0x00ffff80 : 0x00a0a0a0);
+            const bool offSelected = selected_ == plan_.runs.size();
+            text(row++, offSelected ? "> Turn off the PS3" : "  Turn off the PS3", offSelected ? 0x00ffff80 : 0x00a0a0a0);
             if (job_)
                 text(row++, job_->run.name + ": " + (stopAsked_ ? "stopping, " : "") + progress(), 0x0080c0ff);
             text(row++,
@@ -865,12 +978,7 @@ private:
                  : confirmDelete_ ? "Square again: delete the test files. Any other button: keep them"
                                   : "Cross: start   Square: delete test files   Triangle: read probe.json again",
                  0x00ffffff);
-            ++row;
-            for (const std::string& line : logFile.last(static_cast<size_t>(std::max(rows - row, 1))))
-                text(row++, line,
-                     line.find("FAIL") != line.npos   ? 0x00ff6060
-                     : line.find("PASS") != line.npos ? 0x0080ff80
-                                                      : 0x00e0e0e0);
+            draw_log(row + 1);
         }
         const int64_t begin = now();
         memcpy(color_buffer[curr_fb], canvas_.data(), canvas_.size() * sizeof(u32));
@@ -879,6 +987,15 @@ private:
             note(format("copying the page to the screen took %lld ms", ms(now() - begin)));
         }
         flip();
+    }
+
+    static int rows() { return (static_cast<int>(display_height) - 60) / 20; }
+    void draw_log(int row) {
+        for (const std::string& line : logFile.last(static_cast<size_t>(std::max(rows() - row, 1))))
+            text(row++, line,
+                 line.find("FAIL") != line.npos   ? 0x00ff6060
+                 : line.find("PASS") != line.npos ? 0x0080ff80
+                                                  : 0x00e0e0e0);
     }
 
     // The 128x128 8-bit letters of PSL1GHT's debugfont sample: 16 a row, from character 32, drawn at half width.
@@ -907,6 +1024,10 @@ private:
     int64_t started_ = 0, stopAsked_ = 0, reported_ = 0;
     uint64_t reportedBytes_ = 0, current_ = 0;
     std::vector<u32> canvas_;
+    Off off_ = Off::No;
+    Hold hold_;
+    int result_ = 0;
+    int64_t noteResultAt_ = 0;
 };
 
 }  // namespace
@@ -936,8 +1057,7 @@ int main() {
 
     App().run();
 
-    netCtlTerm();
-    netDeinitialize();
+    end_network();
     gcmSetWaitFlip(context);
     finish_rsx(100);
     note("---- end");
