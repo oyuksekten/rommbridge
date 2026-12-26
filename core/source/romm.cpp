@@ -253,7 +253,7 @@ bool each_once(const std::vector<int>& ids) {
 
 // "2026-01-02T03:04:05", with any fraction of a second and time zone behind it. Those of the zone stay and the fraction goes. Empty
 // when it is something else.
-std::string second_before(std::string_view time) {
+std::string earlier_second(std::string_view time) {
     constexpr std::string_view form = "0000-00-00T00:00:00";
     if (time.size() < form.size()) return {};
     for (size_t i = 0; i < form.size(); ++i)
@@ -500,13 +500,19 @@ Api Romm::roms(const RomQuery& query, int offset, int limit, RomPage& page) {
 }
 
 Api Romm::order(int platform, Sort sort, std::optional<RomOrder>& order) {
+    const bool letters = sort == Sort::NameUp || sort == Sort::NameDown;
+    return read_order(std::string("with_files=false&with_char_index=") + (letters ? "true" : "false") +
+                          "&with_rom_id_index=true&with_provider_metadata=false&order_by=" + std::string(order_of(sort)) +
+                          "&offset=0&limit=1&platform_ids=" + std::to_string(platform),
+                      letters, sort == Sort::NameDown, order);
+}
+
+// query: the rest of it.
+Api Romm::read_order(const std::string& query, bool letters, bool down, std::optional<RomOrder>& order) {
     order.reset();
     return guarded(Api::BadReply, [&] {
-        const bool letters = sort == Sort::NameUp || sort == Sort::NameDown;
         Reply reply;
-        const std::string url = account_.origin + "/api/roms?with_files=false&with_char_index=" + (letters ? "true" : "false") +
-                                "&with_rom_id_index=true&with_provider_metadata=false&order_by=" + std::string(order_of(sort)) +
-                                "&offset=0&limit=1&platform_ids=" + std::to_string(platform);
+        const std::string url = account_.origin + "/api/roms?" + query;
         const Api api = send({"GET", url, "", account_.token, maxRomsBytes}, reply);
         if (api != Api::Ok) return api;
         RomOrder read;
@@ -520,7 +526,7 @@ Api Romm::order(int platform, Sort sort, std::optional<RomOrder>& order) {
         if (!number(root.get(), "total", 0, total)) return Api::BadReply;
         if (!list || (read.ids.empty() && total > 0)) return Api::Ok;
         if (read.ids.size() != static_cast<size_t>(total) || !each_once(read.ids)) return Api::BadReply;
-        if (letters) read.letters = read_letters(member(root.get(), "char_index", json_type_object), total, sort == Sort::NameDown);
+        if (letters) read.letters = read_letters(member(root.get(), "char_index", json_type_object), total, down);
         order = std::move(read);
         return Api::Ok;
     });
@@ -533,7 +539,7 @@ Api Romm::newest_change(int platform, std::string& time) {
         const Api api = read_page("with_files=false&with_char_index=false&with_rom_id_index=false&with_provider_metadata=false&order_by=updated_at"
                                   "&order_dir=desc&offset=0&limit=1&platform_ids=" + std::to_string(platform), page);
         if (api != Api::Ok || page.total == 0) return api;
-        if (page.items.empty() || second_before(page.items[0].updatedAt).empty()) return Api::BadReply;
+        if (page.items.empty() || earlier_second(page.items[0].updatedAt).empty()) return Api::BadReply;
         time = std::move(page.items[0].updatedAt);
         return Api::Ok;
     });
@@ -542,19 +548,35 @@ Api Romm::newest_change(int platform, std::string& time) {
 Api Romm::changed(int platform, const std::string& since, int offset, int limit, RomPage& page) {
     page = {};
     return guarded(Api::BadReply, [&] {
-        const std::string from = second_before(since);
-        if (from.empty()) return Api::BadReply;
+        const std::string from = earlier_second(since);
+        if (from.empty() && !since.empty()) return Api::BadReply;
         RomPage read{};
         const Api api = read_page("with_files=true&with_char_index=false&with_rom_id_index=false&with_provider_metadata=false&order_by=updated_at"
                                   "&order_dir=asc&offset=" + std::to_string(offset) + "&limit=" + std::to_string(limit) + "&platform_ids=" +
-                                  std::to_string(platform) + "&updated_after=" + percent_encode(from), read);
+                                  std::to_string(platform) + (from.empty() ? "" : "&updated_after=" + percent_encode(from)), read);
         if (api != Api::Ok) return api;
-        if (std::ranges::any_of(read.items, [](const Rom& rom) { return second_before(rom.updatedAt).empty(); })) return Api::BadReply;
+        if (std::ranges::any_of(read.items, [](const Rom& rom) { return earlier_second(rom.updatedAt).empty(); })) return Api::BadReply;
         read.letters.clear();
         page = std::move(read);
         return Api::Ok;
     });
 }
+
+Api Romm::changed_ids(int platform, const std::string& since, std::vector<int>& ids) {
+    ids.clear();
+    const std::string from = earlier_second(since);
+    if (from.empty() && !since.empty()) return Api::BadReply;
+    std::optional<RomOrder> order;
+    const Api api = read_order("with_files=false&with_char_index=false&with_rom_id_index=true&with_provider_metadata=false&order_by=updated_at"
+                               "&order_dir=asc&offset=0&limit=1&platform_ids=" + std::to_string(platform) +
+                                   (from.empty() ? "" : "&updated_after=" + percent_encode(from)),
+                               false, false, order);
+    if (api != Api::Ok || !order) return api == Api::Ok ? Api::BadReply : api;
+    ids = std::move(order->ids);
+    return Api::Ok;
+}
+
+std::string Romm::second_before(std::string_view time) { return earlier_second(time); }
 
 Api Romm::games(const std::vector<int>& ids, std::vector<Rom>& roms) {
     roms.clear();

@@ -475,6 +475,15 @@ TEST(what_has_changed) {
     CHECK(romm.changed(1, "2026-01-02T03:04:05+00:00", 0, 25, page) == Api::Ok && page.total == 3 && page.items.at(2).id == 12);
     CHECK(romm.changed(1, "2026-01-02T03:04:05+00:00", 2, 25, page) == Api::Ok && page.total == 3 && page.items.size() == 1);
     CHECK(romm.changed(1, "2026-02-01T00:00:02+00:00", 0, 25, page) == Api::Ok && page.total == 0);
+    // All of them, and only their ids.
+    CHECK(romm.changed(1, "", 0, 25, page) == Api::Ok && page.total == 3 && page.items.at(2).id == 12 && !has(http.last().url, "updated_after"));
+    std::vector<int> ids;
+    CHECK(romm.changed_ids(1, "", ids) == Api::Ok && ids.size() == 3 && ids.at(2) == 12);
+    CHECK(has(http.last().url, "with_rom_id_index=true") && has(http.last().url, "&order_by=updated_at&order_dir=asc&"));
+    CHECK(romm.changed_ids(1, "2026-02-01T00:00:00.250000+00:00", ids) == Api::Ok && ids == std::vector{12});
+    CHECK(romm.changed_ids(7, "", ids) == Api::Ok && ids.empty() && romm.changed_ids(1, "yesterday", ids) == Api::BadReply);
+    Canned without(R"({"items":[],"total":3})");
+    CHECK(rb::Romm(without, paired(publicOrigin)).changed_ids(1, "", ids) == Api::BadReply);
 }
 
 TEST(a_second_earlier) {
@@ -490,7 +499,7 @@ TEST(a_second_earlier) {
     CHECK(asked("2026-01-02T03:00:00Z") == "2026-01-02T02%3A59%3A59Z" && asked("2026-01-02T00:00:00Z") == "2026-01-01T23%3A59%3A59Z");
     CHECK(asked("2026-01-01T00:00:00Z") == "2025-12-31T23%3A59%3A59Z" && asked("2026-05-01T00:00:00Z") == "2026-04-30T23%3A59%3A59Z");
     CHECK(asked("2026-03-01T00:00:00Z") == "2026-02-28T23%3A59%3A59Z" && asked("2028-03-01T00:00:00Z") == "2028-02-29T23%3A59%3A59Z");
-    for (const char* bad : {"", "yesterday", "2026-01-02", "2026-01-02T03:04", "2026-01-02T03:04:05&limit=9", "2026-01-02T0a:04:05Z"}) CHECK(asked(bad) == "refused");
+    for (const char* bad : {"yesterday", "2026-01-02", "2026-01-02T03:04", "2026-01-02T03:04:05&limit=9", "2026-01-02T0a:04:05Z"}) CHECK(asked(bad) == "refused");
 }
 
 TEST(games_by_their_ids) {

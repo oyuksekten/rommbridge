@@ -119,8 +119,13 @@ public:
     // When a game of the console was last changed, as Rom::updatedAt. Empty for a console without games.
     Api newest_change(int platform, std::string& time);
     // Those that were changed after a second before this time, the last changed one last, with their files. since: an updatedAt.
-    // The second is for what was still being written then.
+    // The second is for what was still being written then. An empty since: all games. Games with the same time come by their ids.
+    // offset is only good for a list that hasn't changed: see changes.hpp.
     Api changed(int platform, const std::string& since, int offset, int limit, RomPage&);
+    // The ids of all those, in the same order and in one short answer. BadReply also when this RomM doesn't give it.
+    Api changed_ids(int platform, const std::string& since, std::vector<int>& ids);
+    // A time as in Rom::updatedAt without its fraction, and a second earlier. Empty when it is something else.
+    static std::string second_before(std::string_view time);
     // These, with their files and in no certain order. Those that are no longer on the server are left out.
     Api games(const std::vector<int>& ids, std::vector<Rom>&);
     // The picture file as it is, at most 1 MB. A PNG when RomM made it, but not surely.
@@ -142,6 +147,7 @@ public:
 private:
     Api send(Request, Reply&);
     Api read_page(const std::string& query, RomPage&);
+    Api read_order(const std::string& query, bool letters, bool down, std::optional<RomOrder>&);
 
     Http& http_;
     Account account_;
