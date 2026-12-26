@@ -148,7 +148,7 @@ struct App {
         auto& app = *static_cast<App*>(arg);
 #ifdef RB_PS_LIBRARY
         if (app.art_job) rb::art::cache.fetch(app.session);
-        else if (app.library_job) app.answer = app.session.perform(app.request);
+        else if (app.library_job) app.session.perform(app.request, app.answer);
         else
 #endif
             app.reply = heartbeat(app.target);
@@ -165,7 +165,8 @@ struct App {
                 if (request.action == rb::tv::Action::Shelves || request.action == rb::tv::Action::Disconnect)
                     rb::art::cache.clear();
                 browser.accept(answer, now);
-                answer = {};
+                static constexpr rb::tv::Answer empty{};
+                answer = empty;
             } else
 #endif
                 screens.checked(reply);

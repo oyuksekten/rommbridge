@@ -148,7 +148,12 @@ showed a single file marked missing. One filename also appeared on an available
 record with a different game title. Equal filenames alone cannot identify a file.
 
 Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
-(01.000.029, **RomMBridge Library**). This diagnostic uses the same test tile.
+(01.000.030, **RomMBridge Library**). This diagnostic uses the same test tile.
+In .030 the worker fills a preallocated response and the UI resets from static
+storage. A compiler check of the SDL, browser, preview and session objects found
+the largest individual stack reservation went from 9,304 to 5,336 bytes.
+This is a per-function measurement and does not establish total stack usage.
+
 In .029 Cross on Selected packages requests the current game metadata for each
 selected file. It compares console, game ID, file ID, availability, .pkg extension
 and size, bypassing the display cache. Circle stops after the current request.

@@ -10,13 +10,14 @@ public:
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
     int cover(int platform, int id, unsigned char* bytes, size_t capacity);
+    void perform(const Request& request, Answer& answer);
     Answer perform(const Request& request);
 private:
     bool prepare_device();
-    Answer start(const Request& request);
-    Answer poll();
-    Answer load(const Request& request);
-    Answer disconnect();
+    Result start(const Request& request, Answer& answer);
+    Result poll();
+    Result load(const Request& request, Answer& answer);
+    Result disconnect();
     preview::ServerAddress server_{};
     bool ps5_ = false;
     char installation_[33]{}, device_[129]{}, token_[513]{};

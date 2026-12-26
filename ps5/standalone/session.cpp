@@ -236,33 +236,32 @@ bool Session::prepare_device() {
     return true;
 }
 
-Answer Session::start(const Request& request) {
+Result Session::start(const Request& request, Answer& answer) {
     if (*token_ || !std::memchr(request.server.host, 0, sizeof request.server.host) ||
-        !preview::ServerAddress::valid(request.server.host)) return {};
+        !preview::ServerAddress::valid(request.server.host)) return Result::Invalid;
     server_ = request.server;
     ps5_ = request.ps5;
-    if (!prepare_device()) return {Result::DeviceUnavailable};
+    if (!prepare_device()) return Result::DeviceUnavailable;
     char body[360];
     std::snprintf(body, sizeof body, R"({"client_device_identifier":"%s","client":"rommbridge","client_version":"0.1",)"
         R"("name":"RomMBridge on %s","platform":"%s","requested_scopes":["platforms.read","roms.read"]})",
         installation_, ps5_ ? "PS5" : "PS4", ps5_ ? "ps5" : "ps4");
     Response response;
     response.send(server_, "POST", "/api/auth/device/init", body, nullptr);
-    if (!response.status) return {Result::Offline};
-    if (response.status != 201 && response.status != 200) return {};
+    if (!response.status) return Result::Offline;
+    if (response.status != 201 && response.status != 200) return Result::Invalid;
     auto* root = response.root;
     const auto user = text(root, "user_code"), device = text(root, "device_code");
-    Answer answer;
     answer.interval = number(root, "interval");
     answer.expires = number(root, "expires_in");
     if (!safe_code(user, 32) || !safe_code(device, 128) || device.size() < 32 || user == device ||
-        answer.interval < 1 || answer.expires < 1 || answer.expires > 86400) return {};
+        answer.interval < 1 || answer.expires < 1 || answer.expires > 86400) return Result::Invalid;
     char complete[96];
     std::snprintf(complete, sizeof complete, "/pair/device?user_code=%s", user.data());
     if (text(root, "verification_path") != "/pair/device" || text(root, "verification_path_complete") != complete)
-        return {};
+        return Result::Invalid;
     std::memcpy(device_, device.data(), device.size() + 1);
-    answer.result = Result::Ok;
+
     auto& panel = answer.panel;
     panel.kind = Kind::Pairing;
     panel.qr.format("https://%s%s", server_.host, complete);
@@ -272,39 +271,39 @@ Answer Session::start(const Request& request) {
     panel.rows.add({"Code", user.data()});
     panel.message = "Waiting for approval";
     panel.hint(Key::Back, "Cancel");
-    return answer;
+    return Result::Ok;
 }
 
-Answer Session::poll() {
-    if (!*device_ || *token_) return {};
+Result Session::poll() {
+    if (!*device_ || *token_) return Result::Invalid;
     char body[160];
     std::snprintf(body, sizeof body, R"({"device_code":"%s"})", device_);
     Response response;
     response.send(server_, "POST", "/api/auth/device/token", body, nullptr);
-    if (response.status == 429) return {Result::Slow};
-    if (!response.status || response.status >= 500) return {Result::Offline};
+    if (response.status == 429) return Result::Slow;
+    if (!response.status || response.status >= 500) return Result::Offline;
     auto* root = response.root;
     if (response.status == 400) {
         const auto message = text(root, "detail");
-        if (message == "authorization_pending") return {Result::Pending};
-        if (message == "slow_down") return {Result::Slow};
-        if (message == "access_denied") return {Result::Denied};
-        if (message == "expired_token") return {Result::Expired};
+        if (message == "authorization_pending") return Result::Pending;
+        if (message == "slow_down") return Result::Slow;
+        if (message == "access_denied") return Result::Denied;
+        if (message == "expired_token") return Result::Expired;
     }
-    if (response.status != 200) return {};
+    if (response.status != 200) return Result::Invalid;
     const auto token = text(root, "access_token");
     const int id = number(root, "id");
-    if (id < 1 || !token.starts_with("rmm_") || !safe_code(token, 512) || text(root, "device_id").empty()) return {};
+    if (id < 1 || !token.starts_with("rmm_") || !safe_code(token, 512) || text(root, "device_id").empty()) return Result::Invalid;
     std::memcpy(token_, token.data(), token.size() + 1);
     tokenId_ = id;
     if (!read_scopes(root)) {
-        if (disconnect().result != Result::Ok) return {Result::RevokeFailed};
-        return {};
+        if (disconnect() != Result::Ok) return Result::RevokeFailed;
+        return Result::Invalid;
     }
-    return {Result::Ok};
+    return Result::Ok;
 }
 
-Answer Session::disconnect() {
+Result Session::disconnect() {
     bool revoked = true;
     if (*token_) {
         char path[64];
@@ -317,7 +316,7 @@ Answer Session::disconnect() {
     std::memset(token_, 0, sizeof token_);
     std::memset(device_, 0, sizeof device_);
     server_ = {};
-    return {revoked ? Result::Ok : Result::RevokeFailed};
+    return revoked ? Result::Ok : Result::RevokeFailed;
 }
 
 int Session::cover(int platform, int id, unsigned char* bytes, size_t capacity) {
@@ -330,22 +329,22 @@ int Session::cover(int platform, int id, unsigned char* bytes, size_t capacity) 
     return result.state == preview::CheckState::Ready && result.status == 200 ? int(size) : 0;
 }
 
-Answer Session::load(const Request& request) {
-    if (!*token_) return {Result::SignedOut};
+Result Session::load(const Request& request, Answer& answer) {
+    if (!*token_) return Result::SignedOut;
     const auto& q = request.query;
     char path[512]{};
     if (request.action == Action::Shelves) std::snprintf(path, sizeof path, "/api/platforms");
     else {
-        if (q.ps4 < 0 || q.ps5 < 0 || (!q.ps4 && !q.ps5) || (!ps5_ && q.ps5)) return {};
+        if (q.ps4 < 0 || q.ps5 < 0 || (!q.ps4 && !q.ps5) || (!ps5_ && q.ps5)) return Result::Invalid;
         if (request.action == Action::Details || request.action == Action::CheckFile) {
-            if (request.game < 1 || request.firstFile < 0) return {};
+            if (request.game < 1 || request.firstFile < 0) return Result::Invalid;
             std::snprintf(path, sizeof path, "/api/roms/%d", request.game);
         } else {
-            if (q.offset < 0 || !std::memchr(q.search, 0, sizeof q.search)) return {};
+            if (q.offset < 0 || !std::memchr(q.search, 0, sizeof q.search)) return Result::Invalid;
             char search[80]{};
             int n = 0;
             for (const char c : std::string_view(q.search)) {
-                if (c < 32 || c > 126) return {};
+                if (c < 32 || c > 126) return Result::Invalid;
                 if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
                     search[n++] = c;
                 else {
@@ -357,7 +356,7 @@ Answer Session::load(const Request& request) {
             }
             char extra[48]{};
             if (q.ps4 && q.ps5) std::snprintf(extra, sizeof extra, "&platform_ids=%d", q.ps5);
-            if (q.order < 0 || q.order >= int(std::size(orders))) return {};
+            if (q.order < 0 || q.order >= int(std::size(orders))) return Result::Invalid;
             std::snprintf(path, sizeof path, "/api/roms?with_files=true&with_char_index=%s&with_rom_id_index=false"
                 "&with_provider_metadata=false&order_by=%s&order_dir=%s&offset=%d&limit=8&platform_ids=%d%s%s%s",
                 q.order < 2 ? "true" : "false", orders[q.order].field, q.order ? "desc" : "asc", q.offset, q.ps4 ? q.ps4 : q.ps5, extra, *search ? "&search_term=" : "", search);
@@ -368,40 +367,39 @@ Answer Session::load(const Request& request) {
     if (response.status == 401) {
         std::memset(token_, 0, sizeof token_);
         tokenId_ = 0;
-        return {Result::SignedOut};
+        return Result::SignedOut;
     }
-    if (!response.status || response.status >= 500 || response.status == 429) return {Result::Retry};
-    if (response.status != 200) return {};
-    Answer answer;
+    if (!response.status || response.status >= 500 || response.status == 429) return Result::Retry;
+    if (response.status != 200) return Result::Invalid;
     auto& panel = answer.panel;
     panel.bar = "Read-only library";
     panel.who = server_.host;
     if (request.action == Action::Shelves) {
-        if (!shelves(response.root, ps5_, panel)) return {};
+        if (!shelves(response.root, ps5_, panel)) return Result::Invalid;
     } else if (request.action == Action::List) {
-        if (!library(response.root, q, panel)) return {};
+        if (!library(response.root, q, panel)) return Result::Invalid;
     } else {
         Entry entry;
         panel.kind = Kind::Game;
         panel.first = request.firstFile;
-        if (!game(response.root, q, entry, &panel) || entry.id != request.game) return {};
+        if (!game(response.root, q, entry, &panel) || entry.id != request.game) return Result::Invalid;
         if (request.action == Action::CheckFile) {
             const auto expected = request.expected;
-            if (expected.game != entry.id || expected.file < 1 || !expected.bytes) return {};
+            if (expected.game != entry.id || expected.file < 1 || !expected.bytes) return Result::Invalid;
             auto* files = field(response.root, "files", json_type_array);
-            if (json_object_get_boolean(field(response.root, "missing_from_fs", json_type_boolean))) return {};
+            if (json_object_get_boolean(field(response.root, "missing_from_fs", json_type_boolean))) return Result::Invalid;
             for (size_t i = 0; i < json_object_array_length(files); ++i) {
                 auto* file = json_object_array_get_idx(files, i);
                 if (number(file, "id") != expected.file) continue;
                 const auto name = text(file, "file_name");
                 if (!panel.title.empty() || !package_name(name) ||
                     json_object_get_boolean(field(file, "missing_from_fs", json_type_boolean)) ||
-                    json_object_get_uint64(field(file, "file_size_bytes", json_type_int)) != expected.bytes) return {};
+                    json_object_get_uint64(field(file, "file_size_bytes", json_type_int)) != expected.bytes) return Result::Invalid;
                 panel.title = name.data();
             }
-            if (panel.title.empty()) return {};
-            answer.result = Result::Ok;
-            return answer;
+            if (panel.title.empty()) return Result::Invalid;
+
+            return Result::Ok;
         }
         panel.title = entry.name.c_str();
         panel.detail = entry.size.c_str();
@@ -409,25 +407,36 @@ Answer Session::load(const Request& request) {
         panel.hint(Key::Back, "Back");
         if (panel.total > 8) panel.hint(Key::Next, "Page");
     }
-    answer.result = Result::Ok;
-    return answer;
+
+    return Result::Ok;
 }
 
-Answer Session::perform(const Request& request) {
+void Session::perform(const Request& request, Answer& answer) {
+    // The render loop supplies a reusable response slot. Keep panels off the worker stack.
+    static constexpr Answer empty{};
+    answer = empty;
+    Result result = Result::Invalid;
     switch (request.action) {
-        case Action::Start: return start(request);
-        case Action::Poll: {
-            auto answer = poll();
-            if (answer.result != Result::Pending && answer.result != Result::Slow && answer.result != Result::Offline)
+        case Action::Start: result = start(request, answer); break;
+        case Action::Poll:
+            result = poll();
+            if (result != Result::Pending && result != Result::Slow && result != Result::Offline)
                 std::memset(device_, 0, sizeof device_);
-            return answer;
-        }
-        case Action::Disconnect: return disconnect();
+            break;
+        case Action::Disconnect: result = disconnect(); break;
         case Action::Shelves:
         case Action::List:
         case Action::CheckFile:
-        case Action::Details: return load(request);
-        default: return {};
+        case Action::Details: result = load(request, answer); break;
+        default: break;
     }
+    if (result != Result::Ok) answer = empty;
+    answer.result = result;
+}
+
+Answer Session::perform(const Request& request) {
+    Answer answer;
+    perform(request, answer);
+    return answer;
 }
 }  // namespace rb::tv

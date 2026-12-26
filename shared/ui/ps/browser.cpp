@@ -3,6 +3,7 @@
 
 namespace rb::tv {
 using Button = preview::Key;
+static constexpr Panel blankPanel{};
 
 bool Browser::start(const preview::Screens& screens) {
     if (active_ || screens.page() != preview::Page::Settings || screens.in_menu() || screens.row() ||
@@ -61,7 +62,7 @@ void Browser::end(const char* message) {
 
 void Browser::leave() {
     cancelling_ = true;
-    panel_ = {};
+    panel_ = blankPanel;
     panel_.title = "RomM server";
     panel_.message = "Disconnecting...";
     if (!sent_) submit({Action::Disconnect});
@@ -72,7 +73,7 @@ void Browser::home() {
     mark();
     query_ = {};
     query_.order = order_;
-    list_ = {};
+    list_ = blankPanel;
 }
 
 int Browser::find(const Package& pkg) const {
@@ -178,7 +179,7 @@ void Browser::checkedFile(const Answer& reply) {
 }
 
 void Browser::review(int index) {
-    panel_ = {};
+    panel_ = blankPanel;
     panel_.kind = Kind::Downloads;
     panel_.title = "Selected packages";
     panel_.who = home_.who;
@@ -290,7 +291,7 @@ bool Browser::tick(uint64_t now) {
 }
 
 void Browser::settings(int cursor, const char* message) {
-    panel_ = {};
+    panel_ = blankPanel;
     panel_.kind = Kind::Card;
     panel_.title = "Library settings";
     panel_.who = home_.who;
@@ -420,7 +421,7 @@ void Browser::accept(const Answer& reply, uint64_t now) {
         }
         if (now >= expires_) { expired_ = true; return leave(); }
         signedIn_ = true;
-        panel_ = {};
+        panel_ = blankPanel;
         panel_.title = "Your consoles";
         panel_.hint(Key::Back, "Disconnect");
         panel_.hint(Key::Ok, "Retry");
@@ -567,7 +568,7 @@ void Browser::press(Button button) {
         else {
             beforeConfirm_ = panel_;
             confirm_ = true;
-            panel_ = {};
+            panel_ = blankPanel;
             panel_.title = "Disconnect from RomM?";
             panel_.message = "This ends your session. Selections will be cleared.";
             panel_.hint(Key::Back, "Cancel");
