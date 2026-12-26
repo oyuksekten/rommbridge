@@ -536,6 +536,10 @@ inline std::vector<Shot> all_shots() {
         psp.press(Key::Ok);
         keep(psp, "question-play-memory");
         psp.home();
+        psp.put("ms0:/ROMs/snes/Copper Kid 2.zip", "zip");
+        psp.open_library("Super Nintendo").to_game("Copper Kid 2").press(Key::Ok);
+        keep(psp, "play-zip");
+        psp.home();
         psp.open_library().to_game("Deep Signal").press({Key::Ok, Key::Ok});
         for (int i = 0; i < 3 && psp.view().kind != Kind::Library; ++i) psp.press(Key::Back);
         psp.to_game("Copper Lamp").press({Key::Ok, Key::Ok});

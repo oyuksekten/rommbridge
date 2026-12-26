@@ -145,6 +145,18 @@ TEST(a_batch_takes_names_of_any_case_for_one) {
     CHECK(plan.start.empty() && plan.existing.size() == 1);
 }
 
+// Only its zip is there: that isn't the game, but the page can still offer to play it.
+TEST(a_batch_tells_which_games_have_only_their_zip) {
+    const auto rom = [](int id, const char* name, const char* file) {
+        return rb::Rom{id, name, "snes", "", {{id * 10, file, "", "game", 1000, "", "", "", false}}};
+    };
+    MemoryFiles files;
+    for (const char* name : {"Alpha.zip", "Beta.zip", "Beta.sfc", "Gamma.srm", "Other.zip"}) files.files[std::string("ms0:/ROMs/snes/") + name].data = "x";
+    const rb::BatchPlan plan = rb::plan_batch({rom(1, "Alpha", "Alpha.zip"), rom(2, "Beta", "Beta.zip"), rom(3, "Gamma", "Gamma.zip")}, {}, files, {}, false);
+    CHECK(plan.onlyZip == std::set<int>{1});
+    CHECK(plan.start.size() == 2 && plan.existing.size() == 1 && plan.existing[0].id == 2);
+}
+
 TEST(pairs_as_a_psp) {
     Recorded http;
     rb::PairCode code;

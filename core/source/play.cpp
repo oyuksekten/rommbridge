@@ -19,6 +19,8 @@ constexpr std::string_view adhoc = "GBAdhoc", retro = "RetroArch";
 struct Player {
     std::string_view slugs, endings, core = {};
     std::string_view program() const { return core.empty() ? adhoc : retro; }
+    // RetroArch 1.22.2 looks into a zip itself and takes the first file with an ending of its core. GBAdhoc takes none.
+    bool zips() const { return !core.empty(); }
 };
 constexpr Player players[] = {
     {"gb gbc gba", "gb gbc gba"},
@@ -179,6 +181,7 @@ public:
         if (std::ranges::any_of(all_.files, same)) return;
         if (const auto bytes = bytes_of(files_, path)) all_.files.push_back({path, *bytes, std::move(name)});
     }
+    bool empty() const { return all_.files.empty(); }
     GameFiles take(std::string problem) {
         if (all_.files.empty()) all_.problem = std::move(problem);
         return std::move(all_);
@@ -189,9 +192,9 @@ private:
     GameFiles all_;
 };
 
-// Every file with the name of one that would be downloaded, and an ending that the program takes.
+// Every file with the name of one that would be downloaded, and an ending that the program takes. A zip only when there is no other.
 GameFiles retro_files(Files& files, const Player& player, const Placement& placed) {
-    Found found(files);
+    Found found(files), zips(files);
     bool zip = false, other = false;
     for (const auto& [file, to] : placed.files) {
         const std::string stem = key_of_name(to.name).stem;
@@ -199,12 +202,14 @@ GameFiles retro_files(Files& files, const Player& player, const Placement& place
             const std::string ending = lower(ending_of(name));
             if (!game_ending(ending) || key_of_name(name).stem != stem) continue;
             if (has_word(player.endings, ending)) found.add(to.folder + "/" + name, name);
+            else if (ending == "zip" && player.zips()) zips.add(to.folder + "/" + name, name);
             else (ending == "zip" ? zip : other) = true;
         }
     }
-    return found.take(zip     ? "Unpack it first."
-                      : other ? "This file can't be started from here. " + other_way(&player)
-                              : gone_text(placed.files.empty() ? "" : placed.files[0].second.folder));
+    return (found.empty() ? zips : found)
+        .take(zip     ? "Unpack it first."
+              : other ? "This file can't be started from here. " + other_way(&player)
+                      : gone_text(placed.files.empty() ? "" : placed.files[0].second.folder));
 }
 
 GameFiles psp_files(Files& files, const Placement& placed, const Installed* installed) {
@@ -227,6 +232,11 @@ GameFiles psp_files(Files& files, const Placement& placed, const Installed* inst
 }  // namespace
 
 bool can_start(std::string_view slug) { return has_word("psp psx", slug) || player_for(slug); }
+
+bool starts_zips(std::string_view slug) {
+    const Player* player = player_for(slug);
+    return player && player->zips();
+}
 
 std::string play_text(std::string_view slug) {
     const Player* player = player_for(slug);

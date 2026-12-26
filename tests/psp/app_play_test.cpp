@@ -230,12 +230,30 @@ TEST(without_locks_it_can_still_be_stopped) {
     CHECK(has(psp.message(), "start it again"));
 }
 
-// No program takes it, so for the app the game isn't here.
+// For everything else the game isn't here: it can be downloaded, and has no mark.
 TEST(only_a_zip_is_there) {
     Player psp;
     psp.put_retroarch();
     psp.open_retro(".zip");
-    CHECK(psp.view().title == "Retro" && holds_row(psp.view(), "Download") && !holds_row(psp.view(), "Play"));
+    CHECK(psp.view().title == "Retro" && psp.chosen() && holds_row(psp.view(), "Its zip is on this PSP") && holds_row(psp.view(), "Download"));
+    CHECK(holds_row(psp.view(), "Play opens it in RetroArch") && !holds_row(psp.view(), "On this PSP") && !psp.view().cells.at(0).onThisPs3);
+    psp.press(Key::Ok);
+    const auto start = psp.wanted();
+    CHECK(start && start->kind == StartKind::RetroArch && start->from.path == "ms0:/ROMs/snes/Retro.zip");
+    // It goes while the page is open.
+    psp.files.files.erase("ms0:/ROMs/snes/Retro.zip");
+    psp.press(Key::Ok);
+    CHECK(psp.message() == "This game isn't on the memory stick any more." && !psp.wanted());
+}
+
+TEST(a_zip_for_gbadhoc) {
+    Player psp;
+    psp.site.platforms = R"([{"id":7,"slug":"gba","name":"Game Boy Advance","rom_count":1}])";
+    psp.add("Pocket", 1000, "gba", ".zip");
+    psp.put("ms0:/ROMs/gba/Pocket.zip", "zip");
+    psp.start();
+    psp.open_library("Game Boy Advance").to_game("Pocket").press(Key::Ok);
+    CHECK(psp.view().title == "Pocket" && holds_row(psp.view(), "Download") && !holds_row(psp.view(), "Play"));
 }
 
 TEST(which_disc) {

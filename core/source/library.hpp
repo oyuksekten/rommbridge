@@ -24,6 +24,7 @@ struct Game {
     std::string hereIn = {};
     uint64_t hereBytes = 0;
     bool hereElsewhere = false;  // not where a download would put it, so that would be a second one
+    bool hereAsZip = false;      // it isn't on this PSP, but a zip with its name is where a download would put it
 };
 
 struct GamePart {

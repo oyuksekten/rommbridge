@@ -274,7 +274,8 @@ TEST(the_files_of_a_retro_game) {
     psp.put("ms0:/ROMs/snes/Alpha.srm");
     psp.put("ms0:/ROMs/snes/Alpha 2.sfc");
     psp.put("ms0:/ROMs/snes/Alpha.zip");
-    CHECK(psp.find(rom).files.empty() && psp.find(rom).problem == "Unpack it first.");
+    CHECK((paths(psp.find(rom)) == std::vector<std::string>{"ms0:/ROMs/snes/Alpha.zip"}));
+    // The unpacked game needs no work before it starts.
     psp.put("ms0:/ROMs/snes/Alpha.SFC");
     CHECK((paths(psp.find(rom)) == std::vector<std::string>{"ms0:/ROMs/snes/Alpha.SFC"}));
     psp.put("ms0:/ROMs/snes/alpha.smc");
@@ -285,6 +286,42 @@ TEST(the_files_of_a_retro_game) {
     psp.put("ms0:/ROMs/snes/Alpha.sfc/inside");  // a folder
     psp.put("ms0:/ROMs/snes/Alpha.smc", "");
     CHECK(psp.find(rom).files.empty());
+}
+
+// RetroArch finds the game in a zip by itself, GBAdhoc doesn't.
+TEST(zipped_games) {
+    Psp psp;
+    psp.retroarch("ms0:/PSP/GAME/RETROARCH", {"snes9x2005_libretro.PBP", "fceumm_libretro.PBP", "picodrive_libretro.PBP"});
+    psp.put("ms0:/PSP/GAME/GBAdhoc/EBOOT.PBP");
+    const std::pair<std::string, std::string> cores[] = {{"snes", "snes9x2005"}, {"sfam", "snes9x2005"}, {"nes", "fceumm"}, {"famicom", "fceumm"},
+                                                         {"genesis", "picodrive"}};
+    for (const auto& [slug, core] : cores) {
+        CHECK(rb::starts_zips(slug));
+        const rb::Rom rom = psp.rom(slug, {"Alpha #1.zip"});
+        const rb::Placement placed = rb::place(rom, {});
+        const std::string zip = placed.files.at(0).second.folder + "/Alpha #1.ZIP";
+        psp.put(zip);
+        const rb::GameFiles found = psp.find(rom);
+        CHECK((paths(found) == std::vector<std::string>{zip}));
+        const std::string folder = "ms0:/PSP/GAME/RETROARCH";
+        CHECK(is(psp.start(slug, zip), StartKind::RetroArch, 0x141, folder + "/cores/" + core + "_libretro.PBP", "game",
+                 folder + "/EBOOT.PBP\0"s + zip, 0, "", 0));
+    }
+    for (const std::string slug : {"gb", "gbc", "gba"}) {
+        CHECK(!rb::starts_zips(slug));
+        const rb::Rom rom = psp.rom(slug, {"Alpha.zip"});
+        psp.put(rb::place(rom, {}).files.at(0).second.folder + "/Alpha.zip");
+        CHECK(psp.find(rom).files.empty() && psp.find(rom).problem == "Unpack it first.");
+    }
+    CHECK(!rb::starts_zips("psp") && !rb::starts_zips("psx") && !rb::starts_zips("n64"));
+    psp.put("ms0:/ROMs/snes/100%.zip");
+    CHECK(psp.start("snes", "ms0:/ROMs/snes/100%.zip").error().contains("%"));
+    const std::string start = "ms0:/ROMs/snes/", end = ".zip";
+    for (const size_t length : {255, 256}) {
+        const std::string path = start + std::string(length - start.size() - end.size(), 'a') + end;
+        psp.put(path);
+        CHECK(psp.start("snes", path).has_value() == (length == 255));
+    }
 }
 
 TEST(the_file_right_before) {

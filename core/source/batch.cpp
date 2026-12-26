@@ -171,6 +171,12 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
             return games.read() ? games.has(file.second, keepZips) : there(rom, file);
         });
     };
+    const auto only_zip = [&](const Rom& rom, const Placement& placed) {
+        return !zip_endings(rom.platformSlug).empty() && std::ranges::any_of(placed.files, [&](const auto& file) {
+            const auto games = retro.find(name_key(file.second.folder));
+            return games != retro.end() && games->second.has(file.second, true);
+        });
+    };
 #endif
     for (const Rom& rom : roms) {
         if (!seen.insert(rom.id).second) continue;
@@ -193,6 +199,7 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
         }
 #ifdef RB_PSP
         item.replace = on_this_psp(rom, item.place);
+        if (!item.replace && only_zip(rom, item.place)) plan.onlyZip.insert(rom.id);
         if (item.replace && !zip_endings(rom.platformSlug).empty() &&
             std::ranges::none_of(item.place.files, [&](const auto& file) { return there(rom, file); }))
             plan.otherEnding.insert(rom.id);

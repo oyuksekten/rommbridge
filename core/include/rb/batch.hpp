@@ -31,6 +31,8 @@ struct BatchPlan {
     bool spaceKnown = false;  // whether freeBytes was read
     // On a PSP: ids of games of other consoles that are there only with another ending, so a download wouldn't replace them.
     std::set<int> otherEnding;
+    // On a PSP: ids of games of other consoles that count as not there, but the folder has a zip with their name.
+    std::set<int> onlyZip;
 };
 
 // Only looks at the files. existing stays empty with replaceExisting. origin: the server of the games. It tells a queued

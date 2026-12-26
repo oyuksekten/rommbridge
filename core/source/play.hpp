@@ -16,6 +16,8 @@ namespace rb {
 
 // Whether the app can start games of this console at all.
 bool can_start(std::string_view slug);
+// Whether the program for this console also takes a zip with the game in it.
+bool starts_zips(std::string_view slug);
 // For the game's page, such as "Play opens it in GBAdhoc." Empty for a game that needs no other program.
 std::string play_text(std::string_view slug);
 

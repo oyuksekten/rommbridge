@@ -4329,6 +4329,7 @@ private:
         game.hereIn = now.hereIn;
         game.hereBytes = now.hereBytes;
         game.hereElsewhere = now.hereElsewhere;
+        game.hereAsZip = now.hereAsZip;
     }
     bool replaceable(const Rom& rom, const Offer& offer) {
         const Game here = found_again(rom, offer);
@@ -4915,6 +4916,7 @@ private:
         const Installed* found = stick && game.onThisPs3 ? stick->find(game.rom) : nullptr;
         game.hereIn = found ? found->path.substr(0, found->path.rfind('/')) : "";
         game.hereBytes = found ? found->bytes : 0;
+        game.hereAsZip = plan.onlyZip.contains(game.rom.id);
         game.hereElsewhere = found ? is_elsewhere(*found, place(game.rom, folders_)) : plan.otherEnding.contains(game.rom.id);
     }
 
@@ -4931,9 +4933,10 @@ private:
 
     // ---- Play, see play.hpp. The app only says what it wants to start: the shell ends the app and does it.
 
-    // Only a game that is wholly here.
+    // Only a game that is wholly here, or its zip when the program takes that.
     bool can_play(const GamePage& shown, const Item* queued) const {
-        return startsGames_ && shown.game.onThisPs3 && !queued && can_start(shown.game.rom.platformSlug);
+        const std::string& slug = shown.game.rom.platformSlug;
+        return startsGames_ && !queued && (shown.game.onThisPs3 ? can_start(slug) : shown.game.hereAsZip && starts_zips(slug));
     }
     // Does `job` on the Jobs thread, and then `done` with what it gave, on the same page. Not when the drive was out or the player has
     // gone on.
