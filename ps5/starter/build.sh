@@ -20,10 +20,16 @@ case "${1:-starter}" in
         files=(ps5/starter/{main,ask,mark}.cpp ps5/starter/{ask,mark,pictures}.hpp ps5/shared.hpp ps5/launcher/starter_mark.h
                core/install/local_socket.hpp)
         ;;
+    controller)
+        name=RomMBridgeController
+        folder=ps5/standalone
+        files=(ps5/standalone/{controller.cpp,buttons.hpp,pad.hpp,canvas.hpp}
+               shared/ui/ps/{preview.hpp,preview_draw.hpp,server.hpp})
+        ;;
     standalone | offline | check)
         name=RomMBridgeStandalone
         folder=ps5/standalone
-        files=(ps5/standalone/{main.cpp,buttons.hpp,canvas.hpp,heartbeat.hpp,session.hpp}
+        files=(ps5/standalone/{main.cpp,buttons.hpp,pad.hpp,canvas.hpp,heartbeat.hpp,session.hpp}
                shared/ui/ps/{preview.cpp,preview.hpp,preview_draw.hpp,server.hpp,browser.hpp,browser.cpp,tv_paint.hpp}
                shared/qrcodegen/{qrcodegen.c,qrcodegen.h} core/include/rb/{romm_version.hpp,view_keys.hpp})
         if [ "$1" = offline ]; then
@@ -80,26 +86,35 @@ sed 's/width="320" height="176" viewBox="0 0 320 176"/width="512" height="512" v
 rsvg-convert -w 512 -h 512 -b '#11151B' /tmp/icon.svg -o sce_sys/icon0.png
 # The boilerplate wants a version of one digit first, installed games have two: ours goes into the finished folder.
 param="$repo/$folder/param.json"
-if [ "$name" = RomMBridgeOffline ] || [ "$name" = RomMBridgeCheck ]; then
+if [ "$folder" = ps5/standalone ] && [ "$name" != RomMBridgeStandalone ]; then
     python3 - "$param" "$name" > /tmp/test-param.json <<'PY'
 import json, sys
 with open(sys.argv[1]) as source:
     param = json.load(source)
-offline = sys.argv[2] == "RomMBridgeOffline"
-param["localizedParameters"]["en-US"]["titleName"] = "RomMBridge offline test" if offline else "RomMBridge HTTPS test"
-param["contentVersion"] = "01.000.008" if offline else "01.000.009"
+title, version = {
+    "RomMBridgeOffline": ("RomMBridge offline test", "01.000.008"),
+    "RomMBridgeCheck": ("RomMBridge HTTPS test", "01.000.009"),
+    "RomMBridgeController": ("RomMBridge controller test", "01.000.011"),
+}[sys.argv[2]]
+param["localizedParameters"]["en-US"]["titleName"] = title
+param["contentVersion"] = version
 print(json.dumps(param, indent=2))
 PY
     param=/tmp/test-param.json
 fi
 sed 's/"contentVersion": "0/"contentVersion": "/' "$param" > sce_sys/param.json
 
-APP_ASSETS= APP_INCLUDE_PATHS="src src/shared/qrcodegen" USE_CCACHE=0 BUILD_JOBS=4 bash tools/build.sh > /tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
+includes=src
+if [ -d src/shared/qrcodegen ]; then includes+=" src/shared/qrcodegen"; fi
+APP_ASSETS= APP_INCLUDE_PATHS="$includes" USE_CCACHE=0 BUILD_JOBS=4 bash tools/build.sh > /tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
 if grep -E 'src/(ps5|core|shared)/.*warning:' /tmp/build.log; then exit 1; fi
 if [ "$folder" = ps5/standalone ]; then
-    # Circle only navigates. Closing the app belongs to the system menu.
+    # Only the isolated controller diagnostic has a confirmed close request.
     nm -D -u build/llvm-pie.elf > /tmp/app-undefined.txt
-    if grep -F 'sceSystemServiceLoadExec' /tmp/app-undefined.txt; then
+    if [ "$name" = RomMBridgeController ]; then
+        grep -Fwq scePadClose /tmp/app-undefined.txt
+        grep -Fwq sceSystemServiceLoadExec /tmp/app-undefined.txt
+    elif grep -F 'sceSystemServiceLoadExec' /tmp/app-undefined.txt; then
         echo 'Unexpected process exit request in standalone app' >&2
         exit 1
     fi
@@ -111,7 +126,7 @@ if [ "$folder" = ps5/standalone ]; then
         exit 1
     fi
 fi
-if [ "$name" = RomMBridgeOffline ]; then
+if [ "$name" = RomMBridgeOffline ] || [ "$name" = RomMBridgeController ]; then
     # Only the display, controller and system libraries used by the working starter.
     awk '/NEEDED/ { print $NF }' /tmp/app-dynamic.txt > /tmp/offline-imports.txt
     if grep -Ev '^\[(libkernel|libSce(LibcInternal|Pad|SystemService|UserService|VideoOut))\.prx\]$' /tmp/offline-imports.txt; then

@@ -47,6 +47,41 @@ failures is still open. The offline build checks for dependencies outside the si
 by that diagnostic. The HTTPS test checks for the HTTP, TLS and network libraries and rejects the
 pairing library dependency. Neither diagnostic includes the real pairing client.
 
+### Isolated controller test
+
+`bash ps5/build.sh controller` builds `out/ps5/RomMBridgeController.pkg` (01.000.011). This is a
+separate, offline diagnostic. It uses the same tile ID as the preview. It has no library,
+account, network client, file logging or background worker. Verification has been limited to
+the PC. A system hang or an error while leaving the app remains possible.
+
+The test draws for 12 seconds before initializing the controller. The first screen can distinguish
+a problem that is already present before input from one that begins after opening the controller.
+Cross releases the app's controller handle for another 12 seconds. The focus counter reflects
+the system flag in the received input records. A missing signal alone cannot establish whether
+the PS button was physically pressed or the control center appeared.
+
+Only this diagnostic has a close confirmation. Square shows it for eight seconds. Options confirms
+and Circle cancels. A read error, disconnect or focus change also cancels. The test releases the
+controller before making a single system exit request. If release fails, the test stays open.
+If the exit request returns an error, polling resumes after one second. If it returns successfully
+but the app still renders five seconds later, polling resumes then. These timers require the frame
+callback to keep running. They cannot recover a blocked system call or an unresponsive system UI.
+This uses the same application exit API as the earlier starter. It has not been proven to resolve
+CE-108262-9.
+
+Both the preview and the diagnostic follow the controller sequence in the pinned boilerplate's
+`docs/RECIPES.md`. The shared reader accepts the newest timestamped state in a batch of up to 64
+records. It drops stale events and resets held buttons across a focus or connection change. This
+favours the latest state when a press and its release arrive in the same frame.
+
+To reproduce the PC test, mount the repository as `/work:ro` and an empty output folder as `/out`
+in `rb-ps5-starter:1`. Run `bash /work/tests/ps_controller_frames.sh`. The test links the real
+diagnostic entry point against a simulated clock, controller, display and exit service. It checks
+out-of-order samples, loss and return of focus within one frame, cancellation, failed release,
+failed exit, and recovery without repeated exit requests. Six PNGs show the simulated screens.
+`tests/ps_session_frames.sh` also checks that holding Circle when returning to the Home tiles
+does not change the picture.
+
 ### Preview behaviour
 
 The package starts its own screen and controller loop in `ps5/standalone/main.cpp`. The shared code in

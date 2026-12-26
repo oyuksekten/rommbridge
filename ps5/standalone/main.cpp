@@ -1,6 +1,6 @@
 // Controller layout and frame callback adapted from ps5-native-app-boilerplate 1b8dc01,
 // examples/self-update/src/main.cpp (Copyright (C) 2026 BlackBearReloaded, GPL-3.0-or-later).
-#include "buttons.hpp"
+#include "pad.hpp"
 #include "canvas.hpp"
 #include "demo_renderer.hpp"
 #include "version.hpp"
@@ -11,26 +11,7 @@
 #include <atomic>
 #include <pthread.h>
 
-namespace {
-struct PadSample {
-    uint32_t buttons;
-    uint8_t sticksAndTriggers[6];
-    uint8_t reserved0[66];
-    int32_t connected;
-    uint64_t microseconds;
-    uint8_t reserved1[32];
-};
-static_assert(sizeof(PadSample) == 120);
-}
-
-extern "C" {
-uint64_t sceKernelGetProcessTime(void);
-int sceUserServiceInitialize(const void*);
-int sceUserServiceGetInitialUser(int*);
-int scePadInit(void);
-int scePadOpen(int, int, int, const void*);
-int scePadRead(int, PadSample*, int);
-}
+extern "C" uint64_t sceKernelGetProcessTime(void);
 
 namespace {
 using namespace rb::preview;
@@ -53,41 +34,30 @@ constinit rb::tv::Browser browser;
 constinit rb::tv::Session session;
 rb::tv::Request job;
 rb::tv::Answer answer;
-Buttons buttons;
+constinit Pad pad;
 const char* last = "None yet";
-int pad = -1;
-uint64_t nextTry = 0;
 
 // The frame callback primes both buffers, then alternates them. A third draw
 // covers a change while the second buffer is primed and then reused.
 unsigned redraw = 3;
 
 void poll(uint64_t now) {
-    if (pad < 0 && now >= nextTry) {
-        nextTry = now + 1'000'000;
-        int user = 0;
-        if (sceUserServiceGetInitialUser(&user) == 0) pad = scePadOpen(user, 0, 0, nullptr);
+    const auto before = pad.state();
+    const auto* button = pad.poll(now);
+    if (before != pad.state()) {
         redraw = 3;
-        last = pad < 0 ? "No controller" : "None yet";
-    }
-    if (pad < 0) return;
-    PadSample samples[16];
-    const int count = scePadRead(pad, samples, 16);
-    if (count < 0) {
-        redraw = 3;
-        last = "Read failed";
-        buttons.reset();
-        return;
-    }
-    for (int i = 0; i < count; ++i) {
-        if (const auto* button = buttons.read(samples[i].buttons)) {
-            redraw = 3;
-            last = button->name;
-            if (browser.active()) browser.press(button->key);
-            else if (button->key == Key::Triangle && browser.start(screens)) continue;
-            else screens.press(button->key);
+        switch (pad.state()) {
+            case Pad::State::Ready: last = "None yet"; break;
+            case Pad::State::System: last = "System menu"; break;
+            case Pad::State::ReadError: last = "Read failed"; break;
+            default: last = "No controller"; break;
         }
     }
+    if (!button) return;
+    redraw = 3;
+    last = button->name;
+    if (browser.active()) browser.press(button->key);
+    else if (button->key != Key::Triangle || !browser.start(screens)) screens.press(button->key);
 }
 
 // One request at a time. Only the render thread changes screens. The worker publishes a copy.

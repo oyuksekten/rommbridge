@@ -3,6 +3,8 @@
 
 namespace rb::preview {
 
+inline constexpr uint32_t systemMask = 0x80000000u;
+
 struct Button {
     uint32_t mask;
     Key key;
@@ -20,7 +22,7 @@ inline constexpr Button buttons[] = {
 class Buttons {
 public:
     const Button* read(uint32_t held) {
-        if (held & 0x80000000u) {
+        if (held & systemMask) {
             reset();
             return nullptr;
         }

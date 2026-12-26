@@ -2,7 +2,7 @@
 // The simulated pad, clock and TV run the same trip as ps_session_frames, pixel for pixel.
 #include "demo_renderer.hpp"
 #include "ps_session_fixture.hpp"
-#include "ps5/standalone/buttons.hpp"
+#include "ps5/standalone/pad.hpp"
 #include <chrono>
 #include <thread>
 
@@ -19,9 +19,13 @@ int sceUserServiceInitialize(const void*) { return 0; }
 int sceUserServiceGetInitialUser(int* player) { *player = 1; return 0; }
 int scePadInit() { return 0; }
 int scePadOpen(int, int, int, const void*) { return 1; }
-int scePadRead(int, void* data, int) {
-    std::memset(data, 0, 120);
-    std::memcpy(data, &held, sizeof held);
+int scePadRead(int, rb::preview::PadSample* data, int count) {
+    static uint64_t stamp = 0;
+    CHECK(count == 64);
+    *data = {};
+    data->buttons = held;
+    data->connected = 1;
+    data->microseconds = ++stamp;
     return 1;
 }
 }
@@ -68,6 +72,11 @@ void Canvas::rectangle(int x, int y, int w, int h, Color color) {
     // Exercise the sequence that used to request a process exit. The same Home
     // tiles must return and the next Settings trip must still accept input.
     std::memcpy(expected, pixels, sizeof pixels);
+    for (auto mask : {rb::preview::systemMask | 0x2000u, 0x2000u, 0x2000u, 0u}) {
+        held = mask;
+        draw(canvas);
+        CHECK(std::memcmp(expected, pixels, sizeof pixels) == 0);
+    }
     press(Button::Circle);
     CHECK(std::memcmp(expected, pixels, sizeof pixels) != 0);
     press(Button::Circle);
