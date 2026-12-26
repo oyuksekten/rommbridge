@@ -142,15 +142,19 @@ namespace
         return ok;
     }
 
+    /// Of face.data.
+    bool use_face(Face &face)
+    {
+        // A negative offset means the data isn't a font stb_truetype knows.
+        const int offset = face.data.empty() ? -1 : stbtt_GetFontOffsetForIndex(face.data.data(), 0);
+        face.ready       = offset >= 0 && stbtt_InitFont(&face.info, face.data.data(), offset) != 0;
+        return face.ready;
+    }
+
     bool load_face(Face &face, const char *path)
     {
         face.ready = false;
-        if (read_file(path, face.data))
-        {
-            // A negative offset means the data isn't a font stb_truetype knows.
-            const int offset = stbtt_GetFontOffsetForIndex(face.data.data(), 0);
-            face.ready       = offset >= 0 && stbtt_InitFont(&face.info, face.data.data(), offset) != 0;
-        }
+        if (read_file(path, face.data)) { use_face(face); }
         if (!face.ready) { std::printf("can't load the font %s\n", path); }
         return face.ready;
     }
@@ -425,6 +429,14 @@ bool ps::gfx::fonts_start(const char *regularPath, const char *semiboldPath)
     const bool regular  = load_face(s_faces[0], regularPath);
     const bool semibold = load_face(s_faces[1], semiboldPath);
     return regular && semibold;
+}
+
+bool ps::gfx::fonts_start(std::span<const unsigned char> regular, std::span<const unsigned char> semibold)
+{
+    s_faces[0].data.assign(regular.begin(), regular.end());
+    s_faces[1].data.assign(semibold.begin(), semibold.end());
+    const bool first = use_face(s_faces[0]), second = use_face(s_faces[1]);
+    return first && second;
 }
 
 void ps::gfx::fonts_stop()

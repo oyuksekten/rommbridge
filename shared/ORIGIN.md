@@ -21,7 +21,7 @@ Repository `savebridge-ps`, branch `open-source`, commit `e35c47ab2eb7870cb53f98
 | `shared/ps3/rsxutil.cpp`, `rsxutil.h` | `ps3/source/cellos/` | `waitflip` ends after 200 ms, says whether the flip happened and can be called before `flip`, which does nothing while the last one is late; `finish_rsx` is new, and `init_screen` waits with it, so not for ever, and says whether there is a screen; it can tell its steps for a trace; first from PSL1GHT's `samples/graphics/blitting` |
 | `shared/ps3/keyboard.hpp`, `keyboard.cpp` | `ps3/include/ps3/keyboard.hpp`, `ps3/source/cellos/keyboard.cpp` | the include path; `close` is new |
 | `shared/logo.svg`, `ps3/pkgfiles/ICON0.PNG`, `ps3/assets/logo.png` | `ps3/pkgfiles/ICON0.PNG` | redrawn: only the frame and the bridge are SaveBridge's, the arrow and the tray are new. Both pictures are made from the SVG |
-| `shared/ui/ps/gfx.hpp`, `gfx_sdl.cpp` | `common/sdl/include/ps/gfx.hpp`, `common/sdl/gfx_sdl.cpp` | shorter: no logos, no pictures from files; what allocates isn't `noexcept`, and with little memory nothing leaks and what couldn't be made is tried again |
+| `shared/ui/ps/gfx.hpp`, `gfx_sdl.cpp` | `common/sdl/include/ps/gfx.hpp`, `common/sdl/gfx_sdl.cpp` | shorter: no logos, no pictures from files; fonts can come from memory; what allocates isn't `noexcept`, and with little memory nothing leaks and what couldn't be made is tried again |
 | `shared/ui/ps/bar_glyph.hpp`, `bar_glyph.cpp`, `texture_pixels.hpp`, `texture_pixels.cpp`, `ui_size.hpp`, `keyboard_text.hpp`, `keyboard_text.cpp` | `common/include/ps/`, `common/source/` | no |
 | `shared/ui/sbui/widgets.hpp`, `widgets.cpp` | `common/sdl/sbui/` | only rounded boxes, button glyphs and the colour of a missing cover; the boxes `L1 R1`, `L2 R2` and `SELECT` follow its `R3` |
 | `shared/qrcodegen/`, `licenses/qrcodegen.txt` | `common/vendor/qrcodegen/` | no; Project Nayuki's QR Code generator |
@@ -62,6 +62,22 @@ From the branch `save-sharing`, commit `2ba2eb9c889847779481b6d4aa1b0df630e652c5
 | `psp/app.mk` | same path | rewritten: other sources, no SDL, warnings are errors |
 | `psp/source/net_psp.cpp` | `psp/source/pspos/net.cpp` | new; only the order of the network's start and its numbers follow the original |
 | `psp/assets/ICON0.PNG` | none | `ps3/pkgfiles/ICON0.PNG`, made smaller |
+
+### For the PS5
+
+From the branch `ps5-app`, commit `4822f83a3016589c1a6f89b8e62688f5e9c46456`.
+
+| Here | There | Changed |
+| --- | --- | --- |
+| `docker/ps5.Dockerfile` | same path | no |
+| `ps5/toolchain/build-libs.sh` | `scripts/build-ps5-libs.sh` | its place; doesn't build the image |
+| `ps5/launcher/elfldr.c`, `elfldr.h`, `pt.c`, `pt.h` | same path | no; first from ps5-payload-dev/websrv, commit `7748df9d2a43822a5ebfda149f43d4f2696d640b` |
+| `ps5/launcher/hbldr.c`, `hbldr.h` | same path | for a program that goes on running and launches again: the note at its top says what; first from the same websrv |
+| `ps5/launcher/open_app.c`, `whole_elf.c` | `ps5/launcher/main.c` | a function instead of a program; puts the program's rights back |
+| `ps5/helper/system_ps5.cpp` | `ps5/launcher/main.c` | new; only the notification's struct and call are the original's |
+| `ps5/test-app/main.cpp` | `ps5/screen-test/main.cpp` | new; the start of the picture, the controller and the end follow the original |
+| `ps5/Makefile`, `ps5/build.sh` | same path | rewritten: other programs, warnings are errors; no keys, secrets, engine or updates |
+| `licenses/ps5-sdk-libc.txt`, `LLVM-exception.txt` | same path | no |
 
 ## SaveBridge for Switch
 

@@ -1,6 +1,7 @@
 /build/
 /out/
 /ps3/obj-*/
+/ps5/prefix/
 *.pkg
 *.self
 *.elf

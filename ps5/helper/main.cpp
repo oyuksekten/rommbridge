@@ -1,0 +1,198 @@
+// The console test helper on the PS5 (docs/ps5-install-test.md): a program without a picture that goes on running. It answers the test
+// app, does the steps in steps.json, and opens the test app when it is asked to. Everything it writes is in /data/rommbridge-test.
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <exception>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#include "../launcher/open_app.h"
+#include "../shared.hpp"
+#include "rb/helper_start.hpp"
+#include "rb/probe_steps.hpp"
+#include "system_ps5.hpp"
+
+extern "C" const char rb_roots[], rb_roots_end[];
+
+namespace {
+
+using std::chrono::milliseconds;
+using namespace std::chrono_literals;
+using namespace rb;
+
+constexpr char version[] = RB_VERSION;
+const std::string folder = ps5::folder;
+const std::string rootsPath = folder + "/roots.pem", stopPath = folder + "/stop";
+constexpr milliseconds step = 100ms;
+constexpr auto longestEnd = 10s;  // a name lookup can't be cut short
+
+milliseconds since_start() {
+    static const auto start = std::chrono::steady_clock::now();
+    return std::chrono::duration_cast<milliseconds>(std::chrono::steady_clock::now() - start);
+}
+
+bool wait(milliseconds time, const std::atomic<bool>& stop) {
+    const auto end = std::chrono::steady_clock::now() + time;
+    while (!stop) {
+        const auto left = std::chrono::ceil<milliseconds>(end - std::chrono::steady_clock::now());
+        if (left <= 0ms) return true;
+        std::this_thread::sleep_for(std::min(left, step));
+    }
+    return false;
+}
+
+// Each thread has a log of its own. They all write behind the same file's end, a line at a time.
+struct Log : ProbeLog {
+    explicit Log(const std::vector<std::string>& secrets) : ProbeLog(folder + "/log.txt", secrets, since_start, ps5::free_memory) {}
+    // Without memory the line is missing, and the helper goes on.
+    void say(const char* step, const std::string& result) noexcept {
+        try {
+            add({step, result});
+        } catch (const std::exception&) {
+        }
+    }
+};
+
+struct Helper {
+    ps5::Ps5System system;
+    std::string key, token;
+    std::vector<std::string> secrets;
+    std::atomic<bool> stop{false}, ended{false};
+    std::thread watcher;  // runs watch_the_end
+
+    // A failed one is said on the screen too.
+    void open_test_app(Log& log) {
+        const char* const why = open_app(ps5::testAppPath);
+        log.say("open", why ? why : "the test app was opened");
+        if (why) system.notify(why);
+    }
+
+    // The system would kill what the launcher still holds.
+    void let_go(Log& log) {
+        if (!open_app_busy()) return;
+        log.say("end", "a process of the system isn't free yet, waiting for it");
+        while (open_app_busy()) std::this_thread::sleep_for(step);
+    }
+
+    // steps.json. What it names is hidden in the log from run_steps on; the reason for refusing the file has no address in it.
+    void do_steps(StreamServer& server) {
+        Log log(secrets);
+        try {
+            const std::optional<std::string> json = read_file(folder + "/steps.json", (1 << 20) + 1);  // one more than it may have
+            if (!json) {
+                log.say("steps", "there is no steps.json");
+                return;
+            }
+            std::string why;
+            const std::optional<ProbePlan> plan = read_steps(*json, why);
+            if (!plan) {
+                log.say("steps", "nothing was done: " + why);
+                system.notify("RomMBridge test: steps.json is wrong. " + why);
+                return;
+            }
+            // The server keeps it, so it has nothing of this function.
+            const auto http = [] { return curl_http(rootsPath); };
+            const bool good = run_steps(*plan, {system, log, server, token, folder + "/packages", http, since_start, wait, stop});
+            const char* const text = stop ? "stopped" : good ? "all worked" : "not all worked";
+            log.say("steps", text);
+            if (!stop) system.notify(std::string("RomMBridge test: the steps are over, ") + text);
+        } catch (const std::exception&) {
+            log.say("steps", "ended, probably without enough memory");
+        }
+    }
+
+    // Ends the program when it doesn't end by itself.
+    void watch_the_end() {
+        const auto last = std::chrono::steady_clock::now() + longestEnd;
+        while (!ended) {
+            if (std::chrono::steady_clock::now() > last) {
+                Log(secrets).say("end", "something still waits for the network, ended without it");
+                _exit(1);
+            }
+            std::this_thread::sleep_for(step);
+        }
+    }
+
+    // Until the stop file comes.
+    void serve(Log& log, StreamServer& server) {
+        std::thread steps([&] { do_steps(server); });
+        while (!take_switch(stopPath)) {
+            open_app_busy();
+            std::this_thread::sleep_for(500ms);
+        }
+        log.say("end", "the stop file came");
+        stop = true;
+        let_go(log);
+        watcher = std::thread([this] { watch_the_end(); });
+        steps.join();
+    }
+
+    int run() {
+        mkdir(folder.c_str(), 0777);
+        key = own_key(ps5::keyPath);
+        if (key.empty()) {
+            system.notify("RomMBridge test: can't write in " + folder);
+            return 1;
+        }
+        token = read_secret(folder + "/token.txt");
+        secrets = {token, key};
+        Log log(secrets);
+
+        HelperStart start;
+        {
+            HelloServer hello(ps5::helloPort, key, version, since_start);
+            StreamServer stream(ps5::streamPort);
+            start = start_servers(hello, stream, *curl_http(""), key);
+            if (start == HelperStart::First) {
+                // Before this only the first helper may take it: it may be meant for that one.
+                take_switch(stopPath);
+                log.say("start", std::string("helper ") + version + (token.empty() ? ", no token" : ", with a token"));
+                const std::string_view roots(rb_roots, static_cast<size_t>(rb_roots_end - rb_roots));
+                if (read_file(rootsPath, roots.size() + 1) != roots && !replace_file(rootsPath, roots, 0644))
+                    log.say("start", "couldn't write the certificates: https won't work");
+                if (access((folder + "/open").c_str(), F_OK) == 0) open_test_app(log);
+                serve(log, stream);
+            }
+        }
+        if (start == HelperStart::First) {
+            ended = true;
+            watcher.join();
+            log.say("end", "ended");
+            return 0;
+        }
+        if (start == HelperStart::Second) {
+            log.say("start", "a helper runs already, so this one only opens the test app");
+            open_test_app(log);
+            let_go(log);
+            return 0;
+        }
+        const std::string ports = std::to_string(ps5::helloPort) + " or " + std::to_string(ps5::streamPort);
+        log.say("start", "another program has port " + ports + ", ended");
+        system.notify("RomMBridge test: another program has the helper's port. The helper has ended.");
+        return 1;
+    }
+};
+
+}  // namespace
+
+int main() {
+    std::signal(SIGPIPE, SIG_IGN);  // a client that has gone must not end the helper
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // what the launcher prints goes to whoever sent the helper, at once
+    since_start();
+    static Helper helper;  // not on the stack: another thread may still use it after an exception
+    try {
+        return helper.run();
+    } catch (const std::exception&) {
+        helper.system.notify("RomMBridge test: the helper has ended, probably without enough memory");
+    }
+    _exit(1);  // other threads may still run
+}

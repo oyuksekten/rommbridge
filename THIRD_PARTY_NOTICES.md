@@ -12,6 +12,8 @@ folder has them beside `EBOOT.PBP`.
 | --- | --- | --- |
 | SaveBridge for PlayStation (Copyright (C) 2026 The SaveBridge authors) | see `shared/ORIGIN.md` | GPL-3.0, `LICENSE` |
 | PKG Manager (itsPLK): its rules for reading a PS5 package and its description of the installer's requests, followed | `core/install/package.cpp`, `tests/installer_sim.hpp` | GPL-3.0, `LICENSE` |
+| ps5-payload-dev/websrv (Copyright (C) 2024 John Törnblom), `src/ps5/`: how it starts a program in a full-screen app, with its ELF loader and tracing code | `ps5/launcher/` | GPL-3.0-or-later, `LICENSE` |
+| ps5-payload-dev/elfldr (John Törnblom): the ELF loader that websrv's is a copy of, and the two stops on firmware 14.x of its commit `2a8da00` | `ps5/launcher/` | GPL-3.0-or-later, `LICENSE` |
 | PSL1GHT sample code: screen setup and debug font (Copyright (c) 2011 PSL1GHT Development Team) | `shared/ps3/rsxutil.cpp`, `rsxutil.h`, `fontdata.h` | MIT, `licenses/PSL1GHT.txt` |
 | stb_image 2.30 (Sean Barrett) | `shared/stb/stb_image.h` | MIT or public domain, `licenses/stb.txt` |
 | stb_image_write 1.16 (Sean Barrett), only in the PSP's app | `shared/stb/stb_image_write.h` | MIT or public domain, `licenses/stb.txt` |
@@ -31,6 +33,19 @@ folder has them beside `EBOOT.PBP`.
 | zlib | 1.2.13 | zlib, `licenses/zlib.txt` |
 | SDL (Copyright (C) 1997-2025 Sam Lantinga) | 2.0.13 for PSL1GHT | zlib, `licenses/SDL2.txt` |
 | newlib | 1.20.0 | BSD-style and others, `licenses/newlib.txt` |
+
+## From the PS5 build image (`docker/ps5.Dockerfile`) and `ps5/toolchain/build-libs.sh`
+
+Only test programs so far. `ps5/build.sh` makes single files, so whoever passes one on has to add `LICENSE`, this file and `licenses/`.
+
+| Component | Version | Licence |
+| --- | --- | --- |
+| PS5 payload SDK (ps5-payload-dev/sdk, John Törnblom): start-up code, kernel access and C library parts | 0.50 | GPL-3.0-or-later, `LICENSE`; its FreeBSD, OpenBSD and musl files under their own notices, `licenses/ps5-sdk-libc.txt` |
+| LLVM libc++, libc++abi and libunwind, as in the SDK | 18.1.8 | Apache-2.0 with LLVM exceptions, `licenses/Apache-2.0.txt` and `licenses/LLVM-exception.txt` |
+| SDL2, ps5-payload-dev's PS5 port (Sam Lantinga and, for the PS5 parts, John Törnblom), only in the test app | ee4c47d | zlib, `licenses/SDL2.txt` |
+| curl | 7.64.1 of bucanero/oosdk_libraries 5b86e2d | curl (MIT-style), `licenses/curl-7.64.1.txt` |
+| mbedTLS | 2.16.12 | Apache-2.0, `licenses/Apache-2.0.txt` |
+| json-c | 0.17, only in the helper | MIT, `licenses/json-c.txt` |
 
 ## From the PSP build image (`sb-psp:2026.11`, for the app and the download test)
 

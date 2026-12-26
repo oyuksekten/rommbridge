@@ -9,6 +9,7 @@
 
 #include <SDL2/SDL.h>
 #include <cstdint>
+#include <span>
 #include <string_view>
 
 namespace ps::gfx
@@ -42,6 +43,9 @@ namespace ps::gfx
 
     /// @brief Reads both TTF files. False when either can't be read or isn't a font; text then draws nothing and measures 0.
     bool fonts_start(const char *regularPath, const char *semiboldPath);
+
+    /// @brief The same with the files' bytes, which are copied.
+    bool fonts_start(std::span<const unsigned char> regular, std::span<const unsigned char> semibold);
 
     /// @brief Frees the glyphs, the fonts and every texture kept here.
     void fonts_stop();
