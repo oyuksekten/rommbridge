@@ -2,13 +2,25 @@
 
 ## Standalone preview
 
-**Hardware testing paused after a system error.** Version `01.000.007` reached the PS4 and PS5
+**Verified offline on PS5 — SDL 01.000.013, commit `c579a0f`.** The installed payload matched
+the PC build. Two console captures showed the Home tiles for PS4 and PS5 and the Settings
+screen with a D-pad input recorded. The tester confirmed the PS button opened Control Center
+and the app closed normally. This run establishes a working offline baseline. It did not
+verify the in-app close confirmation, server access, pairing or a separate PS4 executable.
+
+The previous SDL build returned to Home before drawing. Reserving the display buffers and
+adding startup diagnostics restored launch on this run. No allocation failure was directly
+observed in the previous build. Preserve this SDL baseline for the next HTTPS-only comparison.
+
+### Earlier direct-renderer test
+
+Version `01.000.007` reached the PS4 and PS5
 tiles and the controller worked. The PS button did not open the system UI inside the app. The test
 ended with CE-108262-9 on Circle exit. The PS button worked again on the console Home screen.
 The only new capture found was the system error. [PlayStation Support](https://www.playstation.com/en-ca/support/error-codes/ps5/ce-108262-9/)
 lists system software or application data read errors. The code does not identify which operation failed.
 
-The standalone preview now uses Circle for navigation only. The build checks that the app has no
+The direct-renderer preview now uses Circle for navigation only. The build checks that the app has no
 `sceSystemServiceLoadExec` import. The startup notification was removed while preserving renderer
 errors. The navigation change cannot establish why system controls were unavailable. Keep the
 diagnostics on the PC until there is a reliable way to leave the foreground app even if the PS button
@@ -187,7 +199,7 @@ The current font substitutes a question mark for characters outside printable AS
   `bash /work/tests/ps_preview_frames.sh`. It draws 20 PNGs with the same layout, glyphs and colour conversion as
   the package. The clock, button names and server results are examples. This checks drawing bounds on a PC.
 
-### Console checks deferred pending a reliable exit path
+### Remaining checks for the connected preview
 
 1. With the helper stopped, opening the preview should go straight to the PS4 and PS5 tiles. Open a console with Cross.
 2. Try the touch pad for list or covers, R3 for sort, L1/R1 for a page and L2/R2 for a letter.
