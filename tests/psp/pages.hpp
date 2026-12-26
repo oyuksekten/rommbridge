@@ -358,6 +358,20 @@ inline std::vector<Shot> all_shots() {
         CHECK(psp.view().asks);
     }
 
+    // Of four chosen games one can't be checked, and one is gone.
+    {
+        Sample psp;
+        psp.small("Copper Lamp", 8'310'000).small("Old Lantern", 5'400'000).small("Quiet Signal", 3'880'000).small("Crystal Tower", 12'290'000);
+        psp.start();
+        psp.open_library();
+        for (const char* name : {"Old Lantern", "Copper Lamp", "Quiet Signal", "Crystal Tower"}) psp.to_game(name).press(Key::Select);
+        for (const Game& game : psp.site.games)
+            if (game.name == "Old Lantern") psp.site.monsters = {game.id};
+        std::erase_if(psp.site.games, [](const Game& game) { return game.name == "Copper Lamp"; });
+        psp.press(Key::Downloads);
+        keep(psp, "summary-left-out");
+    }
+
     // ---- Downloads
     {
         Sample psp;
