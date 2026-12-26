@@ -14,6 +14,7 @@ namespace {
 
 constexpr uint8_t formatVersion = 1;
 constexpr uint32_t sinceName = 0;  // the record with `since`. No game has this id
+constexpr std::string_view unknown = "-";  // takes the place of a `since` that no longer counts
 constexpr const char icons[] = "icons";
 constexpr uint32_t iconVersion = 1;
 constexpr size_t mostPlatforms = 10000;
@@ -114,7 +115,7 @@ SavedLists::SavedLists(Files& files, std::string folder, std::function<uint64_t(
     : files_(files), folder_(folder), longest_(longest),
       parts_(files, std::move(folder), std::move(seconds),
              {.magic = "RBGM", .ending = ".games", .version = formatVersion, .partBytes = partBytes, .mostRecords = 4000, .longest = longestRecord,
-              .readBytes = 64 << 10, .movesLast = true, .others = is_ours}) {}
+              .readBytes = 64 << 10, .movesLast = true, .mends = true, .others = is_ours}) {}
 
 // ---- The files that are written whole: "RBL", the kind, the version, the content, and the sum of all that.
 
@@ -277,7 +278,7 @@ std::string SavedLists::since(const std::string& origin, int console) {
     const std::string shelf = std::to_string(console);
     if (parts_.has_gaps(origin, shelf)) return {};
     const auto found = parts_.read_all(origin, shelf, {sinceName});
-    return found[0] ? *found[0] : "";
+    return found[0] && *found[0] != unknown ? *found[0] : "";
 }
 
 std::vector<std::optional<Rom>> SavedLists::games(const std::string& origin, int console, const std::vector<int>& ids) {
@@ -296,9 +297,11 @@ std::vector<std::optional<Rom>> SavedLists::games(const std::string& origin, int
     return roms;
 }
 
-SavedLists::Result SavedLists::save_games(const std::string& origin, int console, const std::vector<Rom>& roms, const std::string& since) {
+SavedLists::Result SavedLists::save_games(const std::string& origin, int console, const std::vector<Rom>& roms, const std::string& since,
+                                          const std::vector<int>& unread) {
     std::vector<Parts::Record> records;
-    records.reserve(roms.size() + 1);
+    records.reserve(roms.size() + unread.size() + 1);
+    for (const int id : unread) records.push_back({key_for(static_cast<uint32_t>(id), ""), ""});
     for (const Rom& rom : roms) {
         std::string data = packed(rom);
         const Parts::Key key = key_for(static_cast<uint32_t>(rom.id), data);
@@ -309,6 +312,17 @@ SavedLists::Result SavedLists::save_games(const std::string& origin, int console
     if (records.empty()) return Result::Ok;
     const std::lock_guard<Lock> guard(lock_);
     return parts_.save_all(origin, std::to_string(console), records, 0);
+}
+
+SavedLists::Result SavedLists::mend(const std::string& origin, int console) {
+    const std::string shelf = std::to_string(console);
+    const std::lock_guard<Lock> guard(lock_);
+    if (!parts_.is_broken(origin, shelf)) return Result::Ok;
+    if (parts_.has_gaps(origin, shelf)) {
+        const std::string none(unknown);
+        if (const Result result = parts_.save_all(origin, shelf, {{key_for(sinceName, none), none}}, 0); result != Result::Ok) return result;
+    }
+    return parts_.mend(origin, shelf) ? Result::Ok : Result::Failed;
 }
 
 void SavedLists::keep_only(const std::string& origin, int console, const std::vector<int>& ids) {

@@ -246,6 +246,90 @@ TEST(a_hidden_change_is_noticed) {
     CHECK(drive.holds(game(1)) && drive.since().empty());
 }
 
+// What was lost can be a change that `since` has behind it. So it doesn't count, not at any later start either, until all games were
+// read again. After that it does.
+TEST(damage_is_noted_and_mended_once) {
+    // 3 parts and more. The newer record of game 1 is in the second one, and `since` in the last.
+    const auto filled = [] {
+        Lists drive;
+        drive.save({game(1), game(2)}, "a");
+        for (int i = 10; i < 400; i += 10) {
+            std::vector<Rom> some;
+            for (int j = i; j < i + 10; ++j) some.push_back(game(j, 1, 100));
+            if (i == 200) some.push_back(game(1, 2));
+            drive.save(some, i == 390 ? "z" : "");
+        }
+        return drive.files;
+    };
+    const MemoryFiles good = filled();
+    const auto start_of_part = [](MemoryFiles& files) {
+        for (auto& [path, file] : files.files)
+            if (path.ends_with("10-2.games")) file.data[3] ^= 1;
+    };
+    // The heads of its first records and of its list.
+    const auto middle_of_part = [](MemoryFiles& files) {
+        for (auto& [path, file] : files.files) {
+            if (!path.ends_with("10-2.games")) continue;
+            for (size_t at = 512; at < file.data.size(); at += 512)
+                if (file.data.compare(at, 4, "RBGM") == 0 && (at < 60000 || file.data[at + 4] == 4)) file.data[at] ^= 1;
+        }
+    };
+    for (const std::function<void(MemoryFiles&)>& damage : {std::function<void(MemoryFiles&)>(start_of_part), std::function<void(MemoryFiles&)>(middle_of_part)}) {
+        Lists drive;
+        drive.files = good;
+        damage(drive.files);
+        // Another start before anyone has asked for the lists, as when only covers are looked at.
+        for (int i = 0; i < 3; ++i) {
+            drive.start();
+            while (drive.lists->remove_old()) {}
+            CHECK(drive.since().empty() && drive.holds(game(2)));
+        }
+        CHECK(drive.lists->mend(home, 10) == Result::Ok && drive.since().empty());
+        drive.start();
+        CHECK(drive.since().empty() && drive.holds(game(2)) && drive.holds(game(395, 1, 100)));
+        // The first page of all games, read again.
+        CHECK(drive.save({game(1, 2)}, "b") == Result::Ok && drive.since() == "b");
+        for (int i = 0; i < 2; ++i) {
+            drive.start();
+            CHECK(drive.since() == "b" && drive.holds(game(1, 2)) && drive.holds(game(395, 1, 100)));
+            const int calls = drive.files.calls;
+            CHECK(drive.lists->mend(home, 10) == Result::Ok && drive.files.calls == calls);
+        }
+    }
+}
+
+TEST(mending_through_failures_and_power_losses) {
+    for (const bool power : {false, true}) {
+        for (int at = 1; at < 40; ++at) {
+            Lists drive;
+            drive.save(games(1, 26), "a");
+            drive.save({game(1, 2)}, "b");
+            std::string& data = drive.files.files.at(drive.path(".games")).data;
+            data[data.size() - 1024 + 10] ^= 1;  // the head of the newer one, before "b"
+            drive.start();
+            drive.read();
+            (power ? drive.files.losePowerAt : drive.files.failAt) = drive.files.calls + at;
+            drive.lists->mend(home, 10);
+            if (power) drive.files.restart();
+            drive.files.failAt = 0;
+            drive.clock += 60;
+            drive.start();
+            CHECK(drive.since().empty());
+            for (int id = 1; id < 26; ++id) CHECK(drive.holds(game(id)));
+            CHECK(drive.lists->mend(home, 10) == Result::Ok && drive.save({game(1, 2)}, "c") == Result::Ok);
+            drive.start();
+            CHECK(drive.since() == "c" && drive.holds(game(1, 2)) && drive.lists->count(home, 10) == 25);
+        }
+    }
+    // It never takes the room of games.
+    Lists full;
+    full.save(games(1, 6), "a");
+    full.files.files.at(full.path(".games")).data[1024 + 10] ^= 1;
+    full.start();
+    full.files.space = rb::spareBytes;
+    CHECK(full.since().empty() && full.lists->mend(home, 10) == Result::NoRoom && full.lists->count(home, 10) >= 4);
+}
+
 TEST(a_power_loss_at_each_call) {
     for (int at = 1; at < 12; ++at)
         for (const uint64_t kept : {0, 700, 1500, 100000}) {

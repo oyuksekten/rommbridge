@@ -51,13 +51,19 @@ public:
     bool known(const std::string& origin, int console);
     size_t count(const std::string& origin, int console);  // of the games. Uses no files, as the next two
     bool holds(const std::string& origin, int console, int game);  // also when it is too long
-    // Up to when the copy has all changes of the games in it, by the server's clock. Empty when that isn't known, also because a
-    // damaged file can have hidden a newer record.
+    // Up to when the copy has all changes of the games in it, as save_games was given it. Empty when that isn't known, also because a
+    // damaged file can have hidden a newer record: then the server has to be asked for all games again, see changes.hpp.
     std::string since(const std::string& origin, int console);
     // One for each id. Nothing where the copy has none that can be used.
     std::vector<std::optional<Rom>> games(const std::string& origin, int console, const std::vector<int>& ids);
     // since: what holds once all of them are saved; empty when it stays as it is.
-    Result save_games(const std::string& origin, int console, const std::vector<Rom>&, const std::string& since = {});
+    // unread: games that the server can't give. An older record of them must not stay.
+    Result save_games(const std::string& origin, int console, const std::vector<Rom>&, const std::string& since = {},
+                      const std::vector<int>& unread = {});
+    // To be called once all of the console was read, and before since. Replaces damaged files by what is good in them. When a newer
+    // record can have been lost, `since` is forgotten before that, on the drive too, so that it doesn't count at the next start either.
+    // Without damage it does nothing.
+    Result mend(const std::string& origin, int console);
     // The server has only these. The others go from the drive with what is written later.
     void keep_only(const std::string& origin, int console, const std::vector<int>& ids);
 

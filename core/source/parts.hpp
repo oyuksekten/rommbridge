@@ -42,6 +42,8 @@ public:
         size_t readBytes = sectorBytes;
         // What is left in a part that is nearly all old is saved once more before that part is deleted. Else it is lost with it.
         bool movesLast = false;
+        // A damaged part stays until mend is called. Else one without its start is deleted as soon as it is found.
+        bool mends = false;
         // Whether another file in a server's folder, by its name in small letters, is of the same owner: then it is counted and
         // deleted with the parts.
         bool (*others)(std::string_view name) = nullptr;
@@ -92,6 +94,12 @@ public:
     // Whether some record may be missing while an older one of the same name is still here, because a part is damaged or can't be
     // read. Not for the end of a part that a power loss has cut: what came later isn't there either.
     bool has_gaps(const std::string& origin, const std::string& name) { return shelf_of(origin, name).gaps; }
+    // Whether a part is damaged or can't be read, also at its end.
+    bool is_broken(const std::string& origin, const std::string& name);
+    // Saves what is good in such parts once more, deletes them, and then nothing is broken and there are no gaps. Of a record that can't
+    // be read an empty one stays, so that no older one takes its place at the next start. False when a part has to stay for now.
+    // Before this, note on the drive what the gaps mean: afterwards nobody can tell that there were some.
+    bool mend(const std::string& origin, const std::string& name);
     // Only those that `keeps` wants stay known. The others go with their part once hardly anything is left of it.
     void keep_only(const std::string& origin, const std::string& name, const std::function<bool(uint32_t record)>& keeps);
     // The folder for a server's files. For the owner's other files, whose changes it tells with other_changed.
@@ -105,7 +113,7 @@ public:
     };
     Taken taken() const;
 
-    // Looks at one part of any server, and deletes it when it is from an older version of the app or damaged at its start. False
+    // Looks at one part of any server, and deletes it when it is from an older version of the app or, without Format::mends, damaged at its start. False
     // when there is nothing left to do until the next start of the app, or the drive is away. Nothing of such a part is ever given.
     // One that can't be read is left alone until the next start.
     bool remove_old();
@@ -131,6 +139,7 @@ private:
         uint32_t records = 0;  // also those that were replaced since
         uint32_t empty = 0;    // so many of them
         std::optional<int> open = {};  // its row, when more can be added
+        bool broken = false;           // see is_broken
     };
     struct Shelf {
         std::string start;  // of the parts' paths
@@ -179,7 +188,7 @@ private:
     Part* open_part(Shelf&, int row);
     Saved add_records(Shelf&, const std::vector<Record>&, int row);
     void remove_worn(Shelf&, uint32_t number, int row);
-    bool move_last(Shelf&, uint32_t number, int row);
+    bool move_last(Shelf&, uint32_t number, int row, bool unreadToo);
     bool server_folders(std::vector<std::string>& folders);
     bool files_below(const std::string& folder, std::vector<std::string>& paths, bool others);
     bool remove_folder(const std::string& folder, const std::function<bool()>& goesOn);

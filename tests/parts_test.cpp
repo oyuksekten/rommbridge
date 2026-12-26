@@ -176,6 +176,24 @@ TEST(a_gap_is_known) {
     CHECK(drive.save(2, 3) == Saved::Ok && drive.holds(1, 5));
 }
 
+// A record that is damaged in a part whose others move leaves an empty one, and no older one comes back.
+TEST(an_older_record_never_comes_back) {
+    Small drive;
+    drive.save(300, 301);     // in the first part
+    drive.save(1, 100);       // and this fills it
+    drive.save(300, 301, 2);  // in the second one, with 99 more
+    drive.save(101, 200);
+    drive.save(200, 210);
+    std::string& data = drive.files.files.at(drive.path(2)).data;
+    const size_t at = data.find("record 300 version 2");
+    CHECK(at != data.npos);
+    data[at] ^= 1;
+    drive.start();
+    drive.save(101, 180, 2);
+    CHECK(!drive.files.files.contains(drive.path(2)));
+    for (int i = 0; i < 2; ++i, drive.start()) CHECK(!drive.holds(300, 301) && !drive.holds(300, 301, 2) && drive.holds(180, 210) && drive.holds(1, 100));
+}
+
 TEST(other_files_are_counted_and_deleted_too) {
     Small drive;
     drive.save(1, 5);
