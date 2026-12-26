@@ -97,7 +97,7 @@ static_assert(gamesShown == coverShape.shown && listShape.shown <= gamesShown);
 // own_, which has its own Page. QueueGame is the page of a game that was opened from Downloads, only on a PSP. It is like Game,
 // which stays as it is under Home. A PS3 shows that page as Game: see UnderGame.
 enum class Screen { Address, Pairing, Home, Games, Game, Downloads, QueueGame, Settings, Sort, Options, Summary, Own, Question };
-constexpr size_t screenCount = 13;
+constexpr size_t screenCount = static_cast<size_t>(Screen::Question) + 1;  // the last one
 
 // The menu, in its order. A PSP has these as tabs.
 enum class MenuPlace { Home, Downloads, Settings };
