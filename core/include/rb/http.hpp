@@ -32,11 +32,14 @@ struct Fetch {
     // Identifies the file's version. Set from the reply when offset is 0; keep it and pass it back to resume,
     // so a file that changed on the server gives Changed. Empty when the server sent nothing usable.
     // With end set, at any offset: set from a reply while it is empty, and checked against the reply once it isn't.
+    // Fetches that run at the same time mustn't share it: get it from one that has finished, and give each thread a copy.
     std::string* validator = nullptr;
     // Optional. Asked at least every 100 ms until fetch returns, also while connecting or while the server is silent,
     // but on PS3 not during a DNS lookup (see ps3/source/lookup.hpp). False ends the fetch as Stopped. It must not throw or call this Http.
     std::function<bool()> keepGoing = nullptr;
-    uint64_t end = 0;  // the first byte that isn't wanted; 0: to the end of the file
+    // The first byte that isn't wanted; 0: to the end of the file. Past expectedSize, or not after offset: Changed, without
+    // a request.
+    uint64_t end = 0;
 };
 enum class FetchEnd {
     Complete,

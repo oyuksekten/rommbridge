@@ -424,6 +424,16 @@ TEST(range_at_the_start_checks_the_version) {
     CHECK(requests("/file/1000/unsent").empty());
 }
 
+TEST(range_needs_the_tag_it_was_asked_with) {
+    for (const std::string fault : {"/weaktag", "/notags"}) {
+        std::string validator = "\"an older version\"";
+        Fetch request = part(at("/noifrange" + fault + "/file/1000/untold"), 1000, 100, 200);
+        request.validator = &validator;
+        CHECK(refused(request, FetchEnd::Changed));
+        CHECK(validator == "\"an older version\"");
+    }
+}
+
 TEST(range_checks_a_date) {
     std::string validator = "Mon, 01 Jan 2001 00:00:00 GMT";
     Fetch request = part(at("/noifrange/weaktag/file/1000/dated"), 1000, 0, 100);

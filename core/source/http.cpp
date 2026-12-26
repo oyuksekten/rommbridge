@@ -314,6 +314,9 @@ private:
             limit = range->last + 1;
             if (request.end) {
                 if (limit != request.end) return FetchEnd::Changed;
+                // A 206 has the tag that a 200 would have, so another one, a weak one or none is another version.
+                if (request.validator && strong_tag(*request.validator) && *request.validator != head.etag)
+                    return FetchEnd::Changed;
                 // A validator that is a date.
                 if (request.validator && !request.validator->empty() && !strong_tag(*request.validator) &&
                     !head.lastModified.empty() && *request.validator != head.lastModified)
