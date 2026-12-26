@@ -111,6 +111,13 @@ def silent(answer):
 
 
 @fault
+def rested(answer, milliseconds):
+    """Silent on a connection without a request for that long, like a router that has dropped it and tells nobody."""
+    last = answer.request.last_answer
+    answer.silent = last is not None and time.monotonic() - last > int(milliseconds) / 1000
+
+
+@fault
 def norange(answer):
     answer.use_range = False
 
@@ -263,6 +270,12 @@ def echo(answer, *_):
     request = answer.request
     kind = request.headers.get("Content-Type", "none")
     answer.page(200, f"{request.command} {kind} ".encode() + request.received, "text/plain")
+
+
+@resource
+def connection(answer, *_):
+    """A number that is another one on each connection."""
+    answer.page(200, str(answer.request.client_address[1]).encode(), "text/plain")
 
 
 def send_json(answer, value, status=200):
@@ -503,6 +516,7 @@ def answer_for(request):
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     disable_nagle_algorithm = True
+    last_answer = None  # when, on this connection
 
     def log_message(self, *_):
         pass
@@ -518,6 +532,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wait_for_close()
             return
         self.send(answer)
+        self.last_answer = time.monotonic()
 
     do_GET = do_POST = do_DELETE = handle_request
 

@@ -19,6 +19,8 @@
 namespace rb {
 namespace {
 
+using Clock = std::chrono::steady_clock;
+
 constexpr long connectTimeoutSeconds = 20;
 constexpr long stallSeconds = noDataSeconds;
 constexpr int waitMilliseconds = 50;
@@ -158,8 +160,9 @@ struct Free {
 
 class CurlHttp final : public Http {
 public:
-    CurlHttp(std::string caFile, const std::atomic<bool>* stop, Activity* activity, std::function<bool(const std::string&)> nameMissing)
-        : caFile_(std::move(caFile)), stop_(stop), activity_(activity), nameMissing_(std::move(nameMissing)) {
+    CurlHttp(std::string caFile, const std::atomic<bool>* stop, Activity* activity, std::function<bool(const std::string&)> nameMissing,
+             Clock::duration longestRest)
+        : caFile_(std::move(caFile)), stop_(stop), activity_(activity), nameMissing_(std::move(nameMissing)), longestRest_(longestRest) {
         static const CURLcode ready = curl_global_init(CURL_GLOBAL_DEFAULT);
         if (ready == CURLE_OK) multi_ = curl_multi_init();
     }
@@ -323,6 +326,7 @@ private:
 
     CURLcode run(Easy& easy, const std::string& url, Transfer& transfer) {
         const std::string origin = origin_of(url);
+        drop_rested();
         if (!multi_ || origin.empty()) return CURLE_FAILED_INIT;
         if (transfer.stop_now()) return CURLE_ABORTED_BY_CALLBACK;
         if (origin.starts_with("https:") && !ca_file_readable()) return CURLE_SSL_CACERT_BADFILE;
@@ -359,8 +363,17 @@ private:
         }
         const CURLcode code = drive(easy.handle.get(), origin.starts_with("https:"), transfer);
         curl_multi_remove_handle(multi_, easy.handle.get());
+        lastUse_ = Clock::now();
         if (activity_) activity_->end(code);
         return code;
+    }
+
+    // Before a request, so that no request ever has to be sent a second time.
+    void drop_rested() {
+        if (multi_ && (!lastUse_ || Clock::now() - *lastUse_ <= longestRest_)) return;
+        if (multi_) curl_multi_cleanup(multi_);
+        multi_ = curl_multi_init();
+        lastUse_.reset();
     }
 
     // Tells activity_ when only the answer is still to come.
@@ -392,14 +405,16 @@ private:
     const std::atomic<bool>* const stop_;  // for send
     Activity* const activity_;
     const std::function<bool(const std::string&)> nameMissing_;
-    CURLM* multi_ = nullptr;
+    const Clock::duration longestRest_;
+    std::optional<Clock::time_point> lastUse_;
+    CURLM* multi_ = nullptr;  // has the connections
 };
 
 }  // namespace
 
 std::unique_ptr<Http> curl_http(std::string caFile, const std::atomic<bool>* stop, Activity* activity,
-                                std::function<bool(const std::string& name)> nameMissing) {
-    return std::make_unique<CurlHttp>(std::move(caFile), stop, activity, std::move(nameMissing));
+                                std::function<bool(const std::string& name)> nameMissing, std::chrono::milliseconds longestRest) {
+    return std::make_unique<CurlHttp>(std::move(caFile), stop, activity, std::move(nameMissing), longestRest);
 }
 
 }  // namespace rb

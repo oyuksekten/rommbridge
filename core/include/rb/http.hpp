@@ -2,6 +2,7 @@
 #include "rb/url.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -104,7 +105,10 @@ public:
 // activity: optional, and only for this Http.
 // nameMissing: optional. Whether this thread's last lookup of the name got the clear answer that it doesn't exist: curl has only
 // one error for that and for a network that doesn't answer.
+// longestRest: a connection without a request for longer isn't used again. A router or a server may have dropped it without a
+// word, and then a request on it gets no answer until its time is up. The consoles' curl, 7.64.1, has no such limit of its own.
 std::unique_ptr<Http> curl_http(std::string caFile, const std::atomic<bool>* stop = nullptr, Activity* activity = nullptr,
-                                std::function<bool(const std::string& name)> nameMissing = nullptr);
+                                std::function<bool(const std::string& name)> nameMissing = nullptr,
+                                std::chrono::milliseconds longestRest = std::chrono::seconds(60));
 
 }  // namespace rb

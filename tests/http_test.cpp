@@ -561,6 +561,31 @@ TEST(activity_of_requests_that_work) {
     CHECK(activity.socketError == rb::Activity::unknown);  // only the PS3 has a setting to tell about
 }
 
+// A router forgets a connection that nothing uses, and tells nobody: a request on it gets no answer until its time is up.
+TEST(a_connection_that_rested_too_long_is_not_used_again) {
+    const auto http = rb::curl_http("", nullptr, nullptr, nullptr, 500ms);
+    for (const char* method : {"GET", "POST"}) {
+        const std::string path = std::string("/rested/500/connection/") + method;
+        const auto ask = [&] {
+            rb::Reply reply;
+            const auto start = Clock::now();
+            const Net net = http->send({method, at(path), "{}", "", 100, [&] { return Clock::now() - start < 2s; }}, reply);
+            return net == Net::Ok ? reply.body : "no answer";
+        };
+        const std::string first = ask(), second = ask();
+        CHECK(first != "no answer" && second == first);
+        std::this_thread::sleep_for(800ms);
+        const std::string third = ask();
+        CHECK(third != "no answer" && third != first);
+        CHECK(ask() == third);
+        const std::string got = requests(path);
+        size_t times = 0;
+        for (size_t place = 0; (place = got.find(std::string(method) + " /", place)) != got.npos; ++place) ++times;
+        CHECK(times == 4);  // none was sent again
+        std::this_thread::sleep_for(800ms);
+    }
+}
+
 TEST(stop_flag_before_start) {
     const std::atomic<bool> stop = true;
     Fetch request = file(at("/file/10/never"), 10);
