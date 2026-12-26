@@ -138,6 +138,23 @@ def shortrange(answer, length):
 
 
 @fault
+def longrange(answer, more):
+    """A range that ends later than the one asked for."""
+    def lengthen(a):
+        a.end = min(a.size, a.end + int(more))
+        a.headers["Content-Range"] = f"bytes {a.start}-{a.end - 1}/{a.size}"
+    answer.after.append(lengthen)
+
+
+@fault
+def extra(answer, more):
+    """So many bytes more than Content-Range says."""
+    def add(a):
+        a.end += int(more)
+    answer.after.append(add)
+
+
+@fault
 def total(answer, value):
     """The total in Content-Range; "unknown" gives *."""
     shown = "*" if value == "unknown" else value

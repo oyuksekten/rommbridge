@@ -214,15 +214,19 @@ public:
     }
 
     FetchEnd fetch(const Fetch& request, const Sink& sink) override {
+        const bool ranged = request.end != 0;
+        if (ranged && (request.end <= request.offset || request.end > request.expectedSize)) return FetchEnd::Changed;
         if (request.offset == request.expectedSize) return FetchEnd::Complete;
         if (request.offset > request.expectedSize) return FetchEnd::Changed;
         if (origin_of(request.url).empty()) return FetchEnd::Missing;
 
         const bool resuming = request.offset > 0;
+        const uint64_t wanted = ranged ? request.end : request.expectedSize;
         Easy easy;
         easy.bearer(request.bearer);
-        if (resuming) {
-            easy.set(CURLOPT_RANGE, (std::to_string(request.offset) + "-").c_str());
+        if (resuming || ranged) {
+            const std::string last = ranged ? std::to_string(request.end - 1) : "";
+            easy.set(CURLOPT_RANGE, (std::to_string(request.offset) + "-" + last).c_str());
             if (request.validator && !request.validator->empty()) {
                 // Without If-Range two versions of the file could be joined, so start over instead.
                 if (!safe_in_header(*request.validator)) return FetchEnd::Changed;
@@ -238,7 +242,9 @@ public:
         transfer.onHead = [&](const Head& head) {
             end = refusal(head, request, limit);
             if (end) return false;
-            if (!resuming && request.validator) *request.validator = head.validator();
+            // Ranges come in any order, so with an end the first reply that has one sets it.
+            if (request.validator && (ranged ? request.validator->empty() : !resuming))
+                *request.validator = head.validator();
             return true;
         };
         transfer.onBody = [&](const char* data, size_t size) {
@@ -253,7 +259,7 @@ public:
         const CURLcode code = run(easy, request.url, transfer);
         if (end) return *end;
         if (transfer.threw) return FetchEnd::SinkFailed;
-        if (position == request.expectedSize) return FetchEnd::Complete;
+        if (position == wanted) return FetchEnd::Complete;
         if (transfer.stopped) return FetchEnd::Stopped;
         return certificate_error(code) ? FetchEnd::BadCertificate : FetchEnd::Offline;
     }
@@ -295,7 +301,7 @@ private:
         if ((status == 200 || status == 206) && head.contentType.starts_with("text/html")) return FetchEnd::ServerBusy;
 
         limit = request.expectedSize;
-        if (request.offset == 0) {
+        if (request.offset == 0 && !request.end) {
             if (status != 200) return FetchEnd::Changed;
         } else {
             const auto range = parse_range(head.contentRange);
@@ -306,6 +312,13 @@ private:
                 *request.validator != head.etag)
                 return FetchEnd::Changed;
             limit = range->last + 1;
+            if (request.end) {
+                if (limit != request.end) return FetchEnd::Changed;
+                // A validator that is a date.
+                if (request.validator && !request.validator->empty() && !strong_tag(*request.validator) &&
+                    !head.lastModified.empty() && *request.validator != head.lastModified)
+                    return FetchEnd::Changed;
+            }
         }
         if (head.length && *head.length != limit - request.offset) return FetchEnd::Changed;
         return {};

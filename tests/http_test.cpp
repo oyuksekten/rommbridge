@@ -279,6 +279,7 @@ TEST(changed_file_of_same_size) {
     request.validator = &validator;
     CHECK(fetch(request).end == FetchEnd::Offline);
     CHECK(validator.starts_with("\"version-"));
+    CHECK(!has(requests("/changing/drop/400/file/1000/edited"), "range:"));  // neither Range nor If-Range
     const std::string saved = validator;
     request.offset = 400;
     CHECK(refused(request, FetchEnd::Changed));
@@ -359,6 +360,123 @@ TEST(line_breaks_never_reach_a_header) {
     const std::string log = requests("/file/1000/injected");
     CHECK(!log.empty());
     CHECK(!has(log, "x-injected"));
+}
+
+// A fetch of [offset, end).
+Fetch part(const std::string& url, uint64_t size, uint64_t offset, uint64_t end) {
+    Fetch request = file(url, size, offset);
+    request.end = end;
+    return request;
+}
+
+TEST(first_range) {
+    std::string validator;
+    Fetch request = part(at("/file/300000/first"), 300000, 0, 65536);
+    request.validator = &validator;
+    const Result result = fetch(request);
+    CHECK(result.end == FetchEnd::Complete);
+    CHECK(result.body.size() == 65536 && matches(result.body, 0));
+    CHECK(validator == "\"300000-first\"");
+    const std::string log = requests("/file/300000/first");
+    CHECK(has(log, "range: bytes=0-65535\n"));
+    CHECK(!has(log, "if-range:"));
+}
+
+TEST(range_from_the_middle) {
+    constexpr uint64_t size = 100u << 20, offset = 40u << 20, length = 16u << 20;
+    std::string validator = "\"104857600-middle\"";
+    Fetch request = part(at("/file/104857600/middle"), size, offset, offset + length);
+    request.validator = &validator;
+    const Result result = fetch(request);
+    CHECK(result.end == FetchEnd::Complete);
+    CHECK(result.body.size() == length && matches(result.body, offset));
+    CHECK(validator == "\"104857600-middle\"");
+    const std::string log = requests("/file/104857600/middle");
+    CHECK(has(log, "range: bytes=41943040-58720255\n"));
+    CHECK(has(log, "if-range: \"104857600-middle\""));
+}
+
+TEST(range_of_the_last_bytes) {
+    std::string validator;
+    Fetch request = part(at("/file/100000/last"), 100000, 99000, 100000);
+    request.validator = &validator;
+    const Result result = fetch(request);
+    CHECK(result.end == FetchEnd::Complete);
+    CHECK(result.body.size() == 1000 && matches(result.body, 99000));
+    CHECK(validator == "\"100000-last\"");  // the installer's first range needn't be the file's
+}
+
+TEST(range_at_the_start_checks_the_version) {
+    std::string validator = "\"an older version\"";
+    Fetch request = part(at("/file/1000/later"), 1000, 0, 100);
+    request.validator = &validator;
+    CHECK(refused(request, FetchEnd::Changed));  // the server answers If-Range with the whole file
+    CHECK(has(requests("/file/1000/later"), "if-range: \"an older version\""));
+    request.url = at("/noifrange/file/1000/later");
+    CHECK(refused(request, FetchEnd::Changed));
+    request.offset = 400;
+    request.end = 500;
+    CHECK(refused(request, FetchEnd::Changed));
+    CHECK(validator == "\"an older version\"");
+    validator = "\"a\"\r\nX-Injected: 1";
+    request.url = at("/file/1000/unsent");
+    CHECK(refused(request, FetchEnd::Changed));
+    CHECK(requests("/file/1000/unsent").empty());
+}
+
+TEST(range_checks_a_date) {
+    std::string validator = "Mon, 01 Jan 2001 00:00:00 GMT";
+    Fetch request = part(at("/noifrange/weaktag/file/1000/dated"), 1000, 0, 100);
+    request.validator = &validator;
+    CHECK(refused(request, FetchEnd::Changed));
+    validator = "Tue, 14 Nov 2023 22:13:20 GMT";
+    const Result result = fetch(request);
+    CHECK(result.end == FetchEnd::Complete);
+    CHECK(result.body.size() == 100 && matches(result.body, 0));
+    // A reply with a tag doesn't take the saved date's place.
+    request.url = at("/file/1000/dated");
+    CHECK(fetch(request).end == FetchEnd::Complete);
+    CHECK(validator == "Tue, 14 Nov 2023 22:13:20 GMT");
+}
+
+TEST(range_outside_the_file_needs_no_request) {
+    const std::string url = at("/file/1000/outside");
+    CHECK(refused(part(url, 1000, 0, 1001), FetchEnd::Changed));
+    CHECK(refused(part(url, 1000, 100, 100), FetchEnd::Changed));
+    CHECK(refused(part(url, 1000, 100, 99), FetchEnd::Changed));
+    CHECK(refused(part(url, 1000, 1000, 1000), FetchEnd::Changed));
+    CHECK(refused(part(url, 0, 0, 1), FetchEnd::Changed));
+    CHECK(requests("/file/1000/outside").empty());
+}
+
+TEST(range_answered_otherwise) {
+    for (const std::string fault : {"/norange", "/shift", "/shortrange/99", "/longrange/1", "/total/1001", "/total/unknown",
+                                    "/contentrange/none", "/length/101", "/extra/1", "/status/200", "/status/416"}) {
+        std::string validator;
+        Fetch request = part(at(fault + "/file/1000/other"), 1000, 100, 200);
+        request.validator = &validator;
+        CHECK(refused(request, FetchEnd::Changed));
+        CHECK(validator.empty());
+    }
+    // The whole file, at offset 0 too, also when the range is all of it.
+    CHECK(refused(part(at("/norange/file/1000/other"), 1000, 0, 100), FetchEnd::Changed));
+    CHECK(refused(part(at("/norange/file/1000/other"), 1000, 0, 1000), FetchEnd::Changed));
+}
+
+TEST(range_with_too_many_bytes) {
+    constexpr uint64_t offset = 100, length = 1u << 20;
+    // No Content-Length: only the bytes themselves show it.
+    for (const std::string fault : {"/chunked", "/nolength"}) {
+        const Result result = fetch(part(at(fault + "/extra/300000/file/2000000/more"), 2000000, offset, offset + length));
+        CHECK(result.end == FetchEnd::Changed);
+        CHECK(result.body.size() <= length && matches(result.body, offset));
+    }
+}
+
+TEST(range_cut_in_the_middle) {
+    const Result result = fetch(part(at("/drop/300/file/1000/cut"), 1000, 100, 600));
+    CHECK(result.end == FetchEnd::Offline);
+    CHECK(result.body.size() == 300 && matches(result.body, 100));
 }
 
 TEST(busy_502) { CHECK(refused(file(at("/busy/file/1000/a"), 1000), FetchEnd::ServerBusy)); }
