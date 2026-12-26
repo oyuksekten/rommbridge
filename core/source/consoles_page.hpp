@@ -41,7 +41,8 @@ public:
     void measured(uint64_t free, uint64_t eachCover);
     // Once: the player wanted to go on before all was counted, and now it is. Then take_request comes.
     bool take_ready();
-    // Once after START, unless the player has done something else since, but looking through the consoles is fine. When something isn't counted after all, it waits for that.
+    // Once after START, unless the player has done something else since, but looking through the consoles is fine. When something
+    // isn't counted after all, it waits for that.
     bool take_request();
 
     std::vector<int> ticked() const;
