@@ -725,7 +725,19 @@ private:
     bool server_has_to_give(const std::string& cover) const {
         const auto here = covers_.find(cover);
         if (here != covers_.end()) return !here->second.saved && is_due(here->second);
-        return !packCover_ || notSaved_.contains(cover);  // else next_saved_cover looks for it on the drive
+        return !packCover_ || !unknown_on_drive(cover);
+    }
+    // Whether next_saved_cover has to look for it.
+    bool unknown_on_drive(const std::string& cover) const {
+        const auto missing = notSaved_.find(cover);
+        return missing == notSaved_.end() || (missing->second > 0 && seconds_() >= missing->second);
+    }
+    bool drive_has_to_give(const std::string& cover) const {
+        const auto here = covers_.find(cover);
+        if (here == covers_.end()) return unknown_on_drive(cover);
+        if (here->second.saved) return is_due(here->second);
+        // The server had no answer while the drive was away.
+        return here->second.failed && notSaved_.contains(cover) && unknown_on_drive(cover);
     }
     bool next_cover() {
         Rom rom;
@@ -790,10 +802,7 @@ private:
             account = account_now();
             const std::vector<std::string> near = covers_near();
             drop_far_covers(near);
-            const auto from_drive = [&](const std::string& one) {
-                const auto here = covers_.find(one);
-                return here == covers_.end() ? !notSaved_.contains(one) : here->second.saved && is_due(here->second);
-            };
+            const auto from_drive = [&](const std::string& one) { return drive_has_to_give(one); };
             const auto wanted = std::ranges::find_if(near, from_drive);
             if (wanted == near.end()) return false;
             // The one that the player is at doesn't wait for saved ones after it. Jobs goes on with them meanwhile.
@@ -824,14 +833,21 @@ private:
             if (coverCounts_ && found) coverCounts_->add_reading(microseconds_since(start));
             if (result == SavedCovers::Read::Ok) found = unpack(account.origin, name, saved, picture);
         }
+        // Away: it can be saved all the same.
+        const bool away = !found && saved_.look(account.origin, name) == SavedCovers::Known::Away;
+        const SavedCovers::Known before = away ? saved_.last_known(account.origin, name) : SavedCovers::Known::Missing;
         const std::lock_guard<Lock> guard(lock_);
         if (account.token != account_now().token || !std::ranges::contains(covers_near(), cover)) return true;
-        if (found) {
+        if (before == SavedCovers::Known::Here) {
+            covers_.insert_or_assign(cover, PictureFile{.again = seconds_() + SavedCovers::pauseSeconds, .saved = true});
+        } else if (before == SavedCovers::Known::Unread) {
+            notSaved_.insert_or_assign(cover, seconds_() + SavedCovers::pauseSeconds);  // until then the server can give it
+        } else if (found) {
             covers_.insert_or_assign(cover, std::move(picture));
             if (listOpened_ > 0 && log_ && list_open())
                 log_("the list's first saved cover was here after ms:", milliseconds() - std::exchange(listOpened_, 0));
         } else {
-            notSaved_.insert(cover);
+            notSaved_.insert_or_assign(cover, 0);
             covers_.erase(cover);
         }
         return true;
@@ -2358,7 +2374,7 @@ private:
     void drop_far_covers(const std::vector<std::string>& near) {
         const std::vector<std::string> kept = covers_kept(near);
         std::erase_if(covers_, [&](const auto& cover) { return !std::ranges::contains(kept, cover.first); });
-        std::erase_if(notSaved_, [&](const std::string& cover) { return !std::ranges::contains(near, cover); });
+        std::erase_if(notSaved_, [&](const auto& cover) { return !std::ranges::contains(near, cover.first); });
         if (packed_.empty()) return;
         const std::vector<std::string> read = covers_to_read(near);
         std::erase_if(packed_, [&](const auto& cover) { return !std::ranges::contains(read, cover.first); });
@@ -4929,7 +4945,9 @@ private:
     std::string listProblem_;  // why the last part didn't come. Until it is empty again no other one is asked for
     int networkReturns_ = 0;   // how often network_back was called
     std::map<std::string, PictureFile> covers_;  // by Rom::cover, for covers_near only
-    std::set<std::string> notSaved_;  // those of covers_near that aren't on the drive; only on a PSP
+    // Those of covers_near that aren't on the drive; only on a PSP. With a second: nobody knows, because the drive was away, and from then
+    // on it is looked at again.
+    std::map<std::string, uint64_t> notSaved_;
     std::map<std::string, std::string> packed_;  // those that were read with another one and have still to be unpacked; only on a PSP
     // For the Covers thread. Look: there can be new games for ps3gba. Go: it may ask the server for their covers.
     bool ps3gbaLook_ = false, ps3gbaGo_ = false;

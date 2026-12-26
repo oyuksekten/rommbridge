@@ -359,7 +359,9 @@ size_t Parts::saved(const std::string& origin, const std::string& name) {
 }
 
 Parts::Known Parts::look(const std::string& origin, const std::string& name, const Key& key) {
-    if (away()) return Known::Away;
+    return away() ? Known::Away : last_known(origin, name, key);
+}
+Parts::Known Parts::last_known(const std::string& origin, const std::string& name, const Key& key) {
     Shelf& shelf = shelf_of(origin, name);
     const Entry* const entry = find(shelf, key);
     if (entry && entry->version == key.version) return Known::Here;

@@ -52,6 +52,10 @@ SavedCovers::Known SavedCovers::look(const std::string& origin, const CoverName&
     const std::lock_guard<Lock> guard(lock_);
     return parts_.look(origin, name.console, key_of(name.path));
 }
+SavedCovers::Known SavedCovers::last_known(const std::string& origin, const CoverName& name) {
+    const std::lock_guard<Lock> guard(lock_);
+    return parts_.last_known(origin, name.console, key_of(name.path));
+}
 SavedCovers::Read SavedCovers::read(const std::string& origin, const CoverName& name, std::string& picture) {
     const std::lock_guard<Lock> guard(lock_);
     return parts_.read(origin, name.console, key_of(name.path), picture);

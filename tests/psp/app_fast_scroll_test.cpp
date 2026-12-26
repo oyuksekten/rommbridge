@@ -1,5 +1,6 @@
 // Covers while the player goes through a list with the button held, in the whole app. The times are those that a PSP-3000 took.
 #include "app_tools_psp.hpp"
+#include "../../core/source/saved_covers.hpp"
 
 namespace {
 
@@ -14,6 +15,7 @@ constexpr size_t limit = 2 << 20;  // for all covers that can be drawn
 struct Shelf : Psp {
     int took = 0;  // by the thread for covers, in a step
     int reads = 0, unpacked = 0;
+    bool stickAway = false;
 
     explicit Shelf(int games = 402) {
         site.coverTime = "1";
@@ -26,8 +28,8 @@ struct Shelf : Psp {
             return file + std::string(shownBytes - file.size(), '.');
         };
         files.before = [this](std::string_view call, const std::string& path) {
-            if (call != "read" || !path.ends_with(".covers")) return;
-            took += read_time(reads++);
+            if (stickAway && has(path, "/covers")) files.failAt = files.calls + 1;
+            else if (call == "read" && path.ends_with(".covers")) took += read_time(reads++);
         };
         start();
         to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all covers").press({Key::Ok, Key::Downloads, Key::Right, Key::Ok});
@@ -189,6 +191,59 @@ TEST(the_first_look_at_a_console) {
     psp.settle();
     std::printf(", those around it after %d\n", psp.reads);
     CHECK(std::ranges::count(log, "the list's first saved cover was here after ms:", &std::pair<std::string, long long>::first) == 1);
+}
+
+// Covers that can't be read now are saved all the same: they are read when the stick is back, and the server isn't asked for them.
+TEST(the_stick_is_away_for_a_moment) {
+    for (const bool online : {false, true}) {
+        Shelf psp;
+        psp.open_library();
+        for (int i = 0; i < 10; ++i) psp.press(Key::Down);
+        if (!online) psp.site.nets[origin + "/assets/romm"] = rb::Net::Offline;
+        const int asked = psp.site.count("/cover/small");
+        psp.stickAway = true;
+        for (int i = 0; i < 12; ++i) psp.press(Key::Down);
+        psp.pass(25);
+        psp.stickAway = false;
+        psp.pass(static_cast<int>(rb::SavedCovers::pauseSeconds) + 1);
+        CHECK(psp.shows());  // nobody has pressed a key
+        int shown = 0;
+        for (int i = 0; i < 60; ++i) {
+            psp.press(Key::Down);
+            shown += psp.shows();
+        }
+        std::printf("  the server %s: %d of 60 shown, %d asked for\n", online ? "answers" : "is away", shown, psp.site.count("/cover/small") - asked);
+        CHECK(shown == 60 && psp.site.count("/cover/small") == asked);
+    }
+}
+
+// But one that isn't saved comes from the server meanwhile.
+TEST(a_new_cover_while_the_stick_is_away) {
+    Shelf psp;
+    psp.site.games.insert(psp.site.games.begin() + 20, {5000, "Game 1019b", "psp", {{5000, "a.iso", 1000}}});
+    psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":403}])";
+    psp.start();
+    psp.open_library();
+    psp.stickAway = true;
+    const int asked = psp.site.count("/cover/small");
+    for (int i = 0; i < 40 && psp.at_cursor().find("/5000/") == std::string::npos; ++i) psp.press(Key::Down);
+    CHECK(psp.at_cursor().find("/5000/") != std::string::npos && psp.shows() && psp.site.count("/cover/small") == asked + 1);
+}
+
+// The console was never looked at before the stick was away, so nobody knows what is saved. The server isn't there either.
+TEST(a_console_that_is_opened_while_the_stick_is_away) {
+    Shelf psp;
+    psp.stickAway = true;
+    psp.start();
+    psp.site.nets[origin + "/assets/romm"] = rb::Net::Offline;
+    psp.open_library();
+    CHECK(!psp.shows());
+    psp.stickAway = false;
+    psp.pass(static_cast<int>(rb::SavedCovers::pauseSeconds) + 1);
+    for (int i = 0; i < 40; ++i) {
+        CHECK(psp.shows());
+        psp.press(Key::Down);
+    }
 }
 
 // The others come from the server only as far as the player can see them soon.

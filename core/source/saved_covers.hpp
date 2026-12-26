@@ -56,6 +56,7 @@ public:
     size_t saved(const std::string& origin, const std::string& console);
     // Uses no files.
     Known look(const std::string& origin, const CoverName&);
+    Known last_known(const std::string& origin, const CoverName&);  // see Parts
     Read read(const std::string& origin, const CoverName&, std::string& picture);
     // The same, and with one call for the drive also those of the others, of the same console, that lie near it. more: one for each of them.
     Read read_near(const std::string& origin, const CoverName&, std::string& picture, const std::vector<std::string>& others,

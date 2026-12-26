@@ -75,6 +75,8 @@ public:
     size_t saved(const std::string& origin, const std::string& name);
     // Uses no files.
     Known look(const std::string& origin, const std::string& name, const Key&);
+    // The same, but never Away: what was known before the drive was.
+    Known last_known(const std::string& origin, const std::string& name, const Key&);
     Read read(const std::string& origin, const std::string& name, const Key&, std::string& data);
     // The same, and with that one read also what lies near it of these: as many of them as 64 KB can have. more: one for each of them,
     // without a value for those that weren't read or have no data.
