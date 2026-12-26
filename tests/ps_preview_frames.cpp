@@ -1,5 +1,6 @@
 // Host-only frames using the same layout, generated font and colour conversion as the PS5.
 #include "ps5/standalone/canvas.hpp"
+#include "ps_server_keys.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -74,7 +75,30 @@ int main(int argc, char** argv) {
     s.press(Key::Down);
     s.press(Key::Cross);
     s.press(Key::Cross);
+    enter_address(s, "romm.example.org:8443");
+    save(s, "server", argv[1], "Cross");
+    s.press(Key::Options);
+    ServerAddress target;
+    assert(s.take_check(target));
+    save(s, "checking", argv[1], "Options");
+    s.checked({CheckState::Ready, "5.5.2"});
+    save(s, "connected", argv[1], "Options");
+    s.press(Key::Down);
+    s.press(Key::Cross);
     save(s, "settings", argv[1], "Cross");
+    s.press(Key::Up);
+    s.press(Key::Cross);
+    enter_address(s, "9");
+    s.press(Key::Options);
+    save(s, "invalid", argv[1], "Options");
+    s.press(Key::Square);
+    s.press(Key::Options);
+    assert(s.take_check(target));
+    s.checked({CheckState::Failed});
+    save(s, "failed", argv[1], "Options");
+    s.press(Key::Cross);
+    for (int i = 0; i < 100; ++i) enter_address(s, "w");
+    save(s, "long-host", argv[1], "Cross");
     Screens ps4(false);
     save(ps4, "ps4-home", argv[1], "None");
     ps4.press(Key::Cross);

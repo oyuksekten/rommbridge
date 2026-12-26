@@ -23,7 +23,8 @@ case "${1:-starter}" in
     standalone)
         name=RomMBridgeStandalone
         folder=ps5/standalone
-        files=(ps5/standalone/{main.cpp,buttons.hpp,canvas.hpp} shared/ui/ps/{preview.cpp,preview.hpp,preview_draw.hpp})
+        files=(ps5/standalone/{main.cpp,buttons.hpp,canvas.hpp,heartbeat.cpp,heartbeat.hpp}
+               shared/ui/ps/{preview.cpp,preview.hpp,preview_draw.hpp,server.hpp} core/include/rb/romm_version.hpp)
         ;;
     *) exit 2 ;;
 esac
@@ -34,6 +35,17 @@ done
 printf '#pragma once\n#define RB_VERSION "%s"\n' "$VERSION" > "src/$folder/version.hpp"
 
 if [ "$folder" = ps5/standalone ]; then
+    # A single worker parses JSON. Native libc lacks the optional locale and thread-local facilities.
+    mkdir -p /tmp/nolibm
+    printf "!<arch>\n" > /tmp/nolibm/libm.a
+    "$PS5_PAYLOAD_SDK/bin/prospero-cmake" -Wno-dev -Wno-deprecated -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/tmp/json -DCMAKE_EXE_LINKER_FLAGS=-L/tmp/nolibm -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON \
+        -DBUILD_TESTING=OFF -DBUILD_APPS=OFF -DDISABLE_WERROR=ON -DDISABLE_THREAD_LOCAL_STORAGE=ON \
+        -DHAVE_SETLOCALE=OFF -DHAVE_USELOCALE=OFF -S "$repo/build/ps5-libs-src/json-c" -B /tmp/json-build > /tmp/json.log 2>&1 || { tail /tmp/json.log; exit 1; }
+    cmake --build /tmp/json-build --target install -j4 >>/tmp/json.log 2>&1 || { tail /tmp/json.log; exit 1; }
+    cp -R /tmp/json/include/json-c src/
+    cp /tmp/json/lib/libjson-c.a .
+    export APP_STATIC_ARCHIVES=libjson-c.a
     python3 "$repo/$folder/make-fonts.py" "$repo/shared/fonts" "src/$folder/fonts.hpp"
 else
     mkdir -p ~/.fonts

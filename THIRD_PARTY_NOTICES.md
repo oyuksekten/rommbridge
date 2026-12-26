@@ -46,7 +46,7 @@ Only test programs so far. `ps5/build.sh` makes single files, so whoever passes 
 | SDL2, ps5-payload-dev's PS5 port (Sam Lantinga and, for the PS5 parts, John Törnblom), only in the test app | ee4c47d | zlib, `licenses/SDL2.txt` |
 | curl | 7.64.1 of bucanero/oosdk_libraries 5b86e2d | curl (MIT-style), `licenses/curl-7.64.1.txt` |
 | mbedTLS | 2.16.12 | Apache-2.0, `licenses/Apache-2.0.txt` |
-| json-c | 0.17, only in the helper | MIT, `licenses/json-c.txt` |
+| json-c | 0.17, used by the helper and standalone preview | MIT, `licenses/json-c.txt` |
 
 ### In the starter and standalone packages (`ps5/starter/`, `ps5/standalone/`)
 
@@ -57,7 +57,8 @@ Only test programs so far. `ps5/build.sh` makes single files, so whoever passes 
 | ps5-native-app-boilerplate (Copyright (C) 2026 BlackBearReloaded): start code, picture, the tool that makes the console's program format, and its own `libc.prx`, which has no Sony code | 1b8dc01 | GPL-3.0-or-later, `LICENSE` |
 | ps5-pkgkit: makes the package. Its fixed test keys are from LibProsperoPKG, as its notices say, and are no retail keys | 0.3.0 | GPL-3.0-or-later, `LICENSE` |
 
-Both packages use IBM Plex Sans for text. Neither contains SDL2, curl, mbedTLS or json-c.
+Both packages use IBM Plex Sans for text. The standalone preview includes json-c 0.17 (MIT,
+`licenses/json-c.txt`) and calls the system HTTP2 library. Neither package contains SDL2, curl or mbedTLS.
 
 ## From the PSP build image (`sb-psp:2026.11`, for the app and the download test)
 

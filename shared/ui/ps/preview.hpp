@@ -1,5 +1,6 @@
 // Offline PS4/PS5 preview. All library and transfer data is local to this session.
 #pragma once
+#include "server.hpp"
 #include <cstdint>
 #include <cstring>
 #include <string_view>
@@ -23,7 +24,7 @@ inline void edit_search(Key key, char (&draft)[25], int& option) {
 }
 
 enum class Method { Stream, SaveFirst };
-enum class Card { None, Actions, Remove, Search };
+enum class Card { None, Actions, Remove, Search, Server };
 
 struct Game {
     const char* title;
@@ -85,6 +86,12 @@ public:
     Choice for_game(int id) const;
     Method method() const { return method_; }
     bool keep() const { return keep_; }
+    const ServerEditor& editor() const { return editor_; }
+    const ServerAddress& server() const { return server_; }
+    const CheckResult& check() const { return check_; }
+    bool checking() const { return check_.state == CheckState::Queued || check_.state == CheckState::Checking; }
+    bool take_check(ServerAddress& target);
+    void checked(CheckResult result);
     bool installed(int id) const { return installed_[id]; }
     int installed_game(int index) const;
 
@@ -98,6 +105,10 @@ private:
     void add(int id);
     void action(Key key);
     void search(Key key);
+    void edit_server(Key key);
+    ServerEditor editor_{};
+    ServerAddress server_{};
+    CheckResult check_{};
     int consoles_, console_ = 0;
     Page page_ = Page::Home;
     int menuRow_ = 0, row_ = 0, details_ = -1, field_ = 0;

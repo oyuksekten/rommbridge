@@ -4,13 +4,14 @@
 
 Build with `bash ps5/build.sh standalone` from Git Bash. The output is `out/ps5/RomMBridgeStandalone.pkg`.
 The default build and `all` still make the three earlier test programs below. The two packages share the test title ID
-`PPSA97512` and content ID. The preview uses version `01.000.003` and the name **RomMBridge preview**.
+`PPSA97512` and content ID. The preview uses version `01.000.004` and the name **RomMBridge preview**.
 Installing it would target the existing test tile. Whether the console accepts it as an update is untested.
 
 The package starts its own screen and controller loop in `ps5/standalone/main.cpp`. The shared code in
 `shared/ui/ps/preview*` uses sample games and keeps choices in memory. The PS4 mode has PS4 samples only.
-There is no PS4 executable yet. The preview needs no helper, RomM account or network. It neither reads installed
-games nor downloads or installs anything. Its font covers printable ASCII for the sample text.
+There is no PS4 executable yet. The preview needs no helper or RomM account. It uses the network only when
+the player requests the server check in Settings. The preview does not read installed games, download games
+or perform installations. Its font covers printable ASCII.
 
 The TV layout uses the PS3 measurements at 1.5 times their original size. The on-screen keyboard searches the
 sample titles. The preview simulates 256 MB per second while open. Each game comes with a 1 GB update selected
@@ -18,13 +19,30 @@ and an optional 1 GB add-on. The library size includes the default update. The I
 that finished in this session. Stream, Save first and package retention are choices saved with a queue entry.
 They have no effect on disk or on the simulated speed.
 
+### Server check
+
+In Settings, choose **RomM server** with Cross. Use the direction buttons to select a character, Cross to
+type it, Square to delete it or Circle to discard the draft. Enter a DNS name or a dotted decimal IPv4 address
+and optionally a port from 1 to 65535. The editor accepts up to 96 characters. It supplies `https://`.
+Paths, credentials, IPv6 literals and HTTP are unsupported. The address stays in memory until exit.
+
+Options sends one unauthenticated GET to `/api/heartbeat` on a worker. The native HTTP2 client uses system
+TLS settings, requests a timeout and disables automatic redirects. The worker reads at most 16 KiB plus
+one byte to detect overflow. It checks `SYSTEM.VERSION` with the same RomM 5.5.2 minimum as the PC client.
+A compatible version leaves the sample library in place. The check never starts pairing or sends a token.
+
+The standalone build reuses the pinned json-c source under `build/ps5-libs-src/`. It compiles a separate
+copy for this package with thread-local storage and locale switching disabled. Only one worker parses JSON.
+
 ### PC checks
 
 - `bash tests/run.sh ps_preview` in the host test image checks navigation, held buttons, duplicate entries, removal
-  and the method saved with each choice.
+  and the method saved with each choice. It also checks entering, editing and cancelling a server address.
+- `bash tests/run.sh ps_heartbeat` runs the standalone request code with PC substitutes for the console API.
+  It uses curl for a loopback HTTPS request and checks errors and handle cleanup with simulated SDK failures.
 - In `rb-ps5-starter:1`, mount this repo at `/work:ro` and an empty output folder at `/out`, then run
-  `bash /work/tests/ps_preview_frames.sh`. It draws 14 PNGs with the same layout, glyphs and colour conversion as
-  the package. The clock and button name are examples. This checks drawing bounds on a PC.
+  `bash /work/tests/ps_preview_frames.sh`. It draws 20 PNGs with the same layout, glyphs and colour conversion as
+  the package. The clock, button names and server results are examples. This checks drawing bounds on a PC.
 
 ### Console checks still open
 
@@ -37,17 +55,19 @@ They have no effect on disk or on the simulated speed.
    Check that Cancel has focus on the removal question. Let a sample finish and find it in Installed.
 5. Circle opens the side menu from Home, Downloads, Installed or Settings. Check the build label, clock and
    controller in Settings. Switch to Save first, then choose whether to keep packages. Earlier entries keep their method.
-6. Circle from the Home tile grid opens the menu, then Circle with Home focused closes the app. Reopen it three times.
+6. Confirm that the version check works with a test server and a valid certificate and fails on an untrusted
+   certificate. Check the timeout and redirect behaviour. The PC tests cannot verify the native API or TLS settings.
+7. Circle from the Home tile grid opens the menu, then Circle with Home focused closes the app. Reopen it three times.
    The queue and Installed should start empty. Check a return from the system menu with Circle held.
 
-This test checks direct startup, input and drawing. It cannot establish what caused the earlier crash or verify
+This test checks direct startup, input, drawing and an optional version request. It cannot establish what caused the earlier crash or verify
 the workaround in `f4609ab`. Pairing, real library data and background work need separate tests.
 
 ## Read-only TV library on the PC
 
-This is a separate test of the PS4 and PS5 screens. The standalone package above stays offline.
-The PC uses the existing RomM client with curl, json-c and C++ exceptions. The standalone runtime does
-not provide those dependencies. It still needs a compatible HTTPS client and a way to enter a server address.
+This is a separate test of the PS4 and PS5 screens. The PC uses the existing RomM client with curl,
+json-c and C++ exceptions. The standalone package only checks the version. It still needs device pairing,
+authenticated requests and library browsing with the native network API.
 
 Run `bash tests/tv_library_frames.sh` in Git Bash with the local `rb-ps5-starter:1` and `sb-hosttest:local`
 images. Both containers run with external networking disabled. The second one starts a temporary RomM

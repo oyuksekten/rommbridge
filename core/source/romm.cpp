@@ -1,4 +1,5 @@
 #include "rb/romm.hpp"
+#include "rb/romm_version.hpp"
 
 #include "ico.hpp"
 #include "lock.hpp"
@@ -15,7 +16,6 @@
 #include <memory>
 #include <new>
 #include <optional>
-#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -307,26 +307,6 @@ std::string_view order_of(Sort sort) {
     return "name&order_dir=asc";
 }
 
-// "5.5.2", with an optional "v" in front, last part left out, "-beta.1" or "+build" behind.
-std::optional<bool> is_supported(std::string_view version) {
-    if (version.starts_with('v')) version.remove_prefix(1);
-    unsigned parts[3] = {};
-    int count = 0;
-    do {
-        if (count > 0) version.remove_prefix(1);
-        const auto [end, error] = std::from_chars(version.data(), version.data() + version.size(), parts[count]);
-        if (error != std::errc()) return {};
-        version.remove_prefix(end - version.data());
-        ++count;
-    } while (count < 3 && version.starts_with('.'));
-
-    const bool preRelease = version.starts_with('-');
-    if (count < 2 || (!version.empty() && (version.size() == 1 || (!preRelease && version[0] != '+')))) return {};
-    const auto found = std::tie(parts[0], parts[1], parts[2]);
-    const auto least = std::tuple(5u, 5u, 2u);
-    return found > least || (found == least && !preRelease);
-}
-
 // A RomM that converts its covers to WebP names that file, and leaves the PNG from which it made it beside it. The consoles open
 // only PNG. Any other path stays as it is.
 std::string png_cover(std::string cover) {
@@ -391,7 +371,7 @@ Api Romm::version(std::string& found) {
         if (api != Api::Ok) return api;
         const Json root = parse(reply.body);
         found = optional_text(member(root.get(), "SYSTEM", json_type_object), "VERSION");
-        const std::optional<bool> supported = is_supported(found);
+        const std::optional<bool> supported = supported_romm(found);
         if (!supported) return Api::BadReply;
         return *supported ? Api::Ok : Api::TooOld;
     });

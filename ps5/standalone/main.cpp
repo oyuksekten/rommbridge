@@ -4,6 +4,10 @@
 #include "canvas.hpp"
 #include "demo_renderer.hpp"
 #include "version.hpp"
+#include "heartbeat.hpp"
+
+#include <atomic>
+#include <pthread.h>
 
 namespace {
 struct PadSample {
@@ -81,6 +85,29 @@ void poll(uint64_t now) {
     }
 }
 
+// One request at a time. Only the render thread changes screens. The worker publishes a copy.
+ServerAddress target{};
+CheckResult reply{};
+std::atomic<bool> complete{false};
+
+void* request_version(void*) noexcept {
+    reply = heartbeat(target);
+    complete.store(true, std::memory_order_release);
+    return nullptr;
+}
+
+void update_server() {
+    if (complete.exchange(false, std::memory_order_acquire)) {
+        screens.checked(reply);
+        redraw = 3;
+    }
+    if (!screens.take_check(target)) return;
+    pthread_t worker{};
+    if (pthread_create(&worker, nullptr, request_version, nullptr) == 0) pthread_detach(worker);
+    else screens.checked({CheckState::Unavailable});
+    redraw = 3;
+}
+
 void frame(ps5::demo::Canvas& canvas) noexcept {
     const uint64_t now = sceKernelGetProcessTime();
     static unsigned previous = 0;
@@ -89,6 +116,7 @@ void frame(ps5::demo::Canvas& canvas) noexcept {
     screens.advance(seconds - previous);
     previous = seconds;
     poll(now);
+    update_server();
     if (!redraw) return;
     --redraw;
     Canvas<Frame> output{{canvas}};

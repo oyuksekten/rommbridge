@@ -3,7 +3,7 @@
 #   helper    out/ps5/rommbridge-helper.elf, which goes to the PS5's ELF loader
 #   test-app  out/ps5/RomMBridgeTest/eboot.elf, which goes to /data/rommbridge-test/RomMBridgeTest/eboot.elf
 #   starter   out/ps5/RomMBridgeStarter.pkg, the tile with our own id, installed with a package installer
-#   standalone   out/ps5/RomMBridgeStandalone.pkg, the offline screen test, built separately from the helper tests
+#   standalone   out/ps5/RomMBridgeStandalone.pkg, the screen and HTTPS test, built separately from the helper tests
 # The first build also makes the libraries in ps5/prefix and fetches the starter's tools into build/, which takes some minutes and the
 # network.
 set -e
@@ -66,6 +66,15 @@ esac
 image=rb-ps5-starter:1
 docker image inspect "$image" >/dev/null 2>&1 || docker build -f "$here/docker/ps5-starter.Dockerfile" -t "$image" "$here/docker"
 export MSYS_NO_PATHCONV=1
+if [ "$package" = standalone ]; then
+    json="$root/build/ps5-libs-src/json-c"
+    pin=b4c371fa0cbc4dcbaccc359ce9e957a22988fb34
+    if [ ! -d "$json/.git" ]; then
+        mkdir -p "$json"
+        docker run --rm -v "$json:/json" "$image" git clone -q --depth 1 --branch json-c-0.17-20230812 https://github.com/json-c/json-c /json
+    fi
+    [ "$(git -C "$json" rev-parse HEAD)" = "$pin" ] || { echo "Unexpected json-c revision" >&2; exit 1; }
+fi
 # all-fetched is the pins that the tools there were fetched with. The container with the network can only write there.
 if ! cmp -s "$here/ps5/starter/pins" "$here/build/ps5-starter-src/all-fetched"; then
     mkdir -p "$here/build/ps5-starter-src"

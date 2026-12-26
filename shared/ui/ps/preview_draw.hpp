@@ -186,7 +186,7 @@ class ScreenPainter : private TvControls<Canvas> {
                 center(341, y + 12, format("%d", s.count()), small, ground, mint);
             }
         }
-        text(72, 891, "Offline preview", small, mint, side);
+        text(72, 891, "Sample library", small, mint, side);
         c.fill(0, 960, 1920, 2, 0x2A3340);
     }
     void home() {
@@ -348,16 +348,65 @@ class ScreenPainter : private TvControls<Canvas> {
             text(left, y + 6, name, bold, white, bg);
             end(right, y + 10, value, small, quiet, bg);
         };
-        row(140, "RomM server", "Offline preview");
-        row(208, "Download method", method_name(s.method()), 0);
-        if (s.rows() == 2) row(276, "Keep the package after installation", s.keep() ? "Yes" : "No", 1);
-        text(left, 369, "Changes apply to new downloads. Closing the preview clears all choices.", small, quiet);
-        c.fill(left, 473, width, 2, line);
-        row(503, "Build", format("%s   /   %s", status.device, status.version));
-        row(571, "Last button", status.lastButton);
-        row(639, "Time open", format("%u min %02u s", status.seconds / 60, status.seconds % 60));
+        const auto& result = s.check();
+        const auto* host = s.server().host;
+        const auto n = std::strlen(host);
+        const char* label = !n ? "Enter address" : n > 40 ? format("...%s", host + n - 37) : host;
+        row(140, "RomM server", label, 0);
+        const char* note = "";
+        uint32_t color = 0xFFC078;
+        switch (result.state) {
+            case CheckState::Idle: note = "Check the server version over HTTPS. No account is needed."; color = quiet; break;
+            case CheckState::Queued:
+            case CheckState::Checking: note = "Checking the server over HTTPS..."; color = mint; break;
+            case CheckState::Ready: note = format("RomM %s is compatible. This preview still uses sample games.", result.version);
+                color = mint; break;
+            case CheckState::TooOld: note = "This server needs RomM 5.5.2 or newer."; break;
+            case CheckState::Redirect: note = "The server redirected the request. Enter the final HTTPS address."; break;
+            case CheckState::HttpError: note = format("The server returned HTTP %d. Check the address and port.", result.status); break;
+            case CheckState::BadReply: note = "Could not read a RomM version from this server."; break;
+            case CheckState::TooLarge: note = "The server reply was too large."; break;
+            case CheckState::Unavailable: note = "Could not start the connection check."; break;
+            case CheckState::Failed: note = "HTTPS failed. Check the address, network and server certificate."; break;
+        }
+        if (result.state == CheckState::Ready && c.measure(small, note) > width) note = "This version of RomM is compatible. The library still uses sample games.";
+        text(left, 213, note, small, color);
+        row(302, "Download method", method_name(s.method()), 1);
+        if (s.rows() == 3) row(370, "Keep the package after installation", s.keep() ? "Yes" : "No", 2);
+        text(left, 460, "These choices and the server address are cleared when you close the preview.", small, quiet);
+        c.fill(left, 555, width, 2, line);
+        row(585, "Build", format("%s   /   %s", status.device, status.version));
+        row(653, "Last button", status.lastButton);
+        row(721, "Time open", format("%u min %02u s", status.seconds / 60, status.seconds % 60));
+    }
+    void server_box() {
+        const auto& edit = s.editor();
+        constexpr int x = 494, y = 88, w = 1292, h = 792;
+        round(x - 4, y - 4, w + 8, h + 8, 25, line);
+        round(x, y, w, h, 21, panel);
+        text(x + 48, y + 34, "RomM server", Font::Brand, white, panel);
+        text(x + 48, y + 104, "Enter a host and optional port, such as romm.example.org:8443", small, quiet, panel);
+        round(x + 44, y + 175, 1204, 161, 12, ground);
+        text(x + 68, y + 190, "https://", normal, quiet);
+        const auto* host = edit.draft.host;
+        const auto length = std::strlen(host);
+        for (size_t i = 0; i < 3 && i * 32 <= length; ++i) {
+            const bool lastLine = length < (i + 1) * 32 || i == 2;
+            text(x + 187, y + 190 + static_cast<int>(i) * 43, format("%.32s%s", host + i * 32, lastLine ? "_" : ""),
+                 normal, mint);
+        }
+        for (int i = 0; i < 40; ++i) {
+            const int a = x + 48 + (i % 10) * 121, b = y + 372 + (i / 10) * 84;
+            const auto bg = focus(a, b, 107, 67, edit.key == i, ground);
+            const char value[] = {ServerEditor::keys[i], 0};
+            center(a + 53, b + 11, i == 39 ? "Clear" : value, i == 39 ? small : bold, white, bg);
+        }
+        const char* note = edit.invalid ? "Check the host and port (1-65535). Leave out any path." :
+            edit.full ? "The address can contain up to 96 characters." : "Options checks the version only. No sign-in or download.";
+        text(x + 48, y + 716, note, small, edit.invalid || edit.full ? 0xFFC078 : quiet, panel);
     }
     void overlay() {
+        if (s.card() == Card::Server) return server_box();
         if (s.card() == Card::Search)
             return this->search_box(s.page() == Page::Home || s.search_all() ? "Search all" : "Search", s.draft(), s.option());
         const int x = 690, w = 900, y = 235, h = s.card() == Card::Actions ? 480 : 392;
@@ -377,7 +426,9 @@ class ScreenPainter : private TvControls<Canvas> {
         }
     }
     void footer() {
-        if (s.card() == Card::Search) {
+        if (s.card() == Card::Server) {
+            hint("O", "Cancel"); hint("OPTIONS", "Check"); hint("S", "Delete"); hint("X", "Type");
+        } else if (s.card() == Card::Search) {
             this->search_hints();
         } else if (s.card() != Card::None) {
             hint("O", "Back"); hint("X", "Choose");
@@ -408,7 +459,10 @@ class ScreenPainter : private TvControls<Canvas> {
             switch (s.page()) {
                 case Page::Home: hint("T", "Search all"); hint("X", "Open"); break;
                 case Page::Installed: if (s.rows()) hint("X", "Open"); break;
-                case Page::Settings: hint("X", "Change"); break;
+                case Page::Settings:
+                    if (s.row()) hint("X", "Change");
+                    else if (!s.checking()) hint("X", "Edit server");
+                    break;
                 case Page::Downloads:
                     if (s.count()) {
                         hint("S", s.running() < 0 ? "Resume all" : "Pause all");

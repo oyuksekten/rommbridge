@@ -11,7 +11,7 @@ int Screens::rows() const {
         case Page::Library: return matches_;
         case Page::Downloads: return count_;
         case Page::Installed: return std::count(installed_, installed_ + sampleCount, true);
-        case Page::Settings: return method_ == Method::Stream ? 1 : 2;
+        case Page::Settings: return method_ == Method::Stream ? 2 : 3;
     }
     return 0;
 }
@@ -153,8 +153,42 @@ void Screens::action(Key key) {
     card_ = Card::None;
 }
 
+bool Screens::take_check(ServerAddress& target) {
+    if (check_.state != CheckState::Queued) return false;
+    target = server_;
+    check_.state = CheckState::Checking;
+    return true;
+}
+
+void Screens::checked(CheckResult result) {
+    if (check_.state == CheckState::Checking) check_ = result;
+}
+
+void Screens::edit_server(Key key) {
+    int& at = editor_.key;
+    if (key == Key::Circle) {
+        card_ = Card::None;
+        editor_ = {};
+    } else if (key == Key::Options) {
+        if (!ServerAddress::valid(editor_.draft.host)) {
+            editor_.invalid = true;
+            return;
+        }
+        server_ = editor_.draft;
+        editor_ = {};
+        check_ = {CheckState::Queued};
+        card_ = Card::None;
+    } else if (key == Key::Square) editor_.erase();
+    else if (key == Key::Cross) editor_.type();
+    else if (key == Key::Left && at % 10) --at;
+    else if (key == Key::Right && at % 10 != 9) ++at;
+    else if (key == Key::Up && at >= 10) at -= 10;
+    else if (key == Key::Down && at < 30) at += 10;
+}
+
 bool Screens::press(Key key) {
-    if (card_ == Card::Search) search(key);
+    if (card_ == Card::Server) edit_server(key);
+    else if (card_ == Card::Search) search(key);
     else if (card_ != Card::None) action(key);
     else if (key == Key::Options) {
         if (page_ == Page::Library && details_ < 0 && !menu_)
@@ -230,7 +264,13 @@ bool Screens::press(Key key) {
         if (key == Key::Up && row_) --row_;
         if (key == Key::Down && row_ + 1 < rows()) ++row_;
         if (page_ == Page::Settings && key == Key::Cross) {
-            if (row_ == 0) method_ = method_ == Method::Stream ? Method::SaveFirst : Method::Stream;
+            if (row_ == 0) {
+                if (!checking()) {
+                    editor_ = {};
+                    editor_.draft = server_;
+                    card_ = Card::Server;
+                }
+            } else if (row_ == 1) method_ = method_ == Method::Stream ? Method::SaveFirst : Method::Stream;
             else keep_ = !keep_;
         }
         if (page_ == Page::Downloads && count_) {
