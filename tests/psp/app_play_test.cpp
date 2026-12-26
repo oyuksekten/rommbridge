@@ -452,4 +452,56 @@ TEST(play_writes_nothing) {
     for (const auto& [path, file] : before) CHECK(psp.files.files.at(path).data == file.data);
 }
 
+// ---- Settings > "Play with"
+
+TEST(settings_for_play) {
+    Player psp;
+    psp.open_pocket();
+    const std::string page = "Play with";
+    psp.to_tab("Settings").go_to(page);
+    CHECK(label(psp.view(), Key::Ok) == "Open");
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == page && (psp.row_texts() == Strings{"Game Boy Advance"}) && row(psp.view(), "Game Boy Advance").detail == "Ask each time");
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "Game Boy Advance" && psp.row_at_cursor() == "Ask each time");
+    CHECK((psp.row_texts() == Strings{"Ask each time", "GBAdhoc", "RetroArch: gpSP", "RetroArch: mGBA"}));
+    psp.press(Key::Back);
+    CHECK(psp.view().title == page && psp.setting().empty());
+    psp.press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Ok);
+    CHECK(psp.view().title == page && row(psp.view(), "Game Boy Advance").detail == "RetroArch: gpSP" && has(psp.setting(), "gba\tcore gpsp\n"));
+    // Play uses it, and what Play sets is here.
+    psp.home();
+    psp.open_library("Game Boy Advance").to_game("Pocket").press({Key::Ok, Key::Ok});
+    CHECK(psp.wanted()->file.ends_with("gpsp_libretro.PBP"));
+    psp.to_tab("Settings").go_to(page).press({Key::Ok, Key::Ok});
+    psp.go_to("Ask each time").press(Key::Ok);
+    CHECK(row(psp.view(), "Game Boy Advance").detail == "Ask each time" && psp.setting() == "play with 1\n");
+}
+
+TEST(settings_for_play_without_the_program_or_the_stick) {
+    Player psp;
+    psp.put(playFile, "play with 1\nsnes\tcore gone\ngb\tgbadhoc\n");
+    psp.open_pocket();
+    psp.to_tab("Settings").go_to("Play with").press(Key::Ok);
+    // gb isn't on Home.
+    CHECK((psp.row_texts() == Strings{"Game Boy Advance", "gb", "snes"}));
+    CHECK(row(psp.view(), "snes").detail == "RetroArch: gone, isn't there" && row(psp.view(), "gb").detail == "GBAdhoc");
+    psp.press(Key::Back);
+    psp.files.losePowerAt = psp.files.calls + 1;
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "Play with" && psp.message() == away && psp.view().rows.empty());
+    psp.files.restart();
+    psp.press(Key::Back);
+    psp.press(Key::Ok);
+    CHECK(psp.view().rows.size() == 3);
+}
+
+TEST(no_setting_where_the_psp_cannot_start_games) {
+    Player psp;
+    psp.startsGames = false;
+    psp.start();
+    psp.to_tab("Settings");
+    CHECK(!holds_row(psp.view(), "Play with"));
+}
+
 TEST_MAIN

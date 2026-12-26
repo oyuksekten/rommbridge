@@ -558,6 +558,52 @@ inline std::vector<Shot> all_shots() {
         shots.push_back({"play-hangs", end, {.wifi = {}}, {}});
     }
 
+    // ---- Play with
+    {
+        Sample psp;
+        psp.startsGames = true;
+        std::string& all = psp.site.platforms;
+        const size_t at = all.rfind("{\"id\":", all.find("\"slug\":\"gba\"")) + 6;
+        all.replace(at, all.find(',', at) - at, "7");  // the only number for it that the server here knows
+        psp.add("Copper Pocket", 8 * MB, "gba", ".gba");
+        psp.put("ms0:/ROMs/gba/Copper Pocket.gba", "game");
+        psp.put("ms0:/PSP/GAME/GBAdhoc/EBOOT.PBP", "program");
+        const std::string retroArch = "ms0:/PSP/GAME/CAT_EMULATORS/retroarch";
+        const auto core = [&](const std::string& name, const std::string& says, const std::string& endings) {
+            psp.put(retroArch + "/cores/" + name + "_libretro.PBP", "core");
+            psp.put(retroArch + "/info/" + name + "_libretro.info", "corename = \"" + says + "\"\nsupported_extensions = \"" + endings + "\"\n");
+        };
+        core("gpsp", "gpSP", "gba");
+        core("mgba", "mGBA", "gb|gbc|gba");
+        core("snes9x2005", "Snes9x 2005", "sfc|smc");
+        core("snes9x2005_plus", "Snes9x 2005 Plus", "sfc|smc");
+        core("fceumm", "FCEUmm", "nes");
+        core("nestopia", "Nestopia", "nes");
+        core("quicknes", "QuickNES", "nes");
+        core("handy", "Handy", "lnx");
+        psp.start();
+        psp.open_library("Game Boy Advance").to_game("Copper Pocket").press(Key::Ok);
+        keep(psp, "play-choice-of-programs");
+        psp.press(Key::Ok);
+        keep(psp, "play-with");
+        psp.press(Key::Down).press(Key::Select);
+        psp.files.files.erase(retroArch + "/cores/gpsp_libretro.PBP");
+        psp.press(Key::Ok);
+        keep(psp, "play-with-gone");
+        psp.press(Key::Back);
+        psp.to_tab("Settings").go_to("Play with");
+        keep(psp, "settings-play");
+        psp.press(Key::Ok);
+        psp.go_to("Super Nintendo").press(Key::Ok).go_to("RetroArch: Snes9x 2005 Plus").press(Key::Ok);
+        psp.go_to("Game Boy Advance");
+        keep(psp, "play-settings");
+        psp.press(Key::Ok);
+        keep(psp, "play-settings-gone");
+        psp.press(Key::Back);
+        psp.go_to("Nintendo Entertainment System").press(Key::Ok);
+        keep(psp, "play-settings-console");
+    }
+
     // ---- Settings
     {
         Sample psp;

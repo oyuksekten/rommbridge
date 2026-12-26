@@ -6,6 +6,7 @@
 
 using rb::Key;
 using rb::PlayChoices;
+using rb::PlayConsole;
 using rb::Program;
 using Strings = std::vector<std::string>;
 
@@ -93,6 +94,45 @@ TEST(the_page_before_a_game) {
     CHECK(used.empty());
     CHECK(rb::PlayWithPage("Alpha", {.programs = {gpsp}}, "core vba", use).page().message == "RetroArch: vba isn't there now.");
     CHECK(rb::PlayWithPage("Alpha", {.programs = {gpsp}, .others = {adhoc}}, "gbadhoc", use).page().message == "GBAdhoc can't open this file.");
+}
+
+TEST(the_page_in_settings) {
+    std::string chosen;
+    rb::PlaySettingsPage page("ms0:", [&](const PlayConsole& console) { chosen = console.slug; });
+    CHECK(page.waiting() && page.keys().empty() && !page.press(Key::Ok));
+    page.fill({{"gb", "Game Boy", {adhoc, mgba}, ""},
+               {"gba", "Game Boy Advance", {adhoc, gpsp}, "core gpsp"},
+               {"nes", "NES", {gpsp}, ""},
+               {"snes", "SNES", {}, "core snes9x2005"},
+               {"gbc", "Game Boy Color", {mgba}, ""},
+               {"lynx", "Lynx", {}, ""}});
+    CHECK(!page.waiting());
+    CHECK((details(page) == Strings{"Game Boy: Ask each time", "Game Boy Advance: RetroArch: gpSP", "SNES: RetroArch: snes9x2005, isn't there",
+                                    "Game Boy Color: Ask each time"}));
+    page.move(1);
+    press(page, Key::Ok);
+    CHECK(chosen == "gba");
+    page.set("gba", "gbadhoc");
+    CHECK(details(page)[1] == "Game Boy Advance: GBAdhoc" && page.page().cursor == 1);
+    page.set("snes", "");
+    CHECK(details(page).size() == 3);
+    page.fill({});
+    CHECK(page.page().rows.empty() && page.page().message == "No console has more than one program to choose from." && page.keys().empty());
+}
+
+TEST(the_programs_of_one_console) {
+    std::string picked = "nothing";
+    const auto pick = [&](const std::string& id) { picked = id; };
+    rb::PickProgramPage page({"gba", "Game Boy Advance", {adhoc, mgba}, "core mgba"}, pick);
+    CHECK((details(page) == Strings{"Ask each time: ", "GBAdhoc: ", "RetroArch: mGBA: Can turn the PSP off"}) && page.page().cursor == 2);
+    press(page, Key::Ok);
+    CHECK(picked == "core mgba");
+    page.move(-1);
+    page.move(-1);
+    press(page, Key::Ok);
+    CHECK(picked.empty());
+    const rb::PickProgramPage gone({"gba", "Game Boy Advance", {adhoc}, "core gpsp"}, pick);
+    CHECK(gone.page().cursor == 0 && gone.page().message == "RetroArch: gpsp isn't there now.");
 }
 
 TEST_MAIN

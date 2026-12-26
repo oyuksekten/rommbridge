@@ -11,7 +11,7 @@ namespace {
 
 constexpr size_t largestFileOfChoices = 16 << 10;
 constexpr std::string_view firstLine = "play with 1";
-constexpr char canTurnOff[] = "Can turn the PSP off";
+constexpr char askEachTime[] = "Ask each time", canTurnOff[] = "Can turn the PSP off";
 
 std::string path_of_file() { return data_folder() + "/play-with.txt"; }
 
@@ -91,6 +91,69 @@ PlayWithPage::PlayWithPage(const std::string& game, Programs found, const std::s
 OwnPage::Action PlayWithPage::press(Key key) {
     if ((key != Key::Ok && key != Key::Select) || page_.cursor >= programs_.size()) return {};
     return [use = use_, program = programs_[page_.cursor], always = key == Key::Select] { use(program, always); };
+}
+
+// ---- Settings
+
+PlaySettingsPage::PlaySettingsPage(std::string_view drive, std::function<void(const PlayConsole&)> choose) : choose_(std::move(choose)) {
+    page_.title = "Play with";
+    page_.detail = "Settings";
+    page_.message = about_drive("Looking at the memory stick", drive);
+    waiting_ = true;
+}
+
+void PlaySettingsPage::fill(std::vector<PlayConsole> consoles) {
+    consoles_ = std::move(consoles);
+    list();
+    waiting_ = false;
+}
+void PlaySettingsPage::set(const std::string& slug, const std::string& id) {
+    for (PlayConsole& console : consoles_)
+        if (console.slug == slug) console.set = id;
+    list();
+}
+
+void PlaySettingsPage::list() {
+    std::erase_if(consoles_, [](const PlayConsole& console) {
+        return console.set.empty() && console.programs.size() < 2 && std::ranges::none_of(console.programs, &Program::risky);
+    });
+    std::vector<Row> rows;
+    for (const PlayConsole& console : consoles_) {
+        const Program* const program = find(console.programs, console.set);
+        rows.push_back({.text = console.name,
+                        .detail = console.set.empty() ? askEachTime : program ? program->name : program_name(console.set) + ", isn't there"});
+    }
+    page_.shown = 6;  // below the message
+    page_.message = rows.empty() ? "No console has more than one program to choose from." : "The program that Play starts a console's games with.";
+    set_rows(page_, std::move(rows));
+}
+
+OwnPage::Action PlaySettingsPage::press(Key key) {
+    if (key != Key::Ok || page_.cursor >= consoles_.size()) return {};
+    return [choose = choose_, console = consoles_[page_.cursor]] { choose(console); };
+}
+
+PickProgramPage::PickProgramPage(const PlayConsole& console, std::function<void(const std::string&)> pick) : ids_({""}), pick_(std::move(pick)) {
+    page_.title = console.name;
+    page_.detail = "Play with";
+    std::vector<Row> rows = {{askEachTime}};
+    for (const Program& program : console.programs) {
+        rows.push_back(row_of(program));
+        ids_.push_back(program.id);
+    }
+    if (!console.set.empty() && !find(console.programs, console.set)) {
+        page_.message = program_name(console.set) + " isn't there now.";
+        page_.shown = 6;
+    }
+    set_rows(page_, std::move(rows));
+    const auto now = std::ranges::find(ids_, console.set);
+    page_.cursor = now == ids_.end() ? 0 : static_cast<size_t>(now - ids_.begin());
+    scroll(page_);
+}
+
+OwnPage::Action PickProgramPage::press(Key key) {
+    if (key != Key::Ok || page_.cursor >= ids_.size()) return {};
+    return [pick = pick_, id = ids_[page_.cursor]] { pick(id); };
 }
 
 }  // namespace rb

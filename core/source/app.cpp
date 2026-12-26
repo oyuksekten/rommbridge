@@ -3299,6 +3299,7 @@ private:
         own.push_back({whenDoneText, stayOn_.value ? "Stay on" : "Sleep"});
         own.push_back({foldersText, folder_text(with_usual_folders(chosenFolders_).discs) + " and 2 more"});
         if (packCover_) own.push_back({coversText, all_left_text()});
+        if (startsGames_) own.push_back({playText});
         own.push_back({showAllText, showAll ? "On" : "Off"});
         own.push_back({disconnectText});
         own.push_back({.text = "Version", .detail = appVersion, .kind = RowKind::Fact});
@@ -3379,6 +3380,7 @@ private:
         if (key == Key::Ok && on_setting(whenDoneText)) return change(stayOn_, !stayOn_.value, &Work::stay_on);
         if (key == Key::Ok && on_setting(foldersText)) return open_folders();
         if (key == Key::Ok && on_setting(coversText)) return open_covers();
+        if (key == Key::Ok && on_setting(playText)) return open_play_settings();
         if (key == Key::Ok && on_setting(networkText)) return chooseNetwork_();
         if (key == Key::Ok && on_setting(showAllText)) return change(showAll_, !showAll_.value, &Work::show_all);
         if (key == Key::Ok && on_setting(deleteZipsText)) return change(keepZips_, !keepZips_.value, &Work::keep_zips);
@@ -5368,7 +5370,7 @@ private:
                 break;
             case Screen::Settings:
                 if (on_setting(disconnectText)) add(Key::Ok, "Choose");
-                else if (on_setting(coversText)) add(Key::Ok, "Open");
+                else if (on_setting(coversText) || on_setting(playText)) add(Key::Ok, "Open");
                 else if (page.cursor < page.rows.size()) add(Key::Ok, "Change");
                 add(Key::NextTab, "Menu");
                 add(Key::Back, "Home");
@@ -5555,6 +5557,45 @@ private:
         later([this] { save_play_choices(); });  // does nothing when the next line throws
         playChoices_.choose(slug, id);
     }
+    // Those on Home that need a program, and those with a setting.
+    std::vector<PlayConsole> consoles_to_play() const {
+        std::vector<PlayConsole> consoles;
+        const auto add = [&](const std::string& slug, const std::string& name) {
+            if (needs_program(slug) && !std::ranges::contains(consoles, slug, &PlayConsole::slug))
+                consoles.push_back({.slug = slug, .name = name, .set = playChoices_.of(slug)});
+        };
+        for (const Console& console : consoles_) add(console.platform.slug, console.platform.name);
+        for (const std::string& slug : playChoices_.consoles()) add(slug, slug);
+        return consoles;
+    }
+    void open_play_settings() {
+        later([this, visit = ownVisit_] {
+            const bool before = drive_is_there();
+            load_play_choices();
+            std::vector<std::string> slugs;
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                for (const PlayConsole& console : consoles_to_play()) slugs.push_back(console.slug);
+            }
+            auto programs = programs_of(files_, coreInfos_, slugs);
+            const bool there = before && drive_is_there();
+            const std::lock_guard<Lock> guard(lock_);
+            PlaySettingsPage* const shown = own_page<PlaySettingsPage>();
+            if (!shown || visit != ownVisit_) return;
+            if (!there) return shown->fail(about_drive("The " RB_STORAGE " can't be read now.", drive()));
+            std::vector<PlayConsole> consoles = consoles_to_play();
+            for (PlayConsole& console : consoles) console.programs = std::move(programs[console.slug]);
+            shown->fill(std::move(consoles));
+        });
+        own_.push_back(std::make_unique<PlaySettingsPage>(drive(), [this](const PlayConsole& console) {
+            own_.push_back(std::make_unique<PickProgramPage>(console, [this, slug = console.slug](const std::string& id) {
+                set_program(slug, id);
+                close_own();
+                if (PlaySettingsPage* const list = own_page<PlaySettingsPage>()) list->set(slug, id);
+            }));
+        }));
+    }
+
     // Empty when it isn't known.
     std::string console_of(const Rom& rom) const {
         if (!rom.console.empty()) return rom.console;
@@ -6045,6 +6086,7 @@ private:
 #else
     static void ask_for_folders() {}
     static void open_folders() {}
+    static void open_play_settings() {}
     static void find_on_stick(Game&, const Stick*, const BatchPlan&) {}
     static bool saw_all(const Stick*) { return true; }
     void look_at_games_again() { look_for_licences(); }
@@ -6316,6 +6358,7 @@ private:
     static constexpr char whenDoneText[] = "When downloads are done";
     static constexpr char foldersText[] = "Folders";
     static constexpr char coversText[] = "Lists and covers";
+    static constexpr char playText[] = "Play with";
     static constexpr char noConsolesYet[] = "Your consoles aren't loaded yet. Open Home first.";
     static inline const std::string searchAll = "Search all consoles";
 

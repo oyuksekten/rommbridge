@@ -1,5 +1,5 @@
-// Which program starts a retro game on a PSP: what the player has set for each console, with its file, and the page that Play
-// asks with. All but the file's reading and writing needs App's lock.
+// Which program starts a retro game on a PSP: what the player has set for each console, with its file, the page that Play asks with,
+// and those in Settings. All but the file's reading and writing needs App's lock.
 #pragma once
 #ifdef RB_PSP
 #include "own_page.hpp"
@@ -48,6 +48,43 @@ public:
 private:
     std::vector<Program> programs_;
     std::function<void(const Program&, bool)> use_;
+};
+
+// A console in Settings > "Play with".
+struct PlayConsole {
+    std::string slug, name;
+    std::vector<Program> programs = {};  // that are installed for it
+    std::string set = {};                // see PlayChoices::of
+};
+// It waits until fill.
+class PlaySettingsPage final : public OwnPage {
+public:
+    PlaySettingsPage(std::string_view drive, std::function<void(const PlayConsole&)> choose);
+    // Only those are shown for which there is something to choose, or that have a setting.
+    void fill(std::vector<PlayConsole>);
+    void set(const std::string& slug, const std::string& id);
+
+    Keys keys() const override { return consoles_.empty() ? Keys() : Keys{{Key::Ok, "Change"}}; }
+    Action press(Key) override;
+
+private:
+    void list();
+
+    std::vector<PlayConsole> consoles_;
+    std::function<void(const PlayConsole&)> choose_;
+};
+
+// The programs for one of them.
+class PickProgramPage final : public OwnPage {
+public:
+    PickProgramPage(const PlayConsole&, std::function<void(const std::string& id)> pick);
+
+    Keys keys() const override { return {{Key::Ok, "Choose"}}; }
+    Action press(Key) override;
+
+private:
+    std::vector<std::string> ids_;  // one for each row
+    std::function<void(const std::string&)> pick_;
 };
 
 }  // namespace rb
