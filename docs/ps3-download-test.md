@@ -127,12 +127,12 @@ This measures how long Circle can hang. The PS3's name lookup can't be interrupt
 This shows whether an app may turn off the console. It needs no PC, network or `probe.json`, and it never starts by itself.
 
 1. Nothing may be downloading, copying or installing.
-2. If the data folder still has a `probe.json` with `"auto"`, delete it by FTP: the app would start its runs by itself.
-3. Close any FTP connection to the PS3, take out USB drives and mount no game.
-4. Turn HEN on and install `RomMBridgeProbe.pkg`. It takes the place of RomMBridge, which has the same id `RMBR00001`.
+2. Turn HEN on. If the data folder still has a `probe.json` with `"auto"`, delete it by FTP: the app would start its runs by itself.
+3. Install `RomMBridgeProbe.pkg`. It takes the place of RomMBridge, which has the same id `RMBR00001`.
+4. Close any FTP connection to the PS3, take out USB drives and mount no game.
 5. Start "RomMBridge Probe" and choose `Turn off the PS3`: press Up on the first line. Without `probe.json` it is already chosen, and
    the red line about that file is fine. Press Cross and let go of it.
-6. Hold Cross for 3 seconds. The screen counts down, and letting go starts over. Circle goes back.
+6. Hold Cross for 3 seconds. The screen counts down, and letting go starts over. Circle goes back, but only until the 3 seconds are over.
 7. The screen says that the PS3 turns off in about 2 seconds. Then it should turn off by itself: the light on its front turns red and
    stays red. Wait a minute before turning it on again.
 8. If it stays on, press nothing for 15 s. Then the screen shows why, with the number that the call returned. Write it down. Circle
