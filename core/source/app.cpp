@@ -5,6 +5,7 @@
 #include "changes.hpp"
 #include "consoles_page.hpp"
 #include "covers_page.hpp"
+#include "disc_ids.hpp"
 #include "folder_page.hpp"
 #include "game_page.hpp"
 #include "library.hpp"
@@ -517,7 +518,7 @@ public:
     bool holding() const {
         if (!ready()) return false;
         const std::lock_guard<Lock> guard(lock_);
-        return !held_.empty() && !queueRuns_ && !savesCover_ && !savesList_ && !savesNotes_;
+        return !held_.empty() && !queueRuns_ && !savesCover_ && !savesList_ && !savesNotes_ && !savesDiscIds_;
     }
     bool should_sleep() const {
         if (!ready()) return false;
@@ -2464,6 +2465,36 @@ private:
 #endif
     // Where new games go.
     std::string drive() const { return folders_.drive.empty() ? games_drive() : folders_.drive; }
+    // For jobs. Before a look at the drive: the ids that the EBOOTs of these had when they were downloaded.
+    void tell_disc_ids([[maybe_unused]] const std::string& origin, [[maybe_unused]] std::vector<Rom>& roms) {
+#ifdef RB_PSP
+        keep_new_disc_ids();
+        for (Rom& rom : roms) discIds_.tell(origin, rom);
+#endif
+    }
+#ifdef RB_PSP
+    // Those of the downloads that have finished, because the player can remove them from the list. What isn't saved now, because the PSP
+    // is about to sleep or the stick is away, is with the next look.
+    void keep_new_disc_ids() {
+        std::vector<DiscId> fresh;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            fresh = newDiscIds_;
+        }
+        for (const DiscId& one : fresh) discIds_.learn(one);
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            newDiscIds_.erase(newDiscIds_.begin(), newDiscIds_.begin() + static_cast<std::ptrdiff_t>(fresh.size()));
+            if (discIds_.saved() || !held_.empty()) return;
+            savesDiscIds_ = true;  // so that holding waits
+        }
+        struct Done {
+            std::atomic<bool>& saves;
+            ~Done() { saves = false; }
+        } const done{savesDiscIds_};
+        discIds_.save();
+    }
+#endif
     // Asks the server for the ids in the game's EBOOTs, which give their folders their names. For jobs, before place. An
     // EBOOT that can't be asked for keeps the game's name. False when the next one would fail too.
     bool read_disc_ids(Rom& rom, const Account& account) {
@@ -3335,6 +3366,7 @@ private:
             const std::lock_guard<Lock> guard(lock_);
             arrived = arrived_;
         }
+        tell_disc_ids(account_now().origin, roms);
         // With an empty queue this only finds out what is on the drive.
         const Stick* stick = stick_for(roms, false);
         const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick);
@@ -3345,6 +3377,7 @@ private:
             std::optional<Game>& game = loaded.games.emplace_back();
             if (!rom) continue;
             game = Game{.rom = std::move(*rom)};
+            game->rom.files = std::ranges::find(roms, game->rom.id, &Rom::id)->files;  // with their ids
             game->onThisPs3 = std::ranges::contains(here.existing, game->rom.id, &Rom::id);
             find_on_stick(*game, stick, here);
             game->licences = licences_of(game->rom);
@@ -3953,6 +3986,9 @@ private:
                     return was.id == item.id && was.state == State::Ready;
                 })) {
                 if (item.origin == origin) arrived_.insert(item.id);  // of only a licence, this is no game's id
+#ifdef RB_PSP
+                std::ranges::move(disc_ids_of(item), std::back_inserter(newDiscIds_));
+#endif
                 spaceWanted_ = ps3gbaLook_ = ps3gbaGo_ = true;
                 lookAgain = lookAgain || canMakeRoom || item.rom.platformSlug == "ps3";
             }
@@ -4495,15 +4531,17 @@ private:
     // For jobs: where the game is on the stick.
     void look_at_queue_game(int visit) {
         Rom rom;
+        std::string origin;
         bool arrived = false;
         {
             const std::lock_guard<Lock> guard(lock_);
             if (!queueGame_ || visit != queueGame_->visit) return;
             rom = queueGame_->game.rom;
+            origin = queueGame_->origin;
             arrived = queueGame_->origin == account_now().origin && arrived_.contains(std::to_string(rom.id));
         }
         const int id = rom.id;
-        const Looked looked = look_for({std::move(rom)});
+        const Looked looked = look_for({std::move(rom)}, origin);
         const std::lock_guard<Lock> guard(lock_);
         if (!queueGame_ || visit != queueGame_->visit) return;
         looked.tell(queueGame_->game, id);
@@ -4521,8 +4559,9 @@ private:
             if (now != games.end() && (sure || !game.onThisPs3)) take_place(game, now->second);
         }
     };
-    // For jobs. roms: of one server.
-    Looked look_for(std::vector<Rom> roms) {
+    // For jobs. origin: of the server that the roms are from.
+    Looked look_for(std::vector<Rom> roms, const std::string& origin) {
+        tell_disc_ids(origin, roms);
         const Stick* stick = stick_for(roms, false);
         const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick, true);
         Looked looked{.sure = saw_all(stick)};
@@ -4550,7 +4589,7 @@ private:
         }
         if (changed) stickScanned_ = false;
         if (!roms.empty()) {
-            const Looked looked = look_for(std::move(roms));
+            const Looked looked = look_for(std::move(roms), account_now().origin);
             const std::lock_guard<Lock> guard(lock_);
             const auto take = [&](Game& game) { looked.tell(game, game.rom.id); };
             games_.each(take);
@@ -5164,8 +5203,9 @@ private:
     // Only the Jobs thread changes it, with lock_ held, so that thread may read it without. It changes only on a PSP.
     Folders folders_;
 #ifdef RB_PSP
-    // These three are for the Jobs thread.
+    // These are for the Jobs thread.
     Stick stick_{files_};
+    DiscIds discIds_{files_, std::string(data_folder()) + "/eboot-ids.tsv"};
     SavedCovers saved_{files_, std::string(data_folder()) + "/covers", seconds_};  // for any thread, see there
     SavedLists lists_{files_, std::string(data_folder()) + "/lists", seconds_};    // the same
     bool stickScanned_ = false;  // all of it, and nothing is known to have changed since
@@ -5179,6 +5219,7 @@ private:
     std::atomic<bool> savesCover_ = false;  // see Saving; only on a PSP
     std::atomic<bool> savesList_ = false;   // the same on the Jobs thread
     std::atomic<bool> savesNotes_ = false;  // the same for WalkNotes
+    std::atomic<bool> savesDiscIds_ = false;  // the same for DiscIds
     std::atomic<bool> coversAsk_ = false;   // the Covers thread waits for the server
     std::atomic<bool> queueDone_ = false;  // the last run that had something to do ended by itself; only on a PSP
 
@@ -5265,6 +5306,9 @@ private:
     int choiceChanged_ = 0;          // the game whose sizes don't follow leftOut_ yet
     // Ids of the items that finished since this list was opened, until a look at the drive has found out whether they are there.
     std::set<std::string> arrived_;
+#ifdef RB_PSP
+    std::vector<DiscId> newDiscIds_;  // of the downloads that have finished, until discIds_ has them
+#endif
 
     std::optional<Offer> offer_;  // while the summary is open
     // Those that came while their page wasn't on top: that of screen_, which go_to drops, and Downloads.

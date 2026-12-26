@@ -59,6 +59,41 @@ TEST(a_retro_game_with_another_ending_is_here) {
     CHECK(same.files.files.at("ms0:/ROMs/snes/Kid.sfc").data.size() == 1000);
 }
 
+// Its folder has the id that was read from its file, which RomM doesn't give.
+TEST(a_downloaded_eboot_is_here_in_the_library) {
+    enum When { AtOnce, OpenedAgain, Removed, Restarted, RemovedAndRestarted, Deleted };
+    for (const When when : {AtOnce, OpenedAgain, Removed, Restarted, RemovedAndRestarted, Deleted}) {
+        Psp psp;
+        const std::string eboot = an_eboot("ME", "ABCD12345", "Delta");
+        psp.add("Delta", eboot.size(), "psx", ".pbp");
+        psp.serve_as(psp.site.games.back(), eboot);
+        psp.start();
+        psp.open_library("PlayStation").press({Key::Ok, Key::Ok}).download();
+        CHECK(psp.holds("ms0:/PSP/GAME/ABCD12345/EBOOT.PBP") && !row(psp.view(), "Delta").text.empty());
+        if (when == Removed || when == RemovedAndRestarted) {
+            psp.press(Key::Select).go_to("Remove from the list").press(Key::Ok);
+            CHECK(psp.view().total == 0);
+        }
+        if (when == Restarted || when == RemovedAndRestarted) psp.start();
+        else psp.press({Key::Back, Key::Back});  // the game's page, then its list
+        if (when == Deleted) psp.files.files.erase("ms0:/PSP/GAME/ABCD12345/EBOOT.PBP");
+        if (when != AtOnce) {
+            if (when != Restarted && when != RemovedAndRestarted) psp.press(Key::Back);
+            if (when == Deleted) psp.start();
+            psp.open_library("PlayStation");
+        }
+        CHECK(psp.view().cells.at(0).name == "Delta" && psp.view().cells.at(0).onThisPs3 == (when != Deleted));
+        psp.press(Key::Ok);
+        CHECK(has(all_text(psp.view()), "Download again") == (when != Deleted));
+        // The server's fresh answer, without the saved lists.
+        if (when != RemovedAndRestarted) continue;
+        std::erase_if(psp.files.files, [](const auto& file) { return file.first.starts_with(data + "/lists/"); });
+        psp.start();
+        psp.open_library("PlayStation");
+        CHECK(psp.view().cells.at(0).onThisPs3);
+    }
+}
+
 // It finished while the open search had no games yet, and its file is gone when they come.
 TEST(a_search_shows_what_is_on_the_stick) {
     Psp psp;
