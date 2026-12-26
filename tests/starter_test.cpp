@@ -1,5 +1,8 @@
 // How the PS5's installed starter asks to be turned into the app, and how the helper knows it again.
+#include <dlfcn.h>
 #include <sys/ptrace.h>
+#include <sys/syscall.h>
+#include <sys/time.h>
 #include <sys/user.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -20,6 +23,46 @@
 
 using namespace std::chrono_literals;
 using rb::ps5::Helper;
+
+// What this thread gives its sockets. While it counts, each look at its clock takes a millisecond.
+struct Calls {
+    bool counts = false;
+    long looks = 0;
+    int limits = 0, zeros = 0, connects = 0, connectsWithoutLimit = 0;
+};
+static thread_local Calls calls;
+
+template <typename Function>
+static Function* real(const char* name) {
+    return reinterpret_cast<Function*>(dlsym(RTLD_NEXT, name));
+}
+
+extern "C" int clock_gettime(clockid_t clock, timespec* time) noexcept {
+    const auto result = static_cast<int>(syscall(SYS_clock_gettime, clock, time));
+    if (calls.counts) {
+        const long nanoseconds = time->tv_nsec + ++calls.looks * 1'000'000;
+        time->tv_sec += nanoseconds / 1'000'000'000;
+        time->tv_nsec = nanoseconds % 1'000'000'000;
+    }
+    return result;
+}
+
+extern "C" int setsockopt(int socket, int level, int name, const void* value, socklen_t size) noexcept {
+    if (calls.counts && (name == SO_SNDTIMEO || name == SO_RCVTIMEO)) {
+        const auto* time = static_cast<const timeval*>(value);
+        ++calls.limits;
+        if (time->tv_sec <= 0 && time->tv_usec <= 0) ++calls.zeros;
+    }
+    return real<decltype(setsockopt)>("setsockopt")(socket, level, name, value, size);
+}
+
+extern "C" int connect(int socket, const sockaddr* address, socklen_t size) {
+    if (calls.counts) {
+        ++calls.connects;
+        if (calls.limits < 2 * calls.connects) ++calls.connectsWithoutLimit;
+    }
+    return real<decltype(connect)>("connect")(socket, address, size);
+}
 
 static const std::string good = "pid=123&version=abc1234+&modules=Net:80020002,Keyboard:8002000d";
 
@@ -62,6 +105,25 @@ TEST(the_desk_rests_after_a_failure) {
     CHECK(desk.answer(good) == "busy\n");
     std::this_thread::sleep_for(1050ms);
     CHECK(desk.answer(good) != "busy\n");
+}
+
+TEST(a_closed_desk_tells_nobody_to_wait) {
+    rb::StarterDesk desk([] { return 1; });
+    CHECK(!desk.close());
+    CHECK(desk.answer(good) == "busy\n" && !desk.wait(0ms));
+    desk.done(true);
+    CHECK(desk.answer(good) == "busy\n");
+    // One that came just before.
+    rb::StarterDesk late([] { return 1; });
+    late.answer(good);
+    CHECK(late.close() && !late.wait(0ms) && late.answer(good) == "busy\n");
+}
+
+TEST(a_line_that_comes_too_often_is_left_out) {
+    rb::Seldom line(60s);
+    const std::chrono::steady_clock::time_point begin{};
+    CHECK(line.due(begin) && !line.due(begin) && !line.due(begin + 59s));
+    CHECK(line.due(begin + 60s) && !line.due(begin + 61s) && line.due(begin + 500s));
 }
 
 TEST(the_desk_takes_nobody_without_a_random_number) {
@@ -138,6 +200,25 @@ TEST(the_starter_does_not_wait_longer_than_allowed) {
     CHECK(silent(port));  // nobody there
 }
 
+TEST(no_call_of_the_starter_is_without_a_time_limit) {
+    uint16_t port = 0;
+    const int nobody = rb::listen_here(port);
+    close(nobody);
+    int connects = 0, zeros = 0, unlimited = 0;
+    for (int milliseconds = 1; milliseconds <= 40; ++milliseconds) {
+        calls = {};
+        calls.counts = true;
+        rb::ps5::ask_helper(port, 4321, "1", "", milliseconds);
+        calls.counts = false;
+        connects += calls.connects;
+        zeros += calls.zeros;
+        unlimited += calls.connectsWithoutLimit;
+    }
+    CHECK(connects > 0);
+    CHECK(zeros == 0);  // for the system this is no limit at all
+    CHECK(unlimited == 0);
+}
+
 TEST(a_strange_answer_is_no_yes) {
     uint16_t port = 0;
     const int listener = rb::listen_here(port);
@@ -205,6 +286,16 @@ TEST(another_process_is_left_alone) {
     CHECK(refused([](auto&, auto& m) { m.magic = 0; }) && refused([](auto&, auto& m) { m.nonce = 1; }));
     CHECK(refused([](auto& r, auto& m) { m.from = 0, m.to = UINT64_MAX, m.after = UINT64_MAX, r.rip = 5; }));
     CHECK(refused([](auto&, auto& m) { m.after = 0; }) && refused([](auto&, auto& m) { m.after = 0x100000; }));
+}
+
+TEST(the_process_that_has_the_app_is_known_until_another_gets_its_number) {
+    const rb_process none{}, app{123, 5'000'001};
+    CHECK(rb_is_same_process(&app, 123, 5'000'001));
+    CHECK(!rb_is_same_process(&app, 124, 5'000'001) && !rb_is_same_process(&app, 123, 5'000'002));
+    CHECK(!rb_is_same_process(&none, 123, 5'000'001) && !rb_is_same_process(&none, 0, 0));
+    // When the system didn't say one of the starts, better leave it alone.
+    const rb_process unknown{123, 0};
+    CHECK(rb_is_same_process(&app, 123, 0) && rb_is_same_process(&unknown, 123, 5'000'001));
 }
 
 TEST(the_mark_ends_by_itself) {

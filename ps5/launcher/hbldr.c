@@ -23,7 +23,8 @@ along with this program; see the file COPYING. If not, see
    state start anew each time; no launch begins while the one before it hasn't answered; an ended process is waited for, so that
    none stays in the list as dead; a process that isn't ours and can't be let go within 10 seconds is kept in a list and tried
    again (hbldr_release_held), instead of a wait without an end; the ELF can also go into our own installed starter, which waits for
-   it (hbldr_take_over, starter_mark.h). */
+   it (hbldr_take_over, starter_mark.h); before the SDK's kernel functions are used for a process, its place in the kernel is looked up
+   anew (proc_entry.h); a process is only ended while we hold it; without its rights the app isn't started. */
 
 #include <errno.h>
 #include <pthread.h>
@@ -48,6 +49,7 @@ along with this program; see the file COPYING. If not, see
 
 #include "elfldr.h"
 #include "hbldr.h"
+#include "proc_entry.h"
 #include "pt.h"
 #include "starter_mark.h"
 
@@ -109,6 +111,9 @@ static int old_count;
 /* Processes that aren't ours and are still traced by us. */
 static pid_t held[HELD_MAX];
 static int held_count;
+
+/* The starter that has the app now, or had it last. */
+static rb_process taken;
 
 /* When waitpid gives up, in monotonic milliseconds; 0: never. */
 static int64_t wait_deadline;
@@ -238,6 +243,22 @@ end_process(pid_t pid) {
     }
     usleep(10000);
   }
+}
+
+
+/**
+ * After a failed load. What we still trace, or have to wait for, can't have
+ * lost its pid to another process. Anything else has ended already.
+ **/
+static void
+end_held_process(pid_t pid) {
+  int status = 0;
+  pid_t r = __real_waitpid(pid, &status, WNOHANG);
+
+  if((r < 0 && errno != EINTR) || (r > 0 && (WIFEXITED(status) || WIFSIGNALED(status)))) {
+    return;
+  }
+  end_process(pid);
 }
 
 
@@ -652,8 +673,14 @@ break_at(pid_t pid, intptr_t addr) {
 static int
 put_app(pid_t pid, uint8_t* elf, const char* progname, int stdio,
 	const char* cwd, char** envp, const char** why) {
-  bigapp_set_argv0(pid, progname);
-  elfldr_raise_privileges(pid);
+  if(bigapp_set_argv0(pid, progname)) {
+    printf("The app doesn't get its path\n"); // ours doesn't use it
+  }
+  if(elfldr_raise_privileges(pid)) {
+    *why = "it couldn't get the rights that it needs";
+    return -1;
+  }
+  // These say themselves what failed. The app starts without them too.
   elfldr_set_procname(pid, basename(progname));
   elfldr_set_environ(pid, envp);
   elfldr_set_cwd(pid, cwd);
@@ -741,10 +768,14 @@ hbldr_launch(const char* cwd, const char* path, uint8_t* elf, int stdio,
   }
 
   wait_deadline = now_ms() + LOAD_SECONDS * 1000;
-  err = bigapp_replace(pid, elf, path, stdio, cwd, envp, why);
+  if((err=rb_find_process(pid))) {
+    *why = "the new process wasn't found in the kernel";
+  } else {
+    err = bigapp_replace(pid, elf, path, stdio, cwd, envp, why);
+  }
   wait_deadline = 0;
   if(err) {
-    end_process(pid);
+    end_held_process(pid);
     return -1;
   }
 
@@ -752,13 +783,32 @@ hbldr_launch(const char* cwd, const char* path, uint8_t* elf, int stdio,
 }
 
 
+// ki_start is between these two, which are where find_pid reads them on the console.
+_Static_assert(offsetof(struct kinfo_proc, ki_pid) == 72 && offsetof(struct kinfo_proc, ki_comm) == 447, "kinfo_proc");
+
+
+/* When the process was started, in microseconds. 0: the system doesn't say. */
+static uint64_t
+start_of(pid_t pid) {
+  int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+  struct kinfo_proc info = {0};
+  size_t size = sizeof(info);
+
+  if(sysctl(mib, 4, &info, &size, 0, 0) || info.ki_pid != pid) {
+    return 0;
+  }
+
+  return (uint64_t)info.ki_start.tv_sec * 1000000 + info.ki_start.tv_usec;
+}
+
+
 int
-hbldr_is_starter(pid_t pid) {
+hbldr_is_free_starter(pid_t pid) {
   char title[15];
 
   title_of(pid, title);
 
-  return rb_is_starter_title(title);
+  return rb_is_starter_title(title) && !rb_is_same_process(&taken, pid, start_of(pid));
 }
 
 
@@ -790,13 +840,17 @@ check_starter(pid_t pid, uint64_t nonce, rb_mark* mark) {
 
 
 /**
- * The SDK's start code takes the C library from module 2 without looking at
- * its name, and what isn't there it can't call.
+ * After the stop, before the SDK's kernel functions are used for the starter
+ * and before anything is changed. The SDK's start code takes the C library from
+ * module 2 without looking at its name, and what isn't there it can't call.
  **/
 static const char*
 check_modules(pid_t pid) {
   uint32_t libc = 0;
 
+  if(rb_find_process(pid)) {
+    return "the starter wasn't found in the kernel";
+  }
   if(!pt_resolve(pid, "HoLVWNanBBc")) { // getpid
     return "the starter's libkernel wasn't found";
   }
@@ -817,6 +871,7 @@ hbldr_take_over(pid_t pid, uint64_t nonce, const char* cwd, const char* path,
   int64_t until = now_ms() + MARK_SECONDS * 1000;
   int ours = 0, err = -1;
   rb_mark mark = {0};
+  uint64_t start;
   struct reg r;
 
   if(hbldr_release_held()) {
@@ -826,8 +881,8 @@ hbldr_take_over(pid_t pid, uint64_t nonce, const char* cwd, const char* path,
 
   // The answer to the starter and this can come in any order, so it may not be at its mark yet.
   for(;;) {
-    if(!hbldr_is_starter(pid)) {
-      *why = "it isn't our starter, or has ended";
+    if(!hbldr_is_free_starter(pid)) {
+      *why = "it isn't a waiting starter, or has ended";
       return -1;
     }
     wait_deadline = now_ms() + ATTACH_SECONDS * 1000;
@@ -847,6 +902,7 @@ hbldr_take_over(pid_t pid, uint64_t nonce, const char* cwd, const char* path,
     usleep(50000);
   }
 
+  start = start_of(pid);
   wait_deadline = now_ms() + LOAD_SECONDS * 1000;
   // Where the app returns to: not into the loop, which would go on as if nobody had come.
   if(pt_getregs(pid, &r)) {
@@ -861,8 +917,11 @@ hbldr_take_over(pid_t pid, uint64_t nonce, const char* cwd, const char* path,
   }
   wait_deadline = 0;
   if(err) {
-    end_process(pid);
+    end_held_process(pid);
+    return -1;
   }
+  // It still has the starter's title, so without this any program could have it stopped again and again.
+  taken = (rb_process){pid, start};
 
-  return err;
+  return 0;
 }

@@ -5,7 +5,7 @@ PREFIX := $(REPO)/ps5/prefix
 CC     := $(PS5_PAYLOAD_SDK)/bin/prospero-clang
 CXX    := $(PS5_PAYLOAD_SDK)/bin/prospero-clang++
 
-LAUNCHER := $(addprefix ps5/launcher/,elfldr.c hbldr.c open_app.c pt.c starter_mark.c whole_elf.c)
+LAUNCHER := $(addprefix ps5/launcher/,elfldr.c hbldr.c open_app.c proc_entry.c pt.c starter_mark.c whole_elf.c)
 HELPER := ps5/helper/main.cpp ps5/helper/system_ps5.cpp ps5/helper/roots.S $(LAUNCHER) \
           $(addprefix core/source/,http.cpp sfo.cpp text.cpp url.cpp) \
           $(addprefix core/install/,hello_client.cpp hello_server.cpp helper_start.cpp package.cpp probe_log.cpp probe_steps.cpp starter_desk.cpp stream_server.cpp)
@@ -23,9 +23,13 @@ NET := -lcurl -lmbedtls -lmbedx509 -lmbedcrypto
 helper: helper.elf
 test-app: test-app.elf
 # waitpid gets a deadline: see launcher/hbldr.c.
-helper.elf: $(call objects,$(HELPER))
-	$(CXX) -o $@ $^ -L$(PREFIX)/lib -Wl,--wrap=waitpid -Wl,-Map=helper.map $(NET) -ljson-c -lSceUserService -lSceSystemService \
-	    -lSceNet -lkernel_sys -lpthread
+helper.elf: $(call objects,$(HELPER)) helper-crt1.o
+	$(CXX) -nostartfiles -Wno-unused-command-line-argument -o $@ $^ -L$(PREFIX)/lib -Wl,--wrap=waitpid -Wl,-Map=helper.map \
+	    $(NET) -ljson-c -lSceUserService -lSceSystemService -lSceNet -lkernel_sys -lpthread
+# The SDK's start code with its table of processes visible, for launcher/proc_entry.c. Its size is that of rb_proc_entry[100].
+helper-crt1.o: $(PS5_PAYLOAD_SDK)/target/lib/crt1.o
+	$(PS5_PAYLOAD_SDK)/bin/prospero-nm -S $< | grep -q ' 0000000000000640 b proc_cache$$'
+	$(PS5_PAYLOAD_SDK)/bin/prospero-objcopy --globalize-symbol=proc_cache $< $@
 test-app.elf: $(call objects,$(APP))
 	$(CXX) -o $@ $^ -L$(PREFIX)/lib -Wl,-Map=test-app.map -lSDL2 $(NET) -lSceVideoOut -lScePad -lSceUserService -lSceSystemService \
 	    -lSceAudioOut -lSceImeDialog -lSceKeyboard -lSceSysmodule -lSceNet -lkernel_sys -lpthread
@@ -33,7 +37,7 @@ test-app.elf: $(call objects,$(APP))
 # Copied and unchanged, or hardly.
 shared/%: WARNINGS := -w
 ps5/launcher/elfldr.c.o ps5/launcher/pt.c.o: WARNINGS := -Wall -Werror
-ps5/launcher/hbldr.c.o ps5/launcher/starter_mark.c.o ps5/launcher/whole_elf.c.o: WARNINGS := -Wall -Werror
+ps5/launcher/hbldr.c.o ps5/launcher/proc_entry.c.o ps5/launcher/starter_mark.c.o ps5/launcher/whole_elf.c.o: WARNINGS := -Wall -Werror
 ps5/helper/main.cpp.o: FLAGS += -DRB_VERSION=\"$(VERSION)\"
 $(filter %.cpp.o,$(OBJECTS)): %.cpp.o: $(REPO)/%.cpp
 	@mkdir -p $(dir $@)

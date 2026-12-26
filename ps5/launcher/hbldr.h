@@ -36,9 +36,10 @@ pid_t hbldr_launch(const char* cwd, const char* path, uint8_t* elf, int stdio,
 
 
 /**
- * Whether this process has the title id of our installed starter.
+ * Whether this process has the title id of our installed starter and isn't the
+ * one that has the app already.
  **/
-int hbldr_is_starter(pid_t pid);
+int hbldr_is_free_starter(pid_t pid);
 
 
 /**

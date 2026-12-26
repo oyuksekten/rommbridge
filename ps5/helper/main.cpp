@@ -78,6 +78,7 @@ struct Helper {
     std::string key, token;
     std::vector<std::string> secrets;
     StarterDesk desk{random_number};
+    Seldom strangers{60s};
     std::atomic<bool> stop{false}, ended{false};
     std::thread watcher;  // runs watch_the_end
     bool rightsLost = false;
@@ -92,6 +93,15 @@ struct Helper {
 
     // The starter said that it is there. What it says of itself is only for the log: the launcher looks at the process.
     void open_in_starter(Log& log, const StarterRequest& request) {
+        // Any program on the console can ask as often as it likes: nothing on the screen, and few lines.
+        if (!is_free_starter(request.pid)) {
+            if (strangers.due(std::chrono::steady_clock::now()))
+                log.say("starter", "process " + std::to_string(request.pid) +
+                                       " isn't a starter that waits, so it was left alone. More of these within a minute aren't written here");
+            desk.done(false);
+            note_rights(log);
+            return;
+        }
         log.say("starter", "version " + request.version + " asks for the test app, process " + std::to_string(request.pid) +
                                (request.modules.empty() ? "" : ", modules that it couldn't load: " + request.modules));
         const char* const why = put_app_into_starter(ps5::testAppPath, request.pid, request.nonce);
@@ -170,7 +180,9 @@ struct Helper {
             busy(log);
             if (const std::optional<StarterRequest> request = desk.wait(500ms)) open_in_starter(log, *request);
         }
+        const bool late = desk.close().has_value();
         log.say("end", "the stop file came");
+        if (late) log.say("starter", "one asked for the test app just before the end, so it didn't get it");
         stop = true;
         let_go(log);
         try {

@@ -32,8 +32,12 @@ bool limit(int socket, int milliseconds) {
 
 // The whole answer, up to the end of the connection. False when there is none in this time.
 bool talk(int socket, uint16_t port, const char* question, char* answer, size_t size, int64_t end) {
-    const auto left = [&] { return static_cast<int>(end - now_milliseconds()); };
-    if (left() <= 0 || !without_signals(socket) || !limit(socket, left())) return false;
+    // The time that is left for the next call. One look at the clock: a limit of 0 would be none.
+    const auto limited = [&] {
+        const auto left = static_cast<int>(end - now_milliseconds());
+        return left > 0 && limit(socket, left);
+    };
+    if (!without_signals(socket) || !limited()) return false;
     sockaddr_in address{};
 #ifdef __FreeBSD__
     address.sin_len = sizeof address;
@@ -43,13 +47,14 @@ bool talk(int socket, uint16_t port, const char* question, char* answer, size_t 
     address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (connect(socket, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0) return false;
     for (size_t done = 0, all = strlen(question); done < all;) {
+        if (!limited()) return false;
         const ssize_t sent = send(socket, question + done, all - done, sendFlags);
         if (sent > 0) done += static_cast<size_t>(sent);
-        else if (sent == 0 || errno != EINTR || left() <= 0) return false;
+        else if (sent == 0 || errno != EINTR) return false;
     }
     size_t have = 0;
     while (have + 1 < size) {
-        if (left() <= 0 || !limit(socket, left())) return false;
+        if (!limited()) return false;
         const ssize_t got = recv(socket, answer + have, size - 1 - have, 0);
         if (got == 0) break;
         if (got > 0) have += static_cast<size_t>(got);

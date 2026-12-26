@@ -74,6 +74,7 @@ From the branch `ps5-app`, commit `4822f83a3016589c1a6f89b8e62688f5e9c46456`.
 | `ps5/launcher/elfldr.c`, `elfldr.h`, `pt.c`, `pt.h` | same path | no; first from ps5-payload-dev/websrv, commit `7748df9d2a43822a5ebfda149f43d4f2696d640b` |
 | `ps5/launcher/hbldr.c`, `hbldr.h` | same path | for a program that goes on running and launches again, and for our own starter: the note at its top says what; first from the same websrv |
 | `ps5/launcher/open_app.c`, `whole_elf.c` | `ps5/launcher/main.c` | a function instead of a program; puts the program's rights back |
+| `ps5/launcher/proc_entry.c`, `proc_entry.h` | none | ours; the table's form is that of `proc_cache` in `crt/kernel.c` of ps5-payload-dev/sdk v0.50 |
 | `ps5/helper/system_ps5.cpp` | `ps5/launcher/main.c` | new; only the notification's struct and call are the original's |
 | `ps5/test-app/main.cpp` | `ps5/screen-test/main.cpp` | new; the start of the picture, the controller and the end follow the original |
 | `ps5/Makefile`, `ps5/build.sh` | same path | rewritten: other programs, warnings are errors; no keys, secrets, engine or updates |

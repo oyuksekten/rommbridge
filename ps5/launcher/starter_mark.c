@@ -14,6 +14,12 @@ rb_is_starter_title(const char* title) {
 
 
 int
+rb_is_same_process(const rb_process* known, int pid, uint64_t start) {
+  return known->pid && known->pid == pid && (!known->start || !start || known->start == start);
+}
+
+
+int
 rb_registers_have_mark(const rb_registers* registers, uint64_t nonce) {
   return nonce && registers->r12 == RB_STARTER_MAGIC && registers->r13 == nonce;
 }

@@ -29,6 +29,15 @@ typedef struct rb_registers {
 
 int rb_is_starter_title(const char* title);
 
+// A process, also when its number has got a new owner later. start: in microseconds. 0: the system didn't say.
+typedef struct rb_process {
+    int pid;
+    uint64_t start;
+} rb_process;
+
+// With a start that isn't known, the same number counts as the same process.
+int rb_is_same_process(const rb_process* known, int pid, uint64_t start);
+
 // Whether rbx is worth following: a stranger's register can be anything.
 int rb_registers_have_mark(const rb_registers* registers, uint64_t nonce);
 

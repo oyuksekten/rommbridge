@@ -47,7 +47,7 @@ std::optional<std::string> StarterDesk::answer(std::string_view query) {
     std::optional<StarterRequest> request = read_starter_request(query);
     if (!request) return {};
     const std::lock_guard guard(mutex_);
-    if (request_ || taken_ || std::chrono::steady_clock::now() < closedUntil_ || !(request->nonce = random_())) return "busy\n";
+    if (closed_ || request_ || taken_ || std::chrono::steady_clock::now() < closedUntil_ || !(request->nonce = random_())) return "busy\n";
     char text[32];
     std::snprintf(text, sizeof text, "wait %016llx\n", static_cast<unsigned long long>(request->nonce));
     request_ = std::move(request);
@@ -66,6 +66,18 @@ void StarterDesk::done(bool good) {
     const std::lock_guard guard(mutex_);
     taken_ = false;
     if (!good) closedUntil_ = std::chrono::steady_clock::now() + quiet;
+}
+
+std::optional<StarterRequest> StarterDesk::close() {
+    const std::lock_guard guard(mutex_);
+    closed_ = true;
+    return std::exchange(request_, std::nullopt);
+}
+
+bool Seldom::due(std::chrono::steady_clock::time_point now) {
+    if (last_ && now - *last_ < pause_) return false;
+    last_ = now;
+    return true;
 }
 
 }  // namespace rb

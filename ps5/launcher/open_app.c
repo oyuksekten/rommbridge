@@ -182,8 +182,7 @@ take_over(const char* path, int pid, uint64_t nonce) {
   uint8_t* elf;
   int err;
 
-  // First, because it costs little: the request can come from anybody.
-  if(!hbldr_is_starter(pid)) {
+  if(!hbldr_is_free_starter(pid)) {
     return "A program that isn't our starter asked for the app";
   }
   if(folder_of(path, dir)) {
@@ -200,6 +199,22 @@ take_over(const char* path, int pid, uint64_t nonce) {
   }
 
   return 0;
+}
+
+
+int
+is_free_starter(int pid) {
+  int is;
+
+  // Then put_app_into_starter says what is wrong.
+  if(read_rights()) {
+    return 1;
+  }
+  kernel_set_ucred_authid(getpid(), LAUNCHER_AUTHID);
+  is = hbldr_is_free_starter(pid);
+  put_rights_back();
+
+  return is;
 }
 
 
