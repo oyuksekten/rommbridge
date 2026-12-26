@@ -284,6 +284,9 @@ TEST(damage_is_noted_and_mended_once) {
             while (drive.lists->remove_old()) {}
             CHECK(drive.since().empty() && drive.holds(game(2)));
         }
+        CHECK(drive.save({game(3)}, "y") == Result::Ok && drive.since().empty() && drive.holds(game(3)));  // too early
+        drive.start();
+        CHECK(drive.since().empty() && drive.holds(game(3)));
         CHECK(drive.lists->mend(home, 10) == Result::Ok && drive.since().empty());
         drive.start();
         CHECK(drive.since().empty() && drive.holds(game(2)) && drive.holds(game(395, 1, 100)));

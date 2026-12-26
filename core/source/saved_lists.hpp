@@ -56,7 +56,7 @@ public:
     std::string since(const std::string& origin, int console);
     // One for each id. Nothing where the copy has none that can be used.
     std::vector<std::optional<Rom>> games(const std::string& origin, int console, const std::vector<int>& ids);
-    // since: what holds once all of them are saved; empty when it stays as it is.
+    // since: what holds once all of them are saved; empty when it stays as it is, as it also does before mend.
     // unread: games that the server can't give. An older record of them must not stay.
     Result save_games(const std::string& origin, int console, const std::vector<Rom>&, const std::string& since = {},
                       const std::vector<int>& unread = {});

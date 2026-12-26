@@ -377,20 +377,16 @@ TEST(the_changes_wait_for_a_download) {
     CHECK(psp.site.count(newer) > now + 5);
 }
 
-// The look at the free space isn't lost when a list opens in the same moment.
+// The look at the free space isn't lost when a list is compared with the server's in the same moment.
 TEST(the_free_space_is_looked_up_behind_a_list) {
     Shelves psp;
     psp.visit();
-    psp.press(Key::Back);
-    psp.files.space = 5'500'000'000;
-    for (int i = 0; i < 3; ++i) psp.app->key(Key::NextTab);  // past Downloads and back
-    CHECK(psp.view().kind == Kind::Home);
-    psp.app->key(Key::Ok);
+    psp.files.space = 5ull << 30;
+    psp.app->network_back();
+    psp.app->key(Key::Downloads);
+    for (int i = 0; i < 3 && psp.view().title != "Settings"; ++i) psp.app->key(Key::NextTab);
     psp.settle();
-    CHECK(psp.view().kind == Kind::Library && psp.name() == "Game 1000");
-    psp.files.space = 0;
-    psp.press(Key::Ok);
-    CHECK(has(psp.view().bar, "5.1 GB free"));
+    CHECK(psp.view().title == "Settings" && psp.view().detail.starts_with("5"));
 }
 
 // A scan of the server gives many games one time. They are asked for once, or a second time when that time was perhaps not over.
@@ -869,6 +865,25 @@ TEST(a_list_that_is_short_of_memory) {
         CHECK(psp.view().total == 61 && psp.view().bar.empty());
         psp.to_game("Game 1001b");
         CHECK(psp.name() == "Game 1001b");
+    }
+}
+
+TEST(many_changes_that_are_short_of_memory) {
+    for (int good = 0, failed = 1; failed; good += 1 + good / 4) {
+        Shelves psp(130);
+        psp.visit();
+        psp.down(30);
+        psp.change_all(40);
+        psp.restart().begin_library();
+        {
+            const ShortMemory memory(good, 2000);
+            for (int i = 0; i < 80; ++i) psp.app->work(Worker::Jobs) || psp.app->work(Worker::Covers);
+            failed = ShortMemory::failed();
+        }
+        psp.visit();
+        psp.go_offline();
+        psp.visit();
+        CHECK(psp.others(100, "x").empty());
     }
 }
 

@@ -308,10 +308,12 @@ SavedLists::Result SavedLists::save_games(const std::string& origin, int console
         if (data.size() > longest_) data.clear();  // an older one of it must not stay
         records.push_back({key, std::move(data)});
     }
-    if (!since.empty()) records.push_back({key_for(sinceName, since), since});  // the last, so that it is never there without the games
-    if (records.empty()) return Result::Ok;
+    const std::string shelf = std::to_string(console);
     const std::lock_guard<Lock> guard(lock_);
-    return parts_.save_all(origin, std::to_string(console), records, 0);
+    // The last, so that it is never there without the games. With gaps it can't be true: another program has damaged the files since
+    // the changes were first asked for.
+    if (!since.empty() && !parts_.has_gaps(origin, shelf)) records.push_back({key_for(sinceName, since), since});
+    return records.empty() ? Result::Ok : parts_.save_all(origin, shelf, records, 0);
 }
 
 SavedLists::Result SavedLists::mend(const std::string& origin, int console) {
