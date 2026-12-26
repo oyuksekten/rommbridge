@@ -10,6 +10,7 @@ if [ ! -f /out/linux/lib/libSDL2.a ]; then
     cmake --build /tmp/native-sdl --target install -j6
 fi
 python3 /work/ps5/standalone/make-fonts.py /work/shared/fonts fonts.hpp
+cp fonts.hpp /out/fonts.hpp
 echo '#define RB_VERSION "PC simulation"' > version.hpp
 for variant in offline check; do
 flags=()

@@ -126,6 +126,22 @@ responsive, retries work and pairing stays unavailable. The separate heartbeat t
 local HTTPS fixture and substitute the PS5 HTTP functions. Native certificate rejection still needs hardware
 verification.
 
+### SDL read-only library
+
+Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
+(01.000.017, **RomMBridge Library**). This is a separate build for the same test tile.
+The HTTPS-only package remains available. After the version check, Triangle on the
+server row starts pairing. Follow **Pair and browse** below. Use a test account and
+keep the approval screen private. The PS5 keyboard's Search action submits a library
+query. Hold L1 while opening search for the controller editor. Disconnect from the
+connected Home screen with Circle then Square before closing the app.
+
+For the offline simulation run `bash /work/tests/ps_sdl_frames.sh` in `rb-ps5-starter:1`,
+then `bash /work/tests/ps_sdl_library.sh` in `sb-hosttest:local`, both with networking
+disabled, the repository mounted read-only at /work and the same private /out directory.
+The latter drives SDL through pairing, shelves, search, file details and token revocation
+using the loopback server. No approval on a real server is needed for the tests.
+
 ### Isolated controller test
 
 `bash ps5/build.sh controller` builds `out/ps5/RomMBridgeController.pkg` (01.000.011). This is a

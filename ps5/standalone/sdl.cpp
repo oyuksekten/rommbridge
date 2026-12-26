@@ -1,10 +1,17 @@
-// SDL comparison with an optional read-only version check. Keep the shared TV screens and the same pixel format as the preview.
+// SDL presentation for the offline, version check and read-only library builds.
 #define SDL_MAIN_HANDLED
 #include <SDL2/SDL.h>
 #include "canvas.hpp"
 #include "sdl_memory.hpp"
 #include "version.hpp"
-#ifdef RB_PS_VERSION_ONLY
+#ifdef RB_PS_LIBRARY
+#include "session.hpp"
+#include "shared/ui/ps/tv_paint.hpp"
+#endif
+#if defined(RB_PS_VERSION_ONLY) || defined(RB_PS_LIBRARY)
+#define RB_SDL_NETWORK
+#endif
+#ifdef RB_SDL_NETWORK
 #include "heartbeat.hpp"
 #include "system_keyboard.hpp"
 #include <atomic>
@@ -56,39 +63,74 @@ Key key(Uint8 b) {
     }
 }
 
-#ifdef RB_PS_VERSION_ONLY
+#ifdef RB_SDL_NETWORK
 constexpr bool offline = false;
 #else
 constexpr bool offline = true;
 #endif
 struct App {
-#ifdef RB_PS_VERSION_ONLY
+#ifdef RB_SDL_NETWORK
     // The native app lives until process exit. Only the frame loop mutates Screens.
     SystemKeyboard keyboard{};
     Uint32 resume_at = 0;
     bool settling = false;
     ServerAddress target{};
     CheckResult reply{};
+#ifdef RB_PS_LIBRARY
+    rb::tv::Browser browser{};
+    rb::tv::Session session{};
+    rb::tv::Request request{};
+    rb::tv::Answer answer{};
+    bool library_job = false;
+#endif
     std::atomic<bool> completed{false};
     static void* check_server(void* arg) noexcept {
         auto& app = *static_cast<App*>(arg);
-        app.reply = heartbeat(app.target);
+#ifdef RB_PS_LIBRARY
+        if (app.library_job) app.answer = app.session.perform(app.request);
+        else
+#endif
+            app.reply = heartbeat(app.target);
         app.completed.store(true, std::memory_order_release);
         return nullptr;
     }
-    void update_check() {
+    void update_network([[maybe_unused]] unsigned now) {
         if (completed.exchange(false, std::memory_order_acquire)) {
-            screens.checked(reply);
+#ifdef RB_PS_LIBRARY
+            if (library_job) {
+                browser.accept(answer, now);
+                answer = {};
+            } else
+#endif
+                screens.checked(reply);
             dirty = true;
         }
+#ifdef RB_PS_LIBRARY
+        if (browser.tick(now)) dirty = true;
+        if (browser.active()) {
+            if (!browser.take(request, now)) return;
+            library_job = true;
+        } else {
+            if (!screens.take_check(target)) return;
+            library_job = false;
+        }
+#else
         if (!screens.take_check(target)) return;
+#endif
         pthread_t thread{};
         if (pthread_create(&thread, nullptr, check_server, this) == 0) pthread_detach(thread);
+#ifdef RB_PS_LIBRARY
+        else if (library_job) browser.worker_failed();
+#endif
         else screens.checked({CheckState::Unavailable});
         dirty = true;
     }
 #endif
+#ifdef RB_PS_LIBRARY
+    Screens screens{true, true};
+#else
     Screens screens{true, false};
+#endif
     SDL_GameController* pad = nullptr;
     SDL_JoystickID id = -1;
     bool focused = true, confirming = false, dirty = true;
@@ -102,19 +144,27 @@ struct App {
         triggers[0] = triggers[1] = false;
     }
     void tick(unsigned now) {
-#ifdef RB_PS_VERSION_ONLY
-        if (keyboard.poll(screens)) {
+#ifdef RB_SDL_NETWORK
+        bool dismissed =
+#ifdef RB_PS_LIBRARY
+            browser.active() ? keyboard.poll(browser) :
+#endif
+            keyboard.poll(screens);
+        if (dismissed) {
             dirty = true;
             settling = true;
             resume_at = SDL_GetTicks() + 250;
         }
-        update_check();
+        update_network(now);
 #endif
         if (now == seconds) return;
         screens.advance(now - seconds);
         seconds = now;
         if (confirming) dirty = true;
         if (confirming && seconds >= until) cancel();
+#ifdef RB_PS_LIBRARY
+        if (browser.active()) return;
+#endif
         if (screens.page() == Page::Settings || screens.running() >= 0) dirty = true;
     }
     bool event(const SDL_Event& e) {
@@ -134,7 +184,7 @@ struct App {
             id = -1;
         }
         if (!focused || id < 0) return false;
-#ifdef RB_PS_VERSION_ONLY
+#ifdef RB_SDL_NETWORK
         if (keyboard.active) return false;
         if (settling && !SDL_TICKS_PASSED(SDL_GetTicks(), resume_at)) return false;
         settling = false;
@@ -158,6 +208,16 @@ struct App {
             cancel();
             return k == Key::Square;
         }
+#ifdef RB_PS_LIBRARY
+        if (browser.active()) {
+            const bool editing = browser.view().keyboard.has_value();
+            browser.press(k);
+            if (!editing && browser.view().keyboard && use_system_keyboard())
+                keyboard.open(false, browser.draft());
+            return false;
+        }
+        if (k == Key::Triangle && browser.start(screens)) return false;
+#endif
         if (k == Key::Circle && screens.in_menu() && screens.page() == Page::Home && !screens.menu_row()) {
             confirming = true;
             until = seconds + 8;
@@ -166,8 +226,8 @@ struct App {
                 return false;
             const bool opening = screens.card() == Card::None;
             screens.press(k);
-#ifdef RB_PS_VERSION_ONLY
-            if (opening && (!pad || !SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER)))
+#ifdef RB_SDL_NETWORK
+            if (opening && use_system_keyboard())
                 keyboard.open(screens);
 #else
             (void)opening;
@@ -175,8 +235,11 @@ struct App {
         }
         return false;
     }
+    bool use_system_keyboard() const {
+        return !pad || !SDL_GameControllerGetButton(pad, SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+    }
     bool dialog_active() const {
-#ifdef RB_PS_VERSION_ONLY
+#ifdef RB_SDL_NETWORK
         return keyboard.active;
 #else
         return false;
@@ -189,7 +252,11 @@ struct App {
         int pitch = 0;
         if (SDL_LockTexture(texture, nullptr, &pixels, &pitch)) return false;
         Canvas<Surface> canvas{{static_cast<uint32_t*>(pixels), pitch / 4}};
-        draw(canvas, screens, {"PS5 SDL", RB_VERSION, last, seconds, true, confirming, offline});
+#ifdef RB_PS_LIBRARY
+        if (browser.active()) rb::tv::draw_library(canvas, browser.view(), browser);
+        else
+#endif
+            draw(canvas, screens, {"PS5 SDL", RB_VERSION, last, seconds, true, confirming, offline});
         if (confirming) {
             using UI = TvControls<Canvas<Surface>>;
             UI ui(canvas);

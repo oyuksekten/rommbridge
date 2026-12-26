@@ -103,6 +103,11 @@ struct SystemKeyboard {
     void open(const Screens& screens) {
         const bool host = screens.card() == Card::Server;
         if (active || (!host && screens.card() != Card::Search)) return;
+        open(host, host ? screens.server().host :
+             (screens.page() == Page::Library ? screens.query() : ""));
+    }
+    void open(bool host, const char* initial) {
+        if (active) return;
         param = {};
         if (sceUserServiceGetForegroundUser(&param.userId)) return;
         param.type = SceImeDialogParam::SCE_IME_TYPE_BASIC_LATIN;
@@ -112,13 +117,12 @@ struct SystemKeyboard {
         param.maxTextLength = host ? address_limit : 24;
         param.inputTextBuffer = text;
         std::fill_n(text, address_limit + 1, 0);
-        const char* initial = host ? screens.server().host :
-            (screens.page() == Page::Library ? screens.query() : "");
         for (unsigned i = 0; i < param.maxTextLength && initial[i]; ++i) text[i] = initial[i];
         active = sceImeDialogInit(&param, nullptr) == 0;
     }
 
-    bool poll(Screens& screens) {
+    template<class Editor>
+    bool poll(Editor& screens) {
         if (!active) return false;
         const auto status = sceImeDialogGetStatus();
         if (status == SCE_IME_DIALOG_STATUS_RUNNING) return false;

@@ -299,9 +299,15 @@ Answer Session::load(const Request& request) {
             char search[80]{};
             int n = 0;
             for (const char c : std::string_view(q.search)) {
-                if (c >= 'A' && c <= 'Z') search[n++] = c;
-                else if (c == ' ') { std::memcpy(search + n, "%20", 3); n += 3; }
-                else return {};
+                if (c < 32 || c > 126) return {};
+                if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+                    search[n++] = c;
+                else {
+                    constexpr char hex[] = "0123456789ABCDEF";
+                    search[n++] = '%';
+                    search[n++] = hex[c >> 4];
+                    search[n++] = hex[c & 15];
+                }
             }
             char extra[48]{};
             if (q.ps4 && q.ps5) std::snprintf(extra, sizeof extra, "&platform_ids=%d", q.ps5);

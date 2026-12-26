@@ -169,6 +169,14 @@ void Browser::accept(const Answer& reply, uint64_t now) {
     }
 }
 
+void Browser::submit_text(std::string_view text) {
+    if (!panel_.keyboard || text.size() >= sizeof draft_) return;
+    for (char c : text) if (c < 32 || c > 126) return;
+    std::fill_n(draft_, sizeof draft_, 0);
+    std::copy(text.begin(), text.end(), draft_);
+    press(Button::Options);
+}
+
 void Browser::press(Button button) {
     if (!active_) return;
     if (cancelling_) {

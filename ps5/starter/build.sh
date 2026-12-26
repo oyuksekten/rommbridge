@@ -20,13 +20,18 @@ case "${1:-starter}" in
         files=(ps5/starter/{main,ask,mark}.cpp ps5/starter/{ask,mark,pictures}.hpp ps5/shared.hpp ps5/launcher/starter_mark.h
                core/install/local_socket.hpp)
         ;;
-    sdl | sdl-check)
+    sdl | sdl-check | sdl-library)
         name=RomMBridgeSDL
         folder=ps5/standalone
         files=(ps5/standalone/{sdl.cpp,canvas.hpp,sdl_memory.hpp} shared/ui/ps/{preview.cpp,preview.hpp,preview_draw.hpp,server.hpp})
-        if [ "$1" = sdl-check ]; then
+        if [ "$1" != sdl ]; then
             name=RomMBridgeSDLCheck
             files+=(ps5/standalone/{heartbeat.cpp,heartbeat.hpp,system_keyboard.hpp} core/include/rb/romm_version.hpp)
+        fi
+        if [ "$1" = sdl-library ]; then
+            name=RomMBridgeSDLLibrary
+            files+=(ps5/standalone/{session.cpp,session.hpp} shared/ui/ps/{browser.cpp,browser.hpp,tv_paint.hpp}
+                    shared/qrcodegen/{qrcodegen.c,qrcodegen.h} core/include/rb/view_keys.hpp)
         fi
         cp -R "$repo/ps5/prefix/include/SDL2" src/
         cp "$repo/ps5/prefix/lib/libSDL2.a" .
@@ -65,7 +70,7 @@ for file in "${files[@]}"; do
 done
 printf '#pragma once\n#define RB_VERSION "%s"\n' "$VERSION" > "src/$folder/version.hpp"
 
-if [ "$name" = RomMBridgeStandalone ] || [ "$name" = RomMBridgeCheck ] || [ "$name" = RomMBridgeSDLCheck ]; then
+if [ "$name" = RomMBridgeStandalone ] || [ "$name" = RomMBridgeSDLLibrary ] || [ "$name" = RomMBridgeCheck ] || [ "$name" = RomMBridgeSDLCheck ]; then
     # A single worker parses JSON. Native libc lacks the optional locale and thread-local facilities.
     # The SDK finds arc4random in WebKit, which native apps don't load. Use json-c's
     # portable hash seed path. Pairing still gets its identifier from sceRandomGetRandomNumber.
@@ -85,6 +90,8 @@ if [ "$folder" = ps5/standalone ]; then
     export APP_DEFINITIONS=NDEBUG
     if [ "$name" = RomMBridgeCheck ] || [ "$name" = RomMBridgeSDLCheck ]; then
         export APP_DEFINITIONS="NDEBUG RB_PS_VERSION_ONLY"
+    elif [ "$name" = RomMBridgeSDLLibrary ]; then
+        export APP_DEFINITIONS="NDEBUG RB_PS_LIBRARY"
     fi
     # The pinned renderer sends a startup notification unconditionally. Keep error notifications.
     grep -Fq 'notify(ready_message);' src/demo_renderer.cpp
@@ -109,6 +116,7 @@ with open(sys.argv[1]) as source:
 title, version = {
     "RomMBridgeOffline": ("RomMBridge offline test", "01.000.008"),
     "RomMBridgeCheck": ("RomMBridge HTTPS test", "01.000.009"),
+    "RomMBridgeSDLLibrary": ("RomMBridge Library", "01.000.017"),
     "RomMBridgeSDLCheck": ("RomMBridge SDL HTTPS", "01.000.016"),
     "RomMBridgeSDL": ("RomMBridge SDL test", "01.000.013"),
     "RomMBridgeController": ("RomMBridge controller test", "01.000.011"),
@@ -128,7 +136,7 @@ if grep -E 'src/(ps5|core|shared)/.*warning:' /tmp/build.log; then exit 1; fi
 if [ "$folder" = ps5/standalone ]; then
     # Only the controller and SDL diagnostics include a system exit request.
     nm -D -u build/llvm-pie.elf > /tmp/app-undefined.txt
-    if [ "$name" = RomMBridgeSDL ] || [ "$name" = RomMBridgeSDLCheck ]; then
+    if [ "$name" = RomMBridgeSDL ] || [ "$name" = RomMBridgeSDLLibrary ] || [ "$name" = RomMBridgeSDLCheck ]; then
         grep -Fwq sceSystemServiceLoadExec /tmp/app-undefined.txt
     elif [ "$name" = RomMBridgeController ]; then
         grep -Fwq scePadClose /tmp/app-undefined.txt
@@ -153,10 +161,14 @@ if [ "$name" = RomMBridgeOffline ] || [ "$name" = RomMBridgeController ]; then
         exit 1
     fi
 fi
-if [ "$name" = RomMBridgeSDL ] || [ "$name" = RomMBridgeSDLCheck ]; then
+if [ "$name" = RomMBridgeSDL ] || [ "$name" = RomMBridgeSDLLibrary ] || [ "$name" = RomMBridgeSDLCheck ]; then
     awk '/NEEDED/ { print $NF }' /tmp/app-dynamic.txt > /tmp/sdl-imports.txt
     libs='LibcInternal|Pad|SystemService|UserService|VideoOut|Sysmodule|AudioOut|ImeDialog'
     if [ "$name" = RomMBridgeSDLCheck ]; then libs+='|Net|Ssl|Http2'; fi
+    if [ "$name" = RomMBridgeSDLLibrary ]; then
+        libs+='|Net|Ssl|Http2|Random'
+        grep -Fq '[libSceRandom.prx]' /tmp/sdl-imports.txt
+    fi
     if grep -Ev "^\[(libkernel|libSce($libs))\.prx\]$" /tmp/sdl-imports.txt; then
         echo 'Unexpected SDL diagnostic dependency' >&2
         exit 1

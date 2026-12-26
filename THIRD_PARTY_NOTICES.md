@@ -59,8 +59,9 @@ Only test programs so far. `ps5/build.sh` makes single files, so whoever passes 
 
 Both packages use IBM Plex Sans for text. The standalone preview includes the Nayuki QR Code generator
 (MIT, `licenses/qrcodegen.txt`) and json-c 0.17 (MIT, `licenses/json-c.txt`). It calls the system HTTP2
-library. Both SDL diagnostics include the PS5 SDL2 port listed above.
-The SDL version check also includes json-c 0.17 and uses the system HTTP2 library. The starter and
+library. The SDL builds include the PS5 SDL2 port listed above.
+The SDL version check and library builds include json-c 0.17 and use the system HTTP2 library.
+The SDL library build also includes the Nayuki QR Code generator (MIT, `licenses/qrcodegen.txt`). The starter and
 the standalone preview do not contain SDL2, curl or mbedTLS.
 
 ## From the PSP build image (`sb-psp:2026.11`, for the app and the download test)

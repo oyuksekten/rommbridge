@@ -4,7 +4,10 @@
 #include <cassert>
 #include <cstdio>
 
-#ifdef RB_PS_VERSION_ONLY
+#ifdef RB_PS_LIBRARY
+#include "ps_session_fixture.hpp"
+#endif
+#ifdef RB_SDL_NETWORK
 #include "ps_server_keys.hpp"
 static bool available = false;
 static wchar_t* input = nullptr;
@@ -26,6 +29,8 @@ int sceImeDialogTerm() {
     dialog = SCE_IME_DIALOG_STATUS_NONE;
     return 0;
 }
+#endif
+#ifdef RB_PS_VERSION_ONLY
 static std::atomic<int> calls{0};
 static std::atomic<bool> respond{false};
 rb::preview::CheckResult rb::preview::heartbeat(const ServerAddress& target) {
@@ -81,7 +86,7 @@ int main() {
     };
     constexpr auto circle = SDL_CONTROLLER_BUTTON_B;
     constexpr auto square = SDL_CONTROLLER_BUTTON_X;
-#ifdef RB_PS_VERSION_ONLY
+#ifdef RB_SDL_NETWORK
     auto finish = [&](const wchar_t* value, bool cancel = false) {
         assert(app.dialog_active() && input);
         app.tick(app.seconds);
@@ -142,7 +147,58 @@ int main() {
     press(SDL_CONTROLLER_BUTTON_A);
     assert(app.screens.page() == Page::Settings);
     press(SDL_CONTROLLER_BUTTON_A);
-#ifdef RB_PS_VERSION_ONLY
+#ifdef RB_PS_LIBRARY
+    fixture.platform = "ps5";
+    auto drain = [&](unsigned now) {
+        app.tick(now);
+        for (int i = 0; i < 5000 && (app.screens.checking() || app.browser.busy()); ++i) {
+            SDL_Delay(1);
+            app.tick(now);
+        }
+        assert(!app.screens.checking() && !app.browser.busy() && !check::failed);
+    };
+    app.screens.submit_text(base() + "/");
+    drain(9);
+    assert(app.screens.can_pair() && fixture.sends == 1 && !app.browser.active());
+    save("library-ready.rgba");
+    press(SDL_CONTROLLER_BUTTON_Y);
+    drain(10);
+    const auto& v = app.browser.view();
+    assert(v.kind == rb::Kind::Pairing);
+    save("library-pair.rgba");
+    drain(15);
+    assert(v.kind == rb::Kind::Pairing);
+    drain(20);
+    assert(v.kind == rb::Kind::Home && v.tiles.size() == 2 && v.qr.empty());
+    save("library-shelves.rgba");
+    press(SDL_CONTROLLER_BUTTON_A);
+    drain(21);
+    assert(v.kind == rb::Kind::Library && v.total == 10);
+    save("library-games.rgba");
+    available = true;
+    press(SDL_CONTROLLER_BUTTON_Y);
+    finish(L"A&B + 2");
+    drain(22);
+    assert(fixture.url.ends_with("search_term=A%26B%20%2B%202"));
+    press(SDL_CONTROLLER_BUTTON_Y);
+    assert(std::wstring_view(input) == L"A&B + 2");
+    finish(L"Amber");
+    drain(23);
+    assert(v.total == 1 && std::string_view(v.cells[0].name) == "Amber Sky");
+    press(SDL_CONTROLLER_BUTTON_Y);
+    finish(L"other", true);
+    assert(!app.browser.busy() && !v.keyboard && v.total == 1);
+    press(SDL_CONTROLLER_BUTTON_A);
+    drain(24);
+    assert(v.kind == rb::Kind::Game);
+    save("library-files.rgba");
+    press(circle);
+    press(circle);
+    press(circle);
+    press(square);
+    drain(25);
+    assert(!app.browser.active() && fixture.revoked == 1 && app.screens.can_pair());
+#elif defined(RB_PS_VERSION_ONLY)
     assert(app.screens.card() == Card::Server);
     rb::preview::enter_address(app.screens, "romm.example.org");
     assert(!calls);
