@@ -184,9 +184,14 @@ bool library(json_object* root, const Query& q, Panel& panel) {
             (void)value;
             const int offset = number(index, key);
             if (offset < 0 || offset >= panel.total) { panel.starts.count = 0; break; }
+            // The console runtime does not export libc++'s integer sort.
+            int pos = panel.starts.size();
+            while (pos && panel.starts[pos - 1] > offset) --pos;
+            if (pos && panel.starts[pos - 1] == offset) continue;
             panel.starts.add(offset);
+            for (int i = panel.starts.size() - 1; i > pos; --i) panel.starts[i] = panel.starts[i - 1];
+            panel.starts[pos] = offset;
         }
-        std::sort(panel.starts.items, panel.starts.items + panel.starts.size());
     }
     panel.detail.format("%d game%s", panel.total, panel.total == 1 ? "" : "s");
     if (*q.search) panel.title.format("Search results for %s", q.search);
