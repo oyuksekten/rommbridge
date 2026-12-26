@@ -56,7 +56,8 @@ public:
     };
     static constexpr uint32_t damaged = 0;  // no record has this version
 
-    // Unread: call read_on first. Here can be said before the whole shelf was read, and then it can be read already. Away: the drive can't be read now.
+    // Unread: call read_on first. Here can be said before the whole shelf was read, and then it can be read already. Away:
+    // the drive can't be read now.
     enum class Known { Unread, Missing, Here, Away };
     // None: an empty record was saved. Else ask look again.
     enum class Read { Ok, None, Failed };

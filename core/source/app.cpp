@@ -801,11 +801,14 @@ private:
             cover = *wanted;
             if (worker == Worker::Jobs && packed_.contains(cover) && !coversAsk_) return false;
             if (const auto here = packed_.find(cover); here != packed_.end()) saved = std::move(packed_.extract(here).mapped());
-            else std::ranges::copy_if(covers_to_read(near), std::back_inserter(others), [&](const std::string& one) { return one != cover && from_drive(one); });
+            else
+                for (std::string& one : covers_to_read(near))
+                    if (one != cover && from_drive(one)) others.push_back(std::move(one));
         }
         const CoverName name = cover_name(cover);
         // One that is found already doesn't wait until all of its console's are known.
-        if (saved.empty() && saved_.look(account.origin, name) != SavedCovers::Known::Here && read_about_covers(account.origin, name.console)) return true;
+        if (saved.empty() && saved_.look(account.origin, name) != SavedCovers::Known::Here && read_about_covers(account.origin, name.console))
+            return true;
         PictureFile picture;
         bool found = false;
         if (!saved.empty()) {
@@ -825,7 +828,8 @@ private:
         if (account.token != account_now().token || !std::ranges::contains(covers_near(), cover)) return true;
         if (found) {
             covers_.insert_or_assign(cover, std::move(picture));
-            if (listOpened_ > 0 && log_ && list_open()) log_("the list's first saved cover was here after ms:", milliseconds() - std::exchange(listOpened_, 0));
+            if (listOpened_ > 0 && log_ && list_open())
+                log_("the list's first saved cover was here after ms:", milliseconds() - std::exchange(listOpened_, 0));
         } else {
             notSaved_.insert(cover);
             covers_.erase(cover);
@@ -1462,7 +1466,9 @@ private:
     // Not while a game can go on.
     bool covers_go_on() const { return any_going() && to_go(items_) == 0 && !account_now().token.empty(); }
     // For the player. Not over 99 before the end, and never less than it was.
-    static int percent_of(const Half& half) { return std::max(half.notes.percent, std::min(percent(half.all.total() - half.all.left(), half.all.total()), 99)); }
+    static int percent_of(const Half& half) {
+        return std::max(half.notes.percent, std::min(percent(half.all.total() - half.all.left(), half.all.total()), 99));
+    }
 
     // For the Jobs thread, before the consoles are listed. They lock.
     void read_notes(const std::string& origin) {
@@ -1527,7 +1533,8 @@ private:
         std::vector<AllCovers::Console> consoles;
         for (int i = 0; i < shown_consoles(); ++i) {
             const Platform& platform = consoles_[static_cast<size_t>(i)].platform;
-            if (half.notes.chose(platform.id)) consoles.push_back({platform.id, static_cast<size_t>(platform.romCount), known_without(half, platform.id)});
+            if (half.notes.chose(platform.id))
+                consoles.push_back({platform.id, static_cast<size_t>(platform.romCount), known_without(half, platform.id)});
         }
         half.all.start(std::move(consoles));
         half.pace.forget();
@@ -2042,7 +2049,9 @@ private:
             return ask(halves.size() > 1 ? "Stop both downloads?" : "Stop the download?", "What is saved already stays.", {{"Go on", nullptr}, {"Stop", stop}});
         }
         bothChosen_ = true;
-        choose_consoles(shown, halves.size() > 1 ? ConsolesPage::Of::Both : halves[0] == &listsHalf_ ? ConsolesPage::Of::Lists : ConsolesPage::Of::Covers);
+        choose_consoles(shown, halves.size() > 1            ? ConsolesPage::Of::Both
+                               : halves[0] == &listsHalf_ ? ConsolesPage::Of::Lists
+                                                          : ConsolesPage::Of::Covers);
     }
     // Opens the page for it, with what was ticked the last time. When the two differ, that for both begins with all.
     void choose_consoles(CoversPage& shown, ConsolesPage::Of of) {
@@ -2062,7 +2071,8 @@ private:
         if (of == ConsolesPage::Of::Both && differ)
             for (ConsoleChoice& console : consoles) console.ticked = true;
         freeForAll_ = 0;
-        own_.push_back(std::make_unique<ConsolesPage>(of, std::move(consoles), games_drive(), listBytes, [this] { later([this] { ask_for_all(); }); }));
+        const auto go = [this] { later([this] { ask_for_all(); }); };
+        own_.push_back(std::make_unique<ConsolesPage>(of, std::move(consoles), games_drive(), listBytes, go));
         ++ownVisit_;
         later([this] { measure_for_page(); });
     }
@@ -2312,7 +2322,8 @@ private:
     std::vector<std::string> covers_to_read(std::vector<std::string> near) const {
         if (list_open() && !asList_.value)
             for (const int place : games_.pictures_around(coversAhead + coversReadAhead, 0))
-                if (const std::string& cover = games_.at(place)->rom.cover; !cover.empty() && !std::ranges::contains(near, cover)) near.push_back(cover);
+                if (const std::string& cover = games_.at(place)->rom.cover; !cover.empty() && !std::ranges::contains(near, cover))
+                    near.push_back(cover);
         return near;
     }
     // While there is room. bytes: what those before it take, or can take once they are here.
@@ -2348,7 +2359,9 @@ private:
         const std::vector<std::string> kept = covers_kept(near);
         std::erase_if(covers_, [&](const auto& cover) { return !std::ranges::contains(kept, cover.first); });
         std::erase_if(notSaved_, [&](const std::string& cover) { return !std::ranges::contains(near, cover); });
-        if (!packed_.empty()) std::erase_if(packed_, [read = covers_to_read(near)](const auto& cover) { return !std::ranges::contains(read, cover.first); });
+        if (packed_.empty()) return;
+        const std::vector<std::string> read = covers_to_read(near);
+        std::erase_if(packed_, [&](const auto& cover) { return !std::ranges::contains(read, cover.first); });
     }
     bool cover_ready(const std::string& cover) const {
         const auto found = covers_.find(cover);
@@ -3301,7 +3314,8 @@ private:
             default: return;
         }
         if (!sideMenu && !asList_.value && coverCounts_)
-            if (const Game* game = games_.at(games_.cursor()); game && !game->rom.cover.empty()) coverCounts_->add_visit(cover_ready(game->rom.cover));
+            if (const Game* game = games_.at(games_.cursor()); game && !game->rom.cover.empty())
+                coverCounts_->add_visit(cover_ready(game->rom.cover));
         if (games_.cursor() / GameList::perLoad != before && !copy_waits()) listProblem_.clear();
         if (!busy_) page(Screen::Games).message.clear();  // it stands where the game's name belongs
     }

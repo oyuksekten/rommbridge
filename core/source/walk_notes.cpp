@@ -41,7 +41,8 @@ WalkNotes notes_from(std::string_view text) {
             notes.chosen->insert(*id);
         }
         const auto [console, games] = split(after("without "), ' ');
-        if (const auto id = number<int>(console), count = number<int>(games.value_or("")); id && count && *count > 0) notes.without[*id] = static_cast<size_t>(*count);
+        if (const auto id = number<int>(console), count = number<int>(games.value_or("")); id && count && *count > 0)
+            notes.without[*id] = static_cast<size_t>(*count);
     }
     return notes;
 }

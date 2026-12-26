@@ -1,5 +1,6 @@
 // "Download all covers" and "Download all game lists", one object for each: which page of the server's list comes next, for the covers
-// which of them, how many there are and how many are left, and when it gives up. It asks nobody and keeps one page of names. All of it needs App's lock;
+// which of them, how many there are and how many are left, and when it gives up. It asks nobody and keeps one page of names. All of it
+// needs App's lock;
 // what takes time is App's to do.
 #pragma once
 #ifdef RB_PSP

@@ -132,7 +132,8 @@ FileResult Parts::read_file(const std::string& path, uint64_t at, char* buffer, 
 
 Parts::Entry* Parts::find(Shelf& shelf, const Key& key) {
     if (!shelf.known) {  // not sorted yet
-        const auto found = std::ranges::find_if(shelf.records, [&](const Entry& one) { return one.name == key.index() && one.version == key.version; });
+        const auto same = [&](const Entry& one) { return one.name == key.index() && one.version == key.version; };
+        const auto found = std::ranges::find_if(shelf.records, same);
         return found == shelf.records.end() ? nullptr : &*found;
     }
     const auto at = std::ranges::lower_bound(shelf.records, key.index(), {}, &Entry::name);

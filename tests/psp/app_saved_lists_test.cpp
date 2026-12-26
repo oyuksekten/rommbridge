@@ -34,6 +34,14 @@ struct Shelves : Psp {
         go_to_tile("PSP");
         app->key(Key::Ok);
     }
+    // Up to the question.
+    void choose_all() {
+        restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press({Key::Ok, Key::Downloads});
+    }
+    void load_all() {
+        choose_all();
+        press({Key::Right, Key::Ok});
+    }
     void go_offline() { site.nets[origin] = rb::Net::Offline; }
     void go_online() {
         site.nets.clear();
@@ -860,7 +868,7 @@ TEST(a_sign_in_that_was_refused) {
 TEST(all_lists_work_without_the_server) {
     Shelves psp;
     psp.site.coverTime = "1";
-    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press({Key::Ok, Key::Downloads, Key::Right, Key::Ok});
+    psp.load_all();
     CHECK(row(psp.view(), "Download all game lists").detail == "Done" && row(psp.view(), "Download all covers").detail.empty());
     CHECK(psp.site.count(orders) == 12 && psp.site.count("/cover/small") == 0);
     psp.go_offline();
@@ -879,7 +887,7 @@ TEST(all_lists_work_without_the_server) {
 TEST(a_romm_without_the_order_can_not_give_all_lists) {
     Shelves psp;
     psp.site.idIndex = false;
-    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press({Key::Ok, Key::Downloads, Key::Right, Key::Ok});
+    psp.load_all();
     CHECK(has(psp.view().message, "This RomM can't give whole game lists") && psp.view().warns && !psp.view().working);
 }
 
@@ -887,7 +895,7 @@ TEST(a_romm_without_the_order_can_not_give_all_lists) {
 TEST(another_run_brings_only_what_is_new) {
     Shelves psp;
     const auto store = [&] {
-        psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press({Key::Ok, Key::Downloads});
+        psp.choose_all();
         CHECK(psp.view().asks);
         const std::string question = psp.view().message;
         psp.press({Key::Right, Key::Ok});
@@ -909,7 +917,7 @@ TEST(another_run_brings_only_what_is_new) {
 // So that covers and the player's keys never wait for all of them.
 TEST(the_walk_asks_once_in_a_step) {
     Shelves psp(400);
-    const auto choose = [&] { psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press({Key::Ok, Key::Downloads}); };
+    const auto choose = [&] { psp.choose_all(); };
     choose();
     psp.press({Key::Right, Key::Ok});
     psp.change_all(40);
@@ -934,9 +942,7 @@ TEST(the_walk_asks_once_in_a_step) {
 // It goes on where it was, and never says Done without having all of them.
 TEST(the_walk_through_a_failure) {
     Shelves psp(200);
-    const auto choose = [&] {
-        psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press({Key::Ok, Key::Downloads, Key::Right, Key::Ok});
-    };
+    const auto choose = [&] { psp.load_all(); };
     choose();
     psp.change_all(40);
     psp.site.noMemoryFor = newer;
@@ -954,7 +960,7 @@ TEST(the_walk_through_a_failure) {
 // The server fails now and then, and what is between goes well.
 TEST(the_walk_through_many_failures) {
     Shelves psp(400);
-    const auto choose = [&] { psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press({Key::Ok, Key::Downloads}); };
+    const auto choose = [&] { psp.choose_all(); };
     choose();
     psp.press({Key::Right, Key::Ok});
     psp.change_all(40);
@@ -1022,7 +1028,7 @@ TEST(many_changes_that_are_short_of_memory) {
 TEST(all_threads_with_lists) {
     Shelves psp(200);
     psp.site.coverTime = "1";
-    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press({Key::Ok, Key::Downloads});
+    psp.choose_all();
     std::atomic<bool> over = false;
     std::vector<std::thread> threads;
     for (const Worker worker : {Worker::Jobs, Worker::Covers, Worker::Downloads})

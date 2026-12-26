@@ -56,10 +56,12 @@ std::string all_question(const std::optional<Missing>& lists, const std::optiona
         const auto seconds = *one ? seconds_for((*one)->count, (*one)->perHour) : 0;
         time = time && seconds ? std::optional(*time + *seconds) : std::nullopt;
     }
-    const std::string onStick = about_drive(" on the memory stick", drive) + (time ? " and " + about_time(*time, 1) : "") + ".", stayFree = spareText + " always stay free.", last = " Games come first.";
+    const std::string onStick = about_drive(" on the memory stick", drive) + (time ? " and " + about_time(*time, 1) : "") + ".";
+    const std::string stayFree = spareText + " always stay free.", last = " Games come first.";
     std::string text;
     if (covers && covers->count == 0 && !lists)
-        return "All covers are saved, but " + games_text(covers->without) + " had none. The server is asked for " + (covers->without == 1 ? "it" : "them") + " once more." + last;
+        return "All covers are saved, but " + games_text(covers->without) + " had none. The server is asked for " +
+               (covers->without == 1 ? "it" : "them") + " once more." + last;
     if (lists && lists->count == 0) {
         if (!covers) return "All games are in the saved lists. They are compared with the server's once more." + last;
         text = "The saved lists are compared with the server's once more. ";
@@ -110,7 +112,8 @@ std::string CoversPage::state(const SavedNow& one) const {
         case Stage::Loading:
             if (one.after) return "Comes next";
             if (one.left == 0) return "Checking";
-            return number_text(one.total - one.left) + " of " + (lists ? games_text(one.total) : covers_text(one.total)) + ", " + std::to_string(one.percent) + "%";
+            return number_text(one.total - one.left) + " of " + (lists ? games_text(one.total) : covers_text(one.total)) + ", " +
+                   std::to_string(one.percent) + "%";
         case Stage::Done: return "Done";
         default: return "Stopped, " + left;
     }
@@ -122,7 +125,9 @@ std::string CoversPage::message() const {
         if (one->all != Stage::Loading || one->after) continue;
         if (!one->waits.empty()) return one->waits;
         const std::string what = one == &now_.lists ? "the game lists" : "the covers";
-        std::string text = one->left == 0 ? "Comparing " + what + " with the server's" : !one->time ? "Working out the time left" : about_time(*one->time, 1) + " left for " + what;
+        std::string text = one->left == 0 ? "Comparing " + what + " with the server's"
+                           : !one->time   ? "Working out the time left"
+                                          : about_time(*one->time, 1) + " left for " + what;
         if (text.starts_with("about") || text.starts_with("less")) text[0] = text[0] == 'a' ? 'A' : 'L';
         return text + ". You can leave this page.";
     }
