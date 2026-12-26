@@ -386,9 +386,9 @@ TEST(all_covers) {
     psp.press(Key::Back);
     CHECK(psp.view().title == "Lists and covers" && psp.the("Download all covers").detail.empty() && psp.asked() == 6);
     psp.start_all();
-    CHECK(psp.view().title == "Lists and covers" && psp.the("Download all covers").detail == "27 covers left" && psp.view().working);
+    CHECK(psp.view().title == "Lists and covers" && psp.the("Download all covers").detail == "6 of 33 covers, 18%" && psp.view().working);
     psp.load(5);
-    CHECK(psp.the("Download all covers").detail == "22 covers left");
+    CHECK(psp.the("Download all covers").detail == "11 of 33 covers, 33%");
     psp.settle();
     // Each of them once. A game without a cover, and the one that can't be opened, are done too.
     CHECK(psp.asked() == 32 && psp.the("Download all covers").detail == "Done" && !psp.view().working);
@@ -604,7 +604,7 @@ TEST(games_come_first) {
     psp.to_game("Game 12").press({Key::Ok, Key::Ok});
     psp.start_all().pass(1);
     const int before = psp.asked();
-    CHECK(psp.view().message == "It waits until your games are downloaded." && psp.the("Download all covers").detail.ends_with(" covers left"));
+    CHECK(psp.view().message == "It waits until your games are downloaded." && psp.the("Download all covers").detail.ends_with("%"));
     psp.pass(5);
     CHECK(psp.asked() == before);
     // A paused one doesn't count: nothing of it goes on.

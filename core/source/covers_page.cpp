@@ -2,6 +2,8 @@
 
 #ifdef RB_PSP
 #include "app_text.hpp"
+#include "pace.hpp"
+#include "psp_text.hpp"
 #include "rb/console.hpp"
 
 #include <algorithm>
@@ -32,12 +34,13 @@ uint64_t room_of(uint64_t free) { return free > spareBytes ? free - spareBytes :
 
 }  // namespace
 
-std::string covers_text(size_t count) {
-    std::string text = games_text(count);  // with its commas
-    return text.substr(0, text.find(' ')) + (count == 1 ? " cover" : " covers");
-}
+std::string covers_text(size_t count) { return number_text(count) + (count == 1 ? " cover" : " covers"); }
 
-std::string lists_left_text(size_t left) { return left == 0 ? "Checking the lists" : "Lists: " + games_text(left) + " left"; }
+std::string left_text(const SavedNow& one, bool lists) {
+    if (one.left == 0) return lists ? "Checking the lists" : "Checking the covers";
+    return (lists ? "Lists: " + games_text(one.left) : covers_text(one.left)) + " left, " + std::to_string(one.percent) + "%" +
+           (one.time && one.waits.empty() ? ", " + about_time(*one.time, 1) : "");
+}
 
 bool only_lists_fit(const std::optional<Missing>& lists, const std::optional<Missing>& covers, uint64_t free) {
     if (!lists || !covers || lists->count == 0 || free == 0) return false;
@@ -46,7 +49,13 @@ bool only_lists_fit(const std::optional<Missing>& lists, const std::optional<Mis
 }
 
 std::string all_question(const std::optional<Missing>& lists, const std::optional<Missing>& covers, uint64_t free, std::string_view drive) {
-    const std::string onStick = about_drive(" on the memory stick.", drive), stayFree = spareText + " always stay free.", last = " Games come first.";
+    // Only when it is known for all of them.
+    std::optional<uint64_t> time = 0;
+    for (const auto* one : {&lists, &covers}) {
+        const auto seconds = *one ? seconds_for((*one)->count, (*one)->perHour) : 0;
+        time = time && seconds ? std::optional(*time + *seconds) : std::nullopt;
+    }
+    const std::string onStick = about_drive(" on the memory stick", drive) + (time ? " and " + about_time(*time, 1) : "") + ".", stayFree = spareText + " always stay free.", last = " Games come first.";
     std::string text;
     if (lists && lists->count == 0) {
         if (!covers) return "All games are in the saved lists. They are compared with the server's once more." + last;
@@ -95,7 +104,10 @@ std::string CoversPage::state(const SavedNow& one) const {
         case Stage::Off:
         case Stage::Counted: return "";
         case Stage::Counting: return "Counting";
-        case Stage::Loading: return one.after ? "Waits" : lists && one.left == 0 ? "Checking" : left;
+        case Stage::Loading:
+            if (one.after) return "Comes next";
+            if (one.left == 0) return "Checking";
+            return number_text(one.total - one.left) + " of " + (lists ? games_text(one.total) : covers_text(one.total)) + ", " + std::to_string(one.percent) + "%";
         case Stage::Done: return "Done";
         default: return "Stopped, " + left;
     }
@@ -106,9 +118,10 @@ std::string CoversPage::message() const {
     for (const SavedNow* one : {&now_.lists, &now_.covers}) {
         if (one->all != Stage::Loading || one->after) continue;
         if (!one->waits.empty()) return one->waits;
-        const bool lists = one == &now_.lists, both = (lists ? now_.covers : now_.lists).after;
-        return std::string(lists ? "The game lists are coming" : "The covers are coming") + (!both ? "" : lists ? ", and then the covers" : ", and then the game lists") +
-               ". You can leave this page.";
+        const std::string what = one == &now_.lists ? "the game lists" : "the covers";
+        std::string text = one->left == 0 ? "Comparing " + what + " with the server's" : !one->time ? "Working out the time left" : about_time(*one->time, 1) + " left for " + what;
+        if (text.starts_with("about") || text.starts_with("less")) text[0] = text[0] == 'a' ? 'A' : 'L';
+        return text + ". You can leave this page.";
     }
     std::string text = stopped_text(now_.lists, true, drive_);
     if (text.empty()) text = stopped_text(now_.covers, false, drive_);
@@ -125,6 +138,9 @@ void CoversPage::list() {
                              {"Save covers", on(now_.covers)},
                              {"Download all covers", state(now_.covers)},
                              {"Delete saved covers", used(now_.covers)}};
+    for (const SavedNow* one : {&now_.lists, &now_.covers})
+        if (one->all == Stage::Loading && !one->after && one->left > 0)
+            rows[static_cast<size_t>(one == &now_.lists ? CoversChoice::AllLists : CoversChoice::AllCovers)].percent = one->percent;
     std::string text = message();
     set_rows(page_, std::move(rows));
     page_.message = std::move(text);

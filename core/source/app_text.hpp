@@ -23,6 +23,7 @@ uint64_t rounded(uint64_t value, uint64_t times, size_t shift);
 // 1234 with 2 places is "12.34".
 std::string decimals(uint64_t number, size_t places);
 
+std::string number_text(size_t number);   // "1,241"
 std::string games_text(size_t count);     // "1 game", "1,241 games"
 std::string consoles_text(size_t count);  // "1 console"
 // "12 games, 38 GB, 120 GB free", without the parts that aren't there.

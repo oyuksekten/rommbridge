@@ -16,7 +16,9 @@ enum class CoversChoice { AllOfBoth, SaveLists, AllLists, DeleteLists, SaveCover
 struct SavedNow {
     bool save = true;
     AllCovers::Stage all = AllCovers::Stage::Off;
-    size_t left = 0;
+    size_t left = 0, total = 0;
+    int percent = 0;                    // that is done
+    std::optional<uint64_t> time = {};  // seconds that it still takes, once that can be told
     bool after = false;                 // loading all of them waits for the others
     std::string waits = {};             // why it doesn't go on now
     bool noRoom = false;                // for something that came while browsing
@@ -55,13 +57,15 @@ private:
 struct Missing {
     size_t count = 0;
     uint64_t each = 0;
+    uint32_t perHour = 0;  // how many came in an hour when that was measured last; 0 without
 };
 // The question before all of them are loaded. Without a value for those that aren't meant; the count of the covers is over 0. free:
 // bytes on the drive, 0 when it isn't known.
 std::string all_question(const std::optional<Missing>& lists, const std::optional<Missing>& covers, uint64_t free, std::string_view drive);
 bool only_lists_fit(const std::optional<Missing>& lists, const std::optional<Missing>& covers, uint64_t free);
-std::string covers_text(size_t count);       // "1 cover"
-std::string lists_left_text(size_t left);    // "Lists: 5 games left"
+std::string covers_text(size_t count);  // "1 cover"
+// For Home and Settings: "7,660 covers left, 13%, about 2 h 10 min", or "Lists: 5 games left, 99%".
+std::string left_text(const SavedNow&, bool lists);
 
 }  // namespace rb
 #endif

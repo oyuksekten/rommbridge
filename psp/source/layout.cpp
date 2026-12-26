@@ -423,6 +423,10 @@ private:
     // One line, or two when there is height for them.
     void draw_item(const Row& row, Rect at, bool chosen, bool room) {
         box(at, chosen);
+        if (row.percent >= 0) {
+            draw_progress(at, row.percent);
+            at.h -= 4;
+        }
         int x = at.x + 8, right = at.right() - 8;
         if (row.tick != Tick::None) {
             check(x, at.y + (at.h - 14) / 2, row.tick == Tick::On, chosen);
@@ -446,6 +450,12 @@ private:
         if (!row.detail.empty()) right = write_to(right, at.y, at.h, Style::Small, quiet, detail, row.detail) - 12;
         write(x, at.y, at.h, Style::Bold, row.kind == RowKind::Plain || !row.detail.empty() ? text : quiet, right - x, row.text);
     }
+    // Along the lower edge of a box.
+    void draw_progress(Rect at, int percent) {
+        const Rect track = {at.x + 8, at.bottom() - 3, at.w - 16, 3};
+        round(track, 1, line);
+        if (percent > 0) round({track.x, track.y, std::max(3, track.w * std::min(percent, 100) / 100), 3}, 1, accent);
+    }
     bool wants_two_lines(const Row& row, int widest) const {
         const int tick = row.tick != Tick::None ? 22 : 0;
         return !row.detail.empty() && width(Style::Bold, row.text) + width(Style::Small, row.detail) + 12 + 16 + tick > widest;
@@ -458,10 +468,7 @@ private:
         const int end = write_to(right, at.y, at.h - (progress ? 3 : 0), Style::Small, quiet, 150, row.detail) - 12;
         write(x, y, 16, Style::Bold, text, end - x, row.text);
         write(x, y + 16, 14, Style::Small, color_of(row.tone, quiet), end - x, row.note);
-        if (!progress) return;
-        const Rect track = {x, at.bottom() - 3, at.w - 16, 3};
-        round(track, 1, line);
-        if (row.percent > 0) round({track.x, track.y, std::max(3, track.w * std::min(row.percent, 100) / 100), 3}, 1, accent);
+        if (progress) draw_progress(at, row.percent);
     }
 
     // y: with the frame around it.

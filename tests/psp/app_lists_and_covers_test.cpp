@@ -149,7 +149,7 @@ TEST(all_lists_and_no_cover) {
     psp.restart().choose(allLists);
     CHECK(psp.view().title == "Download all game lists?" && !has(psp.view().message, "cover"));
     psp.agree();
-    CHECK(psp.the(allLists) == "61 games left" && psp.the(allCovers).empty());
+    CHECK(psp.the(allLists) == "0 of 61 games, 0%" && psp.the(allCovers).empty());
     psp.settle();
     CHECK(psp.the(allLists) == "Done" && psp.has_lists() && psp.covers().empty() && psp.site.count(pictures) == 0);
 }
@@ -208,10 +208,10 @@ TEST(the_other_one_waits) {
         psp.app->key(Key::Ok);
         while (!psp.view().asks && psp.app->work(Worker::Jobs)) {}
         psp.agree();
-        CHECK(psp.the(second) == "Waits" && has(psp.view().message, listsFirst ? "and then the covers" : "and then the game lists"));
-        CHECK(psp.the(first).ends_with(" left"));
+        CHECK(psp.the(second) == "Comes next" && psp.view().message == "Working out the time left. You can leave this page.");
+        CHECK(psp.the(first).ends_with("%"));
         const int others = psp.site.count(listsFirst ? pictures : orders);
-        for (int i = 0; i < 3000 && psp.the(second) == "Waits"; ++i) {
+        for (int i = 0; i < 3000 && psp.the(second) == "Comes next"; ++i) {
             CHECK(psp.site.count(listsFirst ? pictures : orders) == others);
             psp.app->work(Worker::Jobs) || psp.app->work(Worker::Covers);
             psp.app->tick();
@@ -232,7 +232,7 @@ TEST(the_top_row_brings_the_lists_and_then_the_covers) {
     psp.press(Key::Ok);
     CHECK(psp.site.count(orders) == 0 && psp.choice("all-lists.txt") != "yes\n");  // not now
     psp.choose(byBoth).agree();
-    CHECK(psp.the(allLists) == "61 games left" && psp.the(allCovers) == "Waits" && psp.the(byBoth).empty());
+    CHECK(psp.the(allLists) == "0 of 61 games, 0%" && psp.the(allCovers) == "Comes next" && psp.the(byBoth).empty());
     psp.until(orders, 12);
     CHECK(psp.site.count(pictures) == 0);
     psp.settle();
@@ -350,7 +350,7 @@ TEST(deleting_one_while_the_other_loads) {
         while (psp.view().rows[static_cast<size_t>(psp.view().cursor)].text != row) psp.app->key(lists ? Key::Up : Key::Down);
         for (const Key key : {Key::Ok, Key::Right, Key::Ok}) psp.app->key(key);
         while (psp.app->work(Worker::Jobs)) {}
-        CHECK((lists ? psp.lists() : psp.covers()).empty() && psp.the(lists ? allCovers : allLists).ends_with(" left"));
+        CHECK((lists ? psp.lists() : psp.covers()).empty() && psp.the(lists ? allCovers : allLists).ends_with("%"));
         psp.settle();
         CHECK(psp.the(lists ? allCovers : allLists) == "Done");
         CHECK(lists ? psp.has_covers() : psp.has_lists() && psp.covers().empty());
