@@ -208,6 +208,23 @@ TEST(none_of_the_chosen_consoles_is_there) {
     CHECK(psp.the(allCovers) == "Done" && psp.site.count("/cover/small") == 10 && !has(psp.view().message, noneOnHome));
 }
 
+// The covers of the new choice are saved already, so only the lists are asked about. The covers don't stay stopped.
+TEST(a_new_choice_for_both_when_none_was_there) {
+    Shelves psp;
+    psp.restart().pick(allCovers).tick("All consoles").tick(snes).download().settle();
+    psp.pick(allCovers).tick(snes).tick(psx).jobs({Key::Downloads, Key::Right, Key::Ok});
+    psp.list(false);
+    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+    CHECK(psp.the(allCovers) == "Stopped" && has(psp.view().message, noneOnHome));
+    psp.pick(byBoth).tick(psp10).download().settle();
+    CHECK(psp.the(allLists) == "Done" && psp.the(allCovers) == "Done" && !has(psp.view().message, noneOnHome));
+    CHECK(psp.covers(2) == 1 && psp.covers(10) == 0);
+    // It isn't wanted any more after a restart either.
+    psp.list();
+    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+    CHECK(psp.the(allCovers).empty() && psp.covers(5) == 0);
+}
+
 // The same for one that Home hides, while it loads.
 TEST(the_chosen_console_is_hidden) {
     Shelves psp;

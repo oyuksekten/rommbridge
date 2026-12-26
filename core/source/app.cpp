@@ -1715,7 +1715,8 @@ private:
         const bool same = chosen == half.notes.chosen;
         half.notes.chosen = std::move(chosen);
         half.notesToWrite = half.notesToWrite || !same;
-        if (half.all.going() ? same : !load) return;
+        // One that had none of its consoles can have one now.
+        if (half.all.going() || (half.nowhere && !load) ? same : !load) return;
         half.notes.percent = 0;
         half.notesToWrite = true;
         change(half.want, true, half.wantAll);
