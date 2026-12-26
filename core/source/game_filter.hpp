@@ -47,9 +47,12 @@ public:
     void choose(GameFilter::Here here, bool fits);
     bool on() const { return here_ != GameFilter::Here::Any || fits_; }
     // The games that it chooses from. An order can come again and again.
-    void list(RomOrder all) { all_ = std::move(all); }
+    void list(RomOrder all) {
+        all_ = std::move(all);
+        looked_.reset();
+    }
     const RomOrder& list() const { return all_; }
-    void close_list() { all_ = {}; }
+    void close_list() { list({}); }
 
     // The next games of the list that have to be looked at, in its order and at most so many. from: only those for which it says yes.
     std::vector<int> next(size_t most, const std::function<bool(int id)>& from = {}) const;
@@ -100,6 +103,7 @@ private:
     std::map<int, bool> queued_;
     RomOrder all_;
     std::vector<Fact> facts_;     // by their ids
+    mutable std::optional<size_t> looked_;  // counted when it is asked for the first time after a change: a view asks each time
     std::map<int, Rom> romsHere_;  // only what a look needs
 };
 

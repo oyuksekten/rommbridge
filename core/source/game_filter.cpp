@@ -44,7 +44,7 @@ std::string filter_text(const GameFilter& filter) {
 
 void LocalFilter::open(int console) {
     if (console == console_) return;
-    all_ = {};
+    close_list();
     facts_ = {};
     romsHere_.clear();
     console_ = console;
@@ -73,7 +73,8 @@ std::vector<int> LocalFilter::next(size_t most, const std::function<bool(int id)
     return ids;
 }
 size_t LocalFilter::looked() const {
-    return static_cast<size_t>(std::ranges::count_if(all_.ids, [&](int id) { return knows(id); }));
+    if (!looked_) looked_ = static_cast<size_t>(std::ranges::count_if(all_.ids, [&](int id) { return knows(id); }));
+    return *looked_;
 }
 
 // What needs memory comes first.
@@ -90,6 +91,7 @@ void LocalFilter::add(std::vector<Fact> fresh) {
     }
     facts.insert(facts.end(), old, facts_.end());
     facts_ = std::move(facts);
+    looked_.reset();
 }
 
 void LocalFilter::found(const std::vector<Found>& games, bool sure) {
@@ -118,17 +120,21 @@ void LocalFilter::leave_out(const std::vector<int>& ids) {
 }
 
 void LocalFilter::look_again(const std::vector<int>& ids) {
+    looked_.reset();
     for (const int id : ids)
         if (Fact* const known = fact(id)) known->again = true;
 }
 void LocalFilter::look_again_at_all() {
+    looked_.reset();
     for (Fact& known : facts_) known.again = true;
 }
 void LocalFilter::look_again_at_unsure() {
+    looked_.reset();
     for (Fact& known : facts_) known.again = known.again || known.unsure;
 }
 
 std::vector<Rom> LocalFilter::games_here() {
+    looked_.reset();
     std::vector<Rom> roms;
     for (const auto& [id, rom] : romsHere_) roms.push_back(rom);
     for (Fact& known : facts_)

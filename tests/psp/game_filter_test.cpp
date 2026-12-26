@@ -106,18 +106,23 @@ TEST(something_has_changed) {
     six.look_at_all();
     six.choose(Here::Yes, false);
     // They stay until they were looked at.
+    CHECK(six.looked() == 6);
     six.look_again({14, 99});
     CHECK(six.next(9) == Ids({14}) && six.matching().ids == Ids({16, 14, 12}) && six.looked() == 5);
     six.found({game(14, false)}, true);
-    CHECK(six.done() && six.matching().ids == Ids({16, 12}));
+    CHECK(six.done() && six.looked() == 6 && six.matching().ids == Ids({16, 12}));
     six.leave_out({16});
     CHECK(six.done() && six.matching().ids == Ids({12}));
     six.choose(Here::No, false);
     CHECK(six.matching().ids == Ids({11, 14, 13, 15}));
     six.look_again_at_all();
-    CHECK(six.next(9).size() == 6 && six.matching().ids.size() == 4);
+    CHECK(six.looked() == 0 && six.next(9).size() == 6 && six.matching().ids.size() == 4);
     six.found({game(11, false), game(11, true)}, true);  // the last one counts
-    CHECK(six.matching().ids == Ids({14, 13, 15}));
+    CHECK(six.looked() == 1 && six.matching().ids == Ids({14, 13, 15}));
+    six.list({{11, 12}});
+    CHECK(six.looked() == 1);
+    six.close_list();
+    CHECK(six.looked() == 0);
 }
 
 TEST(a_look_that_was_not_whole) {
@@ -125,9 +130,9 @@ TEST(a_look_that_was_not_whole) {
     six.look_at_all();
     six.choose(Here::Yes, false);
     six.found({game(16, false), game(11, false), game(13, true)}, false);
-    CHECK(six.matching().ids == Ids({16, 14, 13, 12}) && six.done());
+    CHECK(six.matching().ids == Ids({16, 14, 13, 12}) && six.done() && six.looked() == 6);
     six.look_again_at_unsure();
-    CHECK(six.next(9) == Ids({16, 11}));
+    CHECK(six.next(9) == Ids({16, 11}) && six.looked() == 4);
 }
 
 TEST(the_games_that_are_here) {
@@ -147,6 +152,7 @@ TEST(the_games_that_are_here) {
     six.open(3);
     six.list({ids});
     six.found(games, true);
+    CHECK(six.looked() == ids.size());
     CHECK(six.done() && six.games_here().size() == LocalFilter::mostHere && six.next(100).size() == 20 && six.looked() == LocalFilter::mostHere);
 }
 
