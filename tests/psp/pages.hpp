@@ -590,6 +590,14 @@ inline std::vector<Shot> all_shots() {
         psp.press(Key::Back);
         keep(psp, "filter-offline");
     }
+    {
+        Sample psp;
+        psp.open();
+        psp.files.noDrives = {"ms0:"};
+        psp.press(Key::Sort).go_to("On this PSP").press({Key::Ok, Key::Back});
+        CHECK(psp.view().message == "The memory stick can't be read now.");
+        keep(psp, "filter-no-stick");
+    }
 
     // ---- The consoles that all of it is for
     {

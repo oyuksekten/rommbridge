@@ -1448,7 +1448,7 @@ private:
             const Looked looked = look_for(std::move(part), origin, true);
             const std::lock_guard<Lock> guard(lock_);
             if (console != local_.console()) return;
-            learn(looked);
+            if (!learn(looked)) return;
             show_matching();
         }
     }
@@ -1456,7 +1456,7 @@ private:
     enum class Walking { No, Goes, Waits };  // Waits: until the server answers
     Walking walking() const {
         if (!filter_.local() || !games_.ordered() || local_.done()) return Walking::No;
-        return looks_.stuck || copy_.stage == Copy::Failed ? Walking::Waits : Walking::Goes;
+        return looks_.away || looks_.stuck || copy_.stage == Copy::Failed ? Walking::Waits : Walking::Goes;
     }
     void fail_walk(Api api) {
         looks_.why = api == Api::NoMemory ? Looks::Memory : Looks::Server;
@@ -1477,6 +1477,7 @@ private:
             case Walking::Goes: return walk_text();
             case Walking::Waits: break;
         }
+        if (looks_.away) return about_drive("The memory stick can't be read now.", drive());
         if (looks_.why == Looks::Memory) return outOfMemory;
         const size_t left = local_.total() - local_.looked();
         return "No game found. The server doesn't answer, and " + games_text(left) + (left == 1 ? " isn't" : " aren't") + " saved here.";
@@ -1544,15 +1545,39 @@ private:
             return false;
         }
     }
+    // For the Jobs thread, while the drive was away. What is on it can have changed since, so all games are looked at again; until then
+    // the list stays as it is.
+    bool drive_came_back() {
+        const bool there = drive_is_there();
+        const std::lock_guard<Lock> guard(lock_);
+        looks_.again = there ? 0 : seconds_() + walkSeconds;
+        if (!there) return false;
+        looks_.away = looks_.stuck = false;
+        stickScanned_ = stickTried_ = false;
+        local_.look_again_at_all();
+        return true;
+    }
+    bool drive_is_there() {
+        uint64_t bytes = 0;
+        return files_.free_bytes(drive(), bytes) == FileResult::Ok;
+    }
     bool look_at_next() {
         std::vector<int> ids;
         std::vector<bool> newest;
         int visit = 0, console = 0;
         bool ask = false, whole = false;
         const uint64_t now = seconds_();
+        bool away = false;
         {
             const std::lock_guard<Lock> guard(lock_);
-            if (!list_open() || place_ != MenuPlace::Home || !held_.empty() || !filter_.local() || !games_.ordered() || local_.done()) return false;
+            if (!list_open() || place_ != MenuPlace::Home || !held_.empty() || !filter_.local() || !games_.ordered()) return false;
+            away = looks_.away;
+            if (away && now < looks_.again) return false;
+        }
+        if (away) return drive_came_back();
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!list_open() || !filter_.local() || !games_.ordered() || local_.done()) return false;
             if (copy_.stage != Copy::Here && copy_.stage != Copy::Failed) return false;
             const bool rested = now >= looks_.again;
             if (copy_.stage == Copy::Failed && silent_ && rested) {  // next_from_server begins again
@@ -1612,7 +1637,7 @@ private:
         Looked looked = look_for(std::move(roms), account.origin, true);
         const std::lock_guard<Lock> guard(lock_);
         if (visit != listVisit_) return true;
-        learn(looked);
+        if (!learn(looked)) return true;
         if (looked.free) freeBytes_ = *looked.free;
         measure_room();
         std::vector<Game> more;
@@ -3506,7 +3531,7 @@ private:
 #ifdef RB_PSP
         filter_ = {};  // filters_ keeps it
         local_.open(0);
-        looks_ = {};
+        looks_ = {.away = looks_.away};
         values_ = {};
 #endif
     }
@@ -4942,6 +4967,7 @@ private:
     struct Looked {
         std::map<int, Game> games = {};  // by id; without what isn't about the stick
         bool sure = false;               // of what isn't there
+        bool there = false;              // the drive, before the look and after it: without it every file seems to exist
         std::optional<uint64_t> free = {};
         void tell(Game& game, int id) const {
             const auto now = games.find(id);
@@ -4955,6 +4981,7 @@ private:
         const Stick* stick = patient && stickTried_ ? stick_for_psp(roms) : stick_for(roms, false);
         const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick, true);
         Looked looked{.sure = saw_all(stick)};
+        looked.there = here.spaceKnown && drive_is_there();
         if (here.spaceKnown) looked.free = here.freeBytes;
         for (Rom& rom : roms) {
             const int id = rom.id;
@@ -4964,12 +4991,18 @@ private:
         }
         return looked;
     }
-    // For the part of a filter that only this PSP can answer. Needs lock_ held.
-    void learn(const Looked& looked) {
+    // For the part of a filter that only this PSP can answer. Needs lock_ held. False when the look proves nothing.
+    bool learn(const Looked& looked) {
+        if (!looked.there) {
+            looks_.away = true;
+            looks_.again = seconds_() + walkSeconds;
+            return false;
+        }
         std::vector<LocalFilter::Found> found;
         for (const auto& [id, game] : looked.games) found.push_back({game.rom, game.onThisPs3, need_of(game.rom)});
         local_.found(found, looked.sure);
         if (looked.sure) local_.look_again_at_unsure();
+        return true;
     }
     // For jobs: what is on the stick has changed, or where games go. Looks again for the games that are here.
     // changed: false when only the games in the list are others.
@@ -4994,10 +5027,7 @@ private:
             take(library_.game);
             for (const std::string& id : arrived) arrived_.erase(id);
             if (looked.free) freeBytes_ = *looked.free;
-            if (console != 0 && console == local_.console()) {
-                learn(looked);
-                show_matching();
-            }
+            if (console != 0 && console == local_.console() && learn(looked)) show_matching();
             list_open_games();
         }
         if (changed) look_at_found_games_again();
@@ -5776,7 +5806,8 @@ private:
     struct Looks {
         enum Why { Server, Memory } why = Server;  // the last thing that went wrong
         bool stuck = false;       // because of that, nothing more can be looked at before `again`
-        uint64_t again = 0;       // the second for asking the server again
+        bool away = false;        // the drive was, at the last look. Until it is back, nothing is looked at
+        uint64_t again = 0;       // the second for trying it again
         uint64_t spaceAgain = 0;  // the same for the free space while the filter needs it
         std::vector<Rom> newHere = {};  // the games of the downloads that have finished
     } looks_;
