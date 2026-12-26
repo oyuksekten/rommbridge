@@ -42,13 +42,36 @@ struct Shelf {
     Label<40> detail;
     std::string_view icon;
 };
+struct Package {
+    int game = 0, file = 0;
+    uint64_t bytes = 0;
+};
+struct Choice {
+    Package package;
+    Label<192> title;
+    Label<8> console;
+};
+inline void size_text(Label<40>& out, uint64_t bytes) {
+    unsigned unit = 0;
+    const char* const names[] = {"B", "KB", "MB", "GB", "TB"};
+    uint64_t scale = 1;
+    while (unit < 4 && bytes / scale >= 1024) { ++unit; scale *= 1024; }
+    auto whole = static_cast<unsigned long long>(bytes / scale);
+    const auto fraction = unsigned(((bytes % scale) * 10 + scale / 2) / scale);
+    if (fraction == 10) ++whole;
+    if (!fraction || fraction == 10) out.format("%llu %s", whole, names[unit]);
+    else out.format("%llu.%u %s", whole, fraction, names[unit]);
+}
 struct Entry {
+    Lines<Package, 8> packages;
+    int chosen = 0;
+    bool individual = false;
     int id = 0, artPlatform = 0;
     Label<192> name;
     Label<40> size;
     Label<8> console;
 };
-struct FileRow { Label<192> text; Label<160> detail; };
+struct FileRow { Label<192> text; Label<160> detail; Package pkg{}; bool chosen = false; };
 struct KeyboardTitle { Label<40> title; };
 struct Ordering { const char* label; const char* field; };
 inline constexpr Ordering orders[] = {
@@ -58,11 +81,12 @@ inline constexpr Ordering orders[] = {
 struct Panel {
     const char* sortName(int index) const { return orders[index].label; }
     bool grid = false;
+    int selected = 0;
     int sorting = -1, order = 0;
     Lines<int, 64> starts;
     Kind kind = Kind::Rows;
     Label<192> title, message;
-    Label<48> detail, bar;
+    Label<72> detail, bar;
     Label<100> who;
     Label<200> qr;
     int cursor = -1, first = 0, total = 0;
@@ -114,6 +138,13 @@ private:
     void submit(Request request);
     void home();
     void hints();
+    int find(const Package&) const;
+    void remove(int index);
+    void mark();
+    void select();
+    void review(int index);
+    void reviewKey(preview::Key key);
+    Lines<Choice, 64> chosen_;
     bool grid_ = false;
     int order_ = 0;
     void browse(Query query);

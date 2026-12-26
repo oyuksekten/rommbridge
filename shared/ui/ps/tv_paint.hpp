@@ -102,6 +102,10 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
         ui.round(0, 126, 396, 63, 9, ui.raised);
         ui.text(72, 136, "Home", ui.normal, white, ui.raised);
         line(72, 892, 315, view.who, ui.small, quiet, side);
+        if constexpr (requires { view.selected; }) {
+            if (view.kind == Kind::Home || view.kind == Kind::Game || view.kind == Kind::Library)
+                ui.text(48, 206, ui.format("Options   /   %d selected", view.selected), ui.small, mint, side);
+        }
         const int heading = ui.width - canvas.measure(ui.small, view.detail) - 42;
         if (canvas.measure(Font::Title, view.title) <= heading)
             line(ui.left, 47, heading, view.title, Font::Title, white, ground);
@@ -120,8 +124,8 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
                 else line(x + 15, 296, 296, tile.name, ui.normal, white, bg);
                 ui.center(x + 163, 338, tile.detail.c_str(), ui.small, white, bg);
             }
-        } else if (view.kind == Kind::Library || view.kind == Kind::Game) {
-            const bool files = view.kind == Kind::Game;
+        } else if (view.kind == Kind::Library || view.kind == Kind::Game || view.kind == Kind::Downloads) {
+            const bool files = view.kind != Kind::Library;
             const int rows = static_cast<int>(files ? view.rows.size() : view.cells.size());
             for (int i = 0; i < rows; ++i) {
                 if constexpr (requires { view.grid; }) {
@@ -133,6 +137,7 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
                         if constexpr (requires { canvas.frame.artwork(0, 0, 0, 0, 0, false); })
                             painted = canvas.frame.artwork(entry.id, x + 16, y + 16, 301, 186, canvas.dimmed);
                         if (!painted) ui.cover(x + 16, y + 16, 301, 186, entry.id % 997);
+                        if (entry.chosen) ui.tick(x + 270, y + 26, true, bg);
                         wrap(x + 16, y + 218, 301, entry.name, ui.small, 2, 35, bg);
                         line(x + 16, y + 300, 301, entry.size, ui.small, quiet, bg);
                         if (i == view.cursor) {
@@ -144,6 +149,10 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
                 }
                 const int y = 138 + i * 93;
                 const auto bg = ui.focus(ui.left, y, ui.width, 84, i == view.cursor);
+                if constexpr (requires { view.selected; }) {
+                    if (files ? view.rows[i].chosen : view.cells[i].chosen != 0)
+                        ui.tick(ui.left + 7, y + 21, true, bg);
+                }
                 const auto& title = files ? view.rows[i].text : view.cells[i].name;
                 const char* detail = files ? view.rows[i].detail.c_str() : view.cells[i].size.c_str();
                 if (!files) ui.text(484, y + 23, view.cells[i].console.c_str(), ui.small, mint, bg);
@@ -153,7 +162,7 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
                     line(x, y + 19, space, title, ui.bold, white, bg);
                 else wrap(x, y + 4, space, title, ui.small, 2, 36, bg);
                 if (i == view.cursor) {
-                    ui.text(48, 265, files ? "Selected file" : "Selected game", ui.small, mint, side);
+                    ui.text(48, 265, view.kind == Kind::Downloads ? "Game" : files ? "Selected file" : "Selected game", ui.small, mint, side);
                     wrap(48, 318, 312, title, ui.small, 14, 39, side);
                 }
                 ui.end(1800, y + 22, detail, ui.small, quiet, bg);

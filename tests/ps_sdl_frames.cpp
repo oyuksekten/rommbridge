@@ -234,6 +234,13 @@ int main() {
     drain(21);
     assert(v.kind == rb::Kind::Library && v.total == 10);
     save("library-games.rgba");
+    press(square);
+    press(SDL_CONTROLLER_BUTTON_START);
+    assert(v.kind == rb::Kind::Downloads && v.total == 1);
+    save("library-selected.rgba");
+    press(square);
+    press(circle);
+    assert(!v.selected && v.kind == rb::Kind::Library);
     press(SDL_CONTROLLER_BUTTON_LEFTSTICK);
     assert(v.grid);
     const unsigned char png[] = {

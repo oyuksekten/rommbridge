@@ -114,6 +114,43 @@ TEST(native_tv_paging_and_search) {
     }
 }
 
+TEST(native_tv_cross_page_selection) {
+    Trip t;
+    t.pair();
+    t.press(Button::Cross);
+    t.step(Action::List);
+    t.press(Button::Square);
+    CHECK(t.v.selected == 1 && t.v.cells[0].chosen == 1);
+    t.press(Button::R1);
+    t.step(Action::List);
+    t.press(Button::Square);
+    t.press(Button::Circle);
+    t.press(Button::Right);
+    t.press(Button::Cross);
+    t.step(Action::List);
+    t.press(Button::Square);
+    CHECK(t.v.selected == 4 && t.v.cells[0].chosen == 2);
+    t.press(Button::Cross);
+    t.step(Action::Details);
+    CHECK(t.v.rows[0].chosen && t.v.rows[1].chosen && !t.v.rows[2].chosen);
+    t.press(Button::Square);
+    t.press(Button::Down);
+    t.press(Button::Down);
+    t.press(Button::Square);
+    CHECK(t.v.selected == 3 && !t.v.rows[2].chosen);
+    t.press(Button::Options);
+    CHECK(t.v.kind == Kind::Downloads && t.v.total == 3);
+    CHECK(std::string_view(t.v.detail) == "3 selected   /   11 GB");
+    t.press(Button::Down);
+    t.press(Button::Square);
+    CHECK(t.v.total == 2);
+    t.press(Button::Circle);
+    t.press(Button::Circle);
+    CHECK(t.v.selected == 2 && t.v.cells[0].chosen == 1);
+    t.press(Button::Circle);
+    t.disconnect();
+}
+
 TEST(native_tv_cancel_while_approval_arrives) {
     Trip t;
     t.step(Action::Start);

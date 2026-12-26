@@ -41,7 +41,7 @@ void Browser::end(const char* message) {
     active_ = true;
     panel_.title = "RomM server";
     panel_.message = message;
-    panel_.hint(Key::Back, "Settings");
+    panel_.hint(Key::Back, "Connect");
 }
 
 void Browser::leave() {
@@ -54,12 +54,125 @@ void Browser::leave() {
 
 void Browser::home() {
     panel_ = home_;
+    mark();
     query_ = {};
     query_.order = order_;
     list_ = {};
 }
 
+int Browser::find(const Package& pkg) const {
+    for (int i = 0; i < chosen_.size(); ++i) {
+        const auto& item = chosen_[i].package;
+        if (pkg.game == item.game && pkg.file == item.file) return i;
+    }
+    return -1;
+}
+
+void Browser::remove(int index) {
+    for (int i = index + 1; i < chosen_.size(); ++i) chosen_[i - 1] = chosen_[i];
+    --chosen_.count;
+}
+
+void Browser::mark() {
+    panel_.selected = chosen_.size();
+    for (auto& entry : panel_.cells.items) {
+        entry.chosen = 0;
+        for (const auto& item : chosen_) if (item.package.game == entry.id) ++entry.chosen;
+    }
+    for (auto& row : panel_.rows.items) row.chosen = row.pkg.file && find(row.pkg) >= 0;
+}
+
+void Browser::select() {
+    if (panel_.cursor < 0) return;
+    panel_.message = {};
+    const bool single = panel_.kind == Kind::Game;
+    const auto& entry = single ? list_.cells[list_.cursor] : panel_.cells[panel_.cursor];
+    const auto& file = panel_.rows[panel_.cursor];
+    if (!single && entry.chosen) {
+        for (int i = chosen_.size() - 1; i >= 0; --i)
+            if (chosen_[i].package.game == entry.id) remove(i);
+        return mark();
+    }
+    if (single) {
+        const auto index = find(file.pkg);
+        if (index >= 0) {
+            remove(index);
+            return mark();
+        }
+        if (!file.pkg.file) {
+            panel_.message = "Choose an available package with a file ID.";
+            return;
+        }
+    } else if (entry.individual || entry.packages.empty()) {
+        panel_.message = entry.individual ? "Open this game and choose files individually." : "No available package.";
+        return;
+    }
+    const int count = single ? 1 : entry.packages.size();
+    if (count > 64 - chosen_.size()) {
+        panel_.message = "Selection full. Open Options to remove a package.";
+        return;
+    }
+    uint64_t bytes = 0;
+    for (const auto& choice : chosen_) bytes += choice.package.bytes;
+    for (int i = 0; i < count; ++i) {
+        const auto& pkg = single ? file.pkg : entry.packages[i];
+        if (pkg.bytes > UINT64_MAX - bytes) {
+            panel_.message = "Combined package size is too large.";
+            return;
+        }
+        bytes += pkg.bytes;
+    }
+    for (int i = 0; i < count; ++i)
+        chosen_.add({single ? file.pkg : entry.packages[i], entry.name, entry.console});
+    mark();
+}
+
+void Browser::review(int index) {
+    panel_ = {};
+    panel_.kind = Kind::Downloads;
+    panel_.title = "Selected packages";
+    panel_.who = home_.who;
+    panel_.total = chosen_.size();
+    panel_.first = index / 8 * 8;
+    panel_.cursor = panel_.total ? index % 8 : -1;
+    uint64_t bytes = 0;
+    for (const auto& item : chosen_) bytes += item.package.bytes;
+    Label<40> size;
+    size_text(size, bytes);
+    panel_.detail.format("%d selected   /   %s", panel_.total, size.c_str());
+    for (int i = panel_.first; i < panel_.total && i < panel_.first + 8; ++i) {
+        const auto& item = chosen_[i];
+        size_text(size, item.package.bytes);
+        FileRow row;
+        row.text = item.title;
+        row.detail.format("%s   /   File %d   /   %s", item.console.c_str(), item.package.file, size.c_str());
+        panel_.rows.add(row);
+    }
+    panel_.message = panel_.total ? "Review only. No transfers will start." : "Select games or individual packages with Square.";
+    panel_.hint(Key::Back, "Back");
+    if (panel_.total) panel_.hint(Key::Select, "Remove");
+    if (panel_.total > 8) panel_.hint(Key::Next, "Page");
+}
+
+void Browser::reviewKey(Button key) {
+    if (key == Button::Circle || key == Button::Options) {
+        panel_ = beforeConfirm_;
+        mark();
+        return;
+    }
+    if (!panel_.total) return;
+    int index = panel_.first + panel_.cursor;
+    if (key == Button::Square) remove(index);
+    else if (key == Button::Up) --index;
+    else if (key == Button::Down) ++index;
+    else if (key == Button::L1) index -= 8;
+    else if (key == Button::R1) index += 8;
+    else return;
+    review(std::max(0, std::min(index, chosen_.size() - 1)));
+}
+
 void Browser::hints() {
+    mark();
     panel_.keys.count = 0;
     panel_.grid = grid_;
     panel_.order = query_.order;
@@ -69,6 +182,7 @@ void Browser::hints() {
     if (panel_.starts.size() > 1) panel_.hint(Key::NextLetter, "Letter");
     if (panel_.total > 8) panel_.hint(Key::Next, "Page");
     if (panel_.cursor >= 0) {
+        panel_.hint(Key::Select, "Select");
         panel_.hint(Key::ChangeView, grid_ ? "List" : "Grid");
         panel_.hint(Key::Ok, "Open");
     }
@@ -191,6 +305,8 @@ void Browser::accept(const Answer& reply, uint64_t now) {
             list_.message = {};
         }
         panel_ = reply.panel;
+        panel_.hint(Key::Select, "Select");
+        mark();
     }
 }
 
@@ -220,6 +336,7 @@ void Browser::press(Button button) {
         }
         return;
     }
+    if (panel_.kind == Kind::Downloads) return reviewKey(button);
     if (confirm_) {
         if (button == Button::Square) return leave();
         if (button == Button::Circle || button == Button::Cross) {
@@ -261,19 +378,24 @@ void Browser::press(Button button) {
         return;
     }
     if (button == Button::Circle) {
-        if (panel_.kind == Kind::Game) panel_ = list_;
+        if (panel_.kind == Kind::Game) { panel_ = list_; mark(); }
         else if (panel_.kind == Kind::Library) home();
         else {
             beforeConfirm_ = panel_;
             confirm_ = true;
             panel_ = {};
             panel_.title = "Disconnect from RomM?";
-            panel_.message = "This ends your session. You can pair again in Settings.";
+            panel_.message = "This ends your session. Selections will be cleared.";
             panel_.hint(Key::Back, "Cancel");
             panel_.hint(Key::Select, "Disconnect");
         }
         return;
     }
+    if (button == Button::Options && (panel_.kind == Kind::Home || panel_.kind == Kind::Library || panel_.kind == Kind::Game)) {
+        beforeConfirm_ = panel_;
+        return review(0);
+    }
+    if (button == Button::Square && (panel_.kind == Kind::Library || panel_.kind == Kind::Game)) return select();
     if (panel_.kind == Kind::Rows || (panel_.kind == Kind::Home && panel_.tiles.empty())) {
         if (button == Button::Cross) submit({Action::Shelves});
         return;

@@ -114,18 +114,6 @@ bool shelves(json_object* array, bool ps5, Panel& panel) {
     return true;
 }
 
-void size_text(Label<40>& out, uint64_t bytes) {
-    unsigned unit = 0;
-    const char* const names[] = {"B", "KB", "MB", "GB", "TB"};
-    uint64_t scale = 1;
-    while (unit < 4 && bytes / scale >= 1024) { ++unit; scale *= 1024; }
-    auto whole = static_cast<unsigned long long>(bytes / scale);
-    const auto fraction = unsigned(((bytes % scale) * 10 + scale / 2) / scale);
-    if (fraction == 10) ++whole;
-    if (!fraction || fraction == 10) out.format("%llu %s", whole, names[unit]);
-    else out.format("%llu.%u %s", whole, fraction, names[unit]);
-}
-
 bool game(json_object* item, const Query& query, Entry& entry, Panel* files = nullptr) {
     entry.id = number(item, "id");
     const auto slug = text(item, "platform_slug");
@@ -173,7 +161,18 @@ bool game(json_object* item, const Query& query, Entry& entry, Panel* files = nu
         else if (!package) description = "Other file";
         else if (!bytes) description = "Empty package";
         else size_text(description, bytes);
-        if (files && i >= files->first && files->rows.size() < 8) files->rows.add({title.data(), description.c_str()});
+        Package pkg;
+        if (package && !unavailable && bytes) {
+            const int id = number(file, "id");
+            if (id > 0) pkg = {entry.id, id, bytes};
+            if (id < 1 || entry.packages.size() == 8) entry.individual = true;
+            else {
+                for (const auto& other : entry.packages) if (other.file == id) return false;
+                entry.packages.add(pkg);
+            }
+        }
+        if (files && i >= files->first && files->rows.size() < 8)
+            files->rows.add({title.data(), description.c_str(), pkg});
     }
     if (summary.bytes) size_text(entry.size, summary.bytes);
     else entry.size = json_object_get_boolean(missing) ? "Game missing" : summary.reason();
