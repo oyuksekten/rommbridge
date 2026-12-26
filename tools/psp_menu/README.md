@@ -5,7 +5,7 @@
 takes less than ffmpeg does.
 
 Needed on the PC: Python 3 with numpy and Pillow, ffmpeg with libx264, and Docker with the image `sb-hosttest:local` (only `icon.py`
-uses it, to compile `frames.cpp`). From the repository's folder, with `OUT` a folder outside it:
+uses it, to compile `frames.cpp`). From the repository's folder, with `OUT` an existing folder outside it:
 
 ```sh
 python tools/psp_menu/back.py OUT/PIC1.PNG
@@ -19,4 +19,5 @@ python tools/psp_menu/check.py OUT/ICON1.PMF
 ```
 
 `check.py` reads the file back without `pmf.py`. The PSP's menu is said to take at most about 500 KB for ICON1.PMF and SND0.AT3
-together (we have no sound). With other versions of ffmpeg, x264, numpy or Pillow the bytes may differ.
+together (we have no sound). The files were made on Windows with Python 3.12.10, numpy 2.5.4, Pillow 13.0.0,
+and ffmpeg 9.0 with x264 core 165 r3223. With other versions the bytes may differ.
