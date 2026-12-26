@@ -519,6 +519,7 @@ public:
         stop_ = true;  // first, because hold looks at it after it has let the queue go on
         queueStop_ = true;
 #ifdef RB_PSP
+        if (!ready()) return;
         const std::lock_guard<Lock> guard(lock_);
         filterLog_.close(looks_.away);
 #endif
@@ -546,6 +547,7 @@ public:
     void rejoin_with(std::function<void()> rejoin) { queue_.on_rejoin(std::move(rejoin)); }
 #ifdef RB_PSP
     std::optional<GameStart> take_start() {
+        if (!ready()) return {};
         const std::lock_guard<Lock> guard(lock_);
         return std::exchange(start_, std::nullopt);
     }

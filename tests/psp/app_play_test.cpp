@@ -37,8 +37,12 @@ struct Player : Psp {
         add("Retro", 1000, "snes", ending);
         put("ms0:/ROMs/snes/Retro" + ending, "game");
         start();
-        open_library("Super Nintendo").to_game("Retro").press(Key::Ok);
+        open_retro_page();
         return *this;
+    }
+    void open_retro_page() { open_library("Super Nintendo").to_game("Retro").press(Key::Ok); }
+    void home() {
+        for (int i = 0; i < 5 && view().kind != Kind::Home; ++i) press(Key::Back);
     }
     void put_retroarch() { put("ms0:/PSP/GAME/RETROARCH/cores/snes9x2005_libretro.PBP", "core"); }
     // One more game that waits, and back to the page of Alpha.
@@ -188,6 +192,42 @@ TEST(the_extra_memory_is_off) {
     other.memoryIsOff = true;
     other.on_alpha().press(Key::Ok);
     CHECK(!other.view().asks && other.wanted().has_value());
+}
+
+TEST(downloads_wait_and_the_extra_memory_is_off) {
+    Player psp;
+    psp.put_retroarch();
+    psp.add("Retro", 1000, "snes", ".sfc");
+    psp.put("ms0:/ROMs/snes/Retro.sfc", "game");
+    psp.with_a_download().home();
+    psp.open_retro_page();
+    psp.memoryIsOff = true;
+    const std::string queue = psp.files.files.at(queueFile).data;
+    const auto nothing_changed = [&] {
+        return !psp.view().asks && psp.chosen() && psp.message().empty() && !psp.wanted() && psp.files.files.at(queueFile).data == queue;
+    };
+    psp.press(Key::Ok);
+    CHECK(psp.view().asks && psp.message() == stopped);
+    psp.press(Key::Back);
+    CHECK(nothing_changed());
+    psp.press(Key::Ok).go_to("Play").press(Key::Ok);
+    CHECK(psp.view().asks && has(psp.message(), "\"Use Extra Memory\"") && psp.row_at_cursor() == "Back" && !psp.wanted());
+    psp.press(Key::Back);
+    CHECK(nothing_changed());
+    psp.press(Key::Ok).go_to("Play").press(Key::Ok);
+    psp.go_to("Play anyway").press(Key::Ok);
+    CHECK(psp.wanted().has_value() && psp.files.files.at(queueFile).data == queue);
+}
+
+// The app ends then, without a lock to take.
+TEST(without_locks_it_can_still_be_stopped) {
+    Player psp;
+    rb::Lock::failForTest = true;
+    psp.start();
+    rb::Lock::failForTest = false;
+    CHECK(!psp.wanted());
+    psp.app->stop();
+    CHECK(has(psp.message(), "start it again"));
 }
 
 // No program takes it, so for the app the game isn't here.

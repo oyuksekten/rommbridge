@@ -147,7 +147,7 @@ struct Outside {
     std::function<uint64_t()> freeMemory = {};
     // Only on a PSP: its custom firmware can start a game in place of this app, see App::take_start. Without it no page has "Play".
     bool startsGames = false;
-    // Whether the custom firmware is known to give programs no extra memory. Called by the main thread.
+    // Whether the custom firmware is known to give programs no extra memory. Called by the main or the Jobs thread, one at a time.
     std::function<bool()> extraMemoryOff = {};
 };
 
