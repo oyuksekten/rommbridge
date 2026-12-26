@@ -24,9 +24,9 @@ struct Answer final : rb::Http {
 }  // namespace
 
 TEST(ids_in_names) {
-    for (const char* name : {"Harbor Racers [ULUS10025].iso", "ulus-10025", "Harbor Racers ULUS_10025.cso", "ULUS10025"})
-        CHECK(rb::key_of_name(name).id == "ULUS10025");
-    CHECK(rb::key_of_name("Harbor Racers (NPUH10122).iso").id == "NPUH10122");
+    for (const char* name : {"Harbor Racers [ABCD12345].iso", "abcd-12345", "Harbor Racers ABCD_12345.cso", "ABCD12345"})
+        CHECK(rb::key_of_name(name).id == "ABCD12345");
+    CHECK(rb::key_of_name("Harbor Racers (ABCD54321).iso").id == "ABCD54321");
     for (const char* name : {"Amber 12345.md", "ABCD123456.iso", "XABCD12345.iso", "ABC12345.iso", "ABCD1234.iso", "ABCD--12345", ""})
         CHECK(rb::key_of_name(name).id.empty());
 }
@@ -51,7 +51,7 @@ TEST(archives_and_discs_have_endings_too) {
 }
 
 TEST(a_game_has_the_key_of_its_name_on_the_server) {
-    CHECK(rb::key_of(named("Alpha [ULUS10025].iso", "other.iso")).id == "ULUS10025");
+    CHECK(rb::key_of(named("Alpha [ABCD12345].iso", "other.iso")).id == "ABCD12345");
     CHECK(rb::key_of(named("", "Beta.iso")).stem == "beta");
     CHECK(rb::key_of(named("")).stem.empty());
 }
@@ -61,22 +61,22 @@ TEST(the_same_game) {
         CHECK(rb::same_game(rb::key_of_name(a), rb::key_of_name(b)) == rb::same_game(rb::key_of_name(b), rb::key_of_name(a)));
         return rb::same_game(rb::key_of_name(a), rb::key_of_name(b));
     };
-    CHECK(same("Alpha [ULUS10025].iso", "ULUS10025"));
-    CHECK(!same("Alpha [ULUS10025].iso", "Alpha [ULES00001].iso"));
-    CHECK(same("Alpha [ULUS10025].iso", "alpha [ulus10025].cso"));
+    CHECK(same("Alpha [ABCD12345].iso", "ABCD12345"));
+    CHECK(!same("Alpha [ABCD12345].iso", "Alpha [ULES00001].iso"));
+    CHECK(same("Alpha [ABCD12345].iso", "alpha [abcd12345].cso"));
     CHECK(same("Beta.iso", "BETA.cso"));
     CHECK(!same("Beta.iso", "Gamma.iso"));
-    CHECK(!same("Alpha.iso", "Alpha [ULUS10025].iso"));
+    CHECK(!same("Alpha.iso", "Alpha [ABCD12345].iso"));
     CHECK(!same("", ""));
 }
 
 TEST(romm_says_the_name_and_the_folder) {
     Answer http;
-    http.body = R"({"id":3,"name":"Alpha","fs_name":"Alpha [ULUS10025].iso","platform_slug":"genesis",)"
+    http.body = R"({"id":3,"name":"Alpha","fs_name":"Alpha [ABCD12345].iso","platform_slug":"genesis",)"
                 R"("platform_fs_slug":"genesis-slash-megadrive","missing_from_fs":false,"files":[]})";
     rb::Rom rom;
     CHECK(rb::Romm(http, {origin, oldToken, "device-7", std::string(32, 'a'), 40}).rom(3, rom) == rb::Api::Ok);
-    CHECK(rom.fsName == "Alpha [ULUS10025].iso" && rom.consoleFolder == "genesis-slash-megadrive");
+    CHECK(rom.fsName == "Alpha [ABCD12345].iso" && rom.consoleFolder == "genesis-slash-megadrive");
 }
 
 TEST_MAIN

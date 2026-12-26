@@ -91,11 +91,11 @@ TEST(rows_keep_their_order_and_say_what_the_server_has) {
 }
 
 TEST(the_server_has_it) {
-    CHECK(look({a_rom("psp", "Other [ULUS-10511].iso")}, disc("mine.iso", 1000, "ULUS10511")) == OnServer::Yes);
+    CHECK(look({a_rom("psp", "Other [ABCD-12345].iso")}, disc("mine.iso", 1000, "ABCD12345")) == OnServer::Yes);
     CHECK(look({a_rom("psp", "Alpha.cso")}, disc("alpha.iso")) == OnServer::Yes);
-    CHECK(look({a_rom("psp", "Alpha [ULES-00001].iso")}, disc("Alpha.iso", 1000, "ULUS10511")) == OnServer::No);
+    CHECK(look({a_rom("psp", "Alpha [ULES-00001].iso")}, disc("Alpha.iso", 1000, "ABCD12345")) == OnServer::No);
     CHECK(look({a_rom("psx", "Alpha.pbp", "SLUS00001")}, eboot("Mine", "SLUS00001")) == OnServer::Yes);
-    CHECK(look({a_rom("psp", "Alpha.pbp", "NPUH10001")}, eboot("NPUH10001", "NPUH10001")) == OnServer::Yes);
+    CHECK(look({a_rom("psp", "Alpha.pbp", "EFGH12345")}, eboot("EFGH12345", "EFGH12345")) == OnServer::Yes);
     CHECK(look({}, disc("Alpha.iso")) == OnServer::No);
     CHECK(look({a_rom("psp", "Beta.iso"), a_rom("gba", "Alpha.gba")}, disc("Alpha.iso")) == OnServer::No);
 }
@@ -129,7 +129,7 @@ TEST(each_disc_of_a_game_on_the_server_counts_for_itself) {
 }
 
 TEST(a_game_that_is_in_the_queue_is_not_listed) {
-    const std::vector<Installed> games = {disc("Alpha.iso"), disc("Cat/alpha.cso"), disc("other name.iso", 1000, "ULUS10511"), disc("Beta.iso"),
+    const std::vector<Installed> games = {disc("Alpha.iso"), disc("Cat/alpha.cso"), disc("other name.iso", 1000, "ABCD12345"), disc("Beta.iso"),
                                           eboot("SLUS00001", "SLUS00001"), eboot("Gamma")};
     const auto left_out = [&](const Item& item) {
         const Strings rows = listed(games, {item});
@@ -141,7 +141,7 @@ TEST(a_game_that_is_in_the_queue_is_not_listed) {
     for (const State state : {State::Waiting, State::Downloading, State::Checking, State::Unpacking, State::Paused, State::NeedsAttention})
         CHECK(left_out(download(a_rom("psp", "Alpha.iso"), state)) == Strings{"ms0:/ISO/Alpha.iso", "ms0:/ISO/Cat/alpha.cso"});
     CHECK(left_out(download(a_rom("psp", "Alpha.iso"), State::Ready)).empty());
-    CHECK(left_out(download(a_rom("psp", "Something [ULUS-10511].cso"))) == Strings{"ms0:/ISO/other name.iso"});
+    CHECK(left_out(download(a_rom("psp", "Something [ABCD-12345].cso"))) == Strings{"ms0:/ISO/other name.iso"});
     CHECK(left_out(download(a_rom("psx", "Something.pbp", "SLUS00001"))) == Strings{"ms0:/PSP/GAME/SLUS00001"});
     CHECK(left_out(download(a_rom("gba", "Alpha.gba"))).empty());
     // The queue doesn't keep all about a game after a restart.
@@ -155,7 +155,7 @@ TEST(a_game_that_is_in_the_queue_is_not_listed) {
 TEST(what_was_ticked_before_is_shown_ticked) {
     const std::vector<Installed> games = {disc("a.iso", 9), disc("b.iso", 7), disc("c.iso", 5), eboot("SLUS00001", "SLUS00001", 3)};
     Installed other = games[2];
-    other.key.id = "ULUS10511";
+    other.key.id = "ABCD12345";
     const std::vector<rb::Deletion> before = {rb::deletion_of(games[3]), rb::deletion_of(games[0]), rb::deletion_of(other), rb::deletion_of(disc("gone.iso"))};
     rb::RoomPlan plan = rb::plan_room(games, {}, {}, before, 0);
     // Another game is at the path of the third one now.

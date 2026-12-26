@@ -8,7 +8,7 @@
 namespace rb {
 
 struct GameKey {
-    std::string id, stem;  // id such as "ULUS10511", empty without one; stem in lower case
+    std::string id, stem;  // id such as "ABCD12345", empty without one; stem in lower case
     bool operator==(const GameKey&) const = default;
 };
 // Four capital letters and five digits, such as a disc's id.

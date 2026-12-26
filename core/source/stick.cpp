@@ -15,7 +15,7 @@
 namespace rb {
 namespace {
 
-constexpr uint64_t idAt = 0x8373;  // in an .iso: ten bytes such as "ULUS-10511"
+constexpr uint64_t idAt = 0x8373;  // in an .iso: ten bytes such as "ABCD-12345"
 constexpr size_t idBytes = 10;
 constexpr uint64_t largestIndex = 1 << 20;
 

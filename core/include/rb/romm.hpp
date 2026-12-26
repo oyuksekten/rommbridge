@@ -35,7 +35,7 @@ struct RomFile {
     bool missing;
     // The player doesn't want it: it is still a file of the game, but place() leaves it out.
     bool leftOut = false;
-    std::string discId = {};  // of an EBOOT.PBP, such as "ULUS10025". Empty until it is known
+    std::string discId = {};  // of an EBOOT.PBP, such as "ABCD12345". Empty until it is known
 };
 struct Rom {
     int id;
