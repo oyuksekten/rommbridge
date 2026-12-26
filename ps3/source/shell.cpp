@@ -154,6 +154,8 @@ void Shell::draw() {
         draw_list(layout::gameTextLeft, layout::contentTop, layout::gameTextWidth);
     } else if (!view_.cells.empty()) {
         draw_library();
+    } else if (view_.kind == rb::Kind::Room && !view_.rows.empty()) {
+        draw_room();
     } else {
         draw_list(left, layout::contentTop, width);
     }
@@ -416,7 +418,11 @@ void Shell::draw_row(const rb::Row& row, const layout::RowText& text, int x, int
         line(x + width - measure(layout::smallSize, text.detail[0]), text_y(y, layout::textLine, layout::smallSize),
              layout::smallSize, focused ? theme::TEXT : theme::QUIET, text.detail[0]);
     for (const std::string& part : text.text) {
-        line(x, text_y(y, layout::textLine, layout::textSize), layout::textSize, row.kind == rb::RowKind::Heading ? look::accent : theme::TEXT, part);
+        line(x, text_y(y, layout::textLine, layout::textSize), layout::textSize,
+             row.tone == rb::Tone::Warning      ? theme::WARN
+             : row.kind == rb::RowKind::Heading ? look::accent
+                                                : theme::TEXT,
+             part);
         y += layout::textLine;
     }
     const auto small = [&](const std::vector<std::string>& lines) {
@@ -571,6 +577,51 @@ void Shell::draw_list(int x, int y, int width) {
         }
         y += height;
     }
+}
+
+// The files that may be deleted to make room.
+void Shell::draw_room() {
+    int y = layout::contentTop;
+    for (const std::string& text : layout::wrap(measure, layout::smallSize, layout::mainWidth, 3, view_.message)) {
+        line(layout::mainLeft, text_y(y, layout::smallLine, layout::smallSize), layout::smallSize, theme::QUIET, text);
+        y += layout::smallLine;
+    }
+    y += 10;
+    const int area = layout::roomRowsBottom - y;
+    std::vector<layout::RoomText> texts;
+    std::vector<int> heights;
+    for (const rb::Row& row : view_.rows) heights.push_back(texts.emplace_back(layout::lay_out_room(measure, row)).height + layout::roomGap);
+    firstRow_ = layout::first_row(view_.rows, heights, view_.cursor, firstRow_, area);
+    const int shown = layout::rows_that_fit(heights, firstRow_, area);
+    draw_scroll_bar(layout::right + 8, y, area, view_.first + firstRow_, shown, view_.total);
+    for (int i = firstRow_; i < firstRow_ + shown; ++i) {
+        const size_t at = static_cast<size_t>(i);
+        const rb::Row& row = view_.rows[at];
+        const layout::RoomText& text = texts[at];
+        const layout::RoomRow place = layout::room_row(y, text.height);
+        const Rect& box = place.box;
+        const bool focused = i == page_cursor();
+        if (focused) frame({box.x - 3, box.y - 3, box.w + 6, box.h + 6}, 3, 11, look::accent, look::raised);
+        const gfx::Color quiet = focused ? theme::DETAIL : theme::QUIET;
+        tick(place.tick, row.tick == rb::Tick::On);
+        line(place.sizeEnd - measure(layout::smallSize, row.detail), text_y(box.y, box.h, layout::smallSize), layout::smallSize,
+             focused ? theme::TEXT : quiet, row.detail);
+        int textY = box.y + (box.h - layout::textLine - static_cast<int>(text.note.size()) * layout::smallLine) / 2;
+        line(place.text, text_y(textY, layout::textLine, layout::downloadNameSize), layout::downloadNameSize, theme::TEXT, text.name);
+        textY += layout::textLine;
+        for (const std::string& part : text.note) {
+            line(place.text, text_y(textY, layout::smallLine, layout::smallSize), layout::smallSize,
+                 row.tone == rb::Tone::Warning ? theme::WARN : quiet, part);
+            textY += layout::smallLine;
+        }
+        y += heights[at];
+    }
+    if (!view_.space) return;
+    const rb::SpaceBar& space = *view_.space;
+    line(layout::mainLeft, text_y(layout::spaceText, layout::textLine, layout::textSize), layout::textSize, theme::TEXT, space.ticked);
+    line(layout::right - measure(layout::smallSize, space.state), text_y(layout::spaceText, layout::textLine, layout::smallSize),
+         layout::smallSize, space.enough ? look::accent : theme::QUIET, space.state);
+    draw_progress(layout::spaceBar, space.percent, look::accent);
 }
 
 void Shell::draw_card() {

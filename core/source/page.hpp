@@ -12,7 +12,7 @@ struct Page {
     std::vector<Row> rows;
     size_t cursor = 0, first = 0;  // in rows; first: of those in the View
     size_t shown = rowsShown;      // the most rows in the View
-    std::string detail = {};       // as in View; only on a PSP
+    std::string detail = {};       // as in View; only on a PSP and in pages of own_page.hpp
 };
 
 // The cursor stays on its row when it can.

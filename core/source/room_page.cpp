@@ -1,6 +1,5 @@
 #include "room_page.hpp"
 
-#ifdef RB_PSP
 #include "app_text.hpp"
 #include "making_room.hpp"
 #include "place_names.hpp"
@@ -24,6 +23,7 @@ bool on_drive(const Item& item, std::string_view drive) {
     return std::ranges::any_of(item.place.files, [&](const auto& file) { return same_name(drive_of(file.second.folder), drive); });
 }
 
+#ifdef RB_PSP
 std::string name_of(const Installed& game) {
     return !game.title.empty() ? game.title : game.path.substr(game.path.rfind('/') + 1);
 }
@@ -61,6 +61,7 @@ std::string names_text(const std::vector<std::string>& names, size_t longest) {
     }
     return shown < names.size() ? text + " and " + std::to_string(names.size() - shown) + " more" : text;
 }
+#endif
 
 }  // namespace
 
@@ -117,6 +118,20 @@ bool fits_with_confirmed(const RoomNow& now, uint64_t free) {
     return sum(now.plan.free, bytes) >= now.plan.needed;
 }
 
+void RoomPage::plan_again() {
+    page_.message = "Looking at the " RB_STORAGE;
+    outdated_ = waiting_ = true;
+#ifdef RB_PSP
+    list();
+#endif
+}
+void RoomPage::fail(std::string message) {
+    if (!outdated_) return OwnPage::fail(std::move(message));
+    waiting_ = false;
+    page_.message = std::move(message);
+}
+
+#ifdef RB_PSP
 DeleteQuestion question_about(const RoomPlan& plan) {
     std::vector<std::string> names[4];  // by OnServer
     const std::vector<std::string> all = names_of(plan.rows);
@@ -166,17 +181,6 @@ RoomPage::RoomPage(RoomWish wish, RoomNow now, Ask ask, Go go)
                  (wish_.skipped == 1 ? " is left out: it is here or can't be downloaded." : " are left out: they are here or can't be downloaded.");
     page_.message = note_;
     list();
-}
-
-void RoomPage::plan_again() {
-    page_.message = "Looking at the memory stick";
-    outdated_ = waiting_ = true;
-    list();
-}
-void RoomPage::fail(std::string message) {
-    if (!outdated_) return OwnPage::fail(std::move(message));
-    waiting_ = false;
-    page_.message = std::move(message);
 }
 
 void RoomPage::update(RoomNow now) {
@@ -246,6 +250,7 @@ OwnPage::Action RoomPage::press(Key key) {
     if (!deletes) return start;
     return [ask = ask_, question = question_about(plan_), start = std::move(start)] { ask(question, start); };
 }
+#endif
 
 void ServerCheck::forget_old(const std::string& origin, uint64_t now) {
     const bool old = complete_ && (now < completed_ || now - completed_ > hour);
@@ -300,4 +305,3 @@ bool ServerCheck::load(Romm& romm) {
 }
 
 }  // namespace rb
-#endif

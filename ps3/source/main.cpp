@@ -568,7 +568,7 @@ private:
         rb::View view;
         if (problem_.empty()) {
             watch_network(time);
-            for (const rb::Key key : keys) app_->key(key);
+            for (const rb::Key key : keys) app_->key(key, buttons_.repeated(key));
             app_->tick();
             view = app_->view();
             if (use_keyboard(view, time)) view = app_->view();

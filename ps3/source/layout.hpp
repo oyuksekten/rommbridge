@@ -121,6 +121,22 @@ struct DownloadText {
 };
 DownloadText lay_out_download(const Measure&, const rb::Row&, int width);
 
+// Making room: rows with a box to tick, a file's name and its size, and below them a bar of the space.
+struct RoomRow {
+    Rect box, tick;
+    int text, sizeEnd;  // where the texts begin, and where the size ends
+};
+RoomRow room_row(int y, int height);
+struct RoomText {
+    std::string name;
+    std::vector<std::string> note;
+    int height = 0;  // of the box
+};
+RoomText lay_out_room(const Measure&, const rb::Row&);
+inline constexpr int roomGap = 8;  // below each box
+inline constexpr int roomRowsBottom = 556, spaceText = 564;
+inline constexpr Rect spaceBar = {mainLeft, 598, mainWidth, 12};
+
 // A card in the middle of the page, over it: its title, then rows that are `height` high together.
 inline constexpr int cardWidth = 520, cardPadding = 32, cardTitle = 56, cardTextWidth = cardWidth - 2 * cardPadding;
 Rect card_box(int height);

@@ -234,6 +234,21 @@ DownloadText lay_out_download(const Measure& measure, const rb::Row& row, int wi
     return text;
 }
 
+RoomRow room_row(int y, int height) {
+    constexpr int size = 30;
+    const Rect box = {300, y, 920, height};
+    return {box, {box.x + 17, y + (height - size) / 2, size, size}, box.x + 67, box.x + box.w - 16};
+}
+
+RoomText lay_out_room(const Measure& measure, const rb::Row& row) {
+    constexpr int padding = 10, gap = 24;
+    const RoomRow place = room_row(0, 0);
+    const int width = place.sizeEnd - place.text - gap - measure(smallSize, row.detail);
+    RoomText text{fit(measure, downloadNameSize, width, row.text), wrap(measure, smallSize, width, 2, row.note)};
+    text.height = 2 * padding + textLine + static_cast<int>(text.note.size()) * smallLine;
+    return text;
+}
+
 Rect card_box(int height) {
     return centred({0, 0, left + right, barY}, cardWidth, 2 * cardPadding + cardTitle + height);
 }

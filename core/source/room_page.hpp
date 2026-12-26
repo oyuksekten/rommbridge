@@ -1,6 +1,6 @@
-// Making room on a PSP: the player ticks the games that may be deleted, before the queue starts.
+// Making room: the player ticks the games or files that may be deleted, before the queue starts. What the page says is in
+// room_page.cpp for the PSP and in room_page_ps3.cpp for the PS3.
 #pragma once
-#ifdef RB_PSP
 #include "own_page.hpp"
 #include "rb/queue.hpp"
 #include "rb/romm.hpp"
@@ -23,6 +23,11 @@ struct RoomWish {
 struct RoomNow {
     RoomPlan plan;
     uint64_t taken;  // of plan.needed, without the wish
+#ifndef RB_PSP
+    bool whole = true;     // all that may be deleted could be read
+    bool known = false;    // the server's games are known
+    bool guessed = false;  // the size of what is in a zip isn't known yet
+#endif
 };
 // games: on the drive that the wish is for. queued: the whole queue. freed: what the queue frees when it takes the new ones.
 RoomNow plan_for(const RoomWish&, const std::vector<Installed>& games, const ServerGames&, const std::vector<Item>& queued,
@@ -30,6 +35,12 @@ RoomNow plan_for(const RoomWish&, const std::vector<Installed>& games, const Ser
 uint64_t taken_by(const std::vector<Item>& queued, const std::string& goesOn, std::string_view drive);
 // What the queue frees when it takes new ones in place of failed ones.
 uint64_t freed_by(const RoomWish&, const std::vector<Item>& queued);
+
+#ifndef RB_PSP
+// Adds to each total what the games in its zips take, because the queue needs that too: as a zip's own list says when the zip
+// is here, else twice the zip's size. True when one was only guessed. Reads files, so only for jobs.
+bool add_unpacked(Files&, std::vector<Item>&);
+#endif
 
 // Whether all of it fits with the ticked games that the unfinished downloads of the queue still need, in the order in which
 // they go. The others were ticked for downloads that have ended, so only the player can say that they may go for a new one.
@@ -39,8 +50,9 @@ bool fits_with_confirmed(const RoomNow&, uint64_t free);
 // The one question before games are deleted.
 struct DeleteQuestion {
     std::string title, detail, message;
-    // The games by name, first those that RomM has. When all that would be gone for good don't fit one page, each of these has
-    // a row that takes the cursor, so that the player can look through them.
+    // On a PS3 the files that would or may be gone for good, one in each row. On a PSP the games by name, first those that
+    // RomM has. When all that would be gone for good don't fit one page, each of these has a row that takes the cursor, so
+    // that the player can look through them.
     std::vector<Row> rows;
 };
 DeleteQuestion question_about(const RoomPlan&);
@@ -55,22 +67,31 @@ public:
 
     const RoomWish& wish() const { return wish_; }
     std::vector<Deletion> ticked() const { return plan_.deletions(); }
-    // Its plan is too old, so the player can only go back until update has given it a new one.
+    // Its plan is too old, so the player can only go back until update has given it a new one. On a PS3 also while there is none.
     void plan_again();
     bool outdated() const { return outdated_; }
     void fail(std::string message) override;
-    // The stick or the queue has changed. The cursor stays on its game.
+    // The drive or the queue has changed. The cursor stays on its game.
     void update(RoomNow);
+#ifdef RB_PSP
     // What is known about the server's games now, each with its path.
     void update(const std::vector<std::pair<std::string, OnServer>>&);
 
     Kind kind() const override { return Kind::Room; }
     std::string bar() const override { return "Saves are kept"; }
+#else
+    Kind kind() const override { return Kind::Room; }
+    std::optional<SpaceBar> space() const override;
+#endif
     Keys keys() const override;
     Action press(Key) override;
 
 private:
+#ifdef RB_PSP
     void list();
+#else
+    static std::string note_for(const RoomNow&);
+#endif
 
     RoomWish wish_;
     RoomPlan plan_;
@@ -81,7 +102,7 @@ private:
     Go go_;
 };
 
-// Fills ServerGames with the PSP's and PS1 games of a server, 100 at a time. For the Jobs thread.
+// Fills ServerGames with the games that a server has of some consoles, 100 at a time. For the Jobs thread.
 class ServerCheck {
 public:
     // Goes on where it was. platforms: the ids of those consoles there. Another server begins from nothing, and so does what
@@ -107,4 +128,3 @@ private:
 };
 
 }  // namespace rb
-#endif

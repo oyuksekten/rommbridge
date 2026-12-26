@@ -48,7 +48,7 @@ struct Row {
     std::string cover = {};  // as in Cell; only in Downloads
     bool coverReady = false;
     std::vector<FileLine> files = {};  // only of the chosen download, when it has several
-    Tone tone = Tone::Plain;           // only on a PSP
+    Tone tone = Tone::Plain;           // only on a PSP, and in what asks before files are deleted
     // Only of a download on its way, and only on the PS3: percent is then of all of it, with its bar above the step's, and
     // detail is the time that is left, or empty. Its text is empty for all others, which have at most one bar.
     JobStep step = {};
@@ -85,9 +85,16 @@ struct Keyboard {
     std::string title, text;  // text: what is already filled in
     bool operator==(const Keyboard&) const = default;
 };
-// How the page is laid out. Card: a panel over the page in View::under, with a title, rows and keys. Room: the games that may
-// be deleted, only on a PSP.
+// How the page is laid out. Card: a panel over the page in View::under, with a title, rows and keys. Room: the games or files
+// that may be deleted to make room.
 enum class Kind { Rows, Pairing, Home, Library, Game, Downloads, Card, Room };
+// How much is ticked of what a download still needs, such as "6.1 GB ticked" and "Enough space".
+struct SpaceBar {
+    std::string ticked, state;
+    int percent = 0;
+    bool enough = false;
+    bool operator==(const SpaceBar&) const = default;
+};
 // All there is to draw. It holds only what fits on the screen, and never the token or the device code.
 struct View {
     Kind kind = Kind::Rows;
@@ -111,6 +118,7 @@ struct View {
     bool waiting = false;      // the message says what this screen is waiting for, so show that it goes on
     std::string bar;           // the line at the bottom
     std::string qr;            // the text for a QR code; empty without one
+    std::optional<SpaceBar> space;  // below the rows of the page Room, only on the PS3
     // What they do now, except the arrows. Next and NextLetter stand for the way back too.
     std::vector<std::pair<Key, std::string>> keys;
     // While it is there, show the on-screen keyboard. Answer with App::text or App::cancel_text.
@@ -158,8 +166,8 @@ public:
     explicit App(Outside);
     ~App();
 
-    // repeated: the key is still held down since an earlier call. Only for a PSP: then only the keys that
-    // move the cursor, page or change the tab do something, and it stops at the safe answer of a question.
+    // repeated: the key is still held down since an earlier call. Then only the keys that move the cursor, page or change the
+    // tab do something, and the cursor stops at the safe answer of a question.
     void key(Key, bool repeated = false);
     // The answers to View::keyboard. Without one they do nothing: App can have gone on to another screen meanwhile.
     void text(std::string);

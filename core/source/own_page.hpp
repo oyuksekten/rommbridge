@@ -1,9 +1,10 @@
-// A page of its own on top of the app's, with a key for each thing to do. Only the PSP opens some: see options_page.hpp,
-// room_page.hpp and folder_page.hpp. All of it needs App's lock.
+// A page of its own on top of the app's, with a key for each thing to do: see room_page.hpp, and for the PSP also
+// options_page.hpp and folder_page.hpp. All of it needs App's lock.
 #pragma once
 #include "page.hpp"
 
 #include <functional>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -21,6 +22,7 @@ public:
     virtual Kind kind() const { return Kind::Rows; }
     virtual std::string bar() const { return {}; }
     virtual bool warns() const { return false; }  // see View
+    virtual std::optional<SpaceBar> space() const { return {}; }
     virtual Keys keys() const = 0;                // without Back
     virtual bool can_close() const { return true; }
     // Not for the arrows, Previous, Next and Back.
@@ -28,7 +30,7 @@ public:
 
     void move(int by) { move_in_list(page_, by); }
     const Page& page() const { return page_; }
-    // Until fill or fail of a page that waits for the memory stick. Its keys do nothing then, but Back.
+    // Until fill or fail of a page that waits for the drive. Its keys do nothing then, but Back.
     bool waiting() const { return waiting_; }
     // What it waited for didn't come. Doesn't throw when the text is empty.
     virtual void fail(std::string message) {

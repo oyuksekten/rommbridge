@@ -82,6 +82,30 @@ TEST(arrows_repeat) {
     CHECK(buttons.press(PadUp, 2420, true) == Keys{Key::Up});
 }
 
+// So that a question knows that nobody pressed it again.
+TEST(a_repeat_is_told_from_a_press) {
+    Buttons buttons(false);
+    CHECK(buttons.press(PadDown, 0, true) == Keys{Key::Down} && !buttons.repeated(Key::Down));
+    int repeats = 0;
+    for (int ms = 10; ms <= 1000; ms += 10)
+        for (const Key key : buttons.press(PadDown, ms, true)) {
+            CHECK(buttons.repeated(key));
+            ++repeats;
+        }
+    CHECK(repeats == 7);
+    // A real press beside a held one.
+    std::vector<Key> keys;
+    for (int ms = 1010; keys.size() < 2 && ms < 1200; ms += 90) keys = buttons.press(ms > 1010 ? PadDown | PadCross : 0u + PadDown, ms, true);
+    CHECK((keys == Keys{Key::Down, Key::Ok}) && buttons.repeated(Key::Down) && !buttons.repeated(Key::Ok));
+    CHECK(buttons.press(0, 1300, true).empty() && !buttons.repeated(Key::Down));
+    CHECK(buttons.press(PadDown, 1310, true) == Keys{Key::Down} && !buttons.repeated(Key::Down));
+    for (const auto& [button, key] : {std::pair{PadUp, Key::Up}, {PadLeft, Key::Left}, {PadRight, Key::Right}, {PadL1, Key::Previous}, {PadR1, Key::Next}}) {
+        Buttons one(false);
+        CHECK(one.press(button, 0, true) == Keys{key} && !one.repeated(key));
+        CHECK(one.press(button, 500, true) == Keys{key} && one.repeated(key));
+    }
+}
+
 TEST(a_long_frame_gives_one_repeat) {
     Buttons buttons(false);
     buttons.press(PadDown, 0, true);

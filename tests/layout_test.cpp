@@ -295,6 +295,25 @@ TEST(bar_leaves_out_hints) {
     CHECK(hints(100).size() == 3);  // the others always stay
 }
 
+TEST(files_that_may_go) {
+    const auto place = layout::room_row(200, 80);
+    CHECK(place.box.y == 200 && place.box.h == 80 && place.box.x > layout::sideWidth && place.box.x + place.box.w <= 1280 - 40);
+    CHECK(place.tick.x > place.box.x && place.tick.x + place.tick.w < place.text && place.sizeEnd < place.box.x + place.box.w);
+    CHECK(place.tick.y - 200 == 280 - (place.tick.y + place.tick.h));
+    // A name of any length ends before the size, in one line. The note can have two.
+    rb::Row row{.text = std::string(300, 'w'), .detail = "1,023 MB", .note = "Package, not installed. Can be downloaded again.", .tick = rb::Tick::Off};
+    const layout::RoomText text = layout::lay_out_room(half, row);
+    CHECK(place.text + half(layout::downloadNameSize, text.name) + 20 <= place.sizeEnd - half(layout::smallSize, row.detail));
+    CHECK(text.name.ends_with("\u2026") && text.note.size() == 1 && text.height >= 72);
+    row.note += " " + std::string(40, 'a') + " " + std::string(40, 'b');
+    const layout::RoomText two = layout::lay_out_room(half, row);
+    CHECK(two.note.size() == 2 && two.height == text.height + layout::smallLine);
+    for (const std::string& line : two.note) CHECK(place.text + half(layout::smallSize, line) + 20 <= place.sizeEnd - half(layout::smallSize, row.detail));
+    // The bar is below the rows and above the page's end.
+    CHECK(layout::roomRowsBottom < layout::spaceText && layout::spaceText + layout::textLine <= layout::spaceBar.y);
+    CHECK(layout::spaceBar.y + layout::spaceBar.h <= layout::contentBottom && layout::spaceBar.x == layout::mainLeft);
+}
+
 TEST(card_over_a_page) {
     const RowText row = lay_out(half, {.text = "Release date", .tick = rb::Tick::Off}, cardTextWidth);
     CHECK(row.text.size() == 1);
