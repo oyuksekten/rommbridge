@@ -29,8 +29,8 @@ struct ProbeStep {
     std::string file = {};                    // Save: the last part of the address. InstallSaved: the name of a file that Save made
     InstallPhase phase = InstallPhase::None;  // StatusUntil
     int minutes = 0;                          // StatusUntil: the longest wait
-    // StatusUntil: which package. Empty: the last one that this run installed. An update has its game's content id, so that alone
-    // doesn't say which of them it is.
+    // StatusUntil: which package. Empty: the last one that this run installed, and none after its uninstall. An update has its game's
+    // content id, so that alone doesn't say which of them it is.
     std::string contentId = {};
     PackageKind kind = PackageKind::Game;
     std::string titleId = {};  // Start, Uninstall
