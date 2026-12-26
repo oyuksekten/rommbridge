@@ -42,9 +42,9 @@ constexpr std::string_view firstPrograms[] = {"gbadhoc", "core snes9x2005", "cor
 constexpr std::string_view riskyCores = "gambatte tgbdual gearboy doublecherrygb mgba quicknes nestopia";
 
 // Files of many systems have these. Then a core's info has to name the console too, as here.
-constexpr std::string_view sharedEndings = "bin";
+constexpr std::string_view sharedEndings = "bin lnx";
 constexpr std::pair<std::string_view, std::string_view> databases[] = {
-    {"genesis", "Sega - Mega Drive - Genesis"}, {"atari2600", "Atari - 2600"}, {"atari5200", "Atari - 5200"}};
+    {"genesis", "Sega - Mega Drive - Genesis"}, {"lynx", "Atari - Lynx"}, {"atari2600", "Atari - 2600"}, {"atari5200", "Atari - 5200"}};
 
 std::string name_of(const std::string& path) { return path.substr(path.rfind('/') + 1); }
 std::string folder_of(const std::string& path) { return path.substr(0, path.rfind('/')); }

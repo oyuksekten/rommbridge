@@ -248,6 +248,23 @@ TEST(the_programs_for_each_console) {
     CHECK((names(all.at("genesis")) == Names{"RetroArch: PicoDrive", "PicoDrive"}) && !all.contains("lynx"));
 }
 
+// A Commodore 64's archives have the ending of a Lynx game. These are the lines of the real info files.
+TEST(a_lynx_game) {
+    Psp psp;
+    psp.core("frodo", "Frodo", "d64|t64|x64|p00|lnx|lyx|zip", "Commodore - 64");
+    const std::string game = "ms0:/ROMs/lynx/Alpha.lnx", zip = "ms0:/ROMs/lynx/Alpha.zip";
+    psp.put(game);
+    psp.put(zip);
+    for (const std::string& path : {game, zip})
+        CHECK(psp.start("lynx", path).error() == "RetroArch is there, but none of its cores takes this game.");
+    CHECK(rb::programs_of(psp.files, psp.infos, {"lynx"}).empty());
+    psp.core("handy", "Handy", "lnx|lyx|o", "Atari - Lynx");
+    psp.core("mednafen_lynx", "Beetle Lynx", "lnx|lyx|bll|o", "Atari - Lynx");
+    const std::vector<std::string> both = {"RetroArch: Beetle Lynx", "RetroArch: Handy"};
+    for (const std::string& path : {game, zip}) CHECK(names(psp.programs("lynx", path).programs) == both);
+    CHECK(names(rb::programs_of(psp.files, psp.infos, {"lynx"}).at("lynx")) == both);
+}
+
 TEST(picodrive_itself) {
     for (const auto& [drive, apitype] : {std::pair("ms0:"s, 0x141), std::pair("ef0:"s, 0x152)}) {
         Psp psp;
