@@ -14,6 +14,7 @@ folder has them beside `EBOOT.PBP`.
 | PKG Manager (itsPLK): its rules for reading a PS5 package and its description of the installer's requests, followed | `core/install/package.cpp`, `tests/installer_sim.hpp` | GPL-3.0, `LICENSE` |
 | ps5-payload-dev/websrv (Copyright (C) 2024 John Törnblom), `src/ps5/`: how it starts a program in a full-screen app, with its ELF loader and tracing code | `ps5/launcher/` | GPL-3.0-or-later, `LICENSE` |
 | ps5-payload-dev/elfldr (John Törnblom): the ELF loader that websrv's is a copy of, and the two stops on firmware 14.x of its commit `2a8da00` | `ps5/launcher/` | GPL-3.0-or-later, `LICENSE` |
+| ps5-native-app-boilerplate (Copyright (C) 2026 BlackBearReloaded): reading the controller, ending a native app, its param.json | `ps5/starter/main.cpp`, `param.json` | GPL-3.0-or-later, `LICENSE` |
 | PSL1GHT sample code: screen setup and debug font (Copyright (c) 2011 PSL1GHT Development Team) | `shared/ps3/rsxutil.cpp`, `rsxutil.h`, `fontdata.h` | MIT, `licenses/PSL1GHT.txt` |
 | stb_image 2.30 (Sean Barrett) | `shared/stb/stb_image.h` | MIT or public domain, `licenses/stb.txt` |
 | stb_image_write 1.16 (Sean Barrett), only in the PSP's app | `shared/stb/stb_image_write.h` | MIT or public domain, `licenses/stb.txt` |
@@ -46,6 +47,17 @@ Only test programs so far. `ps5/build.sh` makes single files, so whoever passes 
 | curl | 7.64.1 of bucanero/oosdk_libraries 5b86e2d | curl (MIT-style), `licenses/curl-7.64.1.txt` |
 | mbedTLS | 2.16.12 | Apache-2.0, `licenses/Apache-2.0.txt` |
 | json-c | 0.17, only in the helper | MIT, `licenses/json-c.txt` |
+
+### Only in the starter's package (`ps5/starter/`)
+
+`ps5/starter/fetch.sh` fetches these at a pinned commit or hash into the git-ignored `build/`.
+
+| Component | Version | Licence |
+| --- | --- | --- |
+| ps5-native-app-boilerplate (Copyright (C) 2026 BlackBearReloaded): start code, picture, the tool that makes the console's program format, and its own `libc.prx`, which has no Sony code | 1b8dc01 | GPL-3.0-or-later, `LICENSE` |
+| ps5-pkgkit: makes the package. Its fixed test keys are from LibProsperoPKG, as its notices say, and are no retail keys | 0.3.0 | GPL-3.0-or-later, `LICENSE` |
+
+The package has nothing of SDL2, curl, mbedTLS or json-c. The words of its messages are drawn with IBM Plex Sans.
 
 ## From the PSP build image (`sb-psp:2026.11`, for the app and the download test)
 

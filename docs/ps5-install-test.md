@@ -1,16 +1,17 @@
 # PS5 install test
 
 This test decides how RomMBridge can work on a jailbroken PS5: whether a helper without a picture can go on running, start by itself
-after a jailbreak, and be reached from a tile of its own. Installing packages is tested later, with the same helper.
+after a jailbreak, and open the app from a tile of its own. Installing packages is tested later, with the same helper.
 
 ## The programs
 
-`bash ps5/build.sh` makes both.
+`bash ps5/build.sh` makes all three.
 
 | Program | Goes to | What it does |
 | --- | --- | --- |
 | `out/ps5/rommbridge-helper.elf` | the ELF loader, port 9021 | goes on running, answers the test app, does the steps in `steps.json` |
 | `out/ps5/RomMBridgeTest/eboot.elf` | `/data/rommbridge-test/RomMBridgeTest/eboot.elf` | shows whether the helper runs and the last button; Circle closes it |
+| `out/ps5/RomMBridgeStarter.pkg` | the console's package installer | the tile "RomMBridge test" with the id `PPSA97512`; the helper puts the test app into it |
 
 Everything is in `/data/rommbridge-test`. Don't put the test app in `/data/homebrew`: ShadowMountPlus, where it runs, writes to the system
 partition `/system_ex` for each app that is there.
@@ -26,11 +27,15 @@ partition `/system_ex` for each app that is there.
 | `log.txt` | the helper | what happened, with `[hidden]` in place of the token, the key and the servers' names |
 | `packages/` | the helper | packages of `save` steps |
 
-- The test app opens in the app of nexHEN's Homebrew Launcher (`FAKE00000`), which has to have been started once. With a game open or
-  suspended the helper refuses, says so, and closes nothing.
+- From its tile the test app needs only the running helper. The starter asks it for 5 seconds. When nobody answers, it says that the
+  helper isn't running; when the helper couldn't do it, that `log.txt` says why. Circle closes both messages.
+- With the file `open`, the test app opens in the app of nexHEN's Homebrew Launcher (`FAKE00000`), which has to have been started once.
+  With a game or the starter open or suspended the helper refuses, says so, and closes nothing.
 - Sending the helper a second time, while one runs, only opens the test app. So before a new build is sent, end the old one with `stop`.
   Else the old one goes on, and the new one says so when their versions differ. Two builds from one commit with uncommitted changes
   have the same version (with "+").
+- `log.txt` names both versions: "helper ..." at its start, and "version ..." of the starter with each request. The starter only changes
+  with files in `ps5/starter`, `ps5/launcher/starter_mark.h`, `ps5/shared.hpp` or `core/install/local_socket.hpp`; a new helper or test app needs no new package.
 - The helper has the ports 9471 and 9472, on 127.0.0.1 only. When one is taken, it says so and ends. That can be another program, or a
   helper that hangs or has another key, because `key.txt` was deleted or changed meanwhile. `stop` ends such a helper too, unless it
   hangs completely.
@@ -64,26 +69,26 @@ nexHEN starts programs by itself:
 Payload Manager has a list too (`/data/pldmgr/autoload.txt`), but asks other programs not to write there. Use only one list, or the helper
 starts twice.
 
-### A tile
+### A tile and an id of our own
 
-A tile with an address (`deeplinkUri`) opens only that page, in the console's browser. It starts no program: without a running helper
-there is no page. PKG Manager makes its tile like this:
+A package made with ps5-pkgkit from a small native app installs, and has its own tile and id (see the results). So two older ideas aren't
+needed: a tile that opens a page of the helper in the console's browser, and an app in `/system_ex`, a system partition.
 
-1. It writes `/user/app/<id>/sce_sys/param.json` and `icon0.png`. The first has `titleId`, `applicationCategoryType` 65536 (Media),
-   `deeplinkUri` with an address on 127.0.0.1, and the name.
-2. A small program calls `sceAppInstUtilInitialize()`, then `sceAppInstUtilAppInstallTitleDir(id, "/user/app/", NULL)`, which it finds in
-   `libSceAppInstUtil.sprx` as `Wudg3Xe3heE`. When that isn't there: `sceAppInstUtilAppInstallAll(NULL)`. Then `sceAppInstUtilTerminate()`.
+How the starter becomes the test app (`ps5/launcher/hbldr.c`, `hbldr_take_over`):
 
-The code `0x80990002` means that the id is registered already. ShadowMountPlus doesn't use this call from firmware 12.00 on, so it may be
-missing or refused there: log its code. To remove a tile: its options on the home screen, or `sceAppInstUtilAppUnInstall(id)`.
+1. The starter loads the system modules that the app needs. Later the system wouldn't find them: it looks for them in the sandbox, which
+   the process has left by then.
+2. It asks the helper with its process id and version, gets a random number, and waits in a loop with this number in its registers.
+3. The helper asks the system for the title id of that process, stops it, asks again, and looks for the number and the loop. Only then does
+   it change anything. Any other process goes on as it was.
+4. It gives the process the same rights as in `FAKE00000`, loads the ELF into it and lets it go on there.
 
-### An id of our own
+### Installing the starter over an older one
 
-- Native homebrew with its own id works up to firmware 12.70 at least. The projects that do it with loose files (websrv,
-  ShadowMountPlus, dump_installer) all put them in `/system_ex/app/<id>`, which is on a system partition that they make writable first.
-- None tries an `eboot.bin` in `/user/app/<id>`, and none says that it fails. It probably does.
-- Without an id of our own: a tile whose page is served by the helper, which then opens the app in `FAKE00000`. This writes nothing to a
-  system partition.
+The package has the content id of the first test package and a higher version, `01.000.001`. nexHEN 1.50 doesn't ask for the old one to be
+deleted: it hands every package to the system (`source/daemon/source/pkg_install.cpp`) and only watches what comes of it. Whether the
+system replaces a whole app this way isn't known. "Conflicts with installed title" (`0x80990088` or `0x80990015`), or still the old tile
+afterwards, means no: then delete the tile (Options > Delete) and install again.
 
 ## Results
 
@@ -91,6 +96,24 @@ missing or refused there: log its code. To remove a tile: its options on the hom
 | --- | --- | --- | --- |
 | 5 | Send the helper, let it open the test app, close it with Circle, send the helper again | "Helper" both times, and its time goes on | Passed on firmware 14.00 with build `58cf334`: opened in under 3 s each time, the time went on from 35 s to 1 min 20 s. All buttons work. With the test app still open, the helper refused to open it again. `stop` ended the helper in 0.2 s |
 | 6a | Start the helper without a PC after a restart and a jailbreak | a new `start` line in the log | |
-| 6b | A tile whose page asks the helper to open the test app | the test app opens | |
-| 7 | An app of our own id from `/user/app` | it starts, or the code | |
+| 7a | A package with an id of our own | it installs, starts from its tile and closes | Passed on firmware 14.00 through nexHEN's Package Installer: own tile, own id `PPSA97512`, clean end with Circle |
+| 7b | The starter without the helper | its message after about 5 s; Circle closes it | |
+| 7c | The starter with the helper | the test app, with "Helper" and its time | |
+| 7d | Close it with Circle and open it again, three times | the same each time | |
 | 8 | Decision | | |
+
+## Steps 7b to 7d
+
+Close every game first and save. A mistake in taking over a process can freeze the console.
+
+1. Copy the new test app to `/data/rommbridge-test/RomMBridgeTest/eboot.elf`. Delete the file `open`, if it is there.
+2. End an older helper with `stop`. Record the kernel log (port 3232) from here on.
+3. Copy `RomMBridgeStarter.pkg` to `/data/nexHEN/pkgs/` and install it: Toolbox > Package Installer. The tile's name is then
+   "RomMBridge test".
+4. 7b: open the tile. Close the message with Circle.
+5. Send the helper. 7c: open the tile, look at both lines, press some buttons, close with Circle.
+6. 7d. Then `stop`, and read `log.txt`.
+
+What `log.txt` says of each opening: `starter: version ... asks for the test app, process ...`, with the modules that couldn't be loaded, and
+then `the test app is in the starter now` or the reason. When it says the first and the screen still goes dark or back to the home screen, the
+kernel log has the reason of the SDK's start code, such as `Unable to load` or `Unable to resolve` with a name.

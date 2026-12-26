@@ -72,7 +72,7 @@ From the branch `ps5-app`, commit `4822f83a3016589c1a6f89b8e62688f5e9c46456`.
 | `docker/ps5.Dockerfile` | same path | no |
 | `ps5/toolchain/build-libs.sh` | `scripts/build-ps5-libs.sh` | its place; doesn't build the image |
 | `ps5/launcher/elfldr.c`, `elfldr.h`, `pt.c`, `pt.h` | same path | no; first from ps5-payload-dev/websrv, commit `7748df9d2a43822a5ebfda149f43d4f2696d640b` |
-| `ps5/launcher/hbldr.c`, `hbldr.h` | same path | for a program that goes on running and launches again: the note at its top says what; first from the same websrv |
+| `ps5/launcher/hbldr.c`, `hbldr.h` | same path | for a program that goes on running and launches again, and for our own starter: the note at its top says what; first from the same websrv |
 | `ps5/launcher/open_app.c`, `whole_elf.c` | `ps5/launcher/main.c` | a function instead of a program; puts the program's rights back |
 | `ps5/helper/system_ps5.cpp` | `ps5/launcher/main.c` | new; only the notification's struct and call are the original's |
 | `ps5/test-app/main.cpp` | `ps5/screen-test/main.cpp` | new; the start of the picture, the controller and the end follow the original |
@@ -97,6 +97,7 @@ SaveBridge's repository for Switch, branch `open-source`, commit `a301819cba051c
 | `tests/installer_sim.hpp`: which requests the PS5's installer makes, and in which order | section 5 of `ARCHITECTURE.md` of PKG Manager, the same commit (GPL-3.0) | written anew from the description |
 | `shared/stb/stb_image.h` (2.30), `licenses/stb.txt` | github.com/nothings/stb, commit `4e9b368bfc071e97206ea5c6adba68dd0cbf8897` | no |
 | `shared/stb/stb_image_write.h` (1.16), only for the PSP | the PSP build image `sb-psp:2026.11`, SHA-256 `cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05` | `STBIW_JPG_HALVES_COLOUR`, so that a JPEG below quality 91 can keep its colours whole |
+| `ps5/starter/main.cpp`: the controller, the end and the call of the picture; `ps5/starter/param.json` | `examples/self-update/src/main.cpp`, `src/main.cpp` and `sce_sys/param.json` of github.com/BlackBearRevived/ps5-native-app-boilerplate, commit `1b8dc0181f8cbfefdea43985cdc84967f5500ee1` (GPL-3.0-or-later) | written anew around those parts; own ids, name and version |
 | `ps3/assets/roots.pem` | Mozilla's root certificates as `certifi/cacert.pem` in github.com/certifi/python-certifi 2026.11.20, commit `bf6a4859116b0cba96673893e394298bbe529b1f`, SHA-256 `bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1` | no |
 | `licenses/LGPL-2.1.txt` | `COPYING.LIB` of pthread-embedded, from the PSP build image | no |
 | `licenses/newlib.txt` | `COPYING.NEWLIB` of newlib 1.20.0, from the build image | no |
