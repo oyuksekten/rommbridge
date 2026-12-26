@@ -226,6 +226,7 @@ TEST(one_cover_that_always_fails) {
         else all.cover_failed(Failure::Own, now), ++asked;
     }
     CHECK(asked == 3 && all.going() && all.wanted_page(now)->first == 25);
+    CHECK(all.came() == 2);  // the rate is of those that came
 }
 
 TEST(when_nothing_can_be_saved) {

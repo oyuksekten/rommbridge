@@ -137,8 +137,10 @@ void AllCovers::cover_done(bool came) {
 void AllCovers::cover_failed(Failure failure, uint64_t now) {
     if (failure == Failure::Own && ++covers_.front().tries >= tries) {
         const int inARow = failedInARow_, failed = failedRounds_;
+        const size_t came = came_;
         cover_done(true);  // for now
-        failedInARow_ = inARow;  // nothing has come
+        came_ = came;  // nothing has come
+        failedInARow_ = inARow;
         failedRounds_ = failed;
         return;
     }
