@@ -12,7 +12,7 @@
 namespace rb {
 namespace {
 
-constexpr uint64_t mostBytes = 256 << 10;  // more than `most` lines take
+constexpr uint64_t mostBytes = 256 << 10;  // more than `most` lines take. Of a longer file only the end is read
 
 std::string line_of(const DiscId& one) {
     return one.server + '\t' + std::to_string(one.rom) + '\t' + std::to_string(one.file) + '\t' + std::to_string(one.bytes) + '\t' + one.id + '\n';
@@ -56,11 +56,13 @@ void DiscIds::read() {
     const FileResult result = files_.size(path_, size);
     if (result == FileResult::Failed) return;
     std::string text;
-    if (result == FileResult::Ok && size <= mostBytes) {
-        text.resize(static_cast<size_t>(size));
+    if (result == FileResult::Ok && size > 0) {
+        const uint64_t from = size - std::min(size, mostBytes);
+        text.resize(static_cast<size_t>(size - from));
         size_t got = 0;
-        if (size > 0 && files_.read(path_, 0, text.data(), text.size(), got) != FileResult::Ok) return;
+        if (files_.read(path_, from, text.data(), text.size(), got) != FileResult::Ok) return;
         text.resize(got);
+        if (from > 0) text.erase(0, std::min(text.find('\n'), text.size() - 1) + 1);  // the line that was cut
     }
     std::vector<DiscId> all;
     for (std::string_view rest = text; !rest.empty();) {

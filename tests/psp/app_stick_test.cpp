@@ -94,6 +94,60 @@ TEST(a_downloaded_eboot_is_here_in_the_library) {
     }
 }
 
+// The same when no library was open while it finished. Its id is kept at once, before it can be taken out of the list.
+TEST(an_eboot_that_finished_without_a_library) {
+    enum When { Usual, Cleared, Held, Unwritten, AppCloses };
+    for (const When when : {Usual, Cleared, Held, Unwritten, AppCloses}) {
+        Psp psp;
+        const std::string eboot = an_eboot("ME", "ABCD12345", "Another Title"), ids = data + "/eboot-ids.tsv";
+        psp.add("Delta", eboot.size(), "psx", ".pbp");
+        psp.serve_as(psp.site.games.back(), eboot);
+        psp.start();
+        psp.open_library("PlayStation").press({Key::Ok, Key::Ok});
+        for (int i = 0; i < 6 && psp.view().kind != Kind::Home; ++i) psp.press(Key::Back);
+        CHECK(psp.view().kind == Kind::Home);
+        if (when == Unwritten)
+            psp.files.before = [&](std::string_view name, const std::string& path) {
+                if (name == "write_atomic" && path == ids) psp.files.failAt = psp.files.calls + 1;
+            };
+        if (when == Held || when == AppCloses) {
+            psp.app->work(Worker::Downloads);
+            if (when == Held) psp.app->hold("The battery is low.");
+            else ++psp.clock, psp.app->tick();
+            if (when == AppCloses) psp.app->stop();
+            for (int i = 0; i < 50 && psp.app->work(Worker::Jobs); ++i) {}
+            CHECK(psp.files.files.contains(ids) == (when == AppCloses));
+            if (when == Held) psp.app->hold("");
+            if (when == AppCloses) psp.start();
+        } else {
+            psp.download();
+        }
+        CHECK(psp.holds("ms0:/PSP/GAME/ABCD12345/EBOOT.PBP"));
+        if (when == Unwritten) {
+            psp.pass(2);
+            CHECK(!psp.files.files.contains(ids));
+            const int calls = psp.files.calls;
+            psp.settle();
+            CHECK(psp.files.calls - calls < 5);  // not again and again
+            psp.files.before = nullptr;
+        }
+        psp.pass(15);
+        CHECK(psp.files.files.contains(ids));
+        psp.to_tab("Downloads");
+        if (when == Cleared) psp.press(Key::ChangeView);
+        else psp.press(Key::Select).go_to("Remove from the list").press(Key::Ok);
+        CHECK(psp.view().total == 0);
+        psp.app->work(Worker::Downloads);  // which stores that
+        psp.settle();
+        psp.start();
+        psp.to_tab("Downloads");
+        CHECK(psp.view().total == 0);
+        for (int i = 0; i < 6 && psp.view().kind != Kind::Home; ++i) psp.press(Key::Back);
+        psp.open_library("PlayStation");
+        CHECK(psp.view().cells.at(0).name == "Delta" && psp.view().cells.at(0).onThisPs3);
+    }
+}
+
 // It finished while the open search had no games yet, and its file is gone when they come.
 TEST(a_search_shows_what_is_on_the_stick) {
     Psp psp;

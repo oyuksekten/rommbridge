@@ -108,4 +108,24 @@ TEST(what_can_not_be_understood_and_too_many) {
     CHECK(told(again, a_rom(100, {a_file(1, 5)})) == "ABCD12345");  // the file isn't too long for it
 }
 
+// Such a file isn't from this app. Its end counts, where the newest ones are.
+TEST(a_file_that_is_too_long) {
+    MemoryFiles files;
+    files.write_atomic(path, std::string(300'000, 'x') + "\n" + mark + "\t7\t70\t5\tABCD12345\n");
+    DiscIds ids(files, path);
+    CHECK(told(ids, a_rom(7, {a_file(70, 5)})) == "ABCD12345");
+    ids.learn({mark, 8, 80, 5, "ABCD12346"});
+    ids.save();
+    CHECK(files.files.at(path).data == mark + "\t7\t70\t5\tABCD12345\n" + mark + "\t8\t80\t5\tABCD12346\n");
+    // A line that the limit cuts isn't one.
+    const std::string line = mark + "\t7\t70\t5\tABCD12345\n";
+    std::string many;
+    while (many.size() < 300'000) many += line;
+    files.write_atomic(path, many);
+    DiscIds cut(files, path);
+    cut.learn({mark, 9, 90, 5, "ABCD12346"});
+    cut.save();
+    for (std::string_view rest = files.files.at(path).data; !rest.empty(); rest.remove_prefix(rest.find('\n') + 1)) CHECK(rest.starts_with(mark + "\t"));
+}
+
 TEST_MAIN

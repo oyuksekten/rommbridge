@@ -78,6 +78,7 @@ constexpr uint64_t restSeconds = 3;     // so long after the server's answer tha
 constexpr int mostChanges = 100;        // games. More of them aren't loaded at once while the player looks at the list
 constexpr uint64_t spaceSeconds = 10;   // between two looks at the free space while the list has only what fits
 constexpr uint64_t walkSeconds = 10;    // until the server is asked again for the games that a filter still has to look at
+constexpr uint64_t discIdSeconds = 10;   // between two tries to save the ids of downloaded EBOOTs
 constexpr uint64_t serverSeconds = 10;  // between two tries to get the server's games for making room
 
 #ifdef RB_PSP
@@ -460,6 +461,7 @@ public:
                     write(half->want);
                     write_notes(*half);
                 }
+                write_disc_ids();
 #endif
                 delete_old_covers();  // the last, because it can take all of the time
             }
@@ -614,7 +616,7 @@ private:
                 space = !server && std::exchange(spaceWanted_, false);
             }
             if (!job && !part && !server && !space)
-                return next_saved_cover(Worker::Jobs) || next_to_filter() || next_notes() || next_count_of_all() || next_change();
+                return next_disc_ids() || next_saved_cover(Worker::Jobs) || next_to_filter() || next_notes() || next_count_of_all() || next_change();
             begun = true;
             if (part) load(*part);
             else if (server) check_server();
@@ -2481,6 +2483,7 @@ private:
     static bool next_count_of_all() { return false; }
     static bool next_change() { return false; }
     static bool next_to_filter() { return false; }
+    static bool next_disc_ids() { return false; }
     static void note_answer() {}
     static bool next_of_all() { return false; }
     static bool covers_go_on() { return false; }
@@ -2780,18 +2783,23 @@ private:
     }
 #ifdef RB_PSP
     // Those of the downloads that have finished, because the player can remove them from the list. What isn't saved now, because the PSP
-    // is about to sleep or the stick is away, is with the next look.
+    // is about to sleep or the stick is away, is with the next look, and next_disc_ids tries it again.
     void keep_new_disc_ids() {
         std::vector<DiscId> fresh;
         {
             const std::lock_guard<Lock> guard(lock_);
+            if (newDiscIds_.empty() && !discIdsWait_) return;
+            discIdsWait_ = true;  // also when something throws
+            discIdsAgain_ = seconds_() + discIdSeconds;
             fresh = newDiscIds_;
         }
         for (const DiscId& one : fresh) discIds_.learn(one);
         {
             const std::lock_guard<Lock> guard(lock_);
             newDiscIds_.erase(newDiscIds_.begin(), newDiscIds_.begin() + static_cast<std::ptrdiff_t>(fresh.size()));
-            if (discIds_.saved() || !held_.empty()) return;
+            discIdsWait_ = !discIds_.saved();
+            if (!held_.empty()) discIdsAgain_ = 0;
+            if (!discIdsWait_ || !held_.empty()) return;
             savesDiscIds_ = true;  // so that holding waits
         }
         struct Done {
@@ -2799,6 +2807,25 @@ private:
             ~Done() { saves = false; }
         } const done{savesDiscIds_};
         discIds_.save();
+        const std::lock_guard<Lock> guard(lock_);
+        discIdsWait_ = !discIds_.saved();
+    }
+    // Locks. As soon as a download has finished, whatever the player looks at.
+    bool next_disc_ids() {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!held_.empty() || (discIdsWait_ ? seconds_() < discIdsAgain_ : newDiscIds_.empty())) return false;
+        }
+        keep_new_disc_ids();
+        return true;
+    }
+    // Before the app closes. Doesn't throw.
+    void write_disc_ids() {
+        try {
+            keep_new_disc_ids();
+        } catch (const std::exception&) {
+            // The finished download is still in the queue's list, unless the player has just taken it out.
+        }
     }
 #endif
     // Asks the server for the ids in the game's EBOOTs, which give their folders their names. For jobs, before place. An
@@ -5689,6 +5716,8 @@ private:
     std::set<std::string> arrived_;
 #ifdef RB_PSP
     std::vector<DiscId> newDiscIds_;  // of the downloads that have finished, until discIds_ has them
+    bool discIdsWait_ = false;        // discIds_ has some that aren't saved
+    uint64_t discIdsAgain_ = 0;       // the second for trying that again
 #endif
 
     std::optional<Offer> offer_;  // while the summary is open
