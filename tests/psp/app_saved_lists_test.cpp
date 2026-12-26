@@ -522,6 +522,36 @@ TEST(a_server_that_is_back_is_noticed_with_the_next_list) {
     CHECK(psp.view().bar.empty() && psp.view().tiles.size() == 2);
 }
 
+// Whatever the server answers says that it is back.
+TEST(a_server_that_is_back_is_noticed_with_a_search) {
+    Shelves psp;
+    psp.site.coverTime = "1";
+    psp.visit();
+    psp.go_offline();
+    psp.visit();
+    CHECK(psp.view().bar == noAnswer);
+    psp.site.nets.clear();
+    const int covers = psp.site.count("/cover/small"), consoles = psp.site.count("/api/platforms");
+    psp.press(Key::Search);
+    CHECK(psp.view().keyboard);
+    psp.type("104");
+    CHECK(psp.name() == "Game 1040" && psp.view().total == 10 && psp.view().bar.empty());
+    CHECK(psp.site.count("/cover/small") >= covers + 6 && psp.site.count("/api/platforms") == consoles + 1);
+}
+TEST(a_server_that_is_back_is_noticed_with_a_download) {
+    Shelves psp;
+    psp.visit();
+    psp.go_offline();
+    psp.visit();
+    psp.press(Key::Ok);
+    psp.site.nets.clear();
+    psp.change(20, "Game 1009x");
+    psp.press(Key::Ok).download().press({Key::Back, Key::Back});
+    CHECK(psp.view().kind == Kind::Library && psp.view().bar.empty() && psp.view().total == 60);
+    psp.down(9);
+    CHECK(psp.name() == "Game 1009x");
+}
+
 TEST(icons_are_saved) {
     Shelves psp;
     psp.site.icon = [](const std::string& url) { return has(url, "snes") ? rb::Reply{404, ""} : rb::Reply{200, "icon of " + url}; };

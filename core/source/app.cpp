@@ -933,9 +933,11 @@ private:
                     : silent_                  ? "Saved list. The server doesn't answer."
                                                : "Saved list. The server's answer can't be used.";
     }
+    // The server has answered, to whichever question.
     void note_answer() {
         silent_ = false;
         copyNote_.clear();
+        if (consolesFromCopy_ && !consolesAsked_) later([this] { ask_for_consoles(); });  // they had no answer
     }
     Game as_game(Rom rom) const {
         Game game{.rom = std::move(rom)};
@@ -1053,6 +1055,7 @@ private:
         if (*api != Api::Ok) return list_failed(*api, visit, console);
         const bool saved = save_seen_games(account, console, roms);
         const std::lock_guard<Lock> guard(lock_);
+        note_answer();
         if (visit != listVisit_) return;
         std::vector<std::optional<Game>> games(wanted.ids.size());
         for (Rom& rom : roms) {
@@ -1107,7 +1110,6 @@ private:
         {
             const std::lock_guard<Lock> guard(lock_);
             note_answer();
-            if (consolesFromCopy_ && !consolesAsked_) later([this] { ask_for_consoles(); });  // they had no answer
         }
         if (!goes_on()) return;
         while (!stop_ && lists_.read_on(account.origin, console)) {}
@@ -1293,8 +1295,8 @@ private:
         consolesAsked_ = false;
         if (api == Api::SignedOut) return after_question([this] { sign_in_again(); });
         if (api != Api::Ok) return note_silence(api);
-        note_answer();
         consolesFromCopy_ = false;
+        note_answer();
         const Console* const chosen = console_at_cursor();
         const int id = chosen ? chosen->platform.id : 0, above = homeCursor_ / tileColumns - homeFirst_ / tileColumns;
         list_consoles(std::move(found));
@@ -1326,6 +1328,7 @@ private:
         const std::optional<Api> api = read_these(romm, ids, [&] { return is_current(visit); }, fresh);
         if (!api) return false;
         const std::lock_guard<Lock> guard(lock_);
+        if (*api == Api::Ok) note_answer();
         if (visit != visit_) return false;
         if (*api != Api::Ok) {
             go_to(screen_);
@@ -1337,7 +1340,7 @@ private:
             const auto now = std::ranges::find(fresh, old.id, &Rom::id);
             return now == fresh.end() || now->updatedAt != old.updatedAt;
         };
-        if (copy_.stage == Copy::Here && std::ranges::any_of(roms, has_changed)) copy_.stage = Copy::Ask;
+        if (copy_.stage == Copy::Failed || (copy_.stage == Copy::Here && std::ranges::any_of(roms, has_changed))) copy_.stage = Copy::Ask;
         take_fresh(fresh, false);
         std::vector<Rom> found;
         for (const Rom& old : roms) {
@@ -1907,6 +1910,7 @@ private:
     static void delete_old_covers() {}
     static bool next_count_of_all() { return false; }
     static bool next_change() { return false; }
+    static void note_answer() {}
     static bool next_of_all() { return false; }
     static bool covers_go_on() { return false; }
     static void open_covers() {}
@@ -3002,6 +3006,7 @@ private:
         }
 
         const std::lock_guard<Lock> guard(lock_);
+        note_answer();
         if (part.visit != listVisit_) return;
         freeBytes_ = here.freeBytes;
         for (std::optional<Game>& game : loaded.games)
