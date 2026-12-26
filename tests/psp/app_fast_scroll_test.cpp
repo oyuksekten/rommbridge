@@ -34,8 +34,8 @@ struct Shelf : Psp {
             else if (call == "read" && path.ends_with(".covers")) took += read_time(reads++);
         };
         start();
-        to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all covers").press({Key::Ok, Key::Downloads, Key::Right, Key::Ok});
-        CHECK(row(view(), "Download all covers").detail == "Done");
+        at(allCovers).press({Key::Ok, Key::Downloads, Key::Right, Key::Ok});
+        CHECK(saved_row(allCovers).detail == "Done");
         start();
     }
     std::string at_cursor() const {

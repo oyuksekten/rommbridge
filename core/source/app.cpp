@@ -2035,10 +2035,10 @@ private:
     }
     void want_lists(bool want) { listsHalf_.want.value = want; }
     void want_covers(bool want) { coversHalf_.want.value = want; }
-    void open_covers() {
-        own_.push_back(std::make_unique<CoversPage>(games_drive(), [this](CoversChoice choice) { choose_covers(choice); }));
+    void open_covers(CoversPage::Of of = CoversPage::Of::Both) {
+        own_.push_back(std::make_unique<CoversPage>(of, games_drive(), [this](CoversChoice choice) { choose_covers(choice); }));
         update_covers();
-        later([this] { count_used(); });
+        if (of == CoversPage::Of::Both) later([this] { count_used(); });
     }
     // Locks. For jobs: it can take a moment.
     void count_used() {
@@ -2064,13 +2064,16 @@ private:
                 .waits = why_all_waits(half.all), .nowhere = half.nowhere, .noRoom = half.noRoom && half.save.value, .used = half.used};
     }
     void update_covers() {
-        if (CoversPage* shown = own_page<CoversPage>()) shown->update({now_of(listsHalf_), now_of(coversHalf_)});
+        for (const auto& own : own_)  // the first one shows again after that of a part
+            if (auto* shown = dynamic_cast<CoversPage*>(own.get())) shown->update({now_of(listsHalf_), now_of(coversHalf_)});
     }
     void choose_covers(CoversChoice choice) {
         CoversPage* const shown = own_page<CoversPage>();
         if (!shown) return;
         shown->tell("");
         switch (choice) {
+            case CoversChoice::OpenLists: return open_covers(CoversPage::Of::Lists);
+            case CoversChoice::OpenCovers: return open_covers(CoversPage::Of::Covers);
             case CoversChoice::AllOfBoth: return choose_all_of_both(*shown);
             case CoversChoice::SaveLists: return choose_saving(listsHalf_);
             case CoversChoice::SaveCovers: return choose_saving(coversHalf_);
@@ -2145,7 +2148,8 @@ private:
                       if (stop_) return;  // counting them can take a moment, and nobody would see it
                       count_used();
                       const std::lock_guard<Lock> guard(lock_);
-                      if (CoversPage* page = own_page<CoversPage>()) page->tell(all ? done : failed);
+                      // The player can have left the page where it was asked for.
+                      if (CoversPage* page = own_page<CoversPage>(); page && page->about(&half == &listsHalf_)) page->tell(all ? done : failed);
                   });
                   stop_all(half);
                   half.noRoom = false;
@@ -4181,10 +4185,11 @@ private:
         return screen == Screen::Own ? own_.back()->page() : pages_[static_cast<size_t>(screen)];
     }
 #ifdef RB_PSP
+    // The one that is nearest to the top.
     template <typename Kind>
     Kind* own_page() const {
-        for (const auto& own : own_)
-            if (auto* found = dynamic_cast<Kind*>(own.get())) return found;
+        for (auto own = own_.rbegin(); own != own_.rend(); ++own)
+            if (auto* found = dynamic_cast<Kind*>(own->get())) return found;
         return nullptr;
     }
 

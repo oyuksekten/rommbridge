@@ -1,9 +1,9 @@
-// "Download all covers" and "Download all game lists": how far they are, and how long they still take, in the whole app.
+// Downloading all covers and all game lists: how far they are, and how long they still take, in the whole app.
 #include "app_tools_psp.hpp"
 
 namespace {
 
-const std::string allLists = "Download all game lists", allCovers = "Download all covers", pictures = "/cover/small";
+const std::string pictures = "/cover/small";
 const std::string comesNext = "Comes next";
 
 // 400 games for the PSP, of which every fifth has no cover, and 20 for the Super Nintendo.
@@ -33,27 +33,22 @@ struct Shelves : Psp {
             while (app->work(Worker::Jobs)) {}
         }
     }
-    void to(const std::string& text) {
-        for (int i = 0; i < 20; ++i) app->key(Key::Up);
-        for (int i = 0; i < 20 && view().rows.at(static_cast<size_t>(view().cursor)).text != text; ++i) app->key(Key::Down);
-        CHECK(view().rows.at(static_cast<size_t>(view().cursor)).text == text);
-    }
     Shelves& open() {
         for (int i = 0; i < 4 && view().title != "Settings"; ++i) tap({Key::NextTab});
-        to("Lists and covers");
+        keys_to("Lists and covers");
         tap({Key::Ok});
         CHECK(view().title == "Lists and covers");
         return *this;
     }
     // Up to the question.
-    Shelves& ask_for(const std::string& what) {
-        to(what);
+    Shelves& ask_for(const SavedRow& what) {
+        keys_to(what);
         tap({Key::Ok});
         if (!view().asks) tap({Key::Downloads});
         CHECK(view().asks);
         return *this;
     }
-    Shelves& start_all(const std::string& what) {
+    Shelves& start_all(const SavedRow& what) {
         ask_for(what);
         tap({Key::Right, Key::Ok});
         return *this;
@@ -74,6 +69,7 @@ struct Shelves : Psp {
         go(1, 0);
     }
     Row the(const std::string& text) const { return row(view(), text); }
+    Row the(const SavedRow& of) const { return saved_row(of); }
     std::string notes(const std::string& what) const {
         for (const auto& [path, file] : files.files)
             if (path.starts_with(data + "/all-" + what + "-")) return file.data;
@@ -113,7 +109,7 @@ TEST(the_time_left) {
     psp.go(50, 1);
     // A cover each second, and a page for 25 of them; a fifth has none.
     CHECK(psp.view().message == "About 5 min left for the covers. You can leave this page.");
-    psp.tap({Key::Back});
+    psp.tap({Key::Back, Key::Back});
     CHECK(has(psp.the("Lists and covers").detail, " covers left, ") && has(psp.the("Lists and covers").detail, "%, about 5 min"));
     psp.tap({Key::Back});
     CHECK(psp.view().kind == Kind::Home && has(psp.view().bar, " covers left, ") && has(psp.view().bar, "%, about 5 min"));
@@ -126,7 +122,7 @@ TEST(no_time_while_it_waits) {
     psp.site.nets[origin] = rb::Net::Offline;
     psp.go(4, 1);
     CHECK(psp.view().message == "The server doesn't answer. It tries again soon." && psp.the(allCovers).percent > 10);
-    psp.tap({Key::Back});
+    psp.tap({Key::Back, Key::Back});
     CHECK(psp.the("Lists and covers").detail.ends_with("%"));
     psp.open();
     psp.site.nets.clear();
@@ -187,9 +183,9 @@ TEST(a_new_start_begins_anew) {
     psp.restart().open().start_all(allCovers);
     psp.load(160);
     CHECK(psp.the(allCovers).percent == 47);
-    psp.to(allCovers);
+    psp.keys_to(allCovers);
     psp.tap({Key::Ok});  // stops it
-    psp.to("Delete saved covers");
+    psp.keys_to(deleteCovers);
     psp.tap({Key::Ok, Key::Right, Key::Ok});
     psp.start_all(allCovers);
     CHECK(psp.the(allCovers).percent < 47);
@@ -203,18 +199,16 @@ TEST(the_time_in_the_question) {
     psp.tap({Key::Right, Key::Ok});
     psp.go(100, 1);
     CHECK(has(psp.notes("covers"), "in an hour "));
-    psp.to(allCovers);
+    psp.keys_to(allCovers);
     psp.tap({Key::Ok});  // stops it
     psp.restart().open().ask_for(allCovers);
     CHECK(has(psp.view().message, " on the memory stick and about 4 min."));
     // Nobody has measured the lists yet.
     psp.tap({Key::Back, Key::Back});
-    if (psp.view().title == "Settings") psp.open();
     psp.ask_for(allLists);
     CHECK(!has(psp.view().message, " min"));
     psp.tap({Key::Back, Key::Back});
-    if (psp.view().title == "Settings") psp.open();
-    psp.ask_for("Download all lists and covers");
+    psp.ask_for(byBoth);
     CHECK(has(psp.view().message, "Together they take") && !has(psp.view().message, " min"));
 }
 

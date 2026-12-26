@@ -16,7 +16,7 @@ if [ -d /c ]; then
   fi
 fi
 mkdir -p "$out"
-rm -f "$out"/[0-9][0-9]-*.png "$out/all.png"
+rm -f "$out"/[0-9][0-9]-*.png "$out"/[0-9][0-9][0-9]-*.png "$out/all.png"
 windows_path() { (cd "$1" && { pwd -W 2>/dev/null || pwd; }); }
 
 MSYS_NO_PATHCONV=1 docker run --rm --memory 2g -v "$(windows_path "$repo"):/work:ro" -v "$(windows_path "$out"):/out" sb-hosttest:local bash -euc '

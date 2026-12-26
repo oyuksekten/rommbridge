@@ -1,4 +1,5 @@
-// Settings > Lists and covers on a PSP: for the game lists and for the covers, whether they are saved, loading all, and deleting them.
+// Settings > "Lists and covers" on a PSP, and the pages of the two that it opens: loading all of them, whether those that come while
+// the player browses are saved, and deleting them.
 #pragma once
 #ifdef RB_PSP
 #include "all_covers.hpp"
@@ -7,14 +8,15 @@
 #include <cstdint>
 #include <optional>
 #include <string_view>
+#include <vector>
 
 namespace rb {
 
-// The rows, in their order.
-enum class CoversChoice { AllOfBoth, SaveLists, AllLists, DeleteLists, SaveCovers, AllCovers, DeleteCovers };
+// The rows of the three pages, in the order of CoversPage::Of and then in theirs.
+enum class CoversChoice { OpenLists, OpenCovers, AllOfBoth, AllLists, SaveLists, DeleteLists, AllCovers, SaveCovers, DeleteCovers };
 // The game lists, or the covers.
 struct SavedNow {
-    bool save = true;
+    bool save = true;  // while browsing
     AllCovers::Stage all = AllCovers::Stage::Off;
     size_t left = 0, total = 0;
     int percent = 0;                    // that is done
@@ -33,8 +35,11 @@ struct CoversNow {
 
 class CoversPage final : public OwnPage {
 public:
+    // Both: the first page.
+    enum class Of { Both, Lists, Covers };
     // drive: where they are.
-    CoversPage(std::string_view drive, std::function<void(CoversChoice)> choose);
+    CoversPage(Of, std::string_view drive, std::function<void(CoversChoice)> choose);
+    bool about(bool lists) const { return of_ == Of::Both || (of_ == Of::Lists) == lists; }
     void update(const CoversNow&);
     // Until the player does something: this in place of the usual message.
     void tell(std::string message);
@@ -45,9 +50,14 @@ public:
 
 private:
     void list();
+    CoversChoice choice() const;
+    // Those that the page is about, the lists first.
+    std::vector<const SavedNow*> shown() const;
     std::string state(const SavedNow&) const;
+    Row row_of(std::string name, const SavedNow&) const;
     std::string message() const;
 
+    const Of of_;
     const std::string drive_;
     std::function<void(CoversChoice)> choose_;
     CoversNow now_;

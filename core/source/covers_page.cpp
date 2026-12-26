@@ -86,9 +86,10 @@ std::string all_question(const std::optional<Missing>& lists, const std::optiona
     return text + last;
 }
 
-CoversPage::CoversPage(std::string_view drive, std::function<void(CoversChoice)> choose) : drive_(drive), choose_(std::move(choose)) {
-    page_.title = "Lists and covers";
-    page_.detail = "Settings";
+CoversPage::CoversPage(Of of, std::string_view drive, std::function<void(CoversChoice)> choose)
+    : of_(of), drive_(drive), choose_(std::move(choose)) {
+    page_.title = of == Of::Both ? "Lists and covers" : of == Of::Lists ? "Game lists" : "Covers";
+    page_.detail = of == Of::Both ? "Settings" : "Lists and covers";
     list();
 }
 
@@ -101,6 +102,13 @@ void CoversPage::update(const CoversNow& now) {
 void CoversPage::tell(std::string message) {
     told_ = std::move(message);
     list();
+}
+
+CoversChoice CoversPage::choice() const { return static_cast<CoversChoice>(static_cast<size_t>(of_) * 3 + page_.cursor); }
+
+std::vector<const SavedNow*> CoversPage::shown() const {
+    if (of_ == Of::Both) return {&now_.lists, &now_.covers};
+    return {of_ == Of::Lists ? &now_.lists : &now_.covers};
 }
 
 std::string CoversPage::state(const SavedNow& one) const {
@@ -120,59 +128,76 @@ std::string CoversPage::state(const SavedNow& one) const {
     }
 }
 
+Row CoversPage::row_of(std::string name, const SavedNow& one) const {
+    Row row = {std::move(name), state(one)};
+    if (one.all == Stage::Loading && !one.after && one.left > 0) row.percent = one.percent;
+    // On the first page what is saved says more than that all of it came.
+    if (of_ == Of::Both && one.used && (row.detail.empty() || one.all == Stage::Done))
+        row.detail = (*one.used == 0 ? "None" : size_text(*one.used)) + " saved";
+    return row;
+}
+
 std::string CoversPage::message() const {
     if (!told_.empty()) return told_;
-    for (const SavedNow* one : {&now_.lists, &now_.covers}) {
-        if (one->all != Stage::Loading || one->after) continue;
+    for (const SavedNow* one : shown()) {
+        const bool lists = one == &now_.lists;
+        if (one->all != Stage::Loading) continue;
+        if (one->after) {
+            if (of_ == Of::Both) continue;  // the other one's
+            return std::string(lists ? "The game lists come after the covers." : "The covers come after the game lists.") + " You can leave this page.";
+        }
         if (!one->waits.empty()) return one->waits;
-        const std::string what = one == &now_.lists ? "the game lists" : "the covers";
+        const std::string what = lists ? "the game lists" : "the covers";
         std::string text = one->left == 0 ? "Comparing " + what + " with the server's"
                            : !one->time   ? "Working out the time left"
                                           : about_time(*one->time, 1) + " left for " + what;
         if (text.starts_with("about") || text.starts_with("less")) text[0] = text[0] == 'a' ? 'A' : 'L';
         return text + ". You can leave this page.";
     }
-    std::string text = stopped_text(now_.lists, true, drive_);
-    if (text.empty()) text = stopped_text(now_.covers, false, drive_);
-    return text.empty() ? "What is saved shows at once, and the lists also when the server doesn't answer." : text;
+    for (const SavedNow* one : shown())
+        if (std::string text = stopped_text(*one, one == &now_.lists, drive_); !text.empty()) return text;
+    switch (of_) {
+        case Of::Both: return "Saved lists and covers show at once, without a download.";
+        case Of::Lists: return "Saved lists show at once, also when the server doesn't answer.";
+        case Of::Covers: return "Saved covers show at once and aren't downloaded again.";
+    }
+    return {};
 }
 
 void CoversPage::list() {
-    const auto used = [](const SavedNow& one) { return !one.used ? "" : *one.used == 0 ? "None" : size_text(*one.used); };
-    const auto on = [](const SavedNow& one) { return one.save ? "On" : "Off"; };
-    std::vector<Row> rows = {{"Download all lists and covers"},
-                             {"Save game lists", on(now_.lists)},
-                             {"Download all game lists", state(now_.lists)},
-                             {"Delete saved game lists", used(now_.lists)},
-                             {"Save covers", on(now_.covers)},
-                             {"Download all covers", state(now_.covers)},
-                             {"Delete saved covers", used(now_.covers)}};
-    for (const SavedNow* one : {&now_.lists, &now_.covers})
-        if (one->all == Stage::Loading && !one->after && one->left > 0)
-            rows[static_cast<size_t>(one == &now_.lists ? CoversChoice::AllLists : CoversChoice::AllCovers)].percent = one->percent;
+    std::vector<Row> rows;
+    if (of_ == Of::Both) {
+        rows = {row_of("Game lists", now_.lists), row_of("Covers", now_.covers), {"Download both"}};
+    } else {
+        const SavedNow& one = *shown().front();
+        rows = {row_of("Download all", one),
+                {"Save while browsing", one.save ? "On" : "Off"},
+                {of_ == Of::Lists ? "Delete saved game lists" : "Delete saved covers", !one.used ? "" : *one.used == 0 ? "None" : size_text(*one.used)}};
+    }
     std::string text = message();
     set_rows(page_, std::move(rows));
     page_.message = std::move(text);
 }
 
 bool CoversPage::warns() const {
-    if (!told_.empty()) return false;
-    for (const SavedNow* one : {&now_.lists, &now_.covers})
-        if (one->all == Stage::Loading) return false;  // the message is about that
-    return has_stopped(now_.lists) || has_stopped(now_.covers) || now_.lists.noRoom || now_.covers.noRoom;
+    const std::vector<const SavedNow*> all = shown();
+    // Then the message is about that.
+    if (!told_.empty() || std::ranges::any_of(all, [](const SavedNow* one) { return one->all == Stage::Loading; })) return false;
+    return std::ranges::any_of(all, [](const SavedNow* one) { return has_stopped(*one) || one->noRoom; });
 }
 
 OwnPage::Keys CoversPage::keys() const {
     const auto all = [](bool stops) { return Keys{{Key::Ok, stops ? "Stop" : "Download"}}; };
     const auto one = [&](const SavedNow& half) { return half.nowhere ? Keys{{Key::Ok, "Cancel"}} : all(going(half)); };
     const auto remove = [](const SavedNow& one) { return one.used == 0 ? Keys() : Keys{{Key::Ok, "Delete"}}; };
-    switch (static_cast<CoversChoice>(page_.cursor)) {
-        case CoversChoice::AllOfBoth:
-            return all(going(now_.lists) && going(now_.covers));
-        case CoversChoice::SaveLists:
-        case CoversChoice::SaveCovers: return {{Key::Ok, "Change"}};
+    switch (choice()) {
+        case CoversChoice::OpenLists:
+        case CoversChoice::OpenCovers: return {{Key::Ok, "Open"}};
+        case CoversChoice::AllOfBoth: return all(going(now_.lists) && going(now_.covers));
         case CoversChoice::AllLists: return one(now_.lists);
         case CoversChoice::AllCovers: return one(now_.covers);
+        case CoversChoice::SaveLists:
+        case CoversChoice::SaveCovers: return {{Key::Ok, "Change"}};
         case CoversChoice::DeleteLists: return remove(now_.lists);
         case CoversChoice::DeleteCovers: return remove(now_.covers);
     }
@@ -181,7 +206,7 @@ OwnPage::Keys CoversPage::keys() const {
 
 OwnPage::Action CoversPage::press(Key key) {
     if (key != Key::Ok || keys().empty()) return {};
-    return [choose = choose_, choice = static_cast<CoversChoice>(page_.cursor)] { choose(choice); };
+    return [choose = choose_, choice = choice()] { choose(choice); };
 }
 
 }  // namespace rb

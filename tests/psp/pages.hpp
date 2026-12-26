@@ -546,7 +546,7 @@ inline std::vector<Shot> all_shots() {
         Sample psp;
         psp.open().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
         psp.files.space = rb::spareBytes + 400 * MB;
-        psp.go_to("Download all covers");
+        psp.at(allCovers);
         psp.app->key(Key::Ok);
         keep(psp, "consoles-counting");
         psp.settle();
@@ -572,7 +572,7 @@ inline std::vector<Shot> all_shots() {
             {"id":33,"slug":"lynx","name":"TurboGrafx-16/PC Engine SuperGrafx CD-ROM","rom_count":1}])";
         psp.open().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
         psp.files.space = 28'000 * MB;
-        psp.press({Key::Ok, Key::Down, Key::Down});
+        psp.at(byBoth).press({Key::Ok, Key::Down, Key::Down});
         keep(psp, "consoles-long-names");
         // The only one that is ticked is gone at the next start.
         for (const Key key : {Key::Up, Key::Up, Key::Ok, Key::Down, Key::Ok, Key::Downloads, Key::Right, Key::Ok}) {
@@ -582,7 +582,7 @@ inline std::vector<Shot> all_shots() {
         psp.site.platforms = R"([{"id":32,"slug":"nes","name":"Nintendo Entertainment System","rom_count":808}])";
         psp.start();
         psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
-        keep(psp, "covers-no-console");
+        keep(psp, "saved-no-console");
     }
     // The bar in the middle, with the time that is left, and at the end.
     {
@@ -591,7 +591,7 @@ inline std::vector<Shot> all_shots() {
         psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":)" + std::to_string(psp.site.games.size() - 2) +
                              R"(},{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":2}])";
         psp.open().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
-        psp.go_to("Download all covers").press({Key::Ok, Key::Downloads});
+        psp.at(allCovers).press({Key::Ok, Key::Downloads});
         psp.app->key(Key::Right);
         psp.app->key(Key::Ok);
         const auto go = [&](int seconds) {
@@ -605,6 +605,8 @@ inline std::vector<Shot> all_shots() {
         go(70);
         keep(psp, "covers-middle");
         psp.app->key(Key::Back);
+        keep(psp, "saved-middle");
+        psp.app->key(Key::Back);
         go(1);
         keep(psp, "settings-covers-middle");
         psp.app->key(Key::Back);
@@ -612,69 +614,106 @@ inline std::vector<Shot> all_shots() {
         go(1);
         keep(psp, "home-covers-middle");
         psp.settle();
-        psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        psp.at(gameCovers);
+        keep(psp, "saved-done");
+        psp.keys_to(allCovers);
         keep(psp, "covers-done");
     }
 
-    // ---- Lists and covers
+    // ---- Lists and covers, and its two pages
+    const auto agree = [](Sample& psp) {  // and nothing comes yet
+        psp.app->key(Key::Right);
+        psp.app->key(Key::Ok);
+        while (psp.app->work(Worker::Jobs)) {}
+        ++psp.clock;
+        psp.app->tick();
+    };
     for (const bool room : {true, false}) {
         Sample psp;
-        psp.open().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        psp.open().at(byBoth);
         psp.files.space = rb::spareBytes + (room ? 400 : 20) * MB;
         psp.press({Key::Ok, Key::Downloads});
         keep(psp, room ? "question-both" : "question-both-only-lists-fit");
         if (!room) continue;
-        psp.app->key(Key::Right);
-        psp.app->key(Key::Ok);
-        while (psp.app->work(Worker::Jobs)) {}
-        ++psp.clock;
-        psp.app->tick();
+        agree(psp);
         keep(psp, "both-going");
         psp.app->key(Key::Ok);
         keep(psp, "question-stop-both");
+        psp.app->key(Key::Back);
+        psp.keys_to(allLists);
+        keep(psp, "lists-going");
+        psp.keys_to(allCovers);
+        keep(psp, "covers-next");
     }
     {
         Sample psp;
         psp.open().press(Key::ChangeView).press(Key::ChangeView);
-        psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
-        keep(psp, "covers");
+        psp.at(gameLists);
+        keep(psp, "saved");
+        psp.keys_to(allLists);
+        keep(psp, "lists");
+        psp.at(saveCovers).press(Key::Ok);
+        keep(psp, "covers-off");
         psp.files.space = rb::spareBytes + 100 * MB;
-        psp.go_to("Download all covers").press({Key::Ok, Key::Downloads});
-        keep(psp, "question-covers");
-        psp.app->key(Key::Right);
-        psp.app->key(Key::Ok);
-        // Without the covers.
-        while (psp.app->work(Worker::Jobs)) {}
-        ++psp.clock;
-        psp.app->tick();
-        keep(psp, "covers-going");
-        psp.app->hold("Battery is low. Connect the charger.");
-        psp.pass(1);
-        keep(psp, "covers-battery-low", {.battery = 12});
-        psp.app->hold("");
-        psp.site.nets[origin] = rb::Net::Offline;
-        psp.pass(2);
-        keep(psp, "covers-no-server");
-        psp.pass(200);
-        keep(psp, "covers-stopped");
-        psp.go_to("Delete saved covers").press(Key::Ok);
-        keep(psp, "question-covers-delete");
+        for (const bool lists : {true, false}) {
+            const std::string name = lists ? "lists" : "covers";
+            psp.at(lists ? allLists : allCovers).press({Key::Ok, Key::Downloads});
+            keep(psp, ("question-" + name).c_str());
+            agree(psp);
+            if (!lists) {
+                keep(psp, "covers-going");
+                psp.app->hold("Battery is low. Connect the charger.");
+                psp.pass(1);
+                keep(psp, "covers-battery-low", {.battery = 12});
+                psp.app->hold("");
+            }
+            psp.site.nets[origin] = rb::Net::Offline;
+            psp.pass(2);
+            if (!lists) keep(psp, "covers-no-server");
+            psp.pass(200);
+            keep(psp, (name + "-stopped").c_str());
+            psp.keys_to(lists ? gameLists : gameCovers);
+            keep(psp, lists ? "saved-lists-stopped" : "saved-both-stopped");
+            psp.at(lists ? deleteLists : deleteCovers).press(Key::Ok);
+            keep(psp, ("question-" + name + "-delete").c_str());
+            psp.press(Key::Back);
+            psp.site.nets.clear();
+        }
+        psp.at(deleteCovers).press({Key::Ok, Key::Right, Key::Ok});
+        keep(psp, "covers-deleted");
     }
     {
         Sample psp;
         psp.start();
         psp.open_library("Super Nintendo").to_game("Copper Kid 2").press({Key::Ok, Key::Ok});
         psp.files.space = rb::spareBytes - 4 * MB;
-        psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
-        psp.go_to("Download all covers").press({Key::Ok, Key::Downloads});
+        psp.at(allCovers).press({Key::Ok, Key::Downloads});
         keep(psp, "question-covers-no-room");
         psp.press({Key::Right, Key::Ok}).pass(1);
         keep(psp, "covers-after-games");
-        psp.press(Key::Back);
+        psp.press({Key::Back, Key::Back});
         keep(psp, "settings-covers-left");
         psp.press({Key::PreviousTab, Key::Select, Key::NextTab}).pass(3);
-        psp.go_to("Lists and covers").press(Key::Ok);
+        psp.at(gameCovers);
+        keep(psp, "saved-no-room");
+        psp.keys_to(allCovers);
         keep(psp, "covers-no-room");
+        psp.at(allLists).press({Key::Ok, Key::Downloads, Key::Right, Key::Ok}).pass(3);
+        keep(psp, "lists-no-room");
+    }
+    // The longest numbers, while they load and after that.
+    {
+        Sample psp;
+        psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":123456}])";
+        psp.open().at(allCovers).press({Key::Ok, Key::Downloads});
+        keep(psp, "question-covers-long");
+        agree(psp);
+        keep(psp, "covers-long");
+        psp.keys_to(gameCovers);
+        keep(psp, "saved-long");
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.pass(200);
+        keep(psp, "saved-long-stopped");
     }
     return shots;
 }

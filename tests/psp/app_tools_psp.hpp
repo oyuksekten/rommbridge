@@ -7,6 +7,15 @@
 inline const std::string foldersFile = data + "/folders.txt";
 inline constexpr uint64_t MB = 1 << 20;
 
+// A row of Settings > "Lists and covers", or of one of the two pages that it opens.
+struct SavedRow {
+    std::string page, text;
+    bool operator==(const SavedRow&) const = default;
+};
+inline const SavedRow gameLists{"Lists and covers", "Game lists"}, gameCovers{"Lists and covers", "Covers"}, byBoth{"Lists and covers", "Download both"};
+inline const SavedRow allLists{"Game lists", "Download all"}, saveLists{"Game lists", "Save while browsing"}, deleteLists{"Game lists", "Delete saved game lists"};
+inline const SavedRow allCovers{"Covers", "Download all"}, saveCovers{"Covers", "Save while browsing"}, deleteCovers{"Covers", "Delete saved covers"};
+
 struct Psp : Ps3 {
     explicit Psp(bool paired = true) : Ps3(paired) {
         downloads.chunk = 5000;
@@ -59,6 +68,45 @@ struct Psp : Ps3 {
         for (int i = 0; i < 4 && view().title != title; ++i) press(Key::NextTab);
         CHECK(view().title == title);
         return *this;
+    }
+    std::string row_at_cursor() const {
+        const View now = view();
+        return now.cursor < 0 ? "" : now.rows.at(static_cast<size_t>(now.cursor)).text;
+    }
+    // Only keys, and no worker does anything.
+    void keys_to(const std::string& text) const {
+        for (int i = 0; i < 20; ++i) app->key(Key::Up);
+        for (int i = 0; i < 20 && row_at_cursor() != text; ++i) app->key(Key::Down);
+        CHECK(row_at_cursor() == text);
+    }
+    bool about_saved() const {
+        const std::string title = view().title;
+        return !view().asks && (title == gameLists.page || title == allLists.page || title == allCovers.page);
+    }
+    // From one of the three pages, also with keys only.
+    void keys_to(const SavedRow& to) const {
+        CHECK(about_saved());
+        if (view().title != to.page && view().title != gameLists.page) app->key(Key::Back);
+        if (view().title != to.page) {
+            keys_to(to.page);
+            app->key(Key::Ok);
+        }
+        CHECK(view().title == to.page && view().rows.size() == 3);
+        keys_to(to.text);
+    }
+    Psp& at(const SavedRow& to) {
+        if (!about_saved()) to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        keys_to(to);
+        return *this;
+    }
+    // What this row shows. The player is where they were, but a message that was only told once is gone.
+    Row saved_row(const SavedRow& of) const {
+        const SavedRow before{view().title, row_at_cursor()};
+        if (before.page == of.page) return row(view(), of.text);
+        keys_to(of);
+        const Row found = row(view(), of.text);
+        keys_to(before);
+        return found;
     }
     std::vector<std::string> row_texts() const {
         std::vector<std::string> texts;

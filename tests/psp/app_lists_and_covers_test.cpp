@@ -5,8 +5,7 @@
 
 namespace {
 
-const std::string byBoth = "Download all lists and covers", allLists = "Download all game lists", allCovers = "Download all covers";
-const std::string deleteLists = "Delete saved game lists", deleteCovers = "Delete saved covers", orders = "with_rom_id_index=true", pictures = "/cover/small";
+const std::string orders = "with_rom_id_index=true", pictures = "/cover/small";
 const std::string png("\x89PNG\r\n\x1a\n", 8);
 
 // 60 games for the PSP and one for the Super Nintendo, each with a cover.
@@ -27,13 +26,14 @@ struct Shelves : Psp {
     }
     Shelves& open() {
         if (view().kind == Kind::Room) press(Key::Back);
-        if (view().title != "Lists and covers") to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
-        CHECK(view().title == "Lists and covers" && view().rows.size() == 7);
+        at(gameLists);
+        CHECK(view().title == "Lists and covers" && view().rows.size() == 3);
         return *this;
     }
     // Up to its question.
-    Shelves& choose(const std::string& what) {
-        open().go_to(what).press(Key::Ok);
+    Shelves& choose(const SavedRow& what) {
+        if (view().kind == Kind::Room) press(Key::Back);
+        at(what).press(Key::Ok);
         if (view().kind == Kind::Room) press(Key::Downloads);
         return *this;
     }
@@ -51,7 +51,7 @@ struct Shelves : Psp {
         ++clock;
         app->tick();
     }
-    std::string the(const std::string& text) const { return row(view(), text).detail; }
+    std::string the(const SavedRow& of) const { return saved_row(of).detail; }
     std::map<std::string, std::string> saved(const std::string& folder) const {
         std::map<std::string, std::string> all;
         for (const auto& [path, file] : files.files)
@@ -90,21 +90,63 @@ private:
 
 }  // namespace
 
+// ---- The three pages
+
+TEST(back_to_the_row_that_opened_the_page) {
+    for (const bool lists : {true, false}) {
+        Shelves psp;
+        psp.restart().at(lists ? gameLists : gameCovers).press(Key::Ok);
+        CHECK(psp.view().title == (lists ? "Game lists" : "Covers") && psp.view().detail == "Lists and covers" && psp.view().cursor == 0);
+        psp.press({Key::Down, Key::Down, Key::Back});
+        CHECK(psp.view().title == "Lists and covers" && psp.view().detail == "Settings" && psp.view().cursor == (lists ? 0 : 1));
+        psp.press(Key::Back);
+        CHECK(psp.view().title == "Settings" && psp.row_at_cursor() == "Lists and covers");
+    }
+}
+
+// All three follow what loads, and the first page also after that of a part was open.
+TEST(the_first_page_follows) {
+    Shelves psp;
+    psp.restart().open();
+    CHECK(psp.the(gameCovers) == "None saved" && psp.the(gameLists).ends_with(" saved"));
+    psp.choose(allLists).agree();
+    CHECK(psp.view().title == "Game lists" && psp.view().rows[0].percent == 0 && psp.the(allLists) == "0 of 61 games, 0%");
+    psp.app->key(Key::Back);
+    CHECK(psp.the(gameLists) == "0 of 61 games, 0%" && psp.view().rows[0].percent == 0 && psp.the(gameCovers) == "None saved");
+    psp.settle();
+    CHECK(psp.the(gameLists) == psp.the(deleteLists) + " saved" && psp.view().rows[0].percent == -1);
+}
+
+// The question's answer comes when the player is on another page.
+TEST(a_late_answer_is_only_told_where_it_belongs) {
+    for (const bool other : {true, false}) {
+        Shelves psp;
+        psp.restart().at(deleteCovers);
+        psp.choose(allCovers).agree();
+        psp.settle();
+        psp.keys_to(deleteCovers);
+        for (const Key key : {Key::Ok, Key::Right, Key::Ok}) psp.app->key(key);
+        psp.keys_to(other ? allLists : byBoth);
+        psp.settle();
+        CHECK(psp.covers().empty() && (psp.view().message == "The saved covers are deleted.") != other);
+    }
+}
+
 // ---- The switches
 
 TEST(each_switch_alone) {
     for (const bool lists : {true, false}) {
         Shelves psp;
         psp.restart().open();
-        CHECK(psp.the("Save game lists") == "On" && psp.the("Save covers") == "On");  // nobody has chosen yet
-        psp.go_to(lists ? "Save covers" : "Save game lists").press(Key::Ok);
-        CHECK(psp.the("Save game lists") == (lists ? "On" : "Off") && psp.the("Save covers") == (lists ? "Off" : "On"));
+        CHECK(psp.the(saveLists) == "On" && psp.the(saveCovers) == "On");  // nobody has chosen yet
+        psp.at(lists ? saveCovers : saveLists).press(Key::Ok);
+        CHECK(psp.the(saveLists) == (lists ? "On" : "Off") && psp.the(saveCovers) == (lists ? "Off" : "On"));
         const size_t before = psp.lists().size();  // from Home
         psp.restart().open_library();
         CHECK((psp.lists().size() > before) == lists && psp.covers().empty() == lists);
         CHECK(psp.choice("save-lists.txt") == (lists ? "" : "don't save\n") && psp.choice("save-covers.txt") == (lists ? "don't save\n" : ""));
         // It still shows what is there.
-        psp.open().go_to(lists ? "Save game lists" : "Save covers").press(Key::Ok);
+        psp.at(lists ? saveLists : saveCovers).press(Key::Ok);
         const int asked = psp.site.count(pictures);
         psp.restart().open_library();
         CHECK(psp.site.count(pictures) == asked + (lists ? 6 : 0));
@@ -121,7 +163,7 @@ TEST(the_choice_from_before_stays_for_the_covers) {
     psp.files.write_atomic(data + "/all-covers.txt", "no\n");
     psp.restart().open_library();
     psp.open();
-    CHECK(psp.the("Save game lists") == "On" && psp.the("Save covers") == "Off" && psp.covers().empty() && !psp.lists().empty());
+    CHECK(psp.the(saveLists) == "On" && psp.the(saveCovers) == "Off" && psp.covers().empty() && !psp.lists().empty());
     CHECK(psp.choice("save-covers.txt") == "don't save\n" && psp.choice("all-covers.txt") == "no\n");
 }
 
@@ -129,10 +171,10 @@ TEST(the_choice_from_before_stays_for_the_covers) {
 TEST(all_of_them_come_with_the_switch_off) {
     for (const bool lists : {true, false}) {
         Shelves psp;
-        const std::string all = lists ? allLists : allCovers, save = lists ? "Save game lists" : "Save covers";
-        psp.restart().open().go_to(save).press(Key::Ok);
+        const SavedRow all = lists ? allLists : allCovers, save = lists ? saveLists : saveCovers;
+        psp.restart().at(save).press(Key::Ok);
         psp.choose(all);
-        CHECK(psp.view().title == all + "?" && !has(psp.view().message, " off"));
+        CHECK(psp.view().title == (lists ? "Download all game lists?" : "Download all covers?") && !has(psp.view().message, " off"));
         psp.agree();
         CHECK(psp.the(all).ends_with("%"));
         psp.settle();
@@ -145,8 +187,11 @@ TEST(switching_off_stops_no_download) {
     Shelves psp;
     psp.restart().choose(byBoth).agree();
     psp.until(orders, 2);
-    for (const Key key : {Key::Down, Key::Ok, Key::Down, Key::Down, Key::Down, Key::Ok}) psp.app->key(key);
-    CHECK(psp.the("Save game lists") == "Off" && psp.the("Save covers") == "Off");
+    for (const SavedRow& row : {saveLists, saveCovers}) {
+        psp.keys_to(row);
+        psp.app->key(Key::Ok);
+    }
+    CHECK(psp.the(saveLists) == "Off" && psp.the(saveCovers) == "Off");
     CHECK(psp.the(allLists).ends_with("%") && psp.the(allCovers) == "Comes next");
     psp.settle();
     CHECK(psp.the(allLists) == "Done" && psp.the(allCovers) == "Done" && psp.has_lists() && psp.has_covers());
@@ -171,7 +216,7 @@ TEST(a_restart_with_the_switches_off) {
             CHECK(psp.choice("all-lists.txt") == "no\n" && psp.choice("all-covers.txt") == "no\n");
             CHECK(psp.has_lists() && psp.has_covers() && (inLists || psp.site.count(orders) == pages));
             psp.open();
-            CHECK(psp.the("Save game lists") == "Off" && psp.the("Save covers") == "Off");
+            CHECK(psp.the(saveLists) == "Off" && psp.the(saveCovers) == "Off");
         }
     }
 }
@@ -185,14 +230,14 @@ TEST(browsing_with_the_switches_off_saves_nothing_new) {
         CHECK(psp.lists().empty() && psp.covers().empty());
         psp.choose(lists ? allLists : allCovers).agree();
         psp.until(lists ? orders : pictures, 2);
-        for (const Key key : {Key::Back, Key::Back}) psp.app->key(key);
+        for (int i = 0; i < 3; ++i) psp.app->key(Key::Back);
         psp.settle().pass(3);
         psp.restart().open_library();
         CHECK((lists ? psp.covers() : psp.lists()).empty() && !(lists ? psp.lists() : psp.covers()).empty());
     }
 }
 
-// The player sees the server's newest state. The copy gets it with the next "Download all", or when the switch is on again.
+// The player sees the server's newest state. The copy gets it when all are downloaded again, or when the switch is on again.
 TEST(saved_lists_follow_the_server_with_the_switch_off) {
     Shelves psp;
     psp.files.write_atomic(data + "/save-lists.txt", "don't save\n");
@@ -257,7 +302,7 @@ TEST(all_covers_and_no_list) {
     for (const bool off : {false, true}) {
         Shelves psp;
         psp.restart().open();
-        if (off) psp.go_to("Save game lists").press(Key::Ok);
+        if (off) psp.at(saveLists).press(Key::Ok);
         const auto lists = psp.lists();
         psp.choose(allCovers);
         CHECK(psp.view().title == "Download all covers?" && !has(psp.view().message, "list") && has(psp.view().message, "About 61 covers are missing."));
@@ -281,11 +326,11 @@ TEST(all_covers_finds_a_game_that_no_list_has) {
 
 TEST(all_lists_brings_the_consoles_and_their_icons) {
     Shelves psp;
-    psp.restart().open().go_to("Save game lists").press(Key::Ok);
-    psp.go_to(deleteLists).press(Key::Ok);
+    psp.restart().at(saveLists).press(Key::Ok);
+    psp.at(deleteLists).press(Key::Ok);
     if (psp.view().asks) psp.press({Key::Right, Key::Ok});
     CHECK(psp.lists().empty() && psp.the(deleteLists) == "None");
-    psp.go_to("Save game lists").press(Key::Ok);
+    psp.at(saveLists).press(Key::Ok);
     psp.choose(allLists).agree();
     psp.settle();
     psp.site.nets[origin] = rb::Net::Offline;
@@ -299,16 +344,16 @@ TEST(all_lists_brings_the_consoles_and_their_icons) {
 TEST(the_other_one_waits) {
     for (const bool listsFirst : {true, false}) {
         Shelves psp;
-        const std::string first = listsFirst ? allLists : allCovers, second = listsFirst ? allCovers : allLists;
+        const SavedRow first = listsFirst ? allLists : allCovers, second = listsFirst ? allCovers : allLists;
         psp.restart().choose(first).agree();
         psp.until(listsFirst ? orders : pictures, 2);
         // Without letting the first one go on: only the question's own steps.
-        for (int i = 0; i < (listsFirst ? 3 : -3) || i > (listsFirst ? 3 : -3); i += listsFirst ? 1 : -1) psp.app->key(listsFirst ? Key::Down : Key::Up);
+        psp.keys_to(second);
         psp.app->key(Key::Ok);
         psp.app->key(Key::Downloads);
         while (!psp.view().asks && psp.app->work(Worker::Jobs)) {}
         psp.agree();
-        CHECK(psp.the(second) == "Comes next" && psp.view().message == "Working out the time left. You can leave this page.");
+        CHECK(psp.the(second) == "Comes next" && psp.view().message == (listsFirst ? "The covers come after the game lists. You can leave this page." : "The game lists come after the covers. You can leave this page."));
         CHECK(psp.the(first).ends_with("%"));
         const int others = psp.site.count(listsFirst ? pictures : orders);
         for (int i = 0; i < 3000 && psp.the(second) == "Comes next"; ++i) {
@@ -322,10 +367,10 @@ TEST(the_other_one_waits) {
     }
 }
 
-TEST(the_top_row_brings_the_lists_and_then_the_covers) {
+TEST(download_both_brings_the_lists_and_then_the_covers) {
     Shelves psp;
     psp.restart().open();
-    CHECK(psp.view().rows[0].text == byBoth);
+    CHECK(psp.view().rows[2].text == byBoth.text);
     psp.choose(byBoth);
     CHECK(psp.view().title == "Download all lists and covers?");
     CHECK(has(psp.view().message, "About 61 games aren't in the saved lists, and about 61 covers are missing. Together they take "));
@@ -367,7 +412,7 @@ TEST(a_restart_in_each_one_alone) {
     }
 }
 
-TEST(the_top_row_brings_both_also_when_they_are_off) {
+TEST(download_both_means_both_also_when_they_are_off) {
     for (const int off : {1, 2, 3}) {
         Shelves psp;
         if (off & 1) psp.files.write_atomic(data + "/save-lists.txt", "don't save\n");
@@ -400,9 +445,11 @@ TEST(stopping_one_or_both) {
             for (const Key key : keys) psp.app->key(key);
             while (psp.app->work(Worker::Jobs)) {}
         };
-        CHECK(psp.view().cursor == 0 && psp.view().keys.front().second == "Stop");
-        if (what == 0) press({Key::Down, Key::Down, Key::Ok});
-        if (what == 1) press({Key::Up, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok});
+        CHECK(psp.row_at_cursor() == byBoth.text && psp.view().keys.front().second == "Stop");
+        if (what < 2) {
+            psp.keys_to(what == 0 ? allLists : allCovers);
+            press({Key::Ok});
+        }
         if (what == 2) {
             press({Key::Ok});
             CHECK(psp.view().title == "Stop both downloads?");
@@ -426,9 +473,10 @@ TEST(deleting_one_leaves_the_other) {
         const auto others = lists ? psp.covers() : psp.lists();
         uint64_t size = 0;
         for (const auto& [path, content] : lists ? psp.lists() : psp.covers()) size += content.size();
-        const std::string row = lists ? deleteLists : deleteCovers, other = lists ? deleteCovers : deleteLists, otherSize = psp.the(other);
+        const SavedRow row = lists ? deleteLists : deleteCovers, other = lists ? deleteCovers : deleteLists;
+        const std::string otherSize = psp.the(other);
         CHECK(psp.the(row) == rb::size_text(size));
-        psp.go_to(row).press(Key::Ok);
+        psp.at(row).press(Key::Ok);
         CHECK(psp.view().asks && has(psp.view().message, rb::size_text(size)));
         psp.press({Key::Right, Key::Ok});
         CHECK(psp.the(row) == "None" && psp.the(other) == otherSize && (lists ? psp.lists() : psp.covers()).empty());
@@ -444,8 +492,7 @@ TEST(deleting_one_while_the_other_loads) {
         psp.settle();
         psp.choose(lists ? allCovers : allLists).agree();
         psp.until(lists ? pictures : orders, 3);
-        const std::string row = lists ? deleteLists : deleteCovers;
-        while (psp.view().rows[static_cast<size_t>(psp.view().cursor)].text != row) psp.app->key(lists ? Key::Up : Key::Down);
+        psp.keys_to(lists ? deleteLists : deleteCovers);
         for (const Key key : {Key::Ok, Key::Right, Key::Ok}) psp.app->key(key);
         while (psp.app->work(Worker::Jobs)) {}
         CHECK((lists ? psp.lists() : psp.covers()).empty() && psp.the(lists ? allCovers : allLists).ends_with("%"));
@@ -467,7 +514,7 @@ TEST(disconnecting_deletes_both) {
 // Byte for byte, as the app without lists has written them. saved_covers_test.cpp compares the format itself with that app's.
 TEST(saved_covers_from_before_are_left_alone) {
     Shelves psp;
-    psp.restart().open().go_to("Save game lists").press(Key::Ok);
+    psp.restart().at(saveLists).press(Key::Ok);
     psp.choose(allCovers).agree();
     psp.settle();
     const auto before = psp.covers();
@@ -480,7 +527,7 @@ TEST(saved_covers_from_before_are_left_alone) {
     psp.restart().open_library();
     psp.choose(allLists).agree();
     psp.settle();
-    psp.go_to(deleteLists).press({Key::Ok, Key::Right, Key::Ok});
+    psp.at(deleteLists).press({Key::Ok, Key::Right, Key::Ok});
     psp.restart().open_library();
     CHECK(writes == 0 && psp.covers() == before && psp.site.count(pictures) == 61);
 }

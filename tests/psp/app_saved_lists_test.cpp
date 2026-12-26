@@ -36,7 +36,7 @@ struct Shelves : Psp {
     }
     // Up to the question.
     void choose_all() {
-        restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press({Key::Ok, Key::Downloads});
+        restart().at(allLists).press({Key::Ok, Key::Downloads});
     }
     void load_all() {
         choose_all();
@@ -523,7 +523,7 @@ TEST(damage_that_can_not_be_mended) {
         Shelves psp(90);
         psp.visit();
         for (int i = 0; i < 8; ++i) psp.down(10);
-        if (off) psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Save game lists").press(Key::Ok);
+        if (off) psp.at(saveLists).press(Key::Ok);
         const uint64_t space = psp.files.space;
         if (!off) psp.files.space = rb::spareBytes;
         int damaged = 0;
@@ -546,7 +546,7 @@ TEST(damage_that_can_not_be_mended) {
         CHECK(psp.site.count("order_by=updated_at") == before);
         // Then it can, and that is once.
         psp.files.space = space;
-        if (off) psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Save game lists").press(Key::Ok);
+        if (off) psp.at(saveLists).press(Key::Ok);
         for (int i = 0; i < 2; ++i) psp.visit();
         const size_t asked = psp.site.asked.size();
         psp.visit();
@@ -777,14 +777,14 @@ TEST(nothing_is_written_or_asked_while_idle) {
 
 TEST(off_saves_no_list_and_shows_what_is_saved) {
     Shelves psp;
-    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Save game lists").press(Key::Ok);
+    psp.restart().at(saveLists).press(Key::Ok);
     const size_t home = psp.saved();
     psp.visit();
     CHECK(psp.name() == "Game 1000" && psp.saved() == home);
-    psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Save game lists").press(Key::Ok);
+    psp.at(saveLists).press(Key::Ok);
     psp.visit();
     CHECK(psp.saved() > home);
-    psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Save game lists").press(Key::Ok);
+    psp.at(saveLists).press(Key::Ok);
     psp.go_offline();
     psp.visit();
     CHECK(psp.name() == "Game 1000" && psp.view().bar == noAnswer);
@@ -869,7 +869,7 @@ TEST(all_lists_work_without_the_server) {
     Shelves psp;
     psp.site.coverTime = "1";
     psp.load_all();
-    CHECK(row(psp.view(), "Download all game lists").detail == "Done" && row(psp.view(), "Download all covers").detail.empty());
+    CHECK(psp.saved_row(allLists).detail == "Done" && psp.saved_row(allCovers).detail.empty());
     CHECK(psp.site.count(orders) == 12 && psp.site.count("/cover/small") == 0);
     psp.go_offline();
     psp.visit();
@@ -899,7 +899,7 @@ TEST(another_run_brings_only_what_is_new) {
         CHECK(psp.view().asks);
         const std::string question = psp.view().message;
         psp.press({Key::Right, Key::Ok});
-        CHECK(row(psp.view(), "Download all game lists").detail == "Done");
+        CHECK(psp.saved_row(allLists).detail == "Done");
         return question;
     };
     CHECK(has(store(), "About 61 games aren't in the saved lists. They take 38 KB on the memory stick."));
@@ -933,7 +933,7 @@ TEST(the_walk_asks_once_in_a_step) {
     }
     CHECK(most == 1);
     psp.settle();
-    CHECK(row(psp.view(), "Download all game lists").detail == "Done");
+    CHECK(psp.saved_row(allLists).detail == "Done");
     psp.go_offline();
     psp.visit();
     CHECK(psp.others(100, "x").empty());
@@ -947,11 +947,11 @@ TEST(the_walk_through_a_failure) {
     psp.change_all(40);
     psp.site.noMemoryFor = newer;
     choose();
-    CHECK(row(psp.view(), "Download all game lists").detail != "Done");
+    CHECK(psp.saved_row(allLists).detail != "Done");
     psp.site.noMemoryFor.clear();
     psp.pass(400);
-    if (psp.view().title != "Lists and covers" || row(psp.view(), "Download all game lists").detail != "Done") choose();
-    CHECK(row(psp.view(), "Download all game lists").detail == "Done");
+    if (!psp.about_saved() || psp.saved_row(allLists).detail != "Done") choose();
+    CHECK(psp.saved_row(allLists).detail == "Done");
     psp.go_offline();
     psp.visit();
     CHECK(psp.others(100, "x").empty());
@@ -975,7 +975,7 @@ TEST(the_walk_through_many_failures) {
         ++psp.clock;
         psp.app->tick();
     }
-    CHECK(failures >= 4 && row(psp.view(), "Download all game lists").detail == "Done");
+    CHECK(failures >= 4 && psp.saved_row(allLists).detail == "Done");
 }
 
 // ---- Memory and threads
