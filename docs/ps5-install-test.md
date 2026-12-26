@@ -142,7 +142,13 @@ The system capture at 23:54:24 and the error history confirm the crash. The pair
 request was still queued locally. The crash location inside this step is unknown.
 
 Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
-(01.000.019, **RomMBridge Library**). This diagnostic uses the same test tile.
+(01.000.020, **RomMBridge Library**). This diagnostic uses the same test tile.
+It includes .019's device ID change. The PS5 keyboard uses the system's default input
+type. Suggestions need hardware verification. The app takes a copy of submitted text
+before closing the dialog and trims outer spaces from addresses. If validation fails,
+Cross reopens the PS5 keyboard with the draft and Circle cancels. Hold L1 on initial
+entry for the controller editor. That editor also handles failure to open the first dialog.
+The app accepts printable ASCII only.
 The HTTPS-only package remains available. The PS5 compiler's stack reservation in
 Browser::start dropped from 25,368 to 304 bytes by copying a static empty browser.
 This does not establish why .017 crashed.
@@ -153,7 +159,7 @@ step and note the last number selected if the app closes. Circle cancels.
 1. Prepare the temporary device ID locally. No pairing request has been sent.
    The SDL library build uses a complete 16-byte read from `/dev/urandom` and excludes
    libSceRandom. Access to that device in the installed app is unverified. If unavailable,
-   the preview stays on a failure prompt. Press Circle to return. For the first .019
+   the preview stays on a failure prompt. Press Circle to return. For the first .020
    hardware check cancel at step 2 without requesting a code.
 2. Ask RomM for a pairing code. The app checks the reply and keeps it private.
 3. Show the QR and begin polling for approval. Hidden codes still expire.

@@ -111,10 +111,13 @@ void Screens::library(bool all) {
     filter();
 }
 
-void Screens::submit_text(std::string_view text) {
+bool Screens::submit_text(std::string_view text) {
     const bool host = card_ == Card::Server;
-    if (!host && card_ != Card::Search) return;
+    if (!host && card_ != Card::Search) return false;
     if (host) {
+        // Suggestions and pasted URLs can carry surrounding spaces.
+        while (!text.empty() && text.front() == ' ') text.remove_prefix(1);
+        while (!text.empty() && text.back() == ' ') text.remove_suffix(1);
         constexpr std::string_view scheme = "https://";
         if (text.size() >= scheme.size() &&
             std::equal(scheme.begin(), scheme.end(), text.begin(), [](char a, char b) {
@@ -123,10 +126,10 @@ void Screens::submit_text(std::string_view text) {
         if (text.ends_with('/')) text.remove_suffix(1);
         if (text.size() > ServerAddress::capacity || text.find_first_of("/@?#") != text.npos) {
             editor_.invalid = true;
-            return;
+            return false;
         }
-    } else if (text.size() >= sizeof draft_) return;
-    for (char c : text) if (c < 32 || c > 126) return;
+    } else if (text.size() >= sizeof draft_) return false;
+    for (char c : text) if (c < 32 || c > 126) return false;
     char* out = host ? editor_.draft.host : draft_;
     for (char c : text) {
         if (host && c >= 'A' && c <= 'Z') c += 'a' - 'A';
@@ -135,6 +138,7 @@ void Screens::submit_text(std::string_view text) {
     }
     *out = 0;
     press(Key::Options);
+    return card_ == Card::None;
 }
 
 void Screens::search(Key key) {

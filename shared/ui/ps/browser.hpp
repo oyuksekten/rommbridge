@@ -95,7 +95,7 @@ public:
     // Triangle is deliberately separate from checking the server version.
     bool start(const preview::Screens& screens);
     void press(preview::Key key);
-    void submit_text(std::string_view text);
+    bool submit_text(std::string_view text);
     bool take(Request& request, uint64_t now);
     void accept(const Answer& reply, uint64_t now);
     void worker_failed();

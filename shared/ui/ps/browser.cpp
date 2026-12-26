@@ -173,12 +173,13 @@ void Browser::accept(const Answer& reply, uint64_t now) {
     }
 }
 
-void Browser::submit_text(std::string_view text) {
-    if (!panel_.keyboard || text.size() >= sizeof draft_) return;
-    for (char c : text) if (c < 32 || c > 126) return;
+bool Browser::submit_text(std::string_view text) {
+    if (!panel_.keyboard || text.size() >= sizeof draft_) return false;
+    for (char c : text) if (c < 32 || c > 126) return false;
     std::fill_n(draft_, sizeof draft_, 0);
     std::copy(text.begin(), text.end(), draft_);
     press(Button::Options);
+    return !panel_.keyboard;
 }
 
 void Browser::press(Button button) {

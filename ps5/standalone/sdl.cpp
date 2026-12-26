@@ -240,6 +240,9 @@ struct App {
             last = i ? "R2" : "L2";
         } else return false;
         dirty = true;
+#ifdef RB_SDL_NETWORK
+        if (keyboard.handle(k)) return false;
+#endif
         if (confirming) {
             cancel();
             return k == Key::Square;
@@ -295,6 +298,17 @@ struct App {
         int pitch = 0;
         if (SDL_LockTexture(texture, nullptr, &pixels, &pitch)) return false;
         Canvas<Surface> canvas{{static_cast<uint32_t*>(pixels), pitch / 4}};
+#ifdef RB_SDL_NETWORK
+        if (keyboard.correction) {
+            using UI = TvControls<Canvas<Surface>>;
+            UI ui(canvas);
+            canvas.clear(UI::ground);
+            ui.round(390, 374, 1140, 332, 24, UI::panel);
+            ui.center(960, 430, "Check your entry", Font::Brand, UI::white, UI::panel);
+            ui.center(960, 515, keyboard.correction, Font::Regular, UI::quiet, UI::panel);
+            ui.center(960, 606, "Cross to edit    /    Circle to cancel", Font::Regular, UI::mint, UI::panel);
+        } else
+#endif
 #ifdef RB_PS_LIBRARY
         if (browser.active()) rb::tv::draw_library(canvas, step == Step::None ? browser.view() : prompt, browser);
         else

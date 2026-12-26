@@ -99,6 +99,24 @@ struct SystemKeyboard {
     static constexpr unsigned address_limit = ServerAddress::capacity + 9;
     wchar_t text[address_limit + 1]{};
     bool active = false;
+    const char* correction = nullptr;
+
+    void clear() {
+        correction = nullptr;
+        std::fill_n(text, address_limit + 1, 0);
+    }
+    bool handle(Key key) {
+        if (!correction) return false;
+        if (key == Key::Circle) {
+            clear();
+            return false; // Let the owning editor discard its draft.
+        }
+        if (key == Key::Cross) {
+            active = sceImeDialogInit(&param, nullptr) == 0;
+            correction = active ? nullptr : "Keyboard unavailable. Try again or cancel.";
+        }
+        return true;
+    }
 
     void open(const Screens& screens) {
         const bool host = screens.card() == Card::Server;
@@ -110,7 +128,7 @@ struct SystemKeyboard {
         if (active) return;
         param = {};
         if (sceUserServiceGetForegroundUser(&param.userId)) return;
-        param.type = SceImeDialogParam::SCE_IME_TYPE_BASIC_LATIN;
+        param.type = SceImeDialogParam::SCE_IME_TYPE_DEFAULT;
         param.enterLabel = host ? SceImeDialogParam::SCE_IME_ENTER_LABEL_GO
                                 : SceImeDialogParam::SCE_IME_ENTER_LABEL_SEARCH;
         param.title = host ? L"RomM host or HTTPS address - Go to check" : L"Search games";
@@ -119,6 +137,7 @@ struct SystemKeyboard {
         std::fill_n(text, address_limit + 1, 0);
         for (unsigned i = 0; i < param.maxTextLength && initial[i]; ++i) text[i] = initial[i];
         active = sceImeDialogInit(&param, nullptr) == 0;
+        if (!active) clear();
     }
 
     template<class Editor>
@@ -129,20 +148,35 @@ struct SystemKeyboard {
         SceImeDialogResult result{};
         const bool finished = status == SCE_IME_DIALOG_STATUS_FINISHED &&
                               sceImeDialogGetResult(&result) == 0;
+        // Some dialog implementations release or clear their buffer on termination.
+        wchar_t submitted[address_limit + 1]{};
+        std::copy_n(text, address_limit + 1, submitted);
         active = false;
-        if (sceImeDialogTerm() || !finished) return true; // Keep the controller editor.
-        if (result.outcome != SceImeDialogResult::SCE_IME_DIALOG_END_STATUS_OK) {
+        const int terminated = sceImeDialogTerm();
+        clear();
+        if (finished && result.outcome != SceImeDialogResult::SCE_IME_DIALOG_END_STATUS_OK) {
             screens.press(Key::Circle);
+            return true;
+        }
+        std::copy_n(submitted, param.maxTextLength, text);
+        if (terminated || !finished) {
+            correction = "Could not read the keyboard result. Try again.";
             return true;
         }
         char ascii[address_limit + 1]{};
         unsigned length = 0;
-        while (length <= param.maxTextLength && text[length]) {
-            if (text[length] < 32 || text[length] > 126) return true;
-            ascii[length] = static_cast<char>(text[length]);
+        while (length <= param.maxTextLength && submitted[length]) {
+            if (submitted[length] < 32 || submitted[length] > 126) {
+                correction = "Use English letters, numbers and basic punctuation.";
+                return true;
+            }
+            ascii[length] = static_cast<char>(submitted[length]);
             ++length;
         }
-        if (length <= param.maxTextLength) screens.submit_text({ascii, length});
+        if (length > param.maxTextLength) correction = "Shorten the text and try again.";
+        else if (!screens.submit_text({ascii, length}))
+            correction = "Enter a host or HTTPS address without a path.";
+        else clear();
         return true;
     }
 };

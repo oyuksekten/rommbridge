@@ -26,6 +26,7 @@ static SceImeDialogResult result{};
 int sceUserServiceGetForegroundUser(int* id) { *id = 5; return 0; }
 int sceImeDialogInit(const SceImeDialogParam* p, void*) {
     assert(!input && p->userId == 5);
+    assert(p->type == SceImeDialogParam::SCE_IME_TYPE_DEFAULT);
     if (!available) return -1;
     input = p->inputTextBuffer;
     dialog = SCE_IME_DIALOG_STATUS_RUNNING;
@@ -35,6 +36,7 @@ SceImeDialogStatus sceImeDialogGetStatus() { return dialog; }
 int sceImeDialogGetResult(SceImeDialogResult* out) { *out = result; return 0; }
 int sceImeDialogTerm() {
     assert(input);
+    input[0] = 0; // The caller must own a copy before closing the dialog.
     input = nullptr;
     dialog = SCE_IME_DIALOG_STATUS_NONE;
     return 0;
@@ -114,6 +116,12 @@ int main() {
     available = true;
     press(SDL_CONTROLLER_BUTTON_Y);
     finish(L"Test", true);
+    press(SDL_CONTROLLER_BUTTON_Y);
+    finish(L"Test\u00e9");
+    assert(app.keyboard.correction);
+    press(SDL_CONTROLLER_BUTTON_A);
+    assert(input && std::wstring_view(input) == L"Test\u00e9");
+    finish(L"Test", true);
     assert(app.screens.page() == Page::Home && app.screens.card() == Card::None);
     press(SDL_CONTROLLER_BUTTON_Y);
     finish(L"Game 2");
@@ -167,7 +175,15 @@ int main() {
         }
         assert(!app.screens.checking() && !app.browser.busy() && !check::failed);
     };
-    app.screens.submit_text(base() + "/");
+    press(circle);
+    available = true;
+    press(SDL_CONTROLLER_BUTTON_A);
+    finish(L"bad/path");
+    assert(app.keyboard.correction && !fixture.sends);
+    press(SDL_CONTROLLER_BUTTON_A);
+    assert(input && std::wstring_view(input) == L"bad/path");
+    const auto url = base() + "/ ";
+    finish(std::wstring(url.begin(), url.end()).c_str());
     drain(9);
     assert(app.screens.can_pair() && fixture.sends == 1 && !app.browser.active());
     save("library-ready.rgba");
@@ -298,14 +314,30 @@ int main() {
         press(SDL_CONTROLLER_BUTTON_A);
         finish(bad);
         assert(app.screens.card() == Card::Server && !app.screens.checking() && calls == 1);
-        press(circle);
+        assert(app.keyboard.correction);
+        press(SDL_CONTROLLER_BUTTON_START);
+        assert(!app.screens.checking());
+        press(SDL_CONTROLLER_BUTTON_A);
+        assert(input && std::wstring_view(input) == bad);
+        finish(bad, true);
+        assert(!app.keyboard.correction && app.screens.card() == Card::None);
     }
     press(SDL_CONTROLLER_BUTTON_A);
     finish(L"host\u00e9");
     assert(app.screens.card() == Card::Server && calls == 1);
     press(circle);
     press(SDL_CONTROLLER_BUTTON_A);
-    finish(L"HtTpS://RomM.Example.ORG/");
+    finish(L"romm.example.org:65536");
+    assert(app.keyboard.correction);
+    save("keyboard-correction.rgba");
+    available = false;
+    press(SDL_CONTROLLER_BUTTON_A);
+    assert(app.keyboard.correction && !app.dialog_active());
+    available = true;
+    press(SDL_CONTROLLER_BUTTON_A);
+    assert(input && std::wstring_view(input) == L"romm.example.org:65536");
+    finish(L"  HtTpS://RomM.Example.ORG/  ");
+    assert(!app.keyboard.correction && !app.keyboard.text[0]);
     app.tick(9);
     wait();
     assert(calls == 2 && app.screens.check().state == CheckState::Ready);
