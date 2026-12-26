@@ -9,15 +9,14 @@
 
 namespace rb {
 
-enum class CardAction { Pause, GoOn, TryAgain, GamePage, Remove };
+enum class CardAction { Pause, Resume, TryAgain, GamePage, Remove };
 struct CardOption {
     CardAction action;
     std::string text, detail = {};
-    bool operator==(const CardOption&) const = default;
 };
 
-// The first one is what X does in Downloads; a finished game has none for it. allPaused: no game in the queue goes on.
-std::vector<CardOption> options_for(const Item&, bool allPaused);
+// The first one is what X does in Downloads; a finished game has none for it.
+std::vector<CardOption> options_for(const Item&);
 
 struct OptionsCard {
     std::string id;                        // of the Item. Its place in the list can change
@@ -25,8 +24,8 @@ struct OptionsCard {
 };
 // Lists what can be done now. The cursor stays on its row; when that is gone it goes to the first one, which deletes nothing.
 // When it throws, nothing has changed.
-void list_options(OptionsCard&, Page&, const Item&, bool allPaused);
+void list_options(OptionsCard&, Page&, const Item&);
 // The same with the newest state of the queue. False when the game is no longer there: then close the card.
-bool follow_queue(OptionsCard&, Page&, const std::vector<Item>&, bool allPaused);
+bool follow_queue(OptionsCard&, Page&, const std::vector<Item>&);
 
 }  // namespace rb

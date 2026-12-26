@@ -6,10 +6,10 @@
 
 namespace rb {
 
-std::vector<CardOption> options_for(const Item& item, bool allPaused) {
+std::vector<CardOption> options_for(const Item& item) {
     std::vector<CardOption> options;
     if (item.state == State::NeedsAttention) options.push_back({CardAction::TryAgain, "Try again"});
-    else if (item.state == State::Paused || (allPaused && unfinished(item))) options.push_back({CardAction::GoOn, "Go on"});
+    else if (item.state == State::Paused) options.push_back({CardAction::Resume, "Resume"});
     else if (unfinished(item)) options.push_back({CardAction::Pause, "Pause"});
     options.push_back({CardAction::GamePage, "Open the game's page"});
     const bool deletes = item.state != State::Ready && item.done > 0;  // a finished game stays
@@ -17,10 +17,10 @@ std::vector<CardOption> options_for(const Item& item, bool allPaused) {
     return options;
 }
 
-void list_options(OptionsCard& card, Page& page, const Item& item, bool allPaused) {
+void list_options(OptionsCard& card, Page& page, const Item& item) {
     std::vector<Row> rows;
     std::vector<CardAction> actions;
-    for (CardOption& option : options_for(item, allPaused)) {
+    for (CardOption& option : options_for(item)) {
         rows.push_back({.text = std::move(option.text), .detail = std::move(option.detail)});
         actions.push_back(option.action);
     }
@@ -34,10 +34,10 @@ void list_options(OptionsCard& card, Page& page, const Item& item, bool allPause
     set_rows(page, std::move(rows));
 }
 
-bool follow_queue(OptionsCard& card, Page& page, const std::vector<Item>& items, bool allPaused) {
+bool follow_queue(OptionsCard& card, Page& page, const std::vector<Item>& items) {
     const auto now = std::ranges::find(items, card.id, &Item::id);
     if (now == items.end()) return false;
-    list_options(card, page, *now, allPaused);
+    list_options(card, page, *now);
     return true;
 }
 

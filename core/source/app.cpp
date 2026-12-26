@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <deque>
 #include <map>
+#include <memory>
 #include <set>
 #include <tuple>
 
@@ -110,7 +111,8 @@ struct Offer {
     }
 };
 
-// What was open under Home when a game's page was opened from Downloads. It comes back when that page closes.
+// What was open under Home when a game's page was opened from Downloads. It comes back when that page closes, or when the
+// player goes to Home.
 struct UnderGame {
     Screen screen;
     Page page;  // of Screen::Game, and what belongs to it
@@ -952,7 +954,7 @@ private:
     // Without a card, a summary or a question on top of it.
     Screen open_screen() const {
         switch (place_) {
-            case MenuPlace::Downloads: return Screen::Downloads;
+            case MenuPlace::Downloads: return underGame_ ? screen_ : Screen::Downloads;
             case MenuPlace::Settings: return Screen::Settings;
             case MenuPlace::Home: break;
         }
@@ -977,6 +979,7 @@ private:
     int go_to(Screen screen) {
         screen_ = screen;
         busy_ = false;
+        look_.reset();
         offerThere_.reset();
         page(screen).message.clear();
         return ++visit_;
@@ -1079,12 +1082,13 @@ private:
     // Does nothing where the menu can't be entered.
     void open_menu() { inMenu_ = sideMenu && has_menu() && top() == open_screen(); }
 
-    // Shows this page. The one that was open under Home stays as it is. from: see downloadsFrom_.
+    // Shows this page. The one that was open under Home, or a game's page under Downloads, stays as it is. from: see
+    // downloadsFrom_.
     void open_place(MenuPlace place, std::optional<MenuPlace> from = {}) {
         if (place == MenuPlace::Settings) list_settings();
         place_ = place;
         downloadsFrom_ = from;
-        if (place == MenuPlace::Home) {
+        if (open_screen() == screen_) {
             if (screen_ == Screen::Home) try_icons_again();
             return;
         }
@@ -1095,8 +1099,10 @@ private:
             refresh();
         }
     }
+    // Always the list.
     void open_downloads() {
-        if (underGame_ && place_ == MenuPlace::Home) return close_game_of_download();
+        if (underGame_ && place_ == MenuPlace::Downloads) return close_game_of_download(true);
+        if (underGame_) leave_game_of_download(true);  // from Settings
         const MenuPlace from = place_ == MenuPlace::Downloads ? downloadsFrom_.value_or(MenuPlace::Home) : place_;
         inMenu_ = false;
         open_place(MenuPlace::Downloads, from);
@@ -1115,11 +1121,15 @@ private:
     }
 
     void key_in_menu(Key key) {
-        if (key == Key::Downloads) return place_ == MenuPlace::Downloads ? close_downloads() : open_downloads();
+        if (key == Key::Downloads) return open_screen() == Screen::Downloads ? close_downloads() : open_downloads();
         if (key == Key::Right || key == Key::Ok) inMenu_ = false;
         if (key != Key::Up && key != Key::Down) return;
         const int next = static_cast<int>(place_) + (key == Key::Up ? -1 : 1);
-        if (next >= 0 && next < static_cast<int>(std::size(menuPlaces))) open_place(menuPlaces[next].place);
+        if (next < 0 || next >= static_cast<int>(std::size(menuPlaces))) return;
+        const bool leaves = underGame_ && menuPlaces[next].place == MenuPlace::Home;
+        if (leaves) leave_game_of_download(true);
+        open_place(menuPlaces[next].place);
+        if (leaves) load_under_again();
     }
 
     // ---- Settings
@@ -1472,6 +1482,7 @@ private:
     }
     void forget_library() {
         underGame_.reset();
+        kept_.clear();
         close_library();
         consoles_.clear();
         homeCursor_ = homeFirst_ = 0;
@@ -1977,7 +1988,7 @@ private:
     void key_on_game(Key key) {
         if (key == Key::Downloads && (!sideMenu || !button())) return open_downloads();  // on a PSP only X downloads
         if (key == Key::Back) {
-            if (underGame_) return close_game_of_download();
+            if (underGame_) return close_game_of_download(false);
             go_to(Screen::Games);
             return;
         }
@@ -2018,12 +2029,9 @@ private:
         std::string message = "Loading the game", id = item.id;
         later([this, visit = visit_ + 1, id = game.rom.id] { load_game_of_download(visit, id); });
         // Nothing throws from here until all of it is changed.
-        if (!underGame_)
-            underGame_ = UnderGame{screen_, std::move(page(Screen::Game)), std::move(game_), std::move(gameRows_), std::move(gameNote_),
-                                   std::move(offerThere_), {}, {}};
-        underGame_->downloadsFrom = downloadsFrom_;
-        underGame_->id = std::move(id);
-        underGame_->loaded = false;
+        underGame_ = UnderGame{screen_, std::move(page(Screen::Game)), std::move(game_), std::move(gameRows_), std::move(gameNote_),
+                               std::move(offerThere_), downloadsFrom_, std::move(id)};
+        keep_look();
         page(Screen::Game) = std::move(shown);
         game_ = std::move(game);
         gameRows_.clear();
@@ -2031,7 +2039,6 @@ private:
         go_to(Screen::Game);
         page(Screen::Game).message = std::move(message);
         busy_ = true;
-        open_place(MenuPlace::Home);
     }
     // Asks the server and looks at the drive, so only for the Jobs thread.
     void load_game_of_download(int visit, int id) {
@@ -2075,8 +2082,12 @@ private:
         busy_ = false;
         refresh();
     }
-    // Back to Downloads, with the cursor on the same game. What was under Home before is there again.
-    void close_game_of_download() {
+    // What was under Home before is there again, and Downloads is the list, with the cursor on the same game. keepRequest: what
+    // the player asked for on the page goes on in Downloads. open_place has to follow, and load_under_again. When it throws,
+    // nothing has changed.
+    void leave_game_of_download(bool keepRequest) {
+        if (keepRequest && offerThere_) kept_.push_back(std::move(*offerThere_));
+        if (keepRequest) keep_look();
         choiceChanged_ = game_.rom.id;  // the player can have left out files, also of a game in the list
         UnderGame under = std::move(*underGame_);
         underGame_.reset();
@@ -2089,25 +2100,42 @@ private:
         if (!list_open()) leftOut_.clear();
         const auto item = std::ranges::find(items_, under.id, &Item::id);
         if (item != items_.end()) page(Screen::Downloads).cursor = static_cast<size_t>(item - items_.begin());
+        downloadsFrom_ = under.downloadsFrom;
+    }
+    void close_game_of_download(bool keepRequest) {
+        leave_game_of_download(keepRequest);
         inMenu_ = false;
-        open_place(MenuPlace::Downloads, under.downloadsFrom);
+        open_place(MenuPlace::Downloads, downloadsFrom_);
+        load_under_again();
+    }
+    void load_under_again() {
         if (screen_ == Screen::Home && consoles_.empty()) show_home("");  // they were still on their way, or didn't come
         if (screen_ == Screen::Game) later([this] { look_for_licences(); });
     }
 
     // ---- Starting downloads
 
+    // Before go_to, when the player hasn't given up what choose looks at. Its result then goes to Downloads.
+    void keep_look() {
+        if (look_) *look_ = true;
+    }
+
     void choose(std::vector<Rom> roms, From from) {
         // The button said "Download again".
         const bool again = canMakeRoom && from == From::GamePage && game_.onThisPs3;
+        auto kept = std::make_shared<bool>(false);
         wait_for(screen_, "Looking at the " RB_STORAGE,
-                 [this, from, again, roms = std::move(roms), origin = account_now().origin](int visit) mutable {
+                 [this, from, again, kept, roms = std::move(roms), origin = account_now().origin](int visit) mutable {
+            const auto wanted = [&] {
+                const std::lock_guard<Lock> guard(lock_);
+                return visit == visit_ || *kept;
+            };
             const Account account = account_now();
             for (Rom& rom : roms) {
-                if (!is_current(visit)) return;
+                if (!wanted()) return;
                 if (!read_disc_ids(rom, account)) break;
             }
-            if (!is_current(visit)) return;
+            if (!wanted()) return;
             Offer offer = look(roms, from, origin);
             // For "Download again" the game is looked for once more: it can have been moved.
             Game here = found_again(roms.at(0), offer);
@@ -2115,7 +2143,15 @@ private:
             find_room(offer);
             if (from == From::Licence) look_for_licences();  // it can have come since the page was opened
             const std::lock_guard<Lock> guard(lock_);
-            if (visit != visit_) return;
+            const bool one = from == From::GamePage || from == From::Licence || (!sideMenu && roms.size() == 1);
+            const bool starts = one && !needs_room(offer) && offer.clear() && !offer.remind;
+            if (visit != visit_) {
+                // Another page is open now. It stays, and a question waits until the player is in Downloads.
+                if (!*kept || !has_menu() || account_now().origin != origin) return;
+                if (starts) return start(offer, false);
+                kept_.push_back(std::move(offer));
+                return show_waiting_offer(true);
+            }
             go_to(screen_);
             freeBytes_ = offer.keep.freeBytes;
             if (from == From::Licence && !offer.keep.unsupported.empty()) {
@@ -2133,11 +2169,11 @@ private:
                 page(screen_).message = "This game is already on this " RB_DEVICE ".";
                 return;
             }
-            const bool one = from == From::GamePage || from == From::Licence || (!sideMenu && roms.size() == 1);
-            if (one && !needs_room(offer) && offer.clear() && !offer.remind) return start(offer);
+            if (starts) return start(offer);
             offerThere_ = std::move(offer);
             show_waiting_offer(true);
         });
+        look_ = std::move(kept);
     }
 
     // For jobs: the game after look, with where it is.
@@ -2155,12 +2191,17 @@ private:
     enum class Choice { Start, Replace, GoBack };
 
     // Only on the page that asked for it, and never under the player's fingers in the menu, or over a card or a
-    // question.
+    // question. In Downloads also what was asked on a page that the player has left since.
     // fresh: the job that made the offer calls this, so it is still true.
     void show_waiting_offer(bool fresh = false) {
         if (offer_ || sorting_ || options_ || keyboard_ || !own_.empty() || in_menu()) return;
         if (place_ == MenuPlace::Settings || !answers_.empty()) return;
-        std::optional<Offer>& waiting = place_ == MenuPlace::Downloads ? offerInDownloads_ : offerThere_;
+        const bool inDownloads = open_screen() == Screen::Downloads;
+        if (inDownloads && !offerInDownloads_ && !kept_.empty()) {
+            offerInDownloads_ = std::move(kept_.front());
+            kept_.erase(kept_.begin());
+        }
+        std::optional<Offer>& waiting = inDownloads ? offerInDownloads_ : offerThere_;
         if (waiting && waiting->from == From::Retry && !needs_attention(waiting->retried)) waiting.reset();
         if (!waiting) return;
         if (needs_room(*waiting)) open_room(*waiting, fresh);
@@ -2236,9 +2277,10 @@ private:
         }
     }
 
-    void start(Offer& offer) {
+    // opens: Downloads, when the player is still on the page that asked.
+    void start(Offer& offer, bool opens = true) {
         add_to_queue(offer);
-        started(offer);
+        started(offer, opens);
     }
     void add_to_queue(Offer& offer) {
         std::vector<Item> items = offer.plan().start;
@@ -2254,10 +2296,10 @@ private:
             offer.added.push_back(std::move(id));  // has its room already, so it can't throw
         }
     }
-    void started(const Offer& offer) {
+    void started(const Offer& offer, bool opens = true) {
         if (offer.remind) later([this] { files_.write_atomic(remindedPath_, "1\n"); });
         if (offer.from == From::Selection) selected_.clear();
-        if (offer.from != From::Retry && top() == screen_ && !in_menu()) open_downloads();
+        if (opens && offer.from != From::Retry && top() == screen_ && !in_menu()) open_downloads();
         refresh();
         newOnesPaused_ = all_paused();
     }
@@ -2440,13 +2482,13 @@ private:
     void open_options(const Item& item) {
         OptionsCard card{.id = item.id};
         Page shown{item_name(item), "", {}};
-        list_options(card, shown, item, all_paused());
+        list_options(card, shown, item);
         page(Screen::Options) = std::move(shown);
         options_ = std::move(card);
     }
     // Only for the main thread, before the View is made: so a key is always for the row that the player sees.
     void follow_options() {
-        if (options_ && !follow_queue(*options_, page(Screen::Options), items_, all_paused())) options_.reset();
+        if (options_ && !follow_queue(*options_, page(Screen::Options), items_)) options_.reset();
     }
     // The card closes only when what the key does has begun. When that throws, the key works again.
     void key_on_options(Key key) {
@@ -2457,7 +2499,7 @@ private:
         const Item item = *found;
         switch (options_->actions.at(page(Screen::Options).cursor)) {
             case CardAction::Pause: queue_.pause(item.id); break;
-            case CardAction::GoOn: resume_one(item.id); break;
+            case CardAction::Resume: resume_one(item.id); break;
             case CardAction::TryAgain: retry(item); break;
             case CardAction::GamePage: open_game_of_download(item); break;
             case CardAction::Remove: remove(item); break;
@@ -3486,6 +3528,8 @@ private:
     std::optional<Offer> offer_;  // while the summary is open
     // Those that came while their page wasn't on top: that of screen_, which go_to drops, and Downloads.
     std::optional<Offer> offerThere_, offerInDownloads_;
+    std::vector<Offer> kept_;     // of pages that the player has left since. They wait for Downloads, one after the other
+    std::shared_ptr<bool> look_;  // while choose looks for screen_: see keep_look
     std::vector<Choice> choices_;
 
     // Only a PSP uses the rest of this part.

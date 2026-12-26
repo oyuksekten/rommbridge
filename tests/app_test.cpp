@@ -4549,7 +4549,7 @@ TEST(the_first_row_of_the_card_does_what_x_does) {
     start_all(ps3).press({Key::Search, Key::Ok});
     CHECK(ps3.view().kind == Kind::Downloads && ps3.view().detail == "1 paused, 1 to go" && has(alpha(ps3), "Paused"));
     ps3.press(Key::Search);
-    CHECK((options(ps3.view()) == Options{{"Go on", ""}, {toPage, ""}, {toRemove, ""}}));
+    CHECK((options(ps3.view()) == Options{{"Resume", ""}, {toPage, ""}, {toRemove, ""}}));
     CHECK(ps3.press(Key::Ok).view().detail == "2 to go");
 
     // With all of them paused, only this one goes on.
@@ -4581,7 +4581,7 @@ TEST(the_card_says_what_remove_deletes) {
     ps3.download();
     CHECK(said.front().empty() && said.at(1) == deletes && said.back() == deletes);
     ps3.press(Key::Search);
-    CHECK((options(ps3.view()) == Options{{"Go on", ""}, {toPage, ""}, {toRemove, deletes}}));
+    CHECK((options(ps3.view()) == Options{{"Resume", ""}, {toPage, ""}, {toRemove, deletes}}));
     ps3.press({Key::Down, Key::Down, Key::Ok});
     CHECK(ps3.view().title == "Remove Alpha?" && ps3.view().cursor == 0);
     CHECK(ps3.press(Key::Ok).view().kind == Kind::Downloads && ps3.view().rows.size() == 1);  // Keep it
@@ -4702,11 +4702,118 @@ TEST(the_page_from_downloads_leaves_the_other_pages_as_they_were) {
     CHECK(home.press(Key::Back).view().title == "Downloads");
     CHECK(home.press(Key::Back).view().kind == Kind::Home && home.view().tiles.size() == 2);
 
-    // From the menu it is under Home, until the player goes back.
-    open_page(home.press(Key::Downloads)).press({Key::Left, Key::Down});
-    CHECK(home.view().inMenu && home.view().title == "Downloads");
-    CHECK(home.press({Key::Up, Key::Right}).view().title == "Alpha");
-    CHECK(home.press({Key::Back, Key::Back}).view().kind == Kind::Home);
+}
+
+TEST(the_menu_marks_where_a_page_came_from) {
+    Ps3 ps3;
+    start_all(ps3).press({Key::Downloads, Key::Ok});
+    CHECK(ps3.view().kind == Kind::Game && ps3.view().title == "Beta" && ps3.view().place == 0);  // opened from the library
+    ps3.press({Key::Back, Key::Downloads}).go_to("Alpha");
+    const View page = open_page(ps3).view();
+    CHECK(page.kind == Kind::Game && page.title == "Alpha" && page.place == 1 && !page.inMenu);
+
+    // The menu starts there. The page stays while Settings is open.
+    ps3.press(Key::Left);
+    CHECK(ps3.view().inMenu && ps3.view().place == 1 && ps3.view().title == "Alpha");
+    CHECK(ps3.press(Key::Right).view() == page);
+    CHECK(ps3.press({Key::Left, Key::Down}).view().title == "Settings" && ps3.view().place == 2);
+    CHECK(ps3.press({Key::Up, Key::Right}).view() == page);
+
+    // Home shows what was open there, and Downloads is then the list again.
+    ps3.press({Key::Left, Key::Up});
+    CHECK(ps3.view().inMenu && ps3.view().place == 0 && ps3.view().kind == Kind::Library && ps3.view().cells.size() == 2);
+    ps3.press(Key::Down);
+    CHECK(ps3.view().inMenu && ps3.view().place == 1 && ps3.view().kind == Kind::Downloads);
+
+    // Start opens the list from the menu, and from Settings with the way back there.
+    open_page(ps3.press(Key::Right)).press({Key::Left, Key::Downloads});
+    CHECK(ps3.view().kind == Kind::Downloads && !ps3.view().inMenu);
+    open_page(ps3).press({Key::Left, Key::Down, Key::Right, Key::Downloads});
+    CHECK(ps3.view().kind == Kind::Downloads && ps3.view().place == 1);
+    CHECK(ps3.press(Key::Back).view().title == "Settings");
+}
+
+namespace {
+const std::initializer_list<Key> toAlphasPage = {Key::Left, Key::Down, Key::Right, Key::Search, Key::Down, Key::Ok};  // from another page
+bool on_alphas_page(const View& view) { return view.kind == Kind::Game && view.title == "Alpha" && !view.waiting; }
+// Alpha waits in Downloads, and the library is open, with the cursor on it.
+Ps3& with_alpha_waiting(Ps3& ps3) {
+    put(ps3, data + "/reminded.txt", "1\n");
+    ps3.start().open_platform("Super Nintendo").press({Key::Ok, Key::Ok, Key::Downloads, Key::Back});
+    CHECK(ps3.view().kind == Kind::Library && badge(ps3.view()) == 1);
+    return ps3;
+}
+}  // namespace
+
+TEST(a_download_is_not_lost_when_a_page_opens_from_downloads) {
+    Ps3 ps3;
+    with_alpha_waiting(ps3).press({Key::Right, Key::Ok});
+    CHECK(ps3.view().title == "Beta");
+    keys_only(ps3, Key::Ok);
+    CHECK(ps3.view().waiting && badge(ps3.view()) == 1);
+    keys_only(ps3, toAlphasPage);
+    CHECK(ps3.view().title == "Alpha" && badge(ps3.view()) == 1);
+    CHECK(on_alphas_page(ps3.settle().view()) && badge(ps3.view()) == 2);  // it starts without moving the player
+    CHECK(ps3.press({Key::Back, Key::Down}).view().rows.size() == 2 && on_row(ps3.view()).text == "Beta");
+    CHECK(ps3.press(Key::Downloads).view().title == "Beta" && ps3.view().rows.at(0).text == "In your downloads");
+}
+
+TEST(a_summary_is_not_lost_when_a_page_opens_from_downloads) {
+    Ps3 ps3;
+    with_alpha_waiting(ps3).press({Key::Right, Key::Select});
+    keys_only(ps3, Key::Downloads);
+    CHECK(ps3.view().waiting);
+    keys_only(ps3, {Key::Left, Key::Left, Key::Down, Key::Right, Key::Search, Key::Down, Key::Ok});
+    CHECK(on_alphas_page(ps3.settle().view()) && badge(ps3.view()) == 1);  // not over the page of another game
+    CHECK(is_summary(ps3.press(Key::Back).view()));
+    CHECK(ps3.press(Key::Ok).view().title == "Downloads" && ps3.view().rows.size() == 2);
+    CHECK(ps3.press(Key::Downloads).view().kind == Kind::Library && !ps3.view().cells.at(1).selected);
+}
+
+// The same for what is asked on the page from Downloads, when the player leaves it through the menu.
+TEST(a_request_from_a_page_from_downloads_is_not_lost) {
+    for (const bool arrived : {false, true}) {
+        Ps3 ps3;
+        start_all(ps3).download().go_to("Alpha");
+        CHECK(open_page(ps3).view().rows.at(0).text == "Download again");
+        keys_only(ps3, {Key::Ok, Key::Left});
+        if (arrived) ps3.settle();
+        CHECK(ps3.view().title == "Alpha" && ps3.view().inMenu);
+        keys_only(ps3, Key::Up);
+        CHECK(ps3.settle().view().kind == Kind::Library && ps3.view().inMenu);
+        ps3.press({Key::Down, Key::Right});
+        CHECK(has(all_text(ps3.view()), "Replace the games"));
+        CHECK(ps3.press(Key::Back).view().title == "Downloads");
+        CHECK(ps3.press(Key::Back).view().title == "Downloads" && ps3.view().inMenu);  // asked only once
+    }
+    // Circle is still the way to change one's mind.
+    Ps3 ps3;
+    start_all(ps3).download().go_to("Alpha");
+    keys_only(open_page(ps3), {Key::Ok, Key::Back});
+    CHECK(ps3.settle().view().kind == Kind::Downloads && ps3.press(Key::Down).view().kind == Kind::Downloads);
+}
+
+TEST(two_requests_wait_for_each_other_in_downloads) {
+    Ps3 ps3;
+    with_alpha_waiting(ps3).download().press({Key::Right, Key::Select});
+    keys_only(ps3, Key::Downloads);  // Beta
+    keys_only(ps3, {Key::Left, Key::Left, Key::Down, Key::Right, Key::Search, Key::Ok});
+    CHECK(on_alphas_page(ps3.settle().view()) && ps3.view().rows.at(0).text == "Download again");
+    keys_only(ps3, {Key::Ok, Key::Left, Key::Up});
+    ps3.settle().press({Key::Down, Key::Right});
+    CHECK(is_summary(ps3.view()) && has(all_text(ps3.view()), "Download 1 game") && !has(all_text(ps3.view()), "Replace"));
+    CHECK(has(all_text(ps3.press(Key::Back).view()), "Replace the games"));
+    CHECK(ps3.press(Key::Back).view().title == "Downloads" && ps3.view().rows.size() == 1);
+}
+
+TEST(a_kept_request_ends_with_the_pairing) {
+    Ps3 ps3;
+    with_alpha_waiting(ps3).press({Key::Right, Key::Ok});
+    keys_only(ps3, Key::Ok);
+    keys_only(ps3, toAlphasPage);
+    keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
+    CHECK(ps3.view().title == "Your RomM server");
+    CHECK(ps3.settle().press(Key::Downloads).view().title == "Downloads" && ps3.view().rows.size() == 1);
 }
 
 TEST(a_finished_game_can_be_downloaded_again_from_its_page) {
@@ -4836,7 +4943,7 @@ namespace {
 
 std::string whole_text(const View& view) {
     std::string text = all_text(view) + std::to_string(view.first + view.cursor) + (view.waiting ? " waiting" : "") +
-                       (view.inMenu ? " in the menu" : "") + (view.asList ? " as a list" : "") + "\n";
+                       (view.inMenu ? " in the menu" : "") + " at " + std::to_string(view.place) + (view.asList ? " as a list" : "") + "\n";
     for (const Row& row : view.rows) text += std::to_string(static_cast<int>(row.tick));
     for (const Cell& cell : view.cells) text += cell.selected ? "+" : "-";
     return text;
@@ -4939,6 +5046,7 @@ TEST(keys_without_memory_leave_nothing_half_done) {
         {"remove a finished one", [=](Ps3& ps3) { downloads(ps3); ps3.download().press({Key::Search, Key::Down}); }, press_only(Key::Ok), "Downloads"},
         {"open a game's page", [=](Ps3& ps3) { downloads(ps3); ps3.press({Key::Search, Key::Down}); }, press_only(Key::Ok), "Console|"},
         {"back to Downloads", [=](Ps3& ps3) { downloads(ps3); ps3.press({Key::Search, Key::Down, Key::Ok}); }, press_only(Key::Back), "Downloads"},
+        {"from that page to Home", [=](Ps3& ps3) { downloads(ps3); ps3.press({Key::Search, Key::Down, Key::Ok, Key::Left}); }, press_only(Key::Up), "Downloads"},
         {"clear finished", [](Ps3& ps3) {
              ps3.open_platform("Super Nintendo").select_games(2).press({Key::Downloads, Key::Ok, Key::Down, Key::Ok}).download().press(Key::Down);
          }, press_only(Key::ChangeView)},
