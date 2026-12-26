@@ -46,6 +46,19 @@ struct Package {
     int game = 0, file = 0;
     uint64_t bytes = 0;
 };
+// Only identifiers and sizes cross the local storage boundary. Never persist
+// a title, path, access token, or the result of an availability check.
+struct SavedPackage { Package package; bool ps5 = false; };
+struct LocalLists {
+    Lines<int, 64> favorites;
+    Lines<SavedPackage, 64> pending;
+    uint64_t revision = 0;
+};
+struct ListStorage {
+    void* context = nullptr;
+    bool (*read)(void*, const char*, LocalLists&) = nullptr;
+    bool (*write)(void*, const char*, LocalLists&) = nullptr;
+};
 enum class FileState { Unchecked, Available, Changed, Retry };
 struct Choice {
     Package package;
@@ -86,7 +99,9 @@ struct Panel {
     const char* sortName(int index) const { return orders[index].label; }
     bool grid = false;
     int selected = 0;
-    enum class HomeRow { Consoles, Recent, Selection };
+    enum class HomeRow { Consoles, Recent, Selection, Favorites };
+    int favorites = 0;
+    bool favorite = false, favoritesPage = false, durable = false;
     HomeRow homeRow = HomeRow::Consoles;
     int sorting = -1, order = 0;
     Lines<int, 64> starts;
@@ -111,6 +126,8 @@ struct Query {
     int ps4 = 0, ps5 = 0, offset = 0;
     int order = 0, focus = 0;
     char search[25]{};
+    int favoriteTotal = 0;
+    Lines<int, 8> ids;
 };
 struct Request {
     Action action = Action::None;
@@ -140,6 +157,7 @@ struct PageCache {
         count = next = 0;
     }
     Page* find(const Request& job) {
+        if (job.query.favoriteTotal) return nullptr;
         for (int i = 0; i < count; ++i) {
             const auto& key = pages[i].key;
             const auto& a = key.query;
@@ -153,7 +171,7 @@ struct PageCache {
         return nullptr;
     }
     void save(const Request& job, const Panel& panel) {
-        if (job.action != Action::List && job.action != Action::Details) return;
+        if (job.query.favoriteTotal || (job.action != Action::List && job.action != Action::Details)) return;
         Page* page = find(job);
         if (!page) {
             page = &pages[next];
@@ -167,6 +185,7 @@ struct PageCache {
 
 class Browser {
 public:
+    void storage(ListStorage api) { storage_ = api; }
     void cache(PageCache& storage) { pages_ = &storage; }
     bool active() const { return active_; }
     bool busy() const { return queued_ || sent_; }
@@ -186,6 +205,16 @@ public:
 private:
     void submit(Request request);
     void home();
+    int favoriteIndex(int id) const;
+    void toggleFavorite(int id);
+    void favorites(int index);
+    void restoreLists();
+    bool saveLists(LocalLists&);
+    void savePending();
+    ListStorage storage_{};
+    LocalLists local_{};
+    preview::ServerAddress origin_{};
+    bool durable_ = false;
     PageCache* pages_ = nullptr;
     bool cacheOn_ = true, loading_ = false, cancelLoad_ = false, clearPending_ = false, cached_ = false;
     void show(const Panel&);

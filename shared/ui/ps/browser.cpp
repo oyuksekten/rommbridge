@@ -12,10 +12,13 @@ bool Browser::start(const preview::Screens& screens) {
     static constexpr Browser empty{};
     auto* storage = pages_;
     if (storage) storage->clear();
+    auto api = storage_;
     *this = empty;
+    storage_ = api;
     pages_ = storage;
     active_ = true;
     panel_.title = "Pair with RomM";
+    origin_ = screens.server();
     panel_.who = screens.server().host;
     submit({Action::Start, screens.server(), screens.consoles() == 2});
     return true;
@@ -51,7 +54,9 @@ void Browser::end(const char* message) {
     static constexpr Browser empty{};
     auto* storage = pages_;
     if (storage) storage->clear();
+    auto api = storage_;
     *this = empty;
+    storage_ = api;
     pages_ = storage;
     if (!message) return;
     active_ = true;
@@ -89,7 +94,99 @@ void Browser::remove(int index) {
     --chosen_.count;
 }
 
+int Browser::favoriteIndex(int id) const {
+    for (int i = 0; i < local_.favorites.size(); ++i)
+        if (local_.favorites[i] == id) return i;
+    return -1;
+}
+
+void Browser::restoreLists() {
+    if (!storage_.read) return;
+    durable_ = storage_.read(storage_.context, origin_.host, local_);
+    if (!durable_) return;
+    for (const auto& saved : local_.pending) {
+        Choice item{};
+        item.package = saved.package;
+        item.console = saved.ps5 ? "PS5" : "PS4";
+        item.title.format("Game %d", item.package.game);
+        chosen_.add(item);
+    }
+}
+
+bool Browser::saveLists(LocalLists& next) {
+    if (!durable_ || !storage_.write(storage_.context, origin_.host, next)) return false;
+    local_ = next;
+    return true;
+}
+
+void Browser::toggleFavorite(int id) {
+    LocalLists next = local_;
+    auto& ids = next.favorites;
+    const int i = favoriteIndex(id);
+    if (i >= 0) {
+        for (int j = i + 1; j < ids.size(); ++j) ids[j - 1] = ids[j];
+        --ids.count;
+    } else {
+        if (ids.size() == 64) {
+            panel_.message = "Favorites is full. Remove a game first.";
+            return;
+        }
+        ids.add(id);
+    }
+    if (durable_ && !saveLists(next)) {
+        panel_.message = "Could not save favorites. Reconnect to reload your lists.";
+        return;
+    }
+    if (!durable_) local_ = next;
+    if (panel_.kind == Kind::Library) {
+        const int absolute = panel_.first + panel_.cursor;
+        return favorites(std::max(0, std::min(absolute, ids.size() - 1)));
+    }
+    mark();
+    panel_.message = durable_ ? (i >= 0 ? "Removed from local favorites." : "Added to local favorites.")
+                              : (i >= 0 ? "Removed from session favorites." : "Added for this session only.");
+}
+
+void Browser::favorites(int index) {
+    if (local_.favorites.empty()) {
+        panel_ = blankPanel;
+        panel_.kind = Kind::Library;
+        panel_.title = "Favorites";
+        panel_.who = home_.who;
+        panel_.favoritesPage = true;
+        panel_.message = "Open a game and press Triangle to add it here.";
+        panel_.hint(Key::Back, "Home");
+        mark();
+        return;
+    }
+    Query q;
+    for (const auto& tile : home_.tiles) (tile.ps5 ? q.ps5 : q.ps4) = tile.id;
+    q.offset = index / 8 * 8;
+    q.focus = index % 8;
+    q.favoriteTotal = local_.favorites.size();
+    for (int i = q.offset; i < q.favoriteTotal && i < q.offset + 8; ++i)
+        q.ids.add(local_.favorites[i]);
+    browse(q);
+}
+
+void Browser::savePending() {
+    LocalLists next = local_;
+    next.pending = {};
+    for (const auto& choice : chosen_) {
+        if (choice.status != FileState::Available) {
+            panel_.message = "Check all files before saving the queue.";
+            return;
+        }
+        next.pending.add({choice.package, std::string_view(choice.console) == "PS5"});
+    }
+    if (!saveLists(next)) panel_.message = "Queue save failed. Reconnect to reload your lists.";
+    else panel_.message = next.pending.empty() ? "Saved queue cleared." : "Queue saved. No downloads started.";
+}
+
 void Browser::mark() {
+    panel_.favorites = local_.favorites.size();
+    panel_.favorite = favoriteIndex(panel_.gameId) >= 0;
+    panel_.durable = durable_;
     panel_.selected = chosen_.size();
     for (auto& entry : panel_.cells.items) {
         entry.chosen = 0;
@@ -212,6 +309,7 @@ void Browser::review(int index) {
         panel_.hint(Key::Ok, "Check files");
     }
     if (panel_.total > 8) panel_.hint(Key::Next, "Page");
+    if (durable_) panel_.hint(Key::Search, panel_.total ? "Save queue" : "Clear saved queue");
 }
 
 void Browser::reviewKey(Button key) {
@@ -220,6 +318,7 @@ void Browser::reviewKey(Button key) {
         mark();
         return;
     }
+    if (durable_ && key == Button::Triangle) return savePending();
     if (!panel_.total) return;
     if (key == Button::Cross) {
         checking_ = 0;
@@ -246,8 +345,11 @@ void Browser::hints() {
     panel_.grid = grid_;
     panel_.order = query_.order;
     panel_.hint(Key::Back, "Home");
-    panel_.hint(Key::Search, "Search");
-    panel_.hint(Key::Sort, "Sort");
+    if (panel_.favoritesPage) panel_.hint(Key::Search, "Remove favorite");
+    else {
+        panel_.hint(Key::Search, "Search");
+        panel_.hint(Key::Sort, "Sort");
+    }
     if (panel_.starts.size() > 1) panel_.hint(Key::NextLetter, "Letter");
     if (panel_.total > 8) panel_.hint(Key::Next, "Page");
     if (panel_.cursor >= 0) {
@@ -421,6 +523,7 @@ void Browser::accept(const Answer& reply, uint64_t now) {
         }
         if (now >= expires_) { expired_ = true; return leave(); }
         signedIn_ = true;
+        restoreLists();
         panel_ = blankPanel;
         panel_.title = "Your consoles";
         panel_.hint(Key::Back, "Disconnect");
@@ -475,7 +578,7 @@ void Browser::show(const Panel& data) {
             if (recent) panel_.title = query_.order == newestOrder ? "Recently added" : "All games";
             else panel_.title = home_.tiles[home_.cursor].name.c_str();
         }
-        if (!recent) order_ = query_.order;
+        if (!recent && !panel_.favoritesPage) order_ = query_.order;
         if (!panel_.cells.empty()) panel_.cursor = std::min(query_.focus, panel_.cells.size() - 1);
         query_.focus = 0;
         hints();
@@ -486,6 +589,7 @@ void Browser::show(const Panel& data) {
         }
         panel_ = data;
         panel_.hint(Key::Select, "Select");
+        panel_.hint(Key::Search, "Favorite");
         mark();
     }
 }
@@ -567,7 +671,12 @@ void Browser::press(Button button) {
         return;
     }
     if (button == Button::Circle) {
-        if (panel_.kind == Kind::Game) { panel_ = list_; mark(); }
+        if (panel_.kind == Kind::Game) {
+            panel_ = list_;
+            mark();
+            if (panel_.favoritesPage && favoriteIndex(panel_.cells[panel_.cursor].id) < 0)
+                return favorites(std::max(0, std::min(panel_.first + panel_.cursor, local_.favorites.size() - 1)));
+        }
         else if (panel_.kind == Kind::Library) home();
         else {
             beforeConfirm_ = panel_;
@@ -589,6 +698,11 @@ void Browser::press(Button button) {
         if (button == Button::Cross) submit({Action::Shelves});
         return;
     }
+    if (button == Button::Triangle && panel_.kind == Kind::Game) return toggleFavorite(panel_.gameId);
+    if (panel_.favoritesPage) {
+        if (button == Button::Sort || panel_.cursor < 0) return;
+        if (button == Button::Triangle) return toggleFavorite(panel_.cells[panel_.cursor].id);
+    }
     if (button == Button::Triangle && (panel_.kind == Kind::Home || panel_.kind == Kind::Library)) {
         option_ = 0;
         std::memcpy(draft_, query_.search, sizeof draft_);
@@ -601,8 +715,9 @@ void Browser::press(Button button) {
         if (button == Button::Square) return submit({Action::Shelves});
         using Row = Panel::HomeRow;
         auto& row = panel_.homeRow;
-        if (button == Button::Down) row = row == Row::Consoles ? Row::Recent : Row::Selection;
-        if (button == Button::Up) row = row == Row::Selection ? Row::Recent : Row::Consoles;
+        if (button == Button::Down && row != Row::Favorites) row = Row(int(row) + 1);
+        if (button == Button::Up && row != Row::Consoles) row = Row(int(row) - 1);
+        if (row == Row::Favorites && button == Button::Cross) return favorites(0);
         home_.homeRow = row;
         if (row == Row::Selection && button == Button::Cross) {
             beforeConfirm_ = panel_;
@@ -638,6 +753,7 @@ void Browser::press(Button button) {
             q.offset = absolute / 8 * 8;
             q.focus = absolute % 8;
             if (q.offset == panel_.first) cursor = q.focus;
+            else if (panel_.favoritesPage) favorites(absolute);
             else browse(q);
         };
         if (!game && (button == Button::L2 || button == Button::R2)) {
@@ -662,6 +778,7 @@ void Browser::press(Button button) {
         if ((button == Button::L1 && panel_.first) || (button == Button::R1 && panel_.total - panel_.first > 8)) {
             const int first = panel_.first + (button == Button::R1 ? 8 : -8);
             if (game) return files(first);
+            if (panel_.favoritesPage) return favorites(first);
             auto q = query_;
             q.offset = first;
             return browse(q);
@@ -670,7 +787,13 @@ void Browser::press(Button button) {
             panel_.sorting = query_.order;
             return;
         }
-        if (!game && button == Button::Cross && cursor >= 0) files(0);
+        if (!game && button == Button::Cross && cursor >= 0) {
+            if (panel_.cells[cursor].console.empty()) {
+                panel_.message = "Game unavailable. Press Triangle to remove it.";
+                return;
+            }
+            files(0);
+        }
     }
 }
 }  // namespace rb::tv

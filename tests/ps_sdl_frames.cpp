@@ -409,6 +409,8 @@ int main() {
     press(SDL_CONTROLLER_BUTTON_A);
     drain(24);
     assert(v.kind == rb::Kind::Game);
+    press(triangle);
+    assert(v.favorite && v.favorites == 1);
     save("library-files.rgba");
     press(circle);
     press(circle);

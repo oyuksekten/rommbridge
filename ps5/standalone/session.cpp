@@ -184,6 +184,30 @@ bool library(json_object* root, const Query& q, Panel& panel) {
     auto* items = field(root, "items", json_type_array);
     panel.kind = Kind::Library;
     panel.first = q.offset;
+    if (q.favoriteTotal) {
+        if (!items || json_object_array_length(items) > size_t(q.ids.size())) return false;
+        panel.favoritesPage = true;
+        panel.total = q.favoriteTotal;
+        panel.title = "Favorites";
+        panel.detail.format("%d saved", panel.total);
+        for (int id : q.ids) {
+            Entry placeholder;
+            placeholder.id = id;
+            placeholder.name.format("Unavailable game %d", id);
+            placeholder.size = "Unavailable";
+            panel.cells.add(placeholder);
+        }
+        for (size_t i = 0; i < json_object_array_length(items); ++i) {
+            Entry entry;
+            if (!game(json_object_array_get_idx(items, i), q, entry)) return false;
+            int pos = 0;
+            while (pos < q.ids.size() && q.ids[pos] != entry.id) ++pos;
+            if (pos == q.ids.size() || !panel.cells[pos].console.empty()) return false;
+            panel.cells[pos] = entry;
+        }
+        panel.cursor = 0;
+        return true;
+    }
     panel.total = number(root, "total");
     if (!items || panel.total < q.offset || (q.offset && panel.total == q.offset) ||
         json_object_array_length(items) != size_t(std::min(8, panel.total - q.offset))) return false;
@@ -340,6 +364,15 @@ Result Session::load(const Request& request, Answer& answer) {
         if (request.action == Action::Details || request.action == Action::CheckFile) {
             if (request.game < 1 || request.firstFile < 0) return Result::Invalid;
             std::snprintf(path, sizeof path, "/api/roms/%d", request.game);
+        } else if (q.favoriteTotal) {
+            if (q.favoriteTotal < 1 || q.favoriteTotal > 64 || q.offset < 0 || q.offset >= q.favoriteTotal ||
+                q.ids.size() != std::min(8, q.favoriteTotal - q.offset)) return Result::Invalid;
+            std::strcpy(path, "/api/roms?with_files=true&with_provider_metadata=false&with_char_index=false&with_rom_id_index=false");
+            for (int id : q.ids) {
+                if (id <= 0) return Result::Invalid;
+                const auto used = std::strlen(path);
+                std::snprintf(path + used, sizeof path - used, "&rom_ids=%d", id);
+            }
         } else {
             if (q.offset < 0 || !std::memchr(q.search, 0, sizeof q.search)) return Result::Invalid;
             char search[80]{};

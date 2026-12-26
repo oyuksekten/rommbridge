@@ -10,7 +10,7 @@
 
 namespace rb::host {
 constexpr char endpoint[] = "bridge.sock";
-constexpr size_t limit = 160;
+constexpr size_t limit = 4096;
 inline bool privateDirectory() {
     struct stat st{};
     return !stat(".", &st) && st.st_uid == geteuid() && !(st.st_mode & 0077);
@@ -27,10 +27,11 @@ struct Socket {
     Socket(const Socket&) = delete;
     Socket& operator=(const Socket&) = delete;
     ~Socket() { if (fd >= 0) close(fd); }
-    bool ready() const {
+    bool ready(bool awaitCommit = false) const {
         ucred peer{};
         socklen_t size = sizeof peer;
-        const timeval timeout{0, 300000};
+        // A client may wait for durable storage. Idle senders get a shorter deadline.
+        const timeval timeout = awaitCommit ? timeval{2, 0} : timeval{0, 300000};
         return fd >= 0 && !getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) &&
                size == sizeof peer && peer.uid == geteuid() &&
                !setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout) &&

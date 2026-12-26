@@ -1,5 +1,6 @@
 #pragma once
 #include "channel.hpp"
+#include "lists_wire.hpp"
 #include "shared/ui/ps/server.hpp"
 #include <cstdio>
 #include <fcntl.h>
@@ -15,7 +16,7 @@ class RemotePreferences {
     const int profile_ = current();
     preview::ServerAddress saved_{};
     const char* message_ = nullptr;
-    bool request(std::string_view command) {
+    bool request(std::string_view command, LocalLists* read = nullptr) {
         using namespace rb::host;
         message_ = "Active user changed. Reopen RomMBridge.";
         if (profile_ <= 0 || current() != profile_) return false;
@@ -27,12 +28,16 @@ class RemotePreferences {
         Socket client(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
         auto addr = address();
         if (client.fd < 0 || connect(client.fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr)) return false;
-        if (fcntl(client.fd, F_SETFL, 0) || !client.ready() || !client.put({packet, size_t(length)})) return false;
+        if (fcntl(client.fd, F_SETFL, 0) || !client.ready(true) || !client.put({packet, size_t(length)})) return false;
         char buffer[limit];
         auto response = client.get(buffer);
         if (response.empty()) return false;
         message_ = "Settings request failed.";
-        if (command == "RB1 GET") {
+        if (read) {
+            if (!response.starts_with("RB2 LISTS ") || !rb::host::decode(response.substr(10), *read)) return false;
+        } else if (command.starts_with("RB2 SET ")) {
+            if (response != "RB2 OK") return false;
+        } else if (command == "RB1 GET") {
             if (!response.starts_with("RB1 HOST ")) return false;
             response.remove_prefix(9);
             if (!response.empty() && !saved_.valid(response)) return false;
@@ -44,6 +49,21 @@ class RemotePreferences {
     }
 public:
     RemotePreferences() { request("RB1 GET"); }
+    ListStorage lists() {
+        return {this,
+            [](void* context, const char* host, LocalLists& data) {
+                auto& prefs = *static_cast<RemotePreferences*>(context);
+                return std::string_view(host) == prefs.saved_.host &&
+                       prefs.request(std::string("RB2 GET ") + host, &data);
+            },
+            [](void* context, const char* host, LocalLists& data) {
+                auto& prefs = *static_cast<RemotePreferences*>(context);
+                if (std::string_view(host) != prefs.saved_.host ||
+                    !prefs.request(std::string("RB2 SET ") + host + " " + rb::host::encode(data))) return false;
+                ++data.revision;
+                return true;
+            }};
+    }
     const preview::ServerAddress& saved() const { return saved_; }
     const char* status() const {
         if (message_) return message_;

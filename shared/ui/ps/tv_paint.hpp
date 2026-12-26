@@ -120,12 +120,14 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
                 consoles = view.homeRow == Row::Consoles;
                 if (!view.tiles.empty()) {
                     const auto shortcut = [&](int y, Row row, const char* name, const char* detail) {
-                        const auto bg = ui.focus(ui.left, y, ui.width, 114, view.homeRow == row);
-                        ui.text(ui.left + 38, y + 33, name, ui.bold, white, bg);
-                        ui.end(ui.right - 44, y + 38, detail, ui.small, mint, bg);
+                        const auto bg = ui.focus(ui.left, y, ui.width, 94, view.homeRow == row);
+                        ui.text(ui.left + 38, y + 23, name, ui.bold, white, bg);
+                        ui.end(ui.right - 44, y + 28, detail, ui.small, mint, bg);
                     };
-                    shortcut(526, Row::Recent, "Recently added", view.tiles.size() == 2 ? "PS4 and PS5" : "Newest first");
-                    shortcut(668, Row::Selection, "Selected packages", ui.format("%d selected", view.selected));
+                    shortcut(503, Row::Recent, "Recently added", view.tiles.size() == 2 ? "PS4 and PS5" : "Newest first");
+                    shortcut(619, Row::Selection, "Selected packages", ui.format("%d selected", view.selected));
+                    shortcut(735, Row::Favorites, "Favorites", ui.format("%d   /   %s", view.favorites,
+                             view.durable ? "Local" : "This session"));
                 }
             }
             const int w = view.tiles.size() == 1 ? ui.width : (ui.width - 34) / 2;
@@ -166,7 +168,7 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
                         ui.pad(141, 383, std::string_view(view.console) == "PS5");
                         ui.center(204, 476, view.console.c_str(), Font::Brand, white, ui.raised);
                     }
-                    ui.text(48, 632, view.console.c_str(), ui.small, mint, side);
+                    ui.text(48, 632, view.favorite ? "In favorites" : view.console.c_str(), ui.small, mint, side);
                     wrap(48, 684, 312, view.title, ui.small, 5, 39, side);
                     if (view.total <= 5) {
                         if (!view.summary.empty()) {
@@ -227,7 +229,7 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
         else if (!view.message.empty())
             line(ui.left, view.kind == Kind::Home ? 847 : view.kind != Kind::Game && view.cells.empty() && view.rows.empty() ? 448 : 896, 1080, view.message, ui.small, quiet, ground);
         if constexpr (requires { view.order; }) {
-            if (view.kind == Kind::Library) ui.text(72, 989, view.sortName(view.order), ui.small, mint);
+            if (view.kind == Kind::Library) ui.text(72, 989, view.favoritesPage ? "Favorites" : view.sortName(view.order), ui.small, mint);
             else ui.text(72, 989, view.bar.c_str(), ui.small, mint);
         } else ui.text(72, 989, view.bar.c_str(), ui.small, mint);
     }
@@ -256,7 +258,15 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
             case Key::Select: ui.hint("S", label.c_str()); break;
             case Key::Back: ui.hint("O", label.c_str()); break;
             case Key::Ok: ui.hint("X", label.c_str()); break;
-            case Key::Search: ui.hint("T", label.c_str()); break;
+            case Key::Search:
+                if constexpr (requires { view.favorite; }) {
+                    if (view.kind == Kind::Game) {
+                        ui.hint("T", view.favorite ? "Remove favorite" : "Add favorite");
+                        break;
+                    }
+                }
+                ui.hint("T", label.c_str());
+                break;
             case Key::ChangeView: ui.hint("L3", label.c_str()); break;
             case Key::NextLetter: ui.hint("L2 R2", label.c_str()); break;
             case Key::Sort: ui.hint("R3", label.c_str()); break;

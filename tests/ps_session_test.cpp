@@ -76,6 +76,33 @@ TEST(native_tv_home_shortcuts) {
     }
 }
 
+TEST(native_tv_local_favorites) {
+    Trip t;
+    t.pair();
+    t.press(Button::Cross);
+    t.step(Action::List);
+    t.press(Button::Cross);
+    t.step(Action::Details);
+    const auto sends = fixture.sends;
+    t.press(Button::Triangle);
+    CHECK(t.v.favorite && t.v.favorites == 1 && fixture.sends == sends);
+    t.press(Button::Circle);
+    t.press(Button::Circle);
+    for (int i = 0; i < 3; ++i) t.press(Button::Down);
+    t.press(Button::Cross);
+    t.step(Action::List);
+    CHECK(t.v.favoritesPage && t.v.cells.size() == 1 && t.v.cells[0].id == 400);
+    t.press(Button::Cross);
+    t.step(Action::Details);
+    CHECK(t.v.favorite);
+    t.press(Button::Triangle);
+    t.press(Button::Circle);
+    CHECK(t.v.favoritesPage && !t.v.total && t.v.cursor == -1);
+    t.press(Button::Circle);
+    t.disconnect();
+    CHECK(!t.v.favorites);
+}
+
 TEST(native_tv_paging_and_search) {
     for (bool ps5 : {false, true}) {
         Trip t(ps5);

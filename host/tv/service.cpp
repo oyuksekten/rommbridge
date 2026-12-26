@@ -1,6 +1,7 @@
 // Unprivileged host service. Its launcher selects the profile and private
 // working directory. A client cannot name another profile, path or URL.
 #include "channel.hpp"
+#include "lists_db.hpp"
 #include "shared/ui/ps/address_store.hpp"
 #include <charconv>
 #include <csignal>
@@ -52,6 +53,8 @@ int main(int argc, char** argv) {
     std::signal(SIGINT, stop);
     const auto prefix = std::to_string(profile) + " ";
     rb::tv::AddressStore store(".", profile);
+    ListDatabase db;
+    const bool available = db.open(profile);
     std::puts("ready");
     std::fflush(stdout);
     while (!done) {
@@ -67,6 +70,10 @@ int main(int argc, char** argv) {
             client.put("RB1 INVALID");
             continue;
         }
-        client.put(handle(store, packet.substr(prefix.size())));
+        packet.remove_prefix(prefix.size());
+        if (packet.starts_with("RB2 ")) {
+            if (!available || !store.readable() || !*store.saved().host) client.put("RB2 ERROR");
+            else client.put(db.request(store.saved().host, packet));
+        } else client.put(handle(store, packet));
     }
 }

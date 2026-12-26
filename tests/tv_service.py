@@ -11,7 +11,7 @@ out = Path(sys.argv[1])
 
 
 def ui(action):
-    subprocess.run([out / "ui", action], cwd=root, check=True, timeout=4)
+    subprocess.run([out / "ui", action], cwd=root, check=True, timeout=8)
 
 
 def reject(profile):
@@ -23,7 +23,7 @@ def reject(profile):
 def service(profile="5"):
     with subprocess.Popen([out / "service", profile], cwd=root, stdout=subprocess.PIPE) as proc:
         try:
-            assert select([proc.stdout], [], [], 3)[0] and proc.stdout.readline() == b"ready\n"
+            assert select([proc.stdout], [], [], 6)[0] and proc.stdout.readline() == b"ready\n"
             yield proc
         finally:
             if proc.poll() is None:
@@ -33,7 +33,7 @@ def service(profile="5"):
 
 def exchange(packet, profile=b"5"):
     with socket(AF_UNIX, SOCK_SEQPACKET) as client:
-        client.settimeout(2)
+        client.settimeout(4)
         client.connect(str(root / "bridge.sock"))
         client.sendall(profile + b" " + packet)
         return client.recv(200)
@@ -58,14 +58,14 @@ with tempfile.TemporaryDirectory() as folder:
         reject("6")
         ui("empty")
         ui("test")
-        assert list(root.iterdir()) == [endpoint]
+        assert not list(root.glob("check-v1*")) and not saved.exists()
         ui("save")
         ui("load")
         assert saved.read_bytes() == b"fixture.invalid:8443"
         assert saved.stat().st_mode & 0o777 == 0o600
-        for packet in (b"RB2 GET", b"RB1 GET 6", b"RB1 PUT ../other", b"RB1 PUT x.invalid\0",
+        for packet in (b"RB3 GET", b"RB1 GET 6", b"RB1 PUT ../other", b"RB1 PUT x.invalid\0",
                        b"RB1 PUT https://test.invalid", b"RB1 PUT user@host.invalid",
-                       b"RB1 PUT " + b"a" * 60 + b"." + b"b" * 36, b"RB1 FORGET" + b" " * 180):
+                       b"RB1 PUT " + b"a" * 60 + b"." + b"b" * 36, b"RB1 FORGET" + b" " * 4200):
             assert exchange(packet) == b"RB1 INVALID"
         assert exchange(b"RB1 FORGET", b"6") == b"RB1 INVALID"
         ui("switched")
@@ -74,14 +74,40 @@ with tempfile.TemporaryDirectory() as folder:
         ui("blocked")
         blocked.rmdir()
         assert exchange(b"RB1 GET") == b"RB1 HOST fixture.invalid:8443"
+        initial = exchange(b"RB2 GET fixture.invalid:8443")
+        assert initial == b"RB2 LISTS 0 0 0", initial
+        ui("queue")
+        get = b"RB2 GET fixture.invalid:8443"
+        put = b"RB2 SET fixture.invalid:8443 "
+        stored = b"RB2 LISTS 2 1 400 1 4 400 800 12884901888"
+        assert exchange(get) == stored
+        assert exchange(put + b"1 0 0") == b"RB2 ERROR"
+        for bad in (b"2 0 1 4 0 1 1", b"2 0 1 3 1 1 1", b"2 0 1 4 1 1 0",
+                    b"2 0 2 5 1 1 1 5 1 1 2", b"2 0 0 extra", b"2 2 1 1 0",
+                    b"2 65 0", b"2 0 1 4 1 2 18446744073709551616", b"2 0 0\0"):
+            assert exchange(put + bad) == b"RB2 INVALID"
+        assert exchange(get) == stored
+        assert exchange(get, b"6") == b"RB1 INVALID"
+        assert exchange(b"RB1 PUT other.invalid") == b"RB1 OK"
+        assert exchange(get) == b"RB2 INVALID"
+        assert exchange(b"RB2 GET other.invalid") == b"RB2 LISTS 0 0 0"
+        assert exchange(b"RB1 PUT fixture.invalid:8443") == b"RB1 OK"
+        data = (root / "lists-v1-5.sqlite").read_bytes()
+        assert b"Private" not in data and b"fixture.invalid" not in data
+        ui("restore")
         proc.kill()
         assert proc.wait(timeout=3) < 0
     assert endpoint.is_socket()
     with service():
         ui("load")
+        ui("restore")
+        ui("clear")
+        assert exchange(get) == b"RB2 LISTS 3 1 400 0"
     assert not endpoint.exists()
     with service("6"):
         ui("second")
+        assert exchange(b"RB1 PUT fixture.invalid:8443", b"6") == b"RB1 OK"
+        assert exchange(get, b"6") == b"RB2 LISTS 0 0 0"
         ui("invalid")
     with service():
         ui("load")

@@ -215,7 +215,13 @@ struct App {
     rb::tv::Preferences preferences;
 #endif
     rb::tv::PageCache recent;
-    App() { browser.cache(recent); screens.connection(preferences.saved()); }
+    App() {
+        browser.cache(recent);
+#if defined(RB_SDL_PC) && defined(RB_TV_SERVICE)
+        browser.storage(preferences.lists());
+#endif
+        screens.connection(preferences.saved());
+    }
 #else
     static constexpr bool libraryBuild = false;
     Screens screens{true, false};
