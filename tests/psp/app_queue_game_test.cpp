@@ -297,6 +297,21 @@ TEST(a_server_that_takes_long) {
     CHECK(psp.view().title == "Downloads" && chosen(psp) == "Alpha" && psp.view().message.empty());
 }
 
+// The request is on its way when the network comes back, and fails after that.
+TEST(the_network_is_back_while_it_asks) {
+    Psp psp;
+    psp.start();
+    psp.download_one("Alpha").download();
+    psp.app->key(Key::Ok);
+    psp.site.nets[origin] = rb::Net::Offline;
+    Held asking(psp);
+    psp.app->network_back();
+    asking.release();
+    psp.site.nets.clear();
+    psp.settle();
+    CHECK(on_page(psp, "Alpha") && psp.view().message.empty() && !psp.view().waiting && shows(psp, "On this PSP"));
+}
+
 // ---- What the server says
 
 TEST(no_longer_on_the_server) {

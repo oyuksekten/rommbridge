@@ -496,11 +496,7 @@ public:
 #ifdef RB_PSP
         listsHalf_.all.network_back();
         coversHalf_.all.network_back();
-        if (queueGame_ && queueGame_->says.stage == ServerSays::NoAnswer) {
-            later([this, visit = queueGame_->visit] { learn_about_queue_game(visit); });
-            queueGame_->says.stage = ServerSays::Asking;
-            list_files(*queueGame_);
-        }
+        if (queueGame_) ask_again_for_queue_game();
 #endif
         if (!sideMenu && screen_ == Screen::Home && consoles_.empty() && !busy_) show_home("");
     }
@@ -4426,6 +4422,13 @@ private:
         page(Screen::QueueGame) = std::move(empty);
         list_files(*queueGame_);
     }
+    // When there was no answer.
+    void ask_again_for_queue_game() {
+        if (queueGame_->says.stage != ServerSays::NoAnswer) return;
+        later([this, visit = queueGame_->visit] { learn_about_queue_game(visit); });
+        queueGame_->says.stage = ServerSays::Asking;
+        list_files(*queueGame_);
+    }
     // For the Jobs thread. visit: of the page that asked.
     void learn_about_queue_game(int visit) {
         Rom rom;
@@ -4454,7 +4457,12 @@ private:
             break;
         }
         look_at_queue_game(visit);
-        if (!is_current(visit)) return;
+        int returns = 0;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!queueGame_ || visit != queueGame_->visit) return;
+            returns = networkReturns_;
+        }
         std::vector<Rom> fresh;
         std::vector<int> unread;
         Romm romm(*jobsHttp_, account_now());
@@ -4466,6 +4474,7 @@ private:
             if (!queueGame_ || visit != queueGame_->visit) return;
             if (*api == Api::SignedOut) return after_question([this] { sign_in_again(); });
             note_what_server_says(*api, fresh, unread);
+            if (returns != networkReturns_) ask_again_for_queue_game();  // the network came back meanwhile
             take_fresh(fresh, false);  // also where the list has it
         }
         if (!fresh.empty()) look_at_queue_game(visit);
