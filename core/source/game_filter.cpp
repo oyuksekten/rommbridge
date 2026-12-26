@@ -140,7 +140,9 @@ bool LocalFilter::matches(int id) const {
     const Fact* const known = fact(id);
     if (!known || known->out) return false;
     if (here_ != GameFilter::Here::Any && known->here != (here_ == GameFilter::Here::Yes)) return false;
-    return !fits_ || (room_ && known->need != neverKb && known->need <= *room_ / 1024);
+    if (!fits_) return true;
+    if (const auto queued = queued_.find(id); queued != queued_.end()) return queued->second;
+    return room_ && known->need != neverKb && known->need <= *room_ / 1024;
 }
 
 RomOrder LocalFilter::matching(const RomOrder& all) const {

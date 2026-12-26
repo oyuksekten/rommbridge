@@ -90,6 +90,17 @@ TEST(what_fits) {
     CHECK(six.matching().ids == Ids({14}));
 }
 
+TEST(games_in_the_queue) {
+    Six six;
+    six.look_at_all();
+    six.choose(Here::Any, true);
+    CHECK(six.room(12 * 1024, {{11, false}, {15, true}}) && six.matching().ids == Ids({12, 15}));
+    CHECK(!six.room(12 * 1024, {{11, false}, {15, true}}) && six.room(12 * 1024) && six.matching().ids == Ids({11, 12}));
+    six.choose(Here::No, true);
+    six.room(0, {{15, true}, {16, true}});
+    CHECK(six.matching().ids == Ids({15}));
+}
+
 TEST(something_has_changed) {
     Six six;
     six.look_at_all();

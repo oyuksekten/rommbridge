@@ -68,8 +68,14 @@ public:
     void look_again_at_unsure();  // once all of the drive could be read
     // What has to be looked for after something on the drive has changed. Those that weren't kept come with next().
     std::vector<Rom> games_here();
-    // For new games. False when it is the same as before.
-    bool room(uint64_t bytes) { return std::exchange(room_, bytes) != bytes; }
+    // bytes: for new games. queued: of the games in the queue, whether what is still missing of them has room. False when both are the same
+    // as before.
+    bool room(uint64_t bytes, std::map<int, bool> queued = {}) {
+        const bool same = room_ == bytes && queued_ == queued;
+        room_ = bytes;
+        queued_ = std::move(queued);
+        return !same;
+    }
 
     // Those of a list that match, in its order, with its letters.
     RomOrder matching(const RomOrder&) const;
@@ -91,6 +97,7 @@ private:
     GameFilter::Here here_ = GameFilter::Here::Any;
     bool fits_ = false;
     std::optional<uint64_t> room_;
+    std::map<int, bool> queued_;
     RomOrder all_;
     std::vector<Fact> facts_;     // by their ids
     std::map<int, Rom> romsHere_;  // only what a look needs

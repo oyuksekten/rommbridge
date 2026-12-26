@@ -535,7 +535,8 @@ TEST(what_fits_in_the_free_space) {
     CHECK(psp.view().title == "Downloads" && psp.view().total == 1);
     psp.press({Key::Back, Key::Back});
     if (psp.view().kind != Kind::Library) psp.press(Key::Back);
-    CHECK(psp.view().detail == "Fits: 3 games");
+    // It doesn't count against the game itself.
+    CHECK((psp.names() == Strings{"A000", "A001", "A002", "A004"}));
 }
 
 TEST(fits_together_with_not_here) {

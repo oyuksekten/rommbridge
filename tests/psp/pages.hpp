@@ -592,6 +592,15 @@ inline std::vector<Shot> all_shots() {
     }
     {
         Sample psp;
+        psp.open().press(Key::Sort).go_to("On this PSP").press({Key::Ok, Key::Back});  // so that all games are known
+        psp.files.noDrives = {"ms0:"};
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.press(Key::Sort).go_to("On this PSP").press({Key::Ok, Key::Ok}).go_to("Fits").press({Key::Ok, Key::Back});
+        CHECK(psp.view().message == "The free space can't be read now.");
+        keep(psp, "filter-no-space");
+    }
+    {
+        Sample psp;
         psp.open();
         psp.files.noDrives = {"ms0:"};
         psp.press(Key::Sort).go_to("On this PSP").press({Key::Ok, Key::Back});

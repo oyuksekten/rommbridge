@@ -1415,16 +1415,27 @@ private:
         item.total = size_of(item.place);
         return item.place.files.empty() ? LocalFilter::never : bytes_needed(item);
     }
-    // What the queue still needs isn't free.
-    void measure_room() {
+    // Has the free space read from time to time, and when the queue has got other games.
+    void want_space() {
         if (!filter_.fits || !list_open()) return;
-        if (lastSecond_ >= looks_.spaceAgain) {
-            spaceWanted_ = true;
-            looks_.spaceAgain = lastSecond_ + spaceSeconds;
-        }
-        if (freeBytes_ == 0) return;
-        const uint64_t taken = taken_by(items_, "", drive());
-        if (local_.room(freeBytes_ - std::min(freeBytes_, taken))) show_matching();
+        std::vector<std::string> queue;
+        for (const Item& item : items_)
+            if (item.state != State::Ready) queue.push_back(item.id);
+        if (lastSecond_ < looks_.spaceAgain && queue == looks_.queue) return;
+        looks_.queue = std::move(queue);
+        looks_.spaceAgain = lastSecond_ + spaceSeconds;
+        spaceWanted_ = true;
+    }
+    // What the queue still needs isn't free, but a game in it doesn't count against itself. items: the queue as it was when the free space
+    // was read. Later its need gets smaller while the free space does too.
+    void measure_room(const std::vector<Item>& items, uint64_t free) {
+        if (!filter_.fits || !list_open()) return;
+        const std::string origin = account_now().origin;
+        std::map<int, bool> queued;
+        for (const Item& item : items)
+            if (item.state != State::Ready && item.origin == origin)
+                queued[item.rom.id] = bytes_needed(item) <= free - std::min(free, taken_by(items, item.id, drive()));
+        if (local_.room(free - std::min(free, taken_by(items, "", drive())), std::move(queued))) show_matching();
     }
     // A download ended or a game was deleted: only those that are here or can be are looked at again. Locks, for jobs.
     void look_at_found_games_again() {
@@ -1473,7 +1484,9 @@ private:
     std::string filter_message() const {
         if (cannot_filter()) return "This server gives no list of all games, so they can't be filtered by what is on this PSP or fits.";
         switch (walking()) {
-            case Walking::No: return "No game matches the filters.\nHold SELECT to change them.";
+            case Walking::No:
+                if (filter_.fits && !looks_.spaceRead) return "The free space can't be read now.";
+                return "No game matches the filters.\nHold SELECT to change them.";
             case Walking::Goes: return walk_text();
             case Walking::Waits: break;
         }
@@ -1639,7 +1652,6 @@ private:
         if (visit != listVisit_) return true;
         if (!learn(looked)) return true;
         if (looked.free) freeBytes_ = *looked.free;
-        measure_room();
         std::vector<Game> more;
         for (auto& [id, game] : looked.games) {
             measure(game);
@@ -2692,15 +2704,27 @@ private:
     // Looks at the drive, so only for the Jobs thread.
     void look_at_space() {
         uint64_t bytes = 0;
+        bool known = false;
+#ifdef RB_PSP
+        std::vector<Item> items;
+#endif
         try {
-            if (files_.free_bytes(drive(), bytes) != FileResult::Ok) bytes = 0;
+#ifdef RB_PSP
+            items = queue_.items();
+#endif
+            known = files_.free_bytes(drive(), bytes) == FileResult::Ok;
         } catch (const std::exception&) {
-            bytes = 0;
+            known = false;
         }
         const std::lock_guard<Lock> guard(lock_);
-        freeBytes_ = bytes;
+        freeBytes_ = known ? bytes : 0;
 #ifdef RB_PSP
-        measure_room();
+        looks_.spaceRead = known;
+        try {
+            if (known) measure_room(items, bytes);
+        } catch (const std::exception&) {
+            // The next reading tries it again.
+        }
 #endif
     }
 
@@ -3707,6 +3731,7 @@ private:
         local_.open(platform_.id);
         local_.choose(filter_.here, filter_.fits);
         looks_.spaceAgain = looks_.again = 0;
+        spaceWanted_ = spaceWanted_ || filter_.fits;  // before the games are looked at
         if (platform_.id != 0 && !noOrders_) {
             if (whole_list()) copy_.stage = Copy::Open;
             else if (filter_.any()) copy_.stage = Copy::Ask;
@@ -4430,7 +4455,7 @@ private:
         update_options();
 #ifdef RB_PSP
         update_covers();
-        measure_room();
+        want_space();
         if (packCover_ && (any_going() || all_ended())) list_settings();
 #endif
     }
@@ -5809,6 +5834,8 @@ private:
         bool away = false;        // the drive was, at the last look. Until it is back, nothing is looked at
         uint64_t again = 0;       // the second for trying it again
         uint64_t spaceAgain = 0;  // the same for the free space while the filter needs it
+        bool spaceRead = true;    // that worked
+        std::vector<std::string> queue = {};  // the ids in it when that was last wanted
         std::vector<Rom> newHere = {};  // the games of the downloads that have finished
     } looks_;
     struct {
