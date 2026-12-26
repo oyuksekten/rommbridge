@@ -141,8 +141,19 @@ The helper log predates this run. Avoid repeating the same test on this build.
 The system capture at 23:54:24 and the error history confirm the crash. The pairing
 request was still queued locally. The crash location inside this step is unknown.
 
+**PS5 result for 01.000.020 (commit `624a39a`)** — The console passed all three
+pairing steps, received approval and displayed PS4 and PS5 shelves from the server.
+The PS5 list and file details opened. Two records with no available package each
+showed a single file marked missing. One filename also appeared on an available
+record with a different game title. Equal filenames alone cannot identify a file.
+
 Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
-(01.000.020, **RomMBridge Library**). This diagnostic uses the same test tile.
+(01.000.021, **RomMBridge Library**). This diagnostic uses the same test tile.
+Square on **Your consoles** refreshes the shelf counts without pairing again.
+Long titles and filenames wrap in the list and the selected name appears in the sidebar.
+The native client distinguishes missing games, missing or empty packages, no listed
+files and lists without a .pkg. Sizes count available .pkg files only. These labels
+describe RomM metadata, without checking file contents or modifying server records.
 It includes .019's device ID change. The PS5 keyboard uses the system's default input
 type. Suggestions need hardware verification. The app takes a copy of submitted text
 before closing the dialog and trims outer spaces from addresses. If validation fails,
@@ -158,9 +169,8 @@ step and note the last number selected if the app closes. Circle cancels.
 
 1. Prepare the temporary device ID locally. No pairing request has been sent.
    The SDL library build uses a complete 16-byte read from `/dev/urandom` and excludes
-   libSceRandom. Access to that device in the installed app is unverified. If unavailable,
-   the preview stays on a failure prompt. Press Circle to return. For the first .020
-   hardware check cancel at step 2 without requesting a code.
+   libSceRandom. The .020 console test passed this step. If unavailable,
+   the preview stays on a failure prompt. Press Circle to return.
 2. Ask RomM for a pairing code. The app checks the reply and keeps it private.
 3. Show the QR and begin polling for approval. Hidden codes still expire.
 

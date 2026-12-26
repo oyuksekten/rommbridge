@@ -31,7 +31,7 @@ case "${1:-starter}" in
         if [ "$1" = sdl-library ]; then
             name=RomMBridgeSDLLibrary
             files+=(ps5/standalone/{session.cpp,session.hpp} shared/ui/ps/{browser.cpp,browser.hpp,tv_paint.hpp}
-                    shared/qrcodegen/{qrcodegen.c,qrcodegen.h} core/include/rb/view_keys.hpp)
+                    shared/qrcodegen/{qrcodegen.c,qrcodegen.h} core/include/rb/{view_keys,tv_files}.hpp)
         fi
         cp -R "$repo/ps5/prefix/include/SDL2" src/
         cp "$repo/ps5/prefix/lib/libSDL2.a" .
@@ -51,7 +51,7 @@ case "${1:-starter}" in
         folder=ps5/standalone
         files=(ps5/standalone/{main.cpp,buttons.hpp,pad.hpp,canvas.hpp,heartbeat.hpp,session.hpp}
                shared/ui/ps/{preview.cpp,preview.hpp,preview_draw.hpp,server.hpp,browser.hpp,browser.cpp,tv_paint.hpp}
-               shared/qrcodegen/{qrcodegen.c,qrcodegen.h} core/include/rb/{romm_version.hpp,view_keys.hpp})
+               shared/qrcodegen/{qrcodegen.c,qrcodegen.h} core/include/rb/{romm_version.hpp,view_keys.hpp,tv_files.hpp})
         if [ "$1" = offline ]; then
             name=RomMBridgeOffline
             files+=(ps5/standalone/offline.cpp)
@@ -116,7 +116,7 @@ with open(sys.argv[1]) as source:
 title, version = {
     "RomMBridgeOffline": ("RomMBridge offline test", "01.000.008"),
     "RomMBridgeCheck": ("RomMBridge HTTPS test", "01.000.009"),
-    "RomMBridgeSDLLibrary": ("RomMBridge Library", "01.000.020"),
+    "RomMBridgeSDLLibrary": ("RomMBridge Library", "01.000.021"),
     "RomMBridgeSDLCheck": ("RomMBridge SDL HTTPS", "01.000.016"),
     "RomMBridgeSDL": ("RomMBridge SDL test", "01.000.013"),
     "RomMBridgeController": ("RomMBridge controller test", "01.000.011"),

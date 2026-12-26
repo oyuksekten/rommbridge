@@ -22,6 +22,13 @@ TEST(native_tv_pair_browse_and_disconnect) {
     t.pair();
     CHECK(t.v.tiles.size() == 2 && std::string_view(t.v.tiles[0].name) == "PS4 shelf");
     t.press(Button::Right);
+    t.press(Button::Square);
+    fixture.substitute(503);
+    t.step(Action::Shelves);
+    CHECK(t.v.cursor == 1 && !t.v.message.empty() && t.v.tiles.size() == 2);
+    t.press(Button::Square);
+    t.step(Action::Shelves);
+    CHECK(t.v.cursor == 1 && t.v.message.empty() && t.v.tiles.size() == 2);
     t.press(Button::Cross);
     t.step(Action::List);
     CHECK(t.v.cells.size() == 1 && std::string_view(t.v.cells[0].size) == "13 GB");
@@ -190,7 +197,7 @@ TEST(native_tv_file_pages_and_no_package) {
     body += "]}";
     fixture.substitute(200, body);
     t.step(Action::Details);
-    CHECK(t.v.total == 9 && t.v.rows.size() == 8 && std::string_view(t.v.detail) == "No available package");
+    CHECK(t.v.total == 9 && t.v.rows.size() == 8 && std::string_view(t.v.detail) == "Game missing");
     t.press(Button::R1);
     fixture.substitute(200, body);
     t.step(Action::Details);
@@ -234,6 +241,33 @@ TEST(native_tv_rejects_incomplete_and_oversized_responses) {
         t.step(Action::List);
         CHECK(t.v.kind == Kind::Home && !t.v.message.empty());
     }
+    t.disconnect();
+}
+
+TEST(native_tv_package_statuses) {
+    Trip t;
+    t.pair();
+    t.press(Button::Cross);
+    fixture.substitute(200, R"({"total":5,"items":[
+        {"id":1,"platform_id":44,"platform_slug":"ps4","name":"None","missing_from_fs":false,"files":[]},
+        {"id":2,"platform_id":44,"platform_slug":"ps4","name":"Manual","missing_from_fs":false,
+         "files":[{"file_name":"guide.pdf","file_size_bytes":42,"missing_from_fs":false}]},
+        {"id":3,"platform_id":44,"platform_slug":"ps4","name":"Missing","missing_from_fs":false,
+         "files":[{"file_name":"disc.PKG","file_size_bytes":42,"missing_from_fs":true}]},
+        {"id":4,"platform_id":44,"platform_slug":"ps4","name":"Empty","missing_from_fs":false,
+         "files":[{"file_name":"empty.pkg","file_size_bytes":0,"missing_from_fs":false}]},
+        {"id":5,"platform_id":44,"platform_slug":"ps4","name":"Mixed","missing_from_fs":false,
+         "files":[{"file_name":"disc.PkG","file_size_bytes":1024,"missing_from_fs":false},
+                  {"file_name":"bonus.pkg","file_size_bytes":200,"missing_from_fs":true}]}
+    ]})");
+    t.step(Action::List);
+    CHECK(t.v.cells.size() == 5);
+    CHECK(std::string_view(t.v.cells[0].size) == "No files listed");
+    CHECK(std::string_view(t.v.cells[1].size) == "No .pkg listed");
+    CHECK(std::string_view(t.v.cells[2].size) == "Package missing");
+    CHECK(std::string_view(t.v.cells[3].size) == "Empty package");
+    CHECK(std::string_view(t.v.cells[4].size) == "1 KB");
+    t.press(Button::Circle);
     t.disconnect();
 }
 

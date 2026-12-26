@@ -1,4 +1,5 @@
 #include "session.hpp"
+#include "core/include/rb/tv_files.hpp"
 #include "heartbeat.hpp"
 
 #include <json-c/json.h>
@@ -125,13 +126,6 @@ void size_text(Label<40>& out, uint64_t bytes) {
     else out.format("%llu.%u %s", whole, fraction, names[unit]);
 }
 
-bool is_package(std::string_view name) {
-    if (name.size() < 5) return false;
-    name.remove_prefix(name.size() - 4);
-    return name[0] == '.' && (name[1] == 'P' || name[1] == 'p') && (name[2] == 'K' || name[2] == 'k') &&
-           (name[3] == 'G' || name[3] == 'g');
-}
-
 bool game(json_object* item, const Query& query, Entry& entry, Panel* files = nullptr) {
     entry.id = number(item, "id");
     const auto slug = text(item, "platform_slug");
@@ -154,7 +148,7 @@ bool game(json_object* item, const Query& query, Entry& entry, Panel* files = nu
         files->total = total;
         files->cursor = total ? 0 : -1;
     }
-    uint64_t sum = 0;
+    PackageSummary summary;
     for (int i = 0; i < total; ++i) {
         auto* file = json_object_array_get_idx(array, i);
         const auto title = text(file, "file_name");
@@ -163,17 +157,17 @@ bool game(json_object* item, const Query& query, Entry& entry, Panel* files = nu
         if (title.empty() || !size || !absent || json_object_get_int64(size) < 0) return false;
         const auto bytes = json_object_get_uint64(size);
         Label<40> description;
-        if (json_object_get_boolean(missing) || json_object_get_boolean(absent)) description = "Missing";
-        else if (!is_package(title)) description = "Other file";
-        else {
-            if (bytes > INT64_MAX || bytes > UINT64_MAX - sum) return false;
-            sum += bytes;
-            size_text(description, bytes);
-        }
+        const bool unavailable = json_object_get_boolean(missing) || json_object_get_boolean(absent);
+        const bool package = package_name(title);
+        if (bytes > INT64_MAX || !summary.add(package, unavailable, bytes)) return false;
+        if (unavailable) description = "Missing";
+        else if (!package) description = "Other file";
+        else if (!bytes) description = "Empty package";
+        else size_text(description, bytes);
         if (files && i >= files->first && files->rows.size() < 8) files->rows.add({title.data(), description.c_str()});
     }
-    if (sum) size_text(entry.size, sum);
-    else entry.size = "No available package";
+    if (summary.bytes) size_text(entry.size, summary.bytes);
+    else entry.size = json_object_get_boolean(missing) ? "Game missing" : summary.reason();
     return true;
 }
 
@@ -359,7 +353,7 @@ Answer Session::load(const Request& request) {
         if (!game(response.root, q, entry, &panel) || entry.id != request.game) return {};
         panel.title = entry.name.c_str();
         panel.detail = entry.size.c_str();
-        if (!panel.total) panel.message = "This game has no files.";
+        if (!panel.total) panel.message = "RomM listed no files for this game.";
         panel.hint(Key::Back, "Back");
         if (panel.total > 8) panel.hint(Key::Next, "Page");
     }

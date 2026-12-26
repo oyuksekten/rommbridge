@@ -232,6 +232,9 @@ int main() {
     assert(v.kind == rb::Kind::Pairing);
     drain(20);
     assert(v.kind == rb::Kind::Home && v.tiles.size() == 2 && v.qr.empty());
+    press(square);
+    drain(20);
+    assert(v.kind == rb::Kind::Home && v.tiles.size() == 2 && fixture.url.ends_with("/platforms"));
     save("library-shelves.rgba");
     press(SDL_CONTROLLER_BUTTON_A);
     drain(21);
@@ -254,6 +257,28 @@ int main() {
     drain(24);
     assert(v.kind == rb::Kind::Game);
     save("library-files.rgba");
+    press(circle);
+    press(circle);
+    press(cross);
+    fixture.substitute(200, R"({"total":2,"items":[
+        {"id":400,"platform_id":44,"platform_slug":"ps4","missing_from_fs":false,
+         "name":"Alpine Lake and the Lost Expedition - The Complete Collection Volume Two - Winter Edition",
+         "files":[{"file_name":"lake.pkg","missing_from_fs":false,"file_size_bytes":1048576}]},
+        {"id":401,"platform_id":44,"platform_slug":"ps4","missing_from_fs":false,
+         "name":"Alpine Lake and the Lost Expedition - The Complete Collection Volume Two - Summer Edition",
+         "files":[{"file_name":"guide.pdf","missing_from_fs":false,"file_size_bytes":123}]}
+    ]})");
+    drain(24);
+    assert(v.cells.size() == 2);
+    save("library-long.rgba");
+    press(cross);
+    fixture.substitute(200, R"({"id":400,"platform_id":44,"platform_slug":"ps4","missing_from_fs":false,
+        "name":"Alpine Lake and the Lost Expedition - The Complete Collection Volume Two - Winter Edition",
+        "files":[{"file_name":"Alpine_Lake_and_the_Lost_Expedition_Complete_Collection_Volume_Two_Winter_Edition_Extra_Long_File_Name.pkg",
+                  "missing_from_fs":false,"file_size_bytes":1048576}]})");
+    drain(24);
+    assert(v.kind == rb::Kind::Game);
+    save("library-long-files.rgba");
     press(circle);
     press(circle);
     press(circle);

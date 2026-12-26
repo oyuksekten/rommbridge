@@ -146,10 +146,15 @@ void Browser::accept(const Answer& reply, uint64_t now) {
         return;
     }
     if (action == Action::Shelves) {
+        const int selected = home_.cursor >= 0 && home_.cursor < home_.tiles.size()
+            ? home_.tiles[home_.cursor].id : -1;
         home_ = reply.panel;
+        for (int i = 0; i < home_.tiles.size(); ++i)
+            if (home_.tiles[i].id == selected) home_.cursor = i;
         home_.hint(Key::Back, "Disconnect");
         if (home_.tiles.empty()) home_.hint(Key::Ok, "Refresh");
         else {
+            home_.hint(Key::Select, "Refresh");
             home_.hint(Key::Search, "Search all");
             home_.hint(Key::Ok, "Open");
         }
@@ -249,6 +254,7 @@ void Browser::press(Button button) {
     }
     auto& cursor = panel_.cursor;
     if (panel_.kind == Kind::Home) {
+        if (button == Button::Square) return submit({Action::Shelves});
         if (button == Button::Left && cursor > 0) --cursor;
         if (button == Button::Right && cursor + 1 < panel_.tiles.size()) ++cursor;
         home_.cursor = cursor;

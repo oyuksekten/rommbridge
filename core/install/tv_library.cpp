@@ -2,8 +2,8 @@
 
 #include "../source/app_text.hpp"
 
+#include "rb/tv_files.hpp"
 #include <algorithm>
-#include <limits>
 
 namespace rb::tv {
 namespace {
@@ -12,26 +12,15 @@ bool on_console(const Platform& platform, PairDevice device) {
     return platform.slug == "ps4" || (device == PairDevice::Ps5 && platform.slug == "ps5");
 }
 
-bool package(const RomFile& file) {
-    const auto& name = file.name;
-    if (name.size() < 5) return false;
-    const auto suffix = std::string_view(name).substr(name.size() - 4);
-    return suffix[0] == '.' && (suffix[1] == 'p' || suffix[1] == 'P') && (suffix[2] == 'k' || suffix[2] == 'K') &&
-           (suffix[3] == 'g' || suffix[3] == 'G');
-}
-
 // Sizes are of available single-file packages only. Their contents have not been checked.
 bool describe(const Rom& game, Cell& cell) {
-    uint64_t bytes = 0;
-    for (const auto& file : game.files) {
-        if (!package(file) || file.missing) continue;
-        if (file.size > std::numeric_limits<uint64_t>::max() - bytes) return false;
-        bytes += file.size;
-    }
+    PackageSummary summary;
+    for (const auto& file : game.files)
+        if (!summary.add(package_name(file.name), file.missing, file.size)) return false;
     cell.id = game.id;
     cell.name = game.name;
     cell.console = game.platformSlug == "ps4" ? "PS4" : "PS5";
-    cell.size = bytes ? size_text(bytes) : "No available package";
+    cell.size = summary.bytes ? size_text(summary.bytes) : summary.reason();
     return true;
 }
 
@@ -240,7 +229,7 @@ void Library::show_files() {
     if (!view_.total) view_.message = "This game has no files.";
     for (int i = view_.first; i < std::min(view_.total, view_.first + pageSize); ++i) {
         const auto& f = game_.files[i];
-        view_.rows.push_back({f.name, f.missing ? "Missing" : package(f) ? size_text(f.size) : "Other file"});
+        view_.rows.push_back({f.name, f.missing ? "Missing" : !package_name(f.name) ? "Other file" : f.size ? size_text(f.size) : "Empty package"});
     }
 }
 

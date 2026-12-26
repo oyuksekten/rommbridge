@@ -30,6 +30,30 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
         }
         canvas.text(x, y, font, color, bg, label);
     };
+    // Fit complete words when possible. Also handle long filenames with no spaces.
+    const auto wrap = [&](int x, int y, int width, std::string_view value, Font font, int rows,
+                          int spacing, uint32_t bg) {
+        for (int row = 0; row < rows && !value.empty(); ++row) {
+            size_t count = 0, split = 0;
+            int used = 0;
+            while (count < value.size()) {
+                const unsigned char ch = value[count];
+                if ((ch & 0xc0) != 0x80) used += canvas.measure(font, value.substr(count, 1));
+                if (used > width) break;
+                if (ch == ' ' || ch == '-' || ch == '_') split = count + 1;
+                ++count;
+            }
+            if (row + 1 == rows || count == value.size()) {
+                line(x, y, width, value, font, white, bg);
+                break;
+            }
+            if (split > count / 2) count = split;
+            line(x, y, width, value.substr(0, count), font, white, bg);
+            value.remove_prefix(count);
+            while (!value.empty() && value.front() == ' ') value.remove_prefix(1);
+            y += spacing;
+        }
+    };
     canvas.dimmed = view.keyboard.has_value();
     canvas.clear(ground);
     canvas.fill(0, 960, 1920, 2, ui.line);
@@ -70,7 +94,10 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
         ui.round(0, 126, 396, 63, 9, ui.raised);
         ui.text(72, 136, "Home", ui.normal, white, ui.raised);
         line(72, 892, 315, view.who, ui.small, quiet, side);
-        line(ui.left, 47, 990, view.title, Font::Title, white, ground);
+        const int heading = ui.width - canvas.measure(ui.small, view.detail) - 42;
+        if (canvas.measure(Font::Title, view.title) <= heading)
+            line(ui.left, 47, heading, view.title, Font::Title, white, ground);
+        else wrap(ui.left, 20, heading, view.title, ui.bold, 2, 44, ground);
         ui.end(ui.right, 66, view.detail.c_str());
         if (view.kind == Kind::Home) {
             for (int i = 0; i < static_cast<int>(view.tiles.size()); ++i) {
@@ -94,13 +121,21 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
                 const auto& title = files ? view.rows[i].text : view.cells[i].name;
                 const char* detail = files ? view.rows[i].detail.c_str() : view.cells[i].size.c_str();
                 if (!files) ui.text(484, y + 23, view.cells[i].console.c_str(), ui.small, mint, bg);
-                line(files ? 484 : 590, y + 19, files ? 958 : 835, title, ui.bold, white, bg);
+                const int x = files ? 484 : 590;
+                const int space = 1800 - x - 40 - canvas.measure(ui.small, detail);
+                if (canvas.measure(ui.bold, title) <= space)
+                    line(x, y + 19, space, title, ui.bold, white, bg);
+                else wrap(x, y + 4, space, title, ui.small, 2, 36, bg);
+                if (i == view.cursor) {
+                    ui.text(48, 265, files ? "Selected file" : "Selected game", ui.small, mint, side);
+                    wrap(48, 318, 312, title, ui.small, 14, 39, side);
+                }
                 ui.end(1800, y + 22, detail, ui.small, quiet, bg);
             }
             if (rows) ui.end(ui.right, 894, ui.format("%d of %d", view.first + view.cursor + 1, view.total));
         }
         if (!view.message.empty())
-            line(ui.left, view.cells.empty() ? 448 : 896, 1080, view.message, ui.small, quiet, ground);
+            line(ui.left, view.cells.empty() && view.rows.empty() ? 448 : 896, 1080, view.message, ui.small, quiet, ground);
         ui.text(72, 989, view.bar.c_str(), ui.small, mint);
     }
     canvas.dimmed = false;
