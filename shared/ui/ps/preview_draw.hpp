@@ -1,12 +1,13 @@
 #pragma once
 #include "preview.hpp"
 
+#include <algorithm>
 #include <cstdio>
+#include <initializer_list>
 
 namespace rb::preview {
 
-// Top-left coordinates in a 1920 x 1080 frame. Colours are 0xRRGGBB.
-enum class Font { Small, Body, Title };
+enum class Font { Tiny, Small, Regular, Body, Brand, Title };
 struct Status {
     const char* device;
     const char* version;
@@ -16,123 +17,418 @@ struct Status {
 
 inline const char* method_name(Method method) { return method == Method::Stream ? "Stream" : "Save first"; }
 
+// PS3 layout.hpp at 1.5x for a 1920 x 1080 TV. The renderer only needs solid rectangles, the logo and type.
 template<class Canvas>
-void draw(Canvas& c, const Screens& s, Status status) {
-    constexpr uint32_t ground = 0x11151B, side = 0x171C24, panel = 0x1F2630, line = 0x2A3340;
-    constexpr uint32_t white = 0xE8ECF1, quiet = 0xAEB7C2, mint = 0x7FE3D4, active = 0x16302E;
-    constexpr auto small = Font::Small, body = Font::Body, title = Font::Title;
-    constexpr const char* pages[] = {"Home", "Library", "Downloads", "Installed", "Settings"};
-    const int page = static_cast<int>(s.page());
-    char text[128];
-    const auto box = [&](int x, int y, int w, int h, bool focused) {
-        if (focused) c.fill(x - 3, y - 3, w + 6, h + 6, mint);
-        const uint32_t bg = focused ? active : panel;
-        c.fill(x, y, w, h, bg);
-        return bg;
-    };
-    c.clear(ground);
-    c.fill(0, 0, 428, 1080, side);
-    c.text(78, 80, body, white, side, "RomMBridge");
-    c.text(78, 138, small, mint, side, "OFFLINE PREVIEW");
-    for (int i = 0; i <= static_cast<int>(Page::Settings); ++i) {
-        const int y = 243 + 99 * i;
-        const bool here = page == i;
-        const auto bg = here ? active : side;
-        if (here) {
-            c.fill(0, y, 428, 86, bg);
-            if (s.in_menu()) c.fill(0, y, 8, 86, mint);
-        }
-        c.text(78, y + 20, body, here ? mint : quiet, bg, pages[i]);
-        if (i == static_cast<int>(Page::Downloads) && s.count()) {
-            std::snprintf(text, sizeof text, "%d", s.count());
-            c.text(363, y + 20, body, mint, bg, text);
-        }
-    }
-    c.text(78, 908, small, white, side, status.device);
-    std::snprintf(text, sizeof text, "Build %s", status.version);
-    c.text(78, 955, small, quiet, side, text);
+class ScreenPainter {
+    Canvas& c;
+    const Screens& s;
+    Status status;
+    static constexpr uint32_t ground = 0x11151B, side = 0x171C24, panel = 0x1B212A, raised = 0x232B36;
+    static constexpr uint32_t white = 0xE8ECF1, quiet = 0xAEB7C2, mint = 0x7FE3D4, line = 0x3A4553;
+    static constexpr auto tiny = Font::Tiny, small = Font::Small, normal = Font::Regular, bold = Font::Body;
+    static constexpr int left = 456, right = 1830, width = right - left;
+    char buffer[160]{};
 
-    const char* heading = s.details() ? samples[s.row()].title : pages[page];
-    c.text(512, 80, title, white, ground, heading);
-    c.fill(512, 179, 1312, 2, line);
-    const char* action = s.in_menu() ? "Up / Down   Choose page" : "Up / Down   Choose row";
-    const char* cross = s.in_menu() ? "Cross   Open" : "Cross   Select";
-    const char* back = s.in_menu() && s.page() == Page::Home ? "Circle   Close" : "Circle   Back";
-    switch (s.page()) {
-        case Page::Home:
-            c.text(512, 232, body, mint, ground, "Standalone app running");
-            c.text(512, 304, body, white, ground, "Browse sample games and try the download queue.");
-            c.text(512, 362, small, quiet, ground, "Nothing is downloaded or installed. Closing the app clears your choices.");
-            c.fill(512, 476, 640, 184, panel);
-            c.fill(1184, 476, 640, 184, panel);
-            c.text(553, 507, small, quiet, panel, "Last button");
-            c.text(553, 562, title, white, panel, status.lastButton);
-            c.text(1225, 507, small, quiet, panel, "Time open");
-            std::snprintf(text, sizeof text, "%u min %02u s", status.seconds / 60, status.seconds % 60);
-            c.text(1225, 562, title, white, panel, text);
-            cross = "Cross   Browse";
-            break;
-        case Page::Library:
-            if (s.details()) {
-                const auto choice = s.for_game(s.row());
-                const auto game = samples[choice.game];
-                std::snprintf(text, sizeof text, "%s   /   %u GB   /   Sample game", game.platform, game.gib);
-                c.text(512, 236, body, quiet, ground, text);
-                c.text(512, 352, small, quiet, ground, "Download method");
-                c.text(512, 400, body, white, ground, method_name(choice.method));
-                if (choice.method == Method::SaveFirst)
-                    c.text(512, 465, small, quiet, ground, choice.keep ? "Keep the package" : "Delete the package after installation");
-                const bool added = s.queued(s.row());
-                const auto bg = box(512, 598, 552, 96, !added);
-                c.text(550, 622, body, added ? quiet : mint, bg, added ? "Already in Downloads" : "Add to Downloads");
-                action = "Options   Downloads";
-                cross = added ? "" : "Cross   Add";
-                break;
-            }
-            [[fallthrough]];
-        case Page::Downloads: {
-            const bool library = s.page() == Page::Library;
-            if (!s.rows()) {
-                c.text(512, 237, body, white, ground, "The preview queue is empty.");
-                c.text(512, 309, small, quiet, ground, "Choose a sample game in Library to add it here.");
-                cross = "";
-                break;
-            }
-            c.text(512, 211, small, quiet, ground, library ? "Sample games" : "Preview only. No downloads will start.");
-            for (int i = 0; i < s.rows(); ++i) {
-                const int y = 277 + i * 102;
-                const auto bg = box(512, y, 1312, 86, !s.in_menu() && i == s.row());
-                const int index = library ? i : s.choice(i).game;
-                const auto game = samples[index];
-                c.text(549, y + 20, body, white, bg, game.title);
-                std::snprintf(text, sizeof text, "%s   /   %u GB", game.platform, game.gib);
-                c.text(1120, y + 26, small, quiet, bg, text);
-                const char* label = library ? (s.queued(index) ? "In Downloads" : "") : method_name(s.choice(i).method);
-                c.text(1480, y + 26, small, mint, bg, label);
-            }
-            if (!s.in_menu()) cross = library ? "Cross   Details" : "Cross   Remove";
-            break;
-        }
-        case Page::Installed:
-            c.text(512, 237, body, white, ground, "Installed games are unavailable in this preview.");
-            c.text(512, 309, small, quiet, ground, "The app does not read or change games on this console.");
-            cross = "";
-            break;
-        case Page::Settings:
-            c.text(512, 211, small, quiet, ground, "These choices apply to new entries in the preview queue.");
-            for (int i = 0; i < s.rows(); ++i) {
-                const int y = 277 + i * 102;
-                const auto bg = box(512, y, 1312, 86, !s.in_menu() && i == s.row());
-                c.text(549, y + 20, body, white, bg, i ? "Keep the package after installation" : "Download method");
-                c.text(1480, y + 20, body, mint, bg, i ? (s.keep() ? "Yes" : "No") : method_name(s.method()));
-            }
-            if (!s.in_menu()) cross = "Cross   Change";
-            break;
+    template<class... Args>
+    const char* format(const char* pattern, Args... args) {
+        std::snprintf(buffer, sizeof buffer, pattern, args...);
+        return buffer;
     }
-    c.fill(512, 913, 1312, 2, line);
-    c.text(512, 955, small, quiet, ground, action);
-    c.text(1050, 955, small, white, ground, cross);
-    c.text(1590, 955, small, white, ground, back);
+    void text(int x, int y, const char* value, Font font = normal, uint32_t fg = white, uint32_t bg = ground) {
+        c.text(x, y, font, fg, bg, value);
+    }
+    void end(int x, int y, const char* value, Font font = small, uint32_t fg = quiet, uint32_t bg = ground) {
+        text(x - c.measure(font, value), y, value, font, fg, bg);
+    }
+    void center(int x, int y, const char* value, Font font, uint32_t fg, uint32_t bg) {
+        text(x - c.measure(font, value) / 2, y, value, font, fg, bg);
+    }
+    void round(int x, int y, int w, int h, int radius, uint32_t color) {
+        const int r = std::min({radius, w / 2, h / 2});
+        if (w <= 0 || h <= 0) return;
+        if (h > 2 * r) c.fill(x, y + r, w, h - 2 * r, color);
+        int inset = r;
+        for (int i = 0; i < r; ++i) {
+            while (inset && (r - inset + 1) * (r - inset + 1) + (r - i - 1) * (r - i - 1) <= r * r) --inset;
+            c.fill(x + inset, y + i, w - 2 * inset, 1, color);
+            c.fill(x + inset, y + h - 1 - i, w - 2 * inset, 1, color);
+        }
+    }
+    uint32_t focus(int x, int y, int w, int h, bool on, uint32_t idle = panel) {
+        if (on) round(x - 5, y - 5, w + 10, h + 10, 15, mint);
+        round(x, y, w, h, 10, on ? raised : idle);
+        return on ? raised : idle;
+    }
+    void tick(int x, int y, bool checked, uint32_t bg) {
+        round(x, y, 40, 40, 8, checked ? mint : quiet);
+        if (!checked) round(x + 4, y + 4, 32, 32, 5, bg);
+        else {
+            for (int i = 0; i < 9; ++i) c.fill(x + 7 + i, y + 17 + i, 5, 5, ground);
+            for (int i = 0; i < 16; ++i) c.fill(x + 15 + i, y + 25 - i, 5, 5, ground);
+        }
+    }
+    // The sun, hills and colours used in tests/preview.cpp, drawn at each requested size.
+    void cover(int x, int y, int w, int h, int id) {
+        constexpr uint32_t colors[][3] = {
+            {0xB83F2A,0xF2A53F,0x2C1022}, {0x7FA3C8,0xDFE8F0,0x24405F}, {0xEF974B,0xF4D45F,0x5C2030},
+            {0x2F7D4C,0x9BD27A,0x10281E}, {0xA62A50,0xFF7D7D,0x2A0A1C}, {0x3A2A80,0x8D6AE8,0x0F0A28},
+            {0x1F5E8C,0x6CC5D8,0x0A1A2C}};
+        const auto& palette = colors[id % 7];
+        c.fill(x, y, w, h, palette[0]);
+        const int r = w * (34 + id % 3 * 8) / 200;
+        round(x + w * (29 + id * 29 % 44) / 100 - r, y + h * 2 / 5 - r, r * 2, r * 2, r, palette[1]);
+        for (int i = 0; i < w; ++i) {
+            const int phase = (i * (130 + 15 * (id % 5)) / w + id * 37) % 200;
+            const int t = phase % 100 - 50;
+            const int hill = h * (62000 + (phase < 100 ? 5 : -5) * (2500 - t * t)) / 100000;
+            c.fill(x + i, y + hill, 1, h - hill, palette[2]);
+        }
+    }
+    void pad(int x, int y, int i) {
+        const uint32_t body = i ? 0xD8D8DC : 0x101114;
+        round(x, y, 54, 54, 27, body);
+        round(x + 72, y, 54, 54, 27, body);
+        c.fill(x + 27, y, 72, 45, body);
+        c.fill(x + 25, y + 11, 8, 24, 0x5A5F68);
+        c.fill(x + 17, y + 19, 24, 8, 0x5A5F68);
+        round(x + 86, y + 22, 10, 10, 5, 0xE0B040);
+        round(x + 100, y + 12, 10, 10, 5, 0x50B0E0);
+    }
+    void sidebar() {
+        c.fill(0, 0, 408, 960, side);
+        c.logo(64, 39);
+        text(147, 49, "RomMBridge", Font::Brand, white, side);
+        for (int i = 0; i < 4; ++i) {
+            const int y = 126 + i * 63;
+            const bool here = s.menu_row() == i;
+            if (here && s.in_menu()) round(0, y, 396, 63, 12, mint);
+            const auto bg = here ? raised : side;
+            if (here) {
+                const int gap = s.in_menu() ? 4 : 0;
+                round(0, y + gap, 396 - gap, 63 - gap * 2, 9, bg);
+                c.fill(0, y + gap, 20, 63 - gap * 2, bg);
+            }
+            if (s.in_menu() && !here && pages[i] == s.page()) c.fill(0, y + 10, 7, 43, mint);
+            text(72, y + 10, menuNames[i], normal, white, bg);
+            if (i == 1 && s.count()) {
+                round(310, y + 11, 62, 41, 20, mint);
+                center(341, y + 12, format("%d", s.count()), small, ground, mint);
+            }
+        }
+        text(72, 891, "Offline preview", small, mint, side);
+        c.fill(0, 960, 1920, 2, 0x2A3340);
+    }
+    void home() {
+        text(left, 47, "Your consoles", Font::Title);
+        end(right, 66, format("%d sample games", s.consoles() * perConsole));
+        for (int i = 0; i < s.consoles(); ++i) {
+            const int x = left + i * 350;
+            const bool on = !s.in_menu() && i == s.row();
+            const uint32_t bg = on ? 0x51627A : 0x3A4555;
+            if (on) round(x - 6, 132, 338, 264, 17, mint);
+            round(x, 138, 326, 252, 11, bg);
+            pad(x + 100, 196, i);
+            center(x + 163, 296, platforms[i], normal, white, bg);
+            center(x + 163, 338, format("%d games", perConsole), small, on ? white : quiet, bg);
+        }
+    }
+    void library() {
+        const char* heading = s.search_all() ? "All consoles" : platforms[s.console()];
+        text(left, 47, heading, Font::Title);
+        if (*s.query()) end(right, 65, format("%s   /   %d found", s.query(), s.rows()));
+        else end(right, 65, format("%d games", s.rows()));
+        if (!s.rows()) {
+            text(left, 158, "No games found. Press Triangle to search again.");
+            return;
+        }
+        const int shown = s.list() ? 8 : 10, first = s.row() / shown * shown;
+        for (int i = 0; i < shown && first + i < s.rows(); ++i) {
+            const int id = s.game(first + i);
+            const bool on = first + i == s.row();
+            const char* state = s.installed(id) ? "In demo" : s.queued(id) >= 0 ? "In Downloads" : "";
+            if (s.list()) {
+                const int y = 138 + i * 93;
+                const auto bg = focus(left, y, 1263, 84, on);
+                cover(left + 11, y + 6, 54, 72, id);
+                text(left + 87, y + 19, samples[id].title, bold, white, bg);
+                end(1464, y + 22, state, small, mint, bg);
+                end(1629, y + 22, format("%u GB", s.for_game(id).size()), small, quiet, bg);
+                if (s.selected(id)) tick(1656, y + 22, true, bg);
+            } else {
+                const int x = left + (i % 5) * 258, y = 138 + (i / 5) * 339;
+                if (on) round(x - 6, y - 6, 243, 324, 7, mint);
+                cover(x, y, 231, 312, id);
+                if (*state) {
+                    c.fill(x, y + 266, 231, 46, ground);
+                    center(x + 115, y + 269, state, small, mint, ground);
+                }
+                if (s.selected(id)) tick(x + 178, y + 13, true, panel);
+            }
+        }
+        const auto& game = samples[s.current()];
+        for (int i = 0; i < 26; ++i) {
+            const char ch = char(s.reverse() ? 'Z' - i : 'A' + i);
+            bool present = false;
+            for (int j = 0; j < s.rows(); ++j) present |= samples[s.game(j)].title[0] == ch;
+            const char letter[] = {ch, 0};
+            center(1810, 133 + 30 * i, letter, tiny, game.title[0] == ch ? mint : present ? white : 0x637080, ground);
+        }
+        text(left, 892, game.title, bold);
+        end(1720, 895, format("%s   /   %u GB", platforms[s.current() / perConsole], s.for_game(s.current()).size()));
+    }
+    void details() {
+        const auto entry = s.detail_choice();
+        const int id = s.details();
+        const bool fixed = s.installed(id) || s.queued(id) >= 0;
+        text(left, 47, samples[id].title, Font::Title);
+        cover(left, 138, 495, 669, id);
+        const char* label = s.installed(id) ? "Finished in preview" : fixed ? "In Downloads" :
+                            format("Add to Downloads, %u GB", entry.size());
+        const int w = c.measure(bold, label) + 76;
+        if (!fixed && !s.field()) round(993, 138, w + 24, 100, 20, white);
+        round(999, 144, w + 12, 88, 17, ground);
+        const auto bg = fixed ? raised : mint;
+        round(1005, 150, w, 76, 12, bg);
+        text(1043, 164, label, bold, fixed ? white : 0x0E2522, bg);
+        const char* names[] = {"Console", "Method", "Demo time"};
+        for (int i = 0; i < 3; ++i) {
+            text(1005, 258 + 57 * i, names[i], normal, quiet);
+            const char* value = i == 0 ? platforms[id / perConsole] : i == 1 ? method_name(entry.method) :
+                                format("%u min %02u s", entry.duration() / 60, entry.duration() % 60);
+            text(1230, 258 + 57 * i, value);
+        }
+        if (entry.method == Method::SaveFirst)
+            text(1230, 425, entry.keep ? "Keep the package" : "Delete after installation", small, quiet);
+        const char* files[] = {"Game", "Update", "Add-on"};
+        for (int i = 0; i < 3; ++i) {
+            const int y = 506 + 75 * i;
+            const auto row = focus(988, y, 856, 63, !fixed && i && s.field() == i, ground);
+            tick(1005, y + 12, !i || (i == 1 ? entry.update : entry.extra), row);
+            text(1064, y + 8, files[i], bold, white, row);
+            end(right, y + 11, format("%u GB", i ? 1 : samples[id].gib), small, quiet, row);
+        }
+        text(1005, 786, "Sample files only. No changes to your console.", small, quiet);
+    }
+    void downloads() {
+        text(left, 47, "Downloads", Font::Title);
+        end(right, 65, "Simulated progress");
+        if (!s.count()) {
+            text(left, 160, "No downloads yet.");
+            text(left, 220, "Open a sample game or select several with Square.", small, quiet);
+            return;
+        }
+        const int first = s.row() / 4 * 4;
+        int y = 142;
+        const int running = s.running();
+        for (int i = first; i < std::min(s.count(), first + 4); ++i) {
+            const auto& q = s.choice(i);
+            const bool active = i == running;
+            const int height = active ? 284 : 138;
+            const auto bg = focus(450, y, 1384, height, i == s.row() && !s.in_menu(), ground);
+            cover(474, y + 15, 80, 108, q.game);
+            text(588, y + 12, samples[q.game].title, bold, white, bg);
+            const unsigned percent = 100 * q.elapsed / q.duration();
+            const char* state = q.done() ? "Finished in preview" : q.paused ? "Paused" : "Waiting";
+            if (active) {
+                const unsigned leftTime = q.duration() - q.elapsed;
+                end(1806, y + 16, format("%u min %02u s left", leftTime / 60, leftTime % 60), small, white, bg);
+                text(588, y + 64, "Whole game", small, white, bg);
+                end(1806, y + 64, format("%u%%", percent), small, white, bg);
+                const unsigned gameSeconds = samples[q.game].gib * 4;
+                const bool base = q.elapsed < gameSeconds;
+                const bool update = !base && q.update && q.elapsed < gameSeconds + 4;
+                const unsigned part = base ? q.elapsed : (q.elapsed - gameSeconds) % 4;
+                const unsigned total = base ? gameSeconds : 4;
+                round(588, y + 111, 1218, 17, 8, line);
+                round(588, y + 111, 1218 * q.elapsed / q.duration(), 17, 8, mint);
+                text(588, y + 141, base ? "Game" : update ? "Update" : "Add-on", small, quiet, bg);
+                end(1806, y + 141, format("%u of %u MB, 256 MB/s", part * 256, total * 256), small, quiet, bg);
+                round(588, y + 189, 1218, 9, 4, line);
+                round(588, y + 189, 1218 * part / total, 9, 4, 0x8FC1FF);
+                text(588, y + 218, method_name(q.method), small, quiet, bg);
+            } else {
+                end(1806, y + 16, method_name(q.method), small, quiet, bg);
+                text(588, y + 64, format("%s, %u GB, %u%%", state, q.size(), percent), small, q.done() ? mint : quiet, bg);
+            }
+            y += height + 20;
+        }
+        if (s.count() > 4) end(right, 895, format("%d of %d", s.row() + 1, s.count()));
+    }
+    void installed() {
+        text(left, 47, "Installed", Font::Title);
+        end(right, 65, "Simulated games only");
+        if (!s.rows()) {
+            text(left, 150, "No sample games have finished yet.");
+            text(left, 212, "This preview never reads the games on your console.", small, quiet);
+        }
+        const int first = s.row() / 8 * 8;
+        for (int i = first; i < std::min(s.rows(), first + 8); ++i) {
+            const int y = 138 + 93 * (i - first), id = s.installed_game(i);
+            const auto bg = focus(left, y, width, 84, i == s.row() && !s.in_menu());
+            cover(left + 11, y + 6, 54, 72, id);
+            text(left + 87, y + 19, samples[id].title, bold, white, bg);
+            end(right - 24, y + 22, platforms[id / perConsole], small, quiet, bg);
+        }
+    }
+    void settings() {
+        text(left, 47, "Settings", Font::Title);
+        const auto row = [&](int y, const char* name, const char* value, int index = -1) {
+            const auto bg = focus(437, y, 1412, 58, !s.in_menu() && s.row() == index, ground);
+            text(left, y + 6, name, bold, white, bg);
+            end(right, y + 10, value, small, quiet, bg);
+        };
+        row(140, "RomM server", "Offline preview");
+        row(208, "Download method", method_name(s.method()), 0);
+        if (s.rows() == 2) row(276, "Keep the package after installation", s.keep() ? "Yes" : "No", 1);
+        text(left, 369, "Changes apply to new downloads. Closing the preview clears all choices.", small, quiet);
+        c.fill(left, 473, width, 2, line);
+        row(503, "Build", format("%s   /   %s", status.device, status.version));
+        row(571, "Last button", status.lastButton);
+        row(639, "Time open", format("%u min %02u s", status.seconds / 60, status.seconds % 60));
+    }
+    void overlay() {
+        const bool search = s.card() == Card::Search;
+        const int x = search ? 552 : 690, w = 1920 - 2 * x + 360;
+        const int y = search ? 195 : 235, h = search ? 562 : s.card() == Card::Actions ? 480 : 392;
+        round(x - 12, y - 12, w + 24, h + 24, 25, ground);
+        round(x - 3, y - 3, w + 6, h + 6, 21, line);
+        round(x, y, w, h, 18, panel);
+        if (search) {
+            text(x + 48, y + 31, s.page() == Page::Home || s.search_all() ? "Search all" : "Search", Font::Brand, white, panel);
+            text(x + 48, y + 102, format("%s_", s.draft()), bold, mint, panel);
+            for (int i = 0; i < 27; ++i) {
+                const int a = x + 48 + 121 * (i % 9), b = y + 192 + 107 * (i / 9);
+                const auto bg = focus(a, b, 108, 86, i == s.option(), ground);
+                const char key[] = {char('A' + i), 0};
+                center(a + 54, b + 20, i == 26 ? "Space" : key, i == 26 ? small : bold, white, bg);
+            }
+        } else {
+            const auto& q = s.choice(s.row());
+            const bool remove = s.card() == Card::Remove;
+            text(x + 45, y + 34, samples[q.game].title, Font::Brand, white, panel);
+            text(x + 45, y + 107, remove ? "Remove this entry from the preview queue?" : "Download options", small, quiet, panel);
+            const char* action = q.done() ? "Close" : q.paused ? "Resume" : "Pause";
+            for (int i = 0; i < (remove ? 2 : 3); ++i) {
+                const auto bg = focus(x + 35, y + 181 + i * 90, w - 70, 73, i == s.option());
+                const char* label = !i ? (remove ? "Cancel" : action) :
+                                    i == 1 && !remove ? "Open the game page" : "Remove from the list";
+                text(x + 61, y + 194 + i * 90, label, bold, white, bg);
+            }
+        }
+    }
+    // The footer reads right to left so a longer hint never moves Circle.
+    int edge = right;
+    void hint(const char* key, const char* label) {
+        edge -= c.measure(small, label);
+        text(edge, 989, label, small);
+        edge -= 12;
+        if (key[1]) {
+            const int w = c.measure(tiny, key) + 26;
+            edge -= w;
+            round(edge, 988, w, 44, 9, line);
+            round(edge + 2, 990, w - 4, 40, 7, ground);
+            center(edge + w / 2, 994, key, tiny, quiet, ground);
+        } else {
+            edge -= 44;
+            const int x = edge, y = 988;
+            round(x, y, 44, 44, 22, white);
+            switch (*key) {
+                case 'X':
+                    for (int i = 0; i < 20; ++i) {
+                        c.fill(x + 10 + i, y + 10 + i, 5, 5, ground);
+                        c.fill(x + 29 - i, y + 10 + i, 5, 5, ground);
+                    }
+                    break;
+                case 'O':
+                    round(x + 9, y + 9, 26, 26, 13, ground);
+                    round(x + 13, y + 13, 18, 18, 9, white);
+                    break;
+                case 'S':
+                    c.fill(x + 10, y + 10, 24, 24, ground);
+                    c.fill(x + 14, y + 14, 16, 16, white);
+                    break;
+                case 'T':
+                    for (int i = 0; i < 22; ++i) {
+                        c.fill(x + 20 - i * 3 / 5, y + 9 + i, 4, 2, ground);
+                        c.fill(x + 20 + i * 3 / 5, y + 9 + i, 4, 2, ground);
+                    }
+                    c.fill(x + 8, y + 29, 28, 4, ground);
+                    break;
+            }
+        }
+        edge -= 34;
+    }
+    void footer() {
+        if (s.card() == Card::Search) {
+            hint("O", "Cancel"); hint("OPTIONS", "Search"); hint("S", "Delete"); hint("X", "Type");
+        } else if (s.card() != Card::None) {
+            hint("O", "Back"); hint("X", "Choose");
+        } else if (s.in_menu()) {
+            hint("O", s.page() == Page::Home && !s.menu_row() ? "Close" : "Home");
+            hint("X", "Open");
+        } else if (s.details() >= 0) {
+            hint("O", "Back");
+            if (s.queued(s.details()) < 0 && !s.installed(s.details())) hint("X", s.field() ? "Choose" : "Add");
+        } else if (s.page() == Page::Library) {
+            hint("O", "Home");
+            if (s.rows()) {
+                if (!s.selected_count()) {
+                    hint("L2 R2", "Letter");
+                    if (s.rows() > (s.list() ? 8 : 10)) hint("L1 R1", "Page");
+                }
+                hint("R3", s.reverse() ? "A-Z" : "Z-A");
+                hint("TOUCH", s.list() ? "Covers" : "List");
+            }
+            hint("T", "Search");
+            if (s.selected_count()) hint("OPTIONS", "Add");
+            if (s.rows()) {
+                if (s.queued(s.current()) < 0 && !s.installed(s.current())) hint("S", "Select");
+                hint("X", "Open");
+            }
+        } else {
+            hint("O", "Menu");
+            switch (s.page()) {
+                case Page::Home: hint("T", "Search all"); hint("X", "Open"); break;
+                case Page::Installed: if (s.rows()) hint("X", "Open"); break;
+                case Page::Settings: hint("X", "Change"); break;
+                case Page::Downloads:
+                    if (s.count()) {
+                        hint("S", s.running() < 0 ? "Resume all" : "Pause all");
+                        hint("T", "Options");
+                        if (!s.choice(s.row()).done()) hint("X", s.choice(s.row()).paused ? "Resume" : "Pause");
+                    }
+                    break;
+                default: break;
+            }
+        }
+        const char* info = s.selected_count() && s.page() == Page::Library ?
+            format("%d selected, %u GB", s.selected_count(), s.selected_size()) : "Sample data";
+        if (72 + c.measure(small, info) < edge) text(72, 989, info, small, quiet);
+    }
+
+public:
+    ScreenPainter(Canvas& canvas, const Screens& screens, Status state) : c(canvas), s(screens), status(state) {}
+    void paint() {
+        c.dimmed = s.card() != Card::None;
+        c.clear(ground);
+        sidebar();
+        if (s.details() >= 0) details();
+        else switch (s.page()) {
+            case Page::Home: home(); break;
+            case Page::Library: library(); break;
+            case Page::Downloads: downloads(); break;
+            case Page::Installed: installed(); break;
+            case Page::Settings: settings(); break;
+        }
+        c.dimmed = false;
+        if (s.card() != Card::None) overlay();
+        footer();
+    }
+};
+
+template<class Canvas>
+void draw(Canvas& canvas, const Screens& screens, Status status) {
+    ScreenPainter<Canvas>(canvas, screens, status).paint();
 }
 
 }  // namespace rb::preview

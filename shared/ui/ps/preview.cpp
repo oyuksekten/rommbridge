@@ -1,79 +1,263 @@
 #include "preview.hpp"
 
+#include <algorithm>
+#include <cstring>
+
 namespace rb::preview {
 
 int Screens::rows() const {
     switch (page_) {
-        case Page::Library: return games_;
+        case Page::Home: return consoles_;
+        case Page::Library: return matches_;
         case Page::Downloads: return count_;
+        case Page::Installed: return std::count(installed_, installed_ + sampleCount, true);
         case Page::Settings: return method_ == Method::Stream ? 1 : 2;
-        default: return 0;
     }
+    return 0;
 }
 
-bool Screens::queued(int game) const {
-    for (int i = 0; i < count_; ++i)
-        if (queue_[i].game == game) return true;
-    return false;
+int Screens::installed_game(int index) const {
+    for (int i = 0; i < sampleCount; ++i)
+        if (installed_[i] && !index--) return i;
+    return -1;
 }
 
-Choice Screens::for_game(int game) const {
+int Screens::selected_count() const { return std::count(selected_, selected_ + sampleCount, true); }
+
+unsigned Screens::selected_size() const {
+    unsigned total = 0;
+    for (int i = 0; i < sampleCount; ++i)
+        if (selected_[i]) total += for_game(i).size();
+    return total;
+}
+
+int Screens::queued(int id) const {
     for (int i = 0; i < count_; ++i)
-        if (queue_[i].game == game) return queue_[i];
-    return {game, method_, method_ == Method::SaveFirst && keep_};
+        if (queue_[i].game == id) return i;
+    return -1;
+}
+
+Choice Screens::for_game(int id) const {
+    const int index = queued(id);
+    if (index >= 0) return queue_[index];
+    if (installed_[id]) return finished_[id];
+    return {id, method_, method_ == Method::SaveFirst && keep_};
+}
+
+void Screens::add(int id) {
+    if (queued(id) >= 0 || installed_[id]) return;
+    queue_[count_] = details_ == id ? edit_ : for_game(id);
+    ++count_;
+    selected_[id] = false;
+}
+
+int Screens::running() const {
+    for (int i = 0; i < count_; ++i)
+        if (!queue_[i].paused && !queue_[i].done()) return i;
+    return -1;
+}
+
+void Screens::advance(unsigned seconds) {
+    while (seconds) {
+        const int i = running();
+        if (i < 0) break;
+        auto& entry = queue_[i];
+        const unsigned used = std::min(seconds, entry.duration() - entry.elapsed);
+        entry.elapsed += used;
+        seconds -= used;
+        if (entry.done()) {
+            // Keep the same title focused when a new one sorts before it.
+            if (page_ == Page::Installed && rows() && entry.game < installed_game(row_)) ++row_;
+            installed_[entry.game] = true;
+            finished_[entry.game] = entry;
+        }
+    }
 }
 
 void Screens::open(Page page) {
     page_ = page;
-    menu_ = true;
-    details_ = false;
-    row_ = 0;
+    menu_ = false;
+    row_ = page == Page::Home ? console_ : 0;
+    details_ = -1;
+    card_ = Card::None;
+    menuRow_ = 0;
+    for (int i = 0; i < 4; ++i)
+        if (pages[i] == page) menuRow_ = i;
+}
+
+void Screens::filter() {
+    row_ = matches_ = 0;
+    const int start = all_ ? 0 : console_ * perConsole;
+    const int end = all_ ? consoles_ * perConsole : start + perConsole;
+    for (int i = start; i < end; ++i) {
+        const auto title = std::string_view(samples[i].title);
+        const auto upper = [](char ch) { return ch >= 'a' && ch <= 'z' ? char(ch - 'a' + 'A') : ch; };
+        if (*query_ && std::search(title.begin(), title.end(), query_, query_ + std::strlen(query_),
+                                  [&](char a, char b) { return upper(a) == b; }) == title.end()) continue;
+        int j = matches_++;
+        while (j && std::string_view(samples[results_[j - 1]].title) > title) {
+            results_[j] = results_[j - 1];
+            --j;
+        }
+        results_[j] = i;
+    }
+    if (reverse_) std::reverse(results_, results_ + matches_);
+}
+
+void Screens::library(bool all) {
+    open(Page::Library);
+    all_ = all;
+    query_[0] = 0;
+    filter();
+}
+
+void Screens::search(Key key) {
+    if (key == Key::Circle) {
+        card_ = Card::None;
+        return;
+    }
+    if (key == Key::Options) {
+        if (page_ == Page::Home) library(true);
+        std::memcpy(query_, draft_, sizeof query_);
+        filter();
+        card_ = Card::None;
+        return;
+    }
+    const int length = std::strlen(draft_);
+    if (key == Key::Square && length) draft_[length - 1] = 0;
+    if (key == Key::Cross && length < 24) {
+        draft_[length] = option_ == 26 ? ' ' : char('A' + option_);
+        draft_[length + 1] = 0;
+    }
+    if (key == Key::Left && option_ % 9) --option_;
+    if (key == Key::Right && option_ % 9 != 8) ++option_;
+    if (key == Key::Up && option_ >= 9) option_ -= 9;
+    if (key == Key::Down && option_ < 18) option_ += 9;
+}
+
+void Screens::action(Key key) {
+    if (key == Key::Circle) card_ = Card::None;
+    if (key == Key::Up && option_) --option_;
+    if (key == Key::Down && option_ < (card_ == Card::Remove ? 1 : 2)) ++option_;
+    if (key != Key::Cross) return;
+    if (card_ == Card::Actions && option_ == 1) {
+        details_ = queue_[row_].game;
+        edit_ = queue_[row_];
+        field_ = 0;
+        card_ = Card::None;
+        return;
+    }
+    if (card_ == Card::Actions && option_ == 2) {
+        card_ = Card::Remove;
+        option_ = 0;  // Cancel has focus first.
+        return;
+    }
+    if (card_ == Card::Remove && option_ == 1) {
+        for (int i = row_ + 1; i < count_; ++i) queue_[i - 1] = queue_[i];
+        --count_;
+        row_ = std::max(0, std::min(row_, count_ - 1));
+    } else if (card_ == Card::Actions && !queue_[row_].done()) {
+        queue_[row_].paused = !queue_[row_].paused;
+    }
+    card_ = Card::None;
 }
 
 bool Screens::press(Key key) {
-    if (key == Key::Options) {
+    if (card_ == Card::Search) search(key);
+    else if (card_ != Card::None) action(key);
+    else if (key == Key::Options) {
+        if (page_ == Page::Library && details_ < 0 && !menu_)
+            for (int i = 0; i < sampleCount; ++i)
+                if (selected_[i]) add(i);
         open(Page::Downloads);
-        return false;
-    }
-    if (key == Key::Circle || key == Key::Left) {
-        if (details_) details_ = false;
-        else if (!menu_) menu_ = true;
-        else if (key == Key::Circle) {
-            if (page_ == Page::Home) return true;
+    } else if (menu_) {
+        if (key == Key::Circle) {
+            if (page_ == Page::Home && menuRow_ == 0) return true;
             open(Page::Home);
+        } else if (key == Key::Down && menuRow_ < 3) ++menuRow_;
+        else if (key == Key::Up && menuRow_) --menuRow_;
+        else if (key == Key::Right || key == Key::Cross) open(pages[menuRow_]);
+    } else if (details_ >= 0) {
+        if (key == Key::Circle) details_ = -1;
+        else if (queued(details_) < 0 && !installed_[details_]) {
+            if (key == Key::Down && field_ < 2) ++field_;
+            if (key == Key::Up && field_) --field_;
+            if (key == Key::Cross || (key == Key::Square && field_)) {
+                if (field_ == 1) edit_.update = !edit_.update;
+                else if (field_ == 2) edit_.extra = !edit_.extra;
+                else {
+                    add(details_);
+                    details_ = -1;
+                }
+            }
         }
-        return false;
-    }
-    const int step = key == Key::Up ? -1 : key == Key::Down ? 1 : 0;
-    if (menu_) {
-        const int next = static_cast<int>(page_) + step;
-        if (step && next >= 0 && next <= static_cast<int>(Page::Settings)) open(static_cast<Page>(next));
-        if (key == Key::Cross || key == Key::Right) {
-            if (page_ == Page::Home) open(Page::Library);
-            if (rows()) menu_ = false;
+    } else if (key == Key::Circle) {
+        if (page_ == Page::Library) open(Page::Home);
+        else menu_ = true;
+    } else if (key == Key::Triangle && (page_ == Page::Home || page_ == Page::Library)) {
+        card_ = Card::Search;
+        option_ = 0;
+        std::memset(draft_, 0, sizeof draft_);
+    } else if (page_ == Page::Home) {
+        if (key == Key::Left && row_ == 0) menu_ = true;
+        else if (key == Key::Left) --row_;
+        if (key == Key::Right && row_ + 1 < consoles_) ++row_;
+        console_ = row_;
+        if (key == Key::Cross) library(false);
+    } else if (page_ == Page::Library) {
+        const int cols = list_ ? 1 : 5;
+        if (key == Key::View) list_ = !list_;
+        if (key == Key::Sort) {
+            reverse_ = !reverse_;
+            std::reverse(results_, results_ + matches_);
+            if (matches_) row_ = matches_ - 1 - row_;
         }
-    } else if (details_) {
-        if (key == Key::Cross && !queued(row_)) {
-            queue_[count_] = for_game(row_);
-            ++count_;
-            details_ = false;
+        if (!matches_) return false;
+        if (key == Key::Left && row_ % cols) --row_;
+        if (key == Key::Right && row_ % cols != cols - 1 && row_ + 1 < matches_) ++row_;
+        if (key == Key::Up && row_ >= cols) row_ -= cols;
+        if (key == Key::Down && (row_ / cols + 1) * cols < matches_) row_ = std::min(matches_ - 1, row_ + cols);
+        const int page = list_ ? 8 : 10;
+        if (key == Key::L1) row_ = std::max(0, row_ - page);
+        if (key == Key::R1) row_ = std::min(matches_ - 1, row_ + page);
+        if (key == Key::L2 || key == Key::R2) {
+            const int step = key == Key::L2 ? -1 : 1;
+            const char initial = samples[current()].title[0];
+            int at = row_ + step;
+            while (at >= 0 && at < matches_ && samples[game(at)].title[0] == initial) at += step;
+            if (at >= 0 && at < matches_) row_ = at;
         }
-    } else if (step) {
-        if (row_ + step >= 0 && row_ + step < rows()) row_ += step;
-    } else if (key == Key::Cross) {
-        switch (page_) {
-            case Page::Library: details_ = true; break;
-            case Page::Downloads:
-                for (int i = row_ + 1; i < count_; ++i) queue_[i - 1] = queue_[i];
-                --count_;
-                if (!count_) menu_ = true;
-                else if (row_ >= count_) --row_;
-                break;
-            case Page::Settings:
-                if (row_ == 0) method_ = method_ == Method::Stream ? Method::SaveFirst : Method::Stream;
-                else keep_ = !keep_;
-                break;
-            default: break;
+        const int id = current();
+        if (key == Key::Square && queued(id) < 0 && !installed_[id]) selected_[id] = !selected_[id];
+        if (key == Key::Cross) {
+            details_ = id;
+            edit_ = for_game(id);
+            field_ = 0;
+        }
+    } else {
+        if (key == Key::Left) menu_ = true;
+        if (key == Key::Up && row_) --row_;
+        if (key == Key::Down && row_ + 1 < rows()) ++row_;
+        if (page_ == Page::Settings && key == Key::Cross) {
+            if (row_ == 0) method_ = method_ == Method::Stream ? Method::SaveFirst : Method::Stream;
+            else keep_ = !keep_;
+        }
+        if (page_ == Page::Downloads && count_) {
+            if (key == Key::Triangle) {
+                card_ = Card::Actions;
+                option_ = 0;
+            }
+            if (key == Key::Cross && !queue_[row_].done()) queue_[row_].paused = !queue_[row_].paused;
+            if (key == Key::Square) {
+                const bool pause = running() >= 0;
+                for (int i = 0; i < count_; ++i)
+                    if (!queue_[i].done()) queue_[i].paused = pause;
+            }
+        }
+        if (page_ == Page::Installed && rows() && key == Key::Cross) {
+            details_ = installed_game(row_);
+            edit_ = for_game(details_);
+            field_ = 0;
         }
     }
     return false;

@@ -51,23 +51,30 @@ uint64_t nextTry = 0;
     for (;;) sceKernelUsleep(1'000'000);
 }
 
+// The frame callback primes both buffers, then alternates them. A third draw
+// covers a change while the second buffer is primed and then reused.
+unsigned redraw = 3;
+
 void poll(uint64_t now) {
     if (pad < 0 && now >= nextTry) {
         nextTry = now + 1'000'000;
         int user = 0;
         if (sceUserServiceGetInitialUser(&user) == 0) pad = scePadOpen(user, 0, 0, nullptr);
+        redraw = 3;
         last = pad < 0 ? "No controller" : "None yet";
     }
     if (pad < 0) return;
     PadSample samples[16];
     const int count = scePadRead(pad, samples, 16);
     if (count < 0) {
+        redraw = 3;
         last = "Read failed";
         buttons.reset();
         return;
     }
     for (int i = 0; i < count; ++i) {
         if (const auto* button = buttons.read(samples[i].buttons)) {
+            redraw = 3;
             last = button->name;
             if (screens.press(button->key)) close_app();
         }
@@ -76,9 +83,16 @@ void poll(uint64_t now) {
 
 void frame(ps5::demo::Canvas& canvas) noexcept {
     const uint64_t now = sceKernelGetProcessTime();
+    static unsigned previous = 0;
+    const unsigned seconds = static_cast<unsigned>(now / 1'000'000);
+    if (seconds != previous && (screens.page() == Page::Settings || screens.running() >= 0)) redraw = 3;
+    screens.advance(seconds - previous);
+    previous = seconds;
     poll(now);
+    if (!redraw) return;
+    --redraw;
     Canvas<Frame> output{{canvas}};
-    draw(output, screens, {"PS5", RB_VERSION, last, static_cast<unsigned>(now / 1'000'000)});
+    draw(output, screens, {"PS5", RB_VERSION, last, seconds});
 }
 }  // namespace
 

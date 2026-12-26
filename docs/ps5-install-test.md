@@ -4,7 +4,7 @@
 
 Build with `bash ps5/build.sh standalone` from Git Bash. The output is `out/ps5/RomMBridgeStandalone.pkg`.
 The default build and `all` still make the three earlier test programs below. The two packages share the test title ID
-`PPSA97512` and content ID. The preview uses version `01.000.002` and the name **RomMBridge preview**.
+`PPSA97512` and content ID. The preview uses version `01.000.003` and the name **RomMBridge preview**.
 Installing it would target the existing test tile. Whether the console accepts it as an update is untested.
 
 The package starts its own screen and controller loop in `ps5/standalone/main.cpp`. The shared code in
@@ -12,22 +12,33 @@ The package starts its own screen and controller loop in `ps5/standalone/main.cp
 There is no PS4 executable yet. The preview needs no helper, RomM account or network. It neither reads installed
 games nor downloads or installs anything. Its font covers printable ASCII for the sample text.
 
+The TV layout uses the PS3 measurements at 1.5 times their original size. The on-screen keyboard searches the
+sample titles. The preview simulates 256 MB per second while open. Each game comes with a 1 GB update selected
+and an optional 1 GB add-on. The library size includes the default update. The Installed page shows only samples
+that finished in this session. Stream, Save first and package retention are choices saved with a queue entry.
+They have no effect on disk or on the simulated speed.
+
 ### PC checks
 
 - `bash tests/run.sh ps_preview` in the host test image checks navigation, held buttons, duplicate entries, removal
   and the method saved with each choice.
 - In `rb-ps5-starter:1`, mount this repo at `/work:ro` and an empty output folder at `/out`, then run
-  `bash /work/tests/ps_preview_frames.sh`. It draws six PNGs with the same layout, glyphs and colour conversion as
+  `bash /work/tests/ps_preview_frames.sh`. It draws 14 PNGs with the same layout, glyphs and colour conversion as
   the package. The clock and button name are examples. This checks drawing bounds on a PC.
 
 ### Console checks still open
 
-1. With the helper stopped, opening the preview should go straight to Home. Check the build label, clock and last button.
-2. Press Cross to browse, Cross for game details and Cross to add a game. Repeating the choice should show it is already queued.
-3. In Settings change Stream to Save first and choose whether to keep the package. Add another game.
-   Options opens Downloads. Check both methods, then enter the list and remove a choice with Cross.
-4. Circle backs out one level at a time and closes from Home. After reopening, the queue should be empty.
-   Check three launches and a return from the system menu with Circle held.
+1. With the helper stopped, opening the preview should go straight to the PS4 and PS5 tiles. Open a console with Cross.
+2. Try the touch pad for list or covers, R3 for sort, L1/R1 for a page and L2/R2 for a letter.
+   Triangle searches the current console, or both consoles from Home. Options submits a search, Square deletes a letter.
+3. Select games with Square and add them together with Options. For a single game press Cross to see its files.
+   Down moves to the optional update and add-on. Cross changes a choice or adds the game on the top button.
+4. In Downloads, Cross pauses or resumes, Square applies to all, and Triangle opens options for one entry.
+   Check that Cancel has focus on the removal question. Let a sample finish and find it in Installed.
+5. Circle opens the side menu from Home, Downloads, Installed or Settings. Check the build label, clock and
+   controller in Settings. Switch to Save first, then choose whether to keep packages. Earlier entries keep their method.
+6. Circle from the Home tile grid opens the menu, then Circle with Home focused closes the app. Reopen it three times.
+   The queue and Installed should start empty. Check a return from the system menu with Circle held.
 
 This test checks direct startup, input and drawing. It cannot establish what caused the earlier crash or verify
 the workaround in `f4609ab`. Pairing, real library data and background work need separate tests.

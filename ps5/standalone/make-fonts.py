@@ -1,6 +1,8 @@
 """Rasterize the preview's printable ASCII at build time, without a font library on the console."""
 from pathlib import Path
 import sys
+import io
+import subprocess
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -13,7 +15,7 @@ with Path(sys.argv[2]).open("w", encoding="utf-8", newline="\n") as out:
     print("inline constexpr Ink ink[] = {", file=out)
     glyphs = []
     count = 0
-    for size, weight in [(26, "Regular"), (34, "SemiBold"), (52, "SemiBold")]:
+    for size, weight in [(23, "Regular"), (28, "Regular"), (31, "Regular"), (33, "SemiBold"), (39, "SemiBold"), (47, "SemiBold")]:
         font = ImageFont.truetype(str(fonts / f"IBMPlexSans-{weight}.ttf"), size)
         for code in range(32, 127):
             char = chr(code)
@@ -35,4 +37,18 @@ with Path(sys.argv[2]).open("w", encoding="utf-8", newline="\n") as out:
     print("};\ninline constexpr Glyph glyphs[] = {", file=out)
     for glyph in glyphs:
         print("{%d,%d,%d}," % glyph, file=out)
+    print("};", file=out)
+    # Crop the repository logo to its square mark and match the sidebar colour.
+    svg = (fonts.parent / "logo.svg").read_text(encoding="utf-8")
+    svg = svg.replace('width="320" height="176" viewBox="0 0 320 176"',
+                      'width="76" height="76" viewBox="72 0 176 176"').replace("#11151B", "#171C24")
+    png = subprocess.run(["rsvg-convert", "-w", "76", "-h", "76"], input=svg.encode(), stdout=subprocess.PIPE, check=True)
+    logo = Image.open(io.BytesIO(png.stdout)).convert("RGB")
+    print("struct Dot { int x, y; unsigned rgb; };\ninline constexpr Dot logoPixels[] = {", file=out)
+    for y in range(logo.height):
+        for x in range(logo.width):
+            r, g, b = logo.getpixel((x, y))
+            rgb = r * 65536 + g * 256 + b
+            if rgb != 0x171C24:
+                print(f"{{{x},{y},{rgb}}},", file=out)
     print("};\n}", file=out)
