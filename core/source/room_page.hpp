@@ -19,6 +19,7 @@ struct RoomWish {
     std::string goesOn = {};     // the id of a failed download among them that goes on. The others are new. Empty without one
     size_t skipped = 0;          // chosen games that aren't among them, because they are here or can't be downloaded
     std::string drive = {};      // that they go to
+    std::string leftOut = {};    // about chosen games that the server didn't give, see left_out_text
 };
 struct RoomNow {
     RoomPlan plan;

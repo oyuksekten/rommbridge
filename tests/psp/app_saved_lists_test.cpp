@@ -593,6 +593,49 @@ TEST(a_download_without_the_server_starts_nothing) {
     CHECK(psp.view().message == "This game is no longer on the server." && !psp.view().working);
 }
 
+// An answer that can't be used says nothing about the game. Nothing starts, and nobody says that it is gone.
+TEST(a_game_that_can_not_be_checked) {
+    for (const rb::Reply& bad : {rb::Reply{200, "<html></html>"}, rb::Reply{200, "[]"}, rb::Reply{200, ""}, rb::Reply{404, "{}"}}) {
+        Shelves psp;
+        psp.visit();
+        psp.site.replies[byIds] = bad;
+        psp.press({Key::Ok, Key::Ok});
+        CHECK(psp.view().kind == Kind::Game && !psp.view().working && psp.view().message == "Left out, couldn't be checked: Game 1000");
+        psp.site.replies.clear();
+        psp.press(Key::Ok).download();
+        CHECK(psp.holds("ms0:/ISO/Game 1000.iso"));
+    }
+}
+
+TEST(some_games_that_can_not_be_checked) {
+    Shelves psp;
+    psp.visit();
+    psp.select({"Game 1001", "Game 1003", "Game 1005"});
+    psp.site.monsters = {14};
+    psp.press(Key::Downloads);
+    CHECK(psp.view().title == "Ready to download" && psp.view().message == "Left out, couldn't be checked: Game 1003");
+    CHECK(has(psp.view().rows.at(0).text, "Download 2 games") && has(all_text(psp.view()), "Couldn't be checked, try again later"));
+    // And one is gone.
+    psp.press(Key::Back);
+    std::erase_if(psp.site.games, [](const Game& game) { return game.id == 12; });
+    psp.press(Key::Downloads);
+    CHECK(psp.view().message == "2 games are left out: 1 couldn't be checked, 1 is no longer on the server.");
+    CHECK(has(psp.view().rows.at(0).text, "Download 1 game") && has(all_text(psp.view()), "No longer on the server"));
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "Downloads" && psp.view().rows.size() == 1);
+    // The one that wasn't checked is still selected. Now none can be.
+    psp.press(Key::Back);
+    psp.select({"Game 1007"});
+    psp.site.monsters = {14, 18};
+    psp.press(Key::Downloads);
+    CHECK(psp.view().title == "Nothing to download" && psp.view().message == "2 games are left out: they couldn't be checked.");
+    CHECK(has(all_text(psp.view()), "Game 1003") && has(all_text(psp.view()), "Game 1007"));
+    psp.press(Key::Ok).press(Key::Back);
+    psp.site.monsters = {};
+    psp.press(Key::Downloads);
+    CHECK(has(psp.view().rows.at(0).text, "Download 2 games") && psp.view().message.empty());
+}
+
 // ---- What is written
 
 TEST(nothing_is_written_or_asked_while_idle) {

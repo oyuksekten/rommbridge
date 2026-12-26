@@ -164,6 +164,8 @@ RoomPage::RoomPage(RoomWish wish, RoomNow now, Ask ask, Go go)
     if (wish_.skipped > 0)
         note_ += (note_.empty() ? "" : " ") + games_text(wish_.skipped) +
                  (wish_.skipped == 1 ? " is left out: it is here or can't be downloaded." : " are left out: they are here or can't be downloaded.");
+    // First, because the page has only one line for it.
+    if (!wish_.leftOut.empty()) note_ = wish_.leftOut + (note_.empty() ? "" : " ") + note_;
     page_.message = note_;
     list();
 }

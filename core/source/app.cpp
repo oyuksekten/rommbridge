@@ -100,6 +100,11 @@ struct Pairing {
 
 enum class From { Selection, GamePage, Licence, Retry };
 // What starting some games would do, for the player to agree with.
+// Of the chosen games, before a download.
+struct LeftOut {
+    std::vector<Rom> unread;        // the server's answer about them can't be used, so nobody knows what it has now
+    std::vector<std::string> gone;  // the names of those that it no longer has
+};
 struct Offer {
     From from = From::Selection;
     std::string origin = {};
@@ -111,19 +116,26 @@ struct Offer {
 #ifdef RB_PSP
     std::shared_ptr<const std::pair<RoomWish, RoomNow>> room = {};  // when it doesn't fit
 #endif
+    LeftOut leftOut = {};
 
     BatchPlan& plan() { return replacing ? replace : keep; }
     // Whether all of it can start.
     bool clear() const {
         const BatchPlan& now = replacing ? replace : keep;
         return (replacing || keep.existing.empty()) && now.noSpace.empty() && now.unsupported.empty() && now.nameClash.empty() &&
-               queued.empty();
+               queued.empty() && leftOut.unread.empty() && leftOut.gone.empty();
     }
 };
 
 std::string trimmed(std::string_view text) {
     const size_t start = text.find_first_not_of(" \t\r\n");
     return start == text.npos ? "" : std::string(text.substr(start, text.find_last_not_of(" \t\r\n") - start + 1));
+}
+
+[[maybe_unused]] std::vector<std::string> names_of(const std::vector<Rom>& roms) {
+    std::vector<std::string> names;
+    for (const Rom& rom : roms) names.push_back(rom.name);
+    return names;
 }
 
 uint64_t size_of(const Placement& placed) {
@@ -234,8 +246,10 @@ std::optional<Api> read_games(Romm& romm, const WantedPart& part, const std::fun
 }
 
 #ifdef RB_PSP
-// The same for these games. One that can't be read by itself, or isn't on the server any more, is left out.
-std::optional<Api> read_these(Romm& romm, const std::vector<int>& ids, const std::function<bool()>& stillWanted, std::vector<Rom>& read) {
+// The same for these games. One that isn't on the server any more is left out, and so is one that can't be read by itself: its id is in
+// `unread`.
+std::optional<Api> read_these(Romm& romm, const std::vector<int>& ids, const std::function<bool()>& stillWanted, std::vector<Rom>& read,
+                              std::vector<int>* unread = nullptr) {
     size_t limit = static_cast<size_t>(GameList::perLoad);
     for (size_t at = 0; at < ids.size();) {
         if (at > 0 && !stillWanted()) return {};
@@ -248,6 +262,7 @@ std::optional<Api> read_these(Romm& romm, const std::vector<int>& ids, const std
             continue;
         }
         if (api != Api::Ok && api != Api::BadReply) return api;
+        if (api == Api::BadReply && unread) unread->push_back(some[0]);
         std::ranges::move(roms, std::back_inserter(read));
         at += some.size();
     }
@@ -1319,13 +1334,15 @@ private:
         if (saving) was_saved(listsHalf_, lists_.save_icon(account.origin, name, png));
     }
 
-    // Before a download: what the server says now. False when it can't, or the player has gone on. Then the page says why.
-    bool ask_about_games(std::vector<Rom>& roms, int visit) {
+    // Before a download: what the server says now. Only the games that it has stay in roms. False when nothing more is to be done: the
+    // server can't be asked, the player has gone on, or none stays and the page says why.
+    bool ask_about_games(std::vector<Rom>& roms, int visit, LeftOut& leftOut) {
         std::vector<int> ids;
         for (const Rom& rom : roms) ids.push_back(rom.id);
+        std::vector<int> unread;
         std::vector<Rom> fresh;
         Romm romm(*jobsHttp_, account_now());
-        const std::optional<Api> api = read_these(romm, ids, [&] { return is_current(visit); }, fresh);
+        const std::optional<Api> api = read_these(romm, ids, [&] { return is_current(visit); }, fresh, &unread);
         if (!api) return false;
         const std::lock_guard<Lock> guard(lock_);
         if (*api == Api::Ok) note_answer();
@@ -1338,7 +1355,7 @@ private:
         // When one has changed there can be more, and the copy has to know it.
         const auto has_changed = [&](const Rom& old) {
             const auto now = std::ranges::find(fresh, old.id, &Rom::id);
-            return now == fresh.end() || now->updatedAt != old.updatedAt;
+            return now == fresh.end() ? !std::ranges::contains(unread, old.id) : now->updatedAt != old.updatedAt;
         };
         if (copy_.stage == Copy::Failed || (copy_.stage == Copy::Here && std::ranges::any_of(roms, has_changed))) copy_.stage = Copy::Ask;
         take_fresh(fresh, false);
@@ -1346,10 +1363,15 @@ private:
         for (const Rom& old : roms) {
             const auto now = std::ranges::find(fresh, old.id, &Rom::id);
             if (now != fresh.end()) found.push_back(chosen(*now));
+            else if (std::ranges::contains(unread, old.id)) leftOut.unread.push_back(old);
+            else leftOut.gone.push_back(old.name);
         }
-        if (found.empty()) {
+        // Of several the summary names those that are left out.
+        if (found.empty() && (roms.size() == 1 || leftOut.unread.empty())) {
             go_to(screen_);
-            page(screen_).message = roms.size() == 1 ? "This game is no longer on the server." : "These games are no longer on the server.";
+            page(screen_).message = !leftOut.unread.empty() ? left_out_text({leftOut.unread[0].name}, {})
+                                    : roms.size() == 1      ? "This game is no longer on the server."
+                                                            : "These games are no longer on the server.";
             return false;
         }
         roms = std::move(found);
@@ -1902,7 +1924,7 @@ private:
     static void save_consoles(const Account&, const std::vector<Platform>&) {}
     static bool saved_icon(const Account&, const std::string&, std::string&) { return false; }
     static void save_icon(const Account&, const std::string&, const std::string&) {}
-    static bool ask_about_games(std::vector<Rom>&, int) { return true; }
+    static bool ask_about_games(std::vector<Rom>&, int, LeftOut&) { return true; }
     static bool next_saved_cover(Worker) { return false; }
     static bool next_old_covers() { return false; }
     static std::string unpacked(const std::string& saved, bool&) { return saved; }
@@ -3346,13 +3368,22 @@ private:
         wait_for(screen_, about_drive("Looking at the " RB_STORAGE, drive()),
                  [this, from, again, roms = std::move(roms), origin = account_now().origin](int visit) mutable {
             const Account account = account_now();
-            if (!ask_about_games(roms, visit)) return;
+            LeftOut leftOut;
+            if (!ask_about_games(roms, visit, leftOut)) return;
+            if (roms.empty()) {
+                const std::lock_guard<Lock> guard(lock_);
+                if (visit != visit_) return;
+                go_to(screen_);
+                offerThere_ = Offer{.from = from, .origin = origin, .leftOut = std::move(leftOut)};
+                return show_waiting_offer(true);
+            }
             for (Rom& rom : roms) {
                 if (!is_current(visit)) return;
                 if (!read_disc_ids(rom, account)) break;
             }
             if (!is_current(visit)) return;
             Offer offer = look(roms, from, origin);
+            offer.leftOut = std::move(leftOut);
             // For "Download again" the game is looked for once more: it can have been moved.
             Game here = found_again(roms.at(0), offer);
             offer.replacing = again && here.onThisPs3 && !here.hereElsewhere;
@@ -3429,6 +3460,9 @@ private:
         std::vector<Choice> choices;
 #ifdef RB_PSP
         rows = summary_rows_psp(plan, offer.queued, expected_speed());
+        const std::vector<std::string> unread = names_of(offer.leftOut.unread);
+        std::ranges::move(left_out_rows(unread, offer.leftOut.gone), std::back_inserter(rows));
+        shown.message = left_out_text(unread, offer.leftOut.gone);
         if (!plan.start.empty()) choices.push_back(Choice::Start);
         shown.title = plan.start.empty() ? "Nothing to download" : "Ready to download";
         set_rows(shown, std::move(rows));
@@ -3499,7 +3533,9 @@ private:
     }
     void started(const Offer& offer) {
         if (offer.remind) later([this] { files_.write_atomic(remindedPath_, "1\n"); });
-        if (offer.from == From::Selection) selected_.clear();
+        // Those that couldn't be checked stay for another try.
+        if (offer.from == From::Selection)
+            std::erase_if(selected_, [&](const Game& game) { return !std::ranges::contains(offer.leftOut.unread, game.rom.id, &Rom::id); });
         if (offer.from != From::Retry && top() == screen_ && !in_menu()) open_downloads();
         refresh();
         newOnesPaused_ = all_paused();
@@ -4060,7 +4096,7 @@ private:
         const BatchPlan& plan = offer.plan();
         const size_t skipped = (offer.replacing ? 0 : plan.existing.size()) + plan.unsupported.size() + plan.nameClash.size() + offer.queued.size();
         if (plan.spaceKnown && !plan.start.empty())
-            offer.room = room_for({.items = in_queue_order(plan.start), .skipped = skipped, .drive = drive()}, plan.freeBytes);
+            offer.room = room_for({.items = in_queue_order(plan.start), .skipped = skipped, .drive = drive(), .leftOut = left_out_text(names_of(offer.leftOut.unread), offer.leftOut.gone)}, plan.freeBytes);
     }
     // The same for a failed download. Without an offer it goes on as it is, unless it doesn't fit.
     void find_room(std::optional<Offer>& offer, const Item& item) {

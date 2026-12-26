@@ -153,5 +153,25 @@ std::vector<Row> summary_rows_psp(const BatchPlan& plan, const std::vector<std::
     return rows;
 }
 
+std::string left_out_text(const std::vector<std::string>& unread, const std::vector<std::string>& gone) {
+    const size_t all = unread.size() + gone.size();
+    if (all == 0) return "";
+    if (all == 1) return unread.empty() ? "Left out, no longer on the server: " + gone[0] : "Left out, couldn't be checked: " + unread[0];
+    const std::string left = std::to_string(all) + " games are left out: ";
+    if (gone.empty()) return left + "they couldn't be checked.";
+    if (unread.empty()) return left + "they are no longer on the server.";
+    return left + std::to_string(unread.size()) + " couldn't be checked, " + std::to_string(gone.size()) + (gone.size() == 1 ? " is" : " are") +
+           " no longer on the server.";
+}
+
+std::vector<Row> left_out_rows(const std::vector<std::string>& unread, const std::vector<std::string>& gone) {
+    std::vector<Row> rows;
+    for (const auto& [text, names] : {std::pair("Couldn't be checked, try again later", &unread), std::pair("No longer on the server", &gone)}) {
+        if (!names->empty()) rows.push_back({.text = text, .kind = RowKind::Heading});
+        for (const std::string& name : *names) rows.push_back({name});
+    }
+    return rows;
+}
+
 }  // namespace rb
 #endif
