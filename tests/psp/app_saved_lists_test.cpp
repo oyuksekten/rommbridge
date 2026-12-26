@@ -509,6 +509,61 @@ TEST(a_change_that_damage_hides) {
     CHECK(psp.site.count(byIds) == now && psp.site.count(newer) == changes + 1);
 }
 
+// While the damage can't be mended, reading the whole console again would be for nothing, at each start.
+TEST(damage_that_can_not_be_mended) {
+    for (const bool off : {false, true}) {
+        Shelves psp(90);
+        psp.visit();
+        for (int i = 0; i < 8; ++i) psp.down(10);
+        if (off) psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Save game lists").press(Key::Ok);
+        const uint64_t space = psp.files.space;
+        if (!off) psp.files.space = rb::spareBytes;
+        int damaged = 0;
+        for (auto& [path, file] : psp.files.files) {
+            const size_t at = file.data.find("Game 1044");
+            if (!path.starts_with(lists) || !has(path, "/10-") || !path.ends_with(".games") || at == file.data.npos) continue;
+            file.data[at / 512 * 512] ^= 1;  // the head of its record
+            ++damaged;
+        }
+        CHECK(damaged == 1);
+        psp.change(12, "Game 1011x");
+        const int before = psp.site.count("order_by=updated_at");
+        for (int i = 0; i < 3; ++i) {
+            psp.visit();
+            psp.down(11);
+            CHECK(psp.name() == "Game 1011x" && psp.view().total == 90);
+            psp.down(33);
+            CHECK(psp.name() == "Game 1044");
+        }
+        CHECK(psp.site.count("order_by=updated_at") == before);
+        // Then it can, and that is once.
+        psp.files.space = space;
+        if (off) psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Save game lists").press(Key::Ok);
+        for (int i = 0; i < 2; ++i) psp.visit();
+        const size_t asked = psp.site.asked.size();
+        psp.visit();
+        CHECK(psp.site.asked.size() == asked + 3);  // the consoles, the order and the changes
+        psp.go_offline();
+        psp.visit();
+        psp.down(11);
+        CHECK(psp.name() == "Game 1011x");
+    }
+}
+
+TEST(no_room_for_a_list_without_a_time) {
+    Shelves psp(90);
+    psp.site.replies["&order_dir=desc&offset=0&limit=1&"] = {200, "[]"};
+    psp.visit();
+    psp.down(45);
+    psp.site.replies.clear();
+    psp.files.space = rb::spareBytes;
+    for (int i = 0; i < 3; ++i) {
+        const int before = psp.site.count("order_by=updated_at");
+        psp.visit();
+        CHECK(psp.site.count("order_by=updated_at") <= before + 1 && psp.view().total == 90 && psp.name() == "Game 1000");
+    }
+}
+
 // A saved game that can't be checked keeps its row.
 TEST(a_game_that_can_not_be_read_stays_in_its_list) {
     Shelves psp(230);

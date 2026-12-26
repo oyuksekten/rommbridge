@@ -1135,13 +1135,17 @@ private:
         if (!goes_on()) return;
         while (!stop_ && lists_.read_on(account.origin, console)) {}
         lists_.keep_only(account.origin, console, order->ids);
-        save_seen([&] { return lists_.mend(account.origin, console); }, account);
+        const bool mended = save_seen([&] { return lists_.mend(account.origin, console); }, account);
         save_seen([&] { return lists_.save_order(account.origin, console, sort, *order); }, account);
         // From when on the changes have to be asked for the next time: known before any game is loaded.
         const bool none = lists_.count(account.origin, console) == 0;
         std::optional<Changes> changes;
+        bool fromStart = false;
         if (!none) {
             changes.emplace(changes_of(account.origin, console));
+            // All games again, and the next start wouldn't know it. Then the server is only asked for those that are seen.
+            fromStart = changes->since().empty();
+            if (!mended && fromStart) changes.reset();
         } else if (saves_lists()) {
             std::string since;
             const Api newest = romm.newest_change(console, since);
@@ -1201,7 +1205,9 @@ private:
                 if (visit != listVisit_) return;
                 take_fresh(roms, saved);
             }
-            if (changes->done()) {
+            if (fromStart && !saved) {
+                changes.reset();
+            } else if (changes->done()) {
                 sure = saved;
                 changes.reset();
             } else if (changes->went_back() || changes->left() > mostChanges) {
