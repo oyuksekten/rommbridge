@@ -120,7 +120,8 @@ TEST(names_on_tiles) {
 }
 
 TEST(menu_at_the_left) {
-    CHECK(same(menu_item(1), {34, 126, 230, 42}) && menu_item(0).y >= logo.y + logo.h);
+    // Its left end is outside the screen by the radius of its corners, so it has no gap and no round corner there.
+    CHECK(same(menu_item(1), {-8, 126, 272, 42}) && menu_item(0).y >= logo.y + logo.h);
     CHECK(same(logo, {48, 31, 40, 40}));
     CHECK(menu_item(0).x + menu_item(0).w < sideWidth && apart(menu_item(0), menu_item(1)));
     CHECK(menu_item(9).y + menu_item(9).h < whoY);  // there is room for more

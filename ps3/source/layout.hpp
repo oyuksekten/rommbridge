@@ -44,6 +44,8 @@ int rows_that_fit(const std::vector<int>& heights, int first, int area);
 // The menu at the left, and the page beside it. whoY: the line below the menu.
 inline constexpr int sideWidth = 272, mainLeft = 304, mainWidth = 916, whoY = 598;
 inline constexpr Rect logo = {48, 31, 40, 40};
+// It begins outside the screen, so that it reaches the edge without a round corner. The text stays where every TV shows it.
+inline constexpr int menuRadius = 8;
 Rect menu_item(int index);
 
 // Home.

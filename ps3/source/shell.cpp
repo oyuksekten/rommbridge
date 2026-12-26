@@ -186,8 +186,8 @@ void Shell::draw_menu() {
         const rb::MenuItem& item = view_.menu[i];
         const Rect box = layout::menu_item(static_cast<int>(i));
         if (static_cast<int>(i) == view_.place) {
-            if (view_.inMenu) frame(box, 3, 8, look::accent, look::raised);
-            else sbui::fill_round(box, 8, look::raised);
+            if (view_.inMenu) frame(box, 3, layout::menuRadius, look::accent, look::raised);
+            else sbui::fill_round(box, layout::menuRadius, look::raised);
         }
         line(textLeft, text_y(box.y, box.h, bodySize), bodySize, theme::TEXT, item.text);
         if (item.badge <= 0) continue;

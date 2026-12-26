@@ -116,7 +116,7 @@ int rows_that_fit(const std::vector<int>& heights, int first, int area) {
     return count;
 }
 
-Rect menu_item(int index) { return {34, 84 + index * 42, 230, 42}; }
+Rect menu_item(int index) { return {-menuRadius, 84 + index * 42, 264 + menuRadius, 42}; }
 
 Rect tile(int index) {
     constexpr int width = 217, height = 168, gap = 16;
