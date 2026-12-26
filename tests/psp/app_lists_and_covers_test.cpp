@@ -157,6 +157,26 @@ TEST(a_late_answer_is_only_told_where_it_belongs) {
             }
 }
 
+// The stick was away when the first page opened.
+TEST(a_size_that_was_not_known_is_counted_on_the_page_of_the_part) {
+    for (const bool lists : {true, false}) {
+        Shelves psp;
+        psp.restart().choose(byBoth).agree();
+        psp.settle();
+        psp.restart();
+        bool away = true;
+        psp.files.before = [&](std::string_view, const std::string& path) {
+            if (away && has(path, lists ? "/lists" : "/covers")) psp.files.failAt = psp.files.calls + 1;
+        };
+        psp.open();
+        const SavedRow first = lists ? gameLists : gameCovers, size = lists ? deleteLists : deleteCovers;
+        CHECK(psp.the(first).empty());
+        away = false;
+        psp.at(size).settle();
+        CHECK(has(psp.the(size), "KB") && psp.the(first) == psp.the(size) + " saved");
+    }
+}
+
 // ---- The switches
 
 TEST(each_switch_alone) {

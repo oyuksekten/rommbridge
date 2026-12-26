@@ -2038,7 +2038,8 @@ private:
     void open_covers(CoversPage::Of of = CoversPage::Of::Both) {
         own_.push_back(std::make_unique<CoversPage>(of, games_drive(), [this](CoversChoice choice) { choose_covers(choice); }));
         update_covers();
-        if (of == CoversPage::Of::Both) later([this] { count_used(); });
+        // Again for a part whose size isn't known: the stick can have been away.
+        if (of == CoversPage::Of::Both || !(of == CoversPage::Of::Lists ? listsHalf_ : coversHalf_).used) later([this] { count_used(); });
     }
     // Locks. For jobs: it can take a moment.
     void count_used() {
