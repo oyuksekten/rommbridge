@@ -5,6 +5,8 @@
 #include "demo_renderer.hpp"
 #include "version.hpp"
 #include "heartbeat.hpp"
+#include "session.hpp"
+#include "shared/ui/ps/tv_paint.hpp"
 
 #include <atomic>
 #include <pthread.h>
@@ -45,6 +47,10 @@ struct Frame {
 };
 
 constinit Screens screens(true);
+constinit rb::tv::Browser browser;
+constinit rb::tv::Session session;
+rb::tv::Request job;
+rb::tv::Answer answer;
 Buttons buttons;
 const char* last = "None yet";
 int pad = -1;
@@ -80,7 +86,9 @@ void poll(uint64_t now) {
         if (const auto* button = buttons.read(samples[i].buttons)) {
             redraw = 3;
             last = button->name;
-            if (screens.press(button->key)) close_app();
+            if (browser.active()) browser.press(button->key);
+            else if (button->key == Key::Triangle && browser.start(screens)) continue;
+            else if (screens.press(button->key)) close_app();
         }
     }
 }
@@ -90,20 +98,27 @@ ServerAddress target{};
 CheckResult reply{};
 std::atomic<bool> complete{false};
 
-void* request_version(void*) noexcept {
-    reply = heartbeat(target);
+bool libraryJob = false;
+void* request_server(void*) noexcept {
+    if (libraryJob) answer = session.perform(job);
+    else reply = heartbeat(target);
     complete.store(true, std::memory_order_release);
     return nullptr;
 }
 
-void update_server() {
+void update_server(unsigned now) {
     if (complete.exchange(false, std::memory_order_acquire)) {
-        screens.checked(reply);
+        if (libraryJob) browser.accept(answer, now);
+        else screens.checked(reply);
         redraw = 3;
     }
-    if (!screens.take_check(target)) return;
+    if (browser.tick(now)) redraw = 3;
+    if (browser.take(job, now)) libraryJob = true;
+    else if (screens.take_check(target)) libraryJob = false;
+    else return;
     pthread_t worker{};
-    if (pthread_create(&worker, nullptr, request_version, nullptr) == 0) pthread_detach(worker);
+    if (pthread_create(&worker, nullptr, request_server, nullptr) == 0) pthread_detach(worker);
+    else if (libraryJob) browser.worker_failed();
     else screens.checked({CheckState::Unavailable});
     redraw = 3;
 }
@@ -112,15 +127,16 @@ void frame(ps5::demo::Canvas& canvas) noexcept {
     const uint64_t now = sceKernelGetProcessTime();
     static unsigned previous = 0;
     const unsigned seconds = static_cast<unsigned>(now / 1'000'000);
-    if (seconds != previous && (screens.page() == Page::Settings || screens.running() >= 0)) redraw = 3;
+    if (seconds != previous && !browser.active() && (screens.page() == Page::Settings || screens.running() >= 0)) redraw = 3;
     screens.advance(seconds - previous);
     previous = seconds;
     poll(now);
-    update_server();
+    update_server(seconds);
     if (!redraw) return;
     --redraw;
     Canvas<Frame> output{{canvas}};
-    draw(output, screens, {"PS5", RB_VERSION, last, seconds});
+    if (browser.active()) rb::tv::draw_library(output, browser.view(), browser);
+    else draw(output, screens, {"PS5", RB_VERSION, last, seconds});
 }
 }  // namespace
 

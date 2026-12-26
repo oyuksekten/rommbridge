@@ -1,0 +1,361 @@
+#include "session.hpp"
+#include "heartbeat.hpp"
+
+#include <json-c/json.h>
+#include <algorithm>
+#include <climits>
+#include <cstdlib>
+
+extern "C" int sceRandomGetRandomNumber(void*, size_t);
+
+namespace rb::tv {
+namespace {
+using namespace std::literals;
+struct Response {
+    int status = 0;
+    json_object* root = nullptr;
+    ~Response() { json_object_put(root); }
+    void send(const preview::ServerAddress& server, const char* method, const char* path, const char* body,
+              const char* token, size_t limit = 16384) {
+        auto* data = static_cast<char*>(std::malloc(limit + 1));
+        if (!data) return;
+        size_t length = 0;
+        const auto result = preview::send_https(server, method, path, body, token, data, limit + 1, length);
+        status = result.status;
+        if (result.state == preview::CheckState::Ready && length) {
+            if (auto* decoder = json_tokener_new_ex(32)) {
+                // json-c 0.18 rejects non-ASCII display names in strict mode. Validate UTF-8 and
+                // require full consumption for library replies, as in the desktop client.
+                const int flags = token ? 0 : JSON_TOKENER_STRICT;
+                json_tokener_set_flags(decoder, flags | JSON_TOKENER_VALIDATE_UTF8);
+                auto* parsed = json_tokener_parse_ex(decoder, data, static_cast<int>(length));
+                if (json_tokener_get_error(decoder) == json_tokener_success && json_tokener_get_parse_end(decoder) == length)
+                    root = parsed;
+                else json_object_put(parsed);
+                json_tokener_free(decoder);
+            }
+        }
+        std::free(data);
+    }
+};
+
+json_object* field(json_object* parent, const char* name, json_type type) {
+    json_object* value = nullptr;
+    if (!json_object_is_type(parent, json_type_object) || !json_object_object_get_ex(parent, name, &value)) return nullptr;
+    return json_object_is_type(value, type) ? value : nullptr;
+}
+
+std::string_view string_value(json_object* value) {
+    if (!json_object_is_type(value, json_type_string)) return {};
+    const std::string_view text(json_object_get_string(value), json_object_get_string_len(value));
+    for (unsigned char ch : text) if (ch < 32 || ch == 127) return {};
+    return text;
+}
+
+std::string_view text(json_object* parent, const char* name) {
+    return string_value(field(parent, name, json_type_string));
+}
+
+int number(json_object* parent, const char* name) {
+    auto* value = field(parent, name, json_type_int);
+    if (!value) return -1;
+    const auto n = json_object_get_int64(value);
+    return n >= 0 && n <= INT_MAX ? int(n) : -1;
+}
+
+bool safe_code(std::string_view value, size_t max) {
+    return value.size() > 0 && value.size() <= max &&
+        value.find_first_not_of("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_-") == value.npos;
+}
+
+bool read_scopes(json_object* root) {
+    auto* scopes = field(root, "scopes", json_type_array);
+    if (!scopes || json_object_array_length(scopes) != 2) return false;
+    const auto one = string_value(json_object_array_get_idx(scopes, 0));
+    const auto two = string_value(json_object_array_get_idx(scopes, 1));
+    return (one == "platforms.read" && two == "roms.read") || (two == "platforms.read" && one == "roms.read");
+}
+
+void count_text(Label<40>& label, int count) {
+    label.format("%d game%s", count, count == 1 ? "" : "s");
+}
+
+bool shelves(json_object* array, bool ps5, Panel& panel) {
+    if (!json_object_is_type(array, json_type_array)) return false;
+    panel.kind = Kind::Home;
+    panel.title = "Your consoles";
+    int total = 0;
+    for (size_t i = 0; i < json_object_array_length(array); ++i) {
+        auto* item = json_object_array_get_idx(array, i);
+        const auto slug = text(item, "slug");
+        if (slug != "ps4" && (!ps5 || slug != "ps5")) continue;
+        Shelf shelf;
+        shelf.ps5 = slug == "ps5";
+        shelf.icon = shelf.ps5 ? "ps5"sv : "ps4"sv;
+        shelf.id = number(item, "id");
+        const auto count = number(item, "rom_count");
+        auto name = text(item, "display_name");
+        if (name.empty()) name = text(item, "name");
+        if (shelf.id < 1 || count < 0 || count > INT_MAX - total || name.empty()) return false;
+        for (const auto& other : panel.tiles)
+            if (shelf.id == other.id || shelf.ps5 == other.ps5) return false;
+        shelf.name = name.data();
+        count_text(shelf.detail, count);
+        total += count;
+        panel.tiles.add(shelf);
+    }
+    if (panel.tiles.size() == 2 && panel.tiles[0].ps5) std::swap(panel.tiles[0], panel.tiles[1]);
+    panel.detail.format("%d game%s", total, total == 1 ? "" : "s");
+    if (panel.tiles.empty()) panel.message = "No PS4 or PS5 games found. Refresh to check again.";
+    else panel.cursor = 0;
+    return true;
+}
+
+void size_text(Label<40>& out, uint64_t bytes) {
+    unsigned unit = 0;
+    const char* const names[] = {"B", "KB", "MB", "GB", "TB"};
+    uint64_t scale = 1;
+    while (unit < 4 && bytes / scale >= 1024) { ++unit; scale *= 1024; }
+    auto whole = static_cast<unsigned long long>(bytes / scale);
+    const auto fraction = unsigned(((bytes % scale) * 10 + scale / 2) / scale);
+    if (fraction == 10) ++whole;
+    if (!fraction || fraction == 10) out.format("%llu %s", whole, names[unit]);
+    else out.format("%llu.%u %s", whole, fraction, names[unit]);
+}
+
+bool is_package(std::string_view name) {
+    if (name.size() < 5) return false;
+    name.remove_prefix(name.size() - 4);
+    return name[0] == '.' && (name[1] == 'P' || name[1] == 'p') && (name[2] == 'K' || name[2] == 'k') &&
+           (name[3] == 'G' || name[3] == 'g');
+}
+
+bool game(json_object* item, const Query& query, Entry& entry, Panel* files = nullptr) {
+    entry.id = number(item, "id");
+    const auto slug = text(item, "platform_slug");
+    const int platform = number(item, "platform_id");
+    if (entry.id < 1 || platform < 1) return false;
+    if (slug == "ps4" && platform == query.ps4) entry.console = "PS4";
+    else if (slug == "ps5" && platform == query.ps5) entry.console = "PS5";
+    else return false;
+    auto name = text(item, "name");
+    if (name.empty()) name = text(item, "fs_name_no_ext");
+    if (name.empty()) name = text(item, "fs_name");
+    if (name.empty()) return false;
+    entry.name = name.data();
+    auto* missing = field(item, "missing_from_fs", json_type_boolean);
+    auto* array = field(item, "files", json_type_array);
+    if (!missing || !array) return false;
+    const int total = static_cast<int>(json_object_array_length(array));
+    if (files) {
+        if (files->first && files->first >= total) return false;
+        files->total = total;
+        files->cursor = total ? 0 : -1;
+    }
+    uint64_t sum = 0;
+    for (int i = 0; i < total; ++i) {
+        auto* file = json_object_array_get_idx(array, i);
+        const auto title = text(file, "file_name");
+        auto* size = field(file, "file_size_bytes", json_type_int);
+        auto* absent = field(file, "missing_from_fs", json_type_boolean);
+        if (title.empty() || !size || !absent || json_object_get_int64(size) < 0) return false;
+        const auto bytes = json_object_get_uint64(size);
+        Label<40> description;
+        if (json_object_get_boolean(missing) || json_object_get_boolean(absent)) description = "Missing";
+        else if (!is_package(title)) description = "Other file";
+        else {
+            if (bytes > INT64_MAX || bytes > UINT64_MAX - sum) return false;
+            sum += bytes;
+            size_text(description, bytes);
+        }
+        if (files && i >= files->first && files->rows.size() < 8) files->rows.add({title.data(), description.c_str()});
+    }
+    if (sum) size_text(entry.size, sum);
+    else entry.size = "No available package";
+    return true;
+}
+
+bool library(json_object* root, const Query& q, Panel& panel) {
+    auto* items = field(root, "items", json_type_array);
+    panel.kind = Kind::Library;
+    panel.first = q.offset;
+    panel.total = number(root, "total");
+    if (!items || panel.total < q.offset || (q.offset && panel.total == q.offset) ||
+        json_object_array_length(items) != size_t(std::min(8, panel.total - q.offset))) return false;
+    panel.detail.format("%d game%s", panel.total, panel.total == 1 ? "" : "s");
+    if (*q.search) panel.title.format("Search results for %s", q.search);
+    for (size_t i = 0; i < json_object_array_length(items); ++i) {
+        Entry entry;
+        if (!game(json_object_array_get_idx(items, i), q, entry)) return false;
+        for (const auto& other : panel.cells) if (entry.id == other.id) return false;
+        panel.cells.add(entry);
+    }
+    if (panel.cells.empty()) panel.message = "No games found.";
+    else panel.cursor = 0;
+    return true;
+}
+}  // namespace
+
+Answer Session::start(const Request& request) {
+    if (*token_ || !std::memchr(request.server.host, 0, sizeof request.server.host) ||
+        !preview::ServerAddress::valid(request.server.host)) return {};
+    server_ = request.server;
+    ps5_ = request.ps5;
+    if (!*installation_) {
+        unsigned char random[16]{};
+        if (sceRandomGetRandomNumber(random, sizeof random) != 0) return {};
+        for (size_t i = 0; i < sizeof random; ++i) std::snprintf(installation_ + 2 * i, 3, "%02x", unsigned(random[i]));
+    }
+    char body[360];
+    std::snprintf(body, sizeof body, R"({"client_device_identifier":"%s","client":"rommbridge","client_version":"0.1",)"
+        R"("name":"RomMBridge on %s","platform":"%s","requested_scopes":["platforms.read","roms.read"]})",
+        installation_, ps5_ ? "PS5" : "PS4", ps5_ ? "ps5" : "ps4");
+    Response response;
+    response.send(server_, "POST", "/api/auth/device/init", body, nullptr);
+    if (!response.status) return {Result::Offline};
+    if (response.status != 201 && response.status != 200) return {};
+    auto* root = response.root;
+    const auto user = text(root, "user_code"), device = text(root, "device_code");
+    Answer answer;
+    answer.interval = number(root, "interval");
+    answer.expires = number(root, "expires_in");
+    if (!safe_code(user, 32) || !safe_code(device, 128) || device.size() < 32 || user == device ||
+        answer.interval < 1 || answer.expires < 1 || answer.expires > 86400) return {};
+    char complete[96];
+    std::snprintf(complete, sizeof complete, "/pair/device?user_code=%s", user.data());
+    if (text(root, "verification_path") != "/pair/device" || text(root, "verification_path_complete") != complete)
+        return {};
+    std::memcpy(device_, device.data(), device.size() + 1);
+    answer.result = Result::Ok;
+    auto& panel = answer.panel;
+    panel.kind = Kind::Pairing;
+    panel.qr.format("https://%s%s", server_.host, complete);
+    FileRow page{"Open this page on a phone or computer", {}};
+    page.detail.format("https://%s/pair/device", server_.host);
+    panel.rows.add(page);
+    panel.rows.add({"Code", user.data()});
+    panel.message = "Waiting for approval";
+    panel.hint(Key::Back, "Cancel");
+    return answer;
+}
+
+Answer Session::poll() {
+    if (!*device_ || *token_) return {};
+    char body[160];
+    std::snprintf(body, sizeof body, R"({"device_code":"%s"})", device_);
+    Response response;
+    response.send(server_, "POST", "/api/auth/device/token", body, nullptr);
+    if (response.status == 429) return {Result::Slow};
+    if (!response.status || response.status >= 500) return {Result::Offline};
+    auto* root = response.root;
+    if (response.status == 400) {
+        const auto message = text(root, "detail");
+        if (message == "authorization_pending") return {Result::Pending};
+        if (message == "slow_down") return {Result::Slow};
+        if (message == "access_denied") return {Result::Denied};
+        if (message == "expired_token") return {Result::Expired};
+    }
+    if (response.status != 200) return {};
+    const auto token = text(root, "access_token");
+    const int id = number(root, "id");
+    if (id < 1 || !token.starts_with("rmm_") || !safe_code(token, 512) || text(root, "device_id").empty()) return {};
+    std::memcpy(token_, token.data(), token.size() + 1);
+    tokenId_ = id;
+    if (!read_scopes(root)) {
+        if (disconnect().result != Result::Ok) return {Result::RevokeFailed};
+        return {};
+    }
+    return {Result::Ok};
+}
+
+Answer Session::disconnect() {
+    bool revoked = true;
+    if (*token_) {
+        char path[64];
+        std::snprintf(path, sizeof path, "/api/client-tokens/%d", tokenId_);
+        Response response;
+        response.send(server_, "DELETE", path, nullptr, token_);
+        revoked = response.status == 200 || response.status == 204 || response.status == 401;
+    }
+    tokenId_ = 0;
+    std::memset(token_, 0, sizeof token_);
+    std::memset(device_, 0, sizeof device_);
+    server_ = {};
+    return {revoked ? Result::Ok : Result::RevokeFailed};
+}
+
+Answer Session::load(const Request& request) {
+    if (!*token_) return {Result::SignedOut};
+    const auto& q = request.query;
+    char path[512]{};
+    if (request.action == Action::Shelves) std::snprintf(path, sizeof path, "/api/platforms");
+    else {
+        if (q.ps4 < 0 || q.ps5 < 0 || (!q.ps4 && !q.ps5) || (!ps5_ && q.ps5)) return {};
+        if (request.action == Action::Details) {
+            if (request.game < 1 || request.firstFile < 0) return {};
+            std::snprintf(path, sizeof path, "/api/roms/%d", request.game);
+        } else {
+            if (q.offset < 0 || !std::memchr(q.search, 0, sizeof q.search)) return {};
+            char search[80]{};
+            int n = 0;
+            for (const char c : std::string_view(q.search)) {
+                if (c >= 'A' && c <= 'Z') search[n++] = c;
+                else if (c == ' ') { std::memcpy(search + n, "%20", 3); n += 3; }
+                else return {};
+            }
+            char extra[48]{};
+            if (q.ps4 && q.ps5) std::snprintf(extra, sizeof extra, "&platform_ids=%d", q.ps5);
+            std::snprintf(path, sizeof path, "/api/roms?with_files=true&with_char_index=false&with_rom_id_index=false"
+                "&with_provider_metadata=false&order_by=name&order_dir=%s&offset=%d&limit=8&platform_ids=%d%s%s%s",
+                q.reverse ? "desc" : "asc", q.offset, q.ps4 ? q.ps4 : q.ps5, extra, *search ? "&search_term=" : "", search);
+        }
+    }
+    Response response;
+    response.send(server_, "GET", path, nullptr, token_, 2 * 1024 * 1024);
+    if (response.status == 401) {
+        std::memset(token_, 0, sizeof token_);
+        tokenId_ = 0;
+        return {Result::SignedOut};
+    }
+    if (!response.status || response.status >= 500 || response.status == 429) return {Result::Retry};
+    if (response.status != 200) return {};
+    Answer answer;
+    auto& panel = answer.panel;
+    panel.bar = "Read-only library";
+    panel.who = server_.host;
+    if (request.action == Action::Shelves) {
+        if (!shelves(response.root, ps5_, panel)) return {};
+    } else if (request.action == Action::List) {
+        if (!library(response.root, q, panel)) return {};
+    } else {
+        Entry entry;
+        panel.kind = Kind::Game;
+        panel.first = request.firstFile;
+        if (!game(response.root, q, entry, &panel) || entry.id != request.game) return {};
+        panel.title = entry.name.c_str();
+        panel.detail = entry.size.c_str();
+        if (!panel.total) panel.message = "This game has no files.";
+        panel.hint(Key::Back, "Back");
+        if (panel.total > 8) panel.hint(Key::Next, "Page");
+    }
+    answer.result = Result::Ok;
+    return answer;
+}
+
+Answer Session::perform(const Request& request) {
+    switch (request.action) {
+        case Action::Start: return start(request);
+        case Action::Poll: {
+            auto answer = poll();
+            if (answer.result != Result::Pending && answer.result != Result::Slow && answer.result != Result::Offline)
+                std::memset(device_, 0, sizeof device_);
+            return answer;
+        }
+        case Action::Disconnect: return disconnect();
+        case Action::Shelves:
+        case Action::List:
+        case Action::Details: return load(request);
+        default: return {};
+    }
+}
+}  // namespace rb::tv

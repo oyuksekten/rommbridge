@@ -1,4 +1,4 @@
-// Offline PS4/PS5 preview. All library and transfer data is local to this session.
+// Sample library and simulated queue. Settings also offers a check before opening the separate read-only browser.
 #pragma once
 #include "server.hpp"
 #include <cstdint>

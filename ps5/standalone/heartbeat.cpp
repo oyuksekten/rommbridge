@@ -21,6 +21,7 @@ int sceHttp2CreateRequestWithURL(int, const char*, const char*, uint64_t);
 int sceHttp2DeleteRequest(int);
 int sceHttp2SetAutoRedirect(int, int);
 int sceHttp2SetTimeOut(int, unsigned);
+int sceHttp2AddRequestHeader(int, const char*, const char*, unsigned);
 int sceHttp2SendRequest(int, const void*, size_t);
 int sceHttp2GetStatusCode(int, int*);
 int sceHttp2ReadData(int, void*, size_t);
@@ -66,11 +67,16 @@ CheckResult read_version(const char* data, int size) {
 }
 }  // namespace
 
-CheckResult heartbeat(const ServerAddress& server) {
+CheckResult send_https(const ServerAddress& server, const char* method, const char* path, const char* body,
+                       const char* bearer, char* data, size_t capacity, size_t& used) {
+    used = 0;
     if (!std::memchr(server.host, 0, sizeof server.host) || !ServerAddress::valid(server.host))
         return {CheckState::BadReply};
-    char url[sizeof server.host + 32];
-    std::snprintf(url, sizeof url, "https://%s/api/heartbeat", server.host);
+    char url[1024];
+    const int length = std::snprintf(url, sizeof url, "https://%s%s", server.host, path);
+    if (length < 0 || static_cast<size_t>(length) >= sizeof url || !std::string_view(path).starts_with("/api/"))
+        return {CheckState::BadReply};
+    const size_t bytes = body ? std::strlen(body) : 0;
 
     // The network library lives for the application lifetime. Each request owns all other handles.
     static bool initialized = false;
@@ -81,22 +87,38 @@ CheckResult heartbeat(const ServerAddress& server) {
         (h.ssl = sceSslInit(256 * 1024)) < 0 ||
         (h.http = sceHttp2Init(h.pool, h.ssl, 256 * 1024, 1)) < 0 ||
         (h.agent = sceHttp2CreateTemplate(h.http, "RomMBridge/0.1", 3, 1)) < 0 ||
-        (h.request = sceHttp2CreateRequestWithURL(h.agent, "GET", url, 0)) < 0 ||
+        (h.request = sceHttp2CreateRequestWithURL(h.agent, method, url, bytes)) < 0 ||
         sceHttp2SetAutoRedirect(h.request, 0) != 0 || sceHttp2SetTimeOut(h.request, 10000000) != 0)
         return {CheckState::Unavailable};
+    if (body && sceHttp2AddRequestHeader(h.request, "Content-Type", "application/json", 0) != 0)
+        return {CheckState::Unavailable};
+    char authorization[544]{};
+    if (bearer) {
+        if (std::strlen(bearer) > 512 || std::strpbrk(bearer, "\r\n")) return {CheckState::BadReply};
+        std::snprintf(authorization, sizeof authorization, "Bearer %s", bearer);
+        if (sceHttp2AddRequestHeader(h.request, "Authorization", authorization, 0) != 0)
+            return {CheckState::Unavailable};
+    }
     int status = 0;
-    if (sceHttp2SendRequest(h.request, nullptr, 0) != 0 || sceHttp2GetStatusCode(h.request, &status) != 0)
+    if (sceHttp2SendRequest(h.request, body, bytes) != 0 || sceHttp2GetStatusCode(h.request, &status) != 0)
         return {CheckState::Failed};
     if (status >= 300 && status < 400) return {CheckState::Redirect};
-    if (status != 200) return {CheckState::HttpError, {}, status};
-    char data[16384 + 1];
-    size_t used = 0;
-    while (used < sizeof data) {
-        const int count = sceHttp2ReadData(h.request, data + used, sizeof data - used);
-        if (count < 0 || static_cast<size_t>(count) > sizeof data - used) return {CheckState::Failed};
-        if (!count) return read_version(data, static_cast<int>(used));
+    if (status > 400) return {CheckState::HttpError, {}, status};
+    while (used < capacity) {
+        const int count = sceHttp2ReadData(h.request, data + used, capacity - used);
+        if (count < 0 || static_cast<size_t>(count) > capacity - used) return {CheckState::Failed};
+        if (!count) return {CheckState::Ready, {}, status};
         used += count;
     }
     return {CheckState::TooLarge};
+}
+
+CheckResult heartbeat(const ServerAddress& server) {
+    char data[16384 + 1];
+    size_t used = 0;
+    const auto result = send_https(server, "GET", "/api/heartbeat", nullptr, nullptr, data, sizeof data, used);
+    if (result.state != CheckState::Ready) return result;
+    if (result.status != 200) return {CheckState::HttpError, {}, result.status};
+    return read_version(data, static_cast<int>(used));
 }
 }  // namespace rb::preview

@@ -1,0 +1,269 @@
+#include "browser.hpp"
+#include <algorithm>
+
+namespace rb::tv {
+using Button = preview::Key;
+
+bool Browser::start(const preview::Screens& screens) {
+    if (active_ || screens.page() != preview::Page::Settings || screens.in_menu() || screens.row() ||
+        screens.card() != preview::Card::None || screens.check().state != preview::CheckState::Ready) return false;
+    *this = {};
+    active_ = true;
+    panel_.title = "Pair with RomM";
+    panel_.who = screens.server().host;
+    submit({Action::Start, screens.server(), screens.consoles() == 2});
+    return true;
+}
+
+void Browser::submit(Request request) {
+    request_ = request;
+    queued_ = true;
+    if (request.action != Action::Poll) panel_.message =
+        request.action == Action::Disconnect ? "Disconnecting..." : "Contacting RomM...";
+}
+
+bool Browser::take(Request& request, uint64_t now) {
+    if (!queued_) return false;
+    if (request_.action == Action::Start) started_ = now;
+    request = request_;
+    queued_ = false;
+    sent_ = true;
+    return true;
+}
+
+void Browser::end(const char* message) {
+    *this = {};
+    if (!message) return;
+    active_ = true;
+    panel_.title = "RomM server";
+    panel_.message = message;
+    panel_.hint(Key::Back, "Settings");
+}
+
+void Browser::leave() {
+    cancelling_ = true;
+    panel_ = {};
+    panel_.title = "RomM server";
+    panel_.message = "Disconnecting...";
+    if (!sent_) submit({Action::Disconnect});
+}
+
+void Browser::home() {
+    panel_ = home_;
+    query_ = {};
+    list_ = {};
+}
+
+void Browser::browse(Query query) {
+    Request job{Action::List};
+    job.query = query;
+    submit(job);
+}
+
+void Browser::files(int first) {
+    const auto& page = panel_.kind == Kind::Game ? list_ : panel_;
+    const auto& entry = page.cells[page.cursor];
+    Request job{Action::Details};
+    job.game = entry.id;
+    job.firstFile = first;
+    job.query = query_;
+    if (std::string_view(entry.console) == "PS4") job.query.ps5 = 0;
+    else job.query.ps4 = 0;
+    submit(job);
+}
+
+bool Browser::tick(uint64_t now) {
+    if (!active_ || panel_.kind != Kind::Pairing) return false;
+    if (now >= expires_) {
+        expired_ = true;
+        leave();
+        panel_.message = "The code expired.";
+        return true;
+    }
+    if (!busy() && now >= nextPoll_) {
+        submit({Action::Poll});
+        return true;
+    }
+    return false;
+}
+
+void Browser::worker_failed() {
+    // No worker is running. Keep the signed-in session available for a disconnect retry.
+    sent_ = queued_ = false;
+    if (request_.action == Action::Start) return end("Could not start pairing.");
+    if (request_.action == Action::Disconnect) {
+        panel_.message = "Could not start sign-out. Press Cross to retry.";
+        return;
+    }
+    if (request_.action == Action::Poll) nextPoll_ += interval_;
+    panel_.message = "Could not start the network request.";
+}
+
+void Browser::accept(const Answer& reply, uint64_t now) {
+    if (!sent_) return;
+    sent_ = false;
+    const auto action = request_.action;
+    if (action == Action::Disconnect) {
+        if (reply.result != Result::Ok) return end("Local session cleared. Revoke this device in RomM.");
+        return end(expired_ ? "The code expired. Pair again." : nullptr);
+    }
+    if (reply.result == Result::RevokeFailed) return end("Check this device in RomM and revoke its access.");
+    if (cancelling_) return submit({Action::Disconnect});
+    if (reply.result == Result::SignedOut) return end("RomM signed you out. Pair again.");
+    if (action == Action::Start || action == Action::Poll) {
+        if (reply.result == Result::Denied) return end("Pairing was declined.");
+        if (reply.result == Result::Expired) return end("The code expired. Pair again.");
+        if (action == Action::Poll && (reply.result == Result::Pending || reply.result == Result::Slow ||
+                                      reply.result == Result::Offline)) {
+            if (reply.result == Result::Slow) interval_ += 5;
+            nextPoll_ = now + interval_;
+            panel_.message = reply.result == Result::Offline ? "Waiting for the server" : "Waiting for approval";
+            return;
+        }
+        if (reply.result != Result::Ok) return end("Could not pair with this RomM server.");
+        if (action == Action::Start) {
+            interval_ = reply.interval;
+            expires_ = started_ + reply.expires;
+            nextPoll_ = now + interval_;
+            panel_ = reply.panel;
+            return;
+        }
+        if (now >= expires_) { expired_ = true; return leave(); }
+        signedIn_ = true;
+        panel_ = {};
+        panel_.title = "Your consoles";
+        panel_.hint(Key::Back, "Disconnect");
+        panel_.hint(Key::Ok, "Retry");
+        return submit({Action::Shelves});
+    }
+
+    if (reply.result != Result::Ok) {
+        panel_.message = reply.result == Result::Retry ? "Could not reach RomM. Try again." : "Could not read this page.";
+        return;
+    }
+    if (action == Action::Shelves) {
+        home_ = reply.panel;
+        home_.hint(Key::Back, "Disconnect");
+        if (home_.tiles.empty()) home_.hint(Key::Ok, "Refresh");
+        else {
+            home_.hint(Key::Search, "Search all");
+            home_.hint(Key::Ok, "Open");
+        }
+        return home();
+    }
+    if (action == Action::List) {
+        panel_ = reply.panel;
+        query_ = request_.query;
+        if (panel_.title.empty()) panel_.title = home_.tiles[home_.cursor].name.c_str();
+        panel_.hint(Key::Back, "Home");
+        panel_.hint(Key::Search, "Search");
+        panel_.hint(Key::Sort, query_.reverse ? "A-Z" : "Z-A");
+        if (panel_.total > 8) panel_.hint(Key::Next, "Page");
+        if (panel_.cursor >= 0) panel_.hint(Key::Ok, "Open");
+    } else if (action == Action::Details) {
+        if (panel_.kind == Kind::Library) {
+            list_ = panel_;
+            list_.message = {};
+        }
+        panel_ = reply.panel;
+    }
+}
+
+void Browser::press(Button button) {
+    if (!active_) return;
+    if (cancelling_) {
+        if (!busy() && button == Button::Cross) submit({Action::Disconnect});
+        return;
+    }
+    if (busy()) {
+        if (button == Button::Circle && !signedIn_) leave();
+        return;
+    }
+    if (!signedIn_) {
+        if (button == Button::Circle) {
+            if (panel_.kind == Kind::Pairing) leave();
+            else end(nullptr);
+        }
+        return;
+    }
+    if (confirm_) {
+        if (button == Button::Square) return leave();
+        if (button == Button::Circle || button == Button::Cross) {
+            confirm_ = false;
+            panel_ = beforeConfirm_;
+        }
+        return;
+    }
+    if (panel_.keyboard) {
+        if (button == Button::Circle) panel_.keyboard.reset();
+        else if (button == Button::Options) {
+            panel_.keyboard.reset();
+            Query q = query_;
+            if (panel_.kind == Kind::Home) {
+                if (!*draft_) return;
+                for (const auto& tile : home_.tiles) (tile.ps5 ? q.ps5 : q.ps4) = tile.id;
+            }
+            if (!*draft_ && q.ps4 && q.ps5) return home();
+            q.offset = 0;
+            std::memcpy(q.search, draft_, sizeof draft_);
+            browse(q);
+        } else preview::edit_search(button, draft_, option_);
+        return;
+    }
+    if (button == Button::Circle) {
+        if (panel_.kind == Kind::Game) panel_ = list_;
+        else if (panel_.kind == Kind::Library) home();
+        else {
+            beforeConfirm_ = panel_;
+            confirm_ = true;
+            panel_ = {};
+            panel_.title = "Disconnect from RomM?";
+            panel_.message = "This ends your session. You can pair again in Settings.";
+            panel_.hint(Key::Back, "Cancel");
+            panel_.hint(Key::Select, "Disconnect");
+        }
+        return;
+    }
+    if (panel_.kind == Kind::Rows || (panel_.kind == Kind::Home && panel_.tiles.empty())) {
+        if (button == Button::Cross) submit({Action::Shelves});
+        return;
+    }
+    if (button == Button::Triangle && (panel_.kind == Kind::Home || panel_.kind == Kind::Library)) {
+        option_ = 0;
+        std::memcpy(draft_, query_.search, sizeof draft_);
+        panel_.keyboard = KeyboardTitle{panel_.kind == Kind::Home || (query_.ps4 && query_.ps5) ? "Search all" : "Search"};
+        return;
+    }
+    auto& cursor = panel_.cursor;
+    if (panel_.kind == Kind::Home) {
+        if (button == Button::Left && cursor > 0) --cursor;
+        if (button == Button::Right && cursor + 1 < panel_.tiles.size()) ++cursor;
+        home_.cursor = cursor;
+        if (button == Button::Cross) {
+            Query q;
+            const auto& shelf = panel_.tiles[cursor];
+            (shelf.ps5 ? q.ps5 : q.ps4) = shelf.id;
+            return browse(q);
+        }
+    } else if (panel_.kind == Kind::Library || panel_.kind == Kind::Game) {
+        const bool game = panel_.kind == Kind::Game;
+        const int count = game ? panel_.rows.size() : panel_.cells.size();
+        if (button == Button::Up && cursor > 0) --cursor;
+        if (button == Button::Down && cursor + 1 < count) ++cursor;
+        if ((button == Button::L1 && panel_.first) || (button == Button::R1 && panel_.total - panel_.first > 8)) {
+            const int first = panel_.first + (button == Button::R1 ? 8 : -8);
+            if (game) return files(first);
+            auto q = query_;
+            q.offset = first;
+            return browse(q);
+        }
+        if (!game && button == Button::Sort) {
+            auto q = query_;
+            q.reverse = !q.reverse;
+            q.offset = 0;
+            return browse(q);
+        }
+        if (!game && button == Button::Cross && cursor >= 0) files(0);
+    }
+}
+}  // namespace rb::tv

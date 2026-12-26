@@ -23,8 +23,9 @@ case "${1:-starter}" in
     standalone)
         name=RomMBridgeStandalone
         folder=ps5/standalone
-        files=(ps5/standalone/{main.cpp,buttons.hpp,canvas.hpp,heartbeat.cpp,heartbeat.hpp}
-               shared/ui/ps/{preview.cpp,preview.hpp,preview_draw.hpp,server.hpp} core/include/rb/romm_version.hpp)
+        files=(ps5/standalone/{main.cpp,buttons.hpp,canvas.hpp,heartbeat.cpp,heartbeat.hpp,session.cpp,session.hpp}
+               shared/ui/ps/{preview.cpp,preview.hpp,preview_draw.hpp,server.hpp,browser.hpp,browser.cpp,tv_paint.hpp}
+               shared/qrcodegen/{qrcodegen.c,qrcodegen.h} core/include/rb/{romm_version.hpp,view_keys.hpp})
         ;;
     *) exit 2 ;;
 esac
@@ -46,6 +47,7 @@ if [ "$folder" = ps5/standalone ]; then
     cp -R /tmp/json/include/json-c src/
     cp /tmp/json/lib/libjson-c.a .
     export APP_STATIC_ARCHIVES=libjson-c.a
+    export APP_DEFINITIONS=NDEBUG
     python3 "$repo/$folder/make-fonts.py" "$repo/shared/fonts" "src/$folder/fonts.hpp"
 else
     mkdir -p ~/.fonts
@@ -59,7 +61,7 @@ rsvg-convert -w 512 -h 512 -b '#11151B' /tmp/icon.svg -o sce_sys/icon0.png
 # The boilerplate wants a version of one digit first, installed games have two: ours goes into the finished folder.
 sed 's/"contentVersion": "0/"contentVersion": "/' "$repo/$folder/param.json" > sce_sys/param.json
 
-APP_ASSETS= APP_INCLUDE_PATHS=src USE_CCACHE=0 BUILD_JOBS=4 bash tools/build.sh > /tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
+APP_ASSETS= APP_INCLUDE_PATHS="src src/shared/qrcodegen" USE_CCACHE=0 BUILD_JOBS=4 bash tools/build.sh > /tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
 if grep -E 'src/(ps5|core|shared)/.*warning:' /tmp/build.log; then exit 1; fi
 cp "$repo/$folder/param.json" "dist/$title/sce_sys/param.json"
 

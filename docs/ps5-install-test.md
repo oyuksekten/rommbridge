@@ -4,14 +4,14 @@
 
 Build with `bash ps5/build.sh standalone` from Git Bash. The output is `out/ps5/RomMBridgeStandalone.pkg`.
 The default build and `all` still make the three earlier test programs below. The two packages share the test title ID
-`PPSA97512` and content ID. The preview uses version `01.000.004` and the name **RomMBridge preview**.
+`PPSA97512` and content ID. The preview uses version `01.000.005` and the name **RomMBridge preview**.
 Installing it would target the existing test tile. Whether the console accepts it as an update is untested.
 
 The package starts its own screen and controller loop in `ps5/standalone/main.cpp`. The shared code in
 `shared/ui/ps/preview*` uses sample games and keeps choices in memory. The PS4 mode has PS4 samples only.
-There is no PS4 executable yet. The preview needs no helper or RomM account. It uses the network only when
-the player requests the server check in Settings. The preview does not read installed games, download games
-or perform installations. Its font covers printable ASCII.
+There is no PS4 executable yet. The preview opens without a helper, network access or account.
+Settings offers an optional version check and read-only RomM session. The sample queue stays separate.
+The preview does not read installed games, download games or perform installations.
 
 The TV layout uses the PS3 measurements at 1.5 times their original size. The on-screen keyboard searches the
 sample titles. The preview simulates 256 MB per second while open. Each game comes with a 1 GB update selected
@@ -34,7 +34,41 @@ A compatible version leaves the sample library in place. The check never starts 
 The standalone build reuses the pinned json-c source under `build/ps5-libs-src/`. It compiles a separate
 copy for this package with thread-local storage and locale switching disabled. Only one worker parses JSON.
 
+### Pair and browse
+
+After a successful version check, leave **RomM server** focused and press Triangle. The app requests
+`platforms.read` and `roms.read`. It uses a fresh random device identifier per launch. Approve the short
+code on the intended RomM server, or press Circle to cancel. Check the server address before approval.
+The QR link uses the entered HTTPS host and RomM's device approval page. The worker keeps the device code
+and token separate from the screen. It follows the server's polling interval, backoff and expiry.
+
+- Choose a shelf with Cross. PS5 mode can show PS4 and PS5 games. PS4 mode in the PC test only shows PS4.
+- Triangle searches the current shelf, or all supported shelves from Home. Use Options to submit the search.
+  R3 reverses the sort order. L1 and R1 move between pages of eight games or files.
+- Open a game with Cross. The total counts available single-file packages. The list also shows missing files
+  and other file types. The preview never requests their contents. Circle goes back and keeps your place.
+- Circle on the connected Home screen opens the disconnect question. Square confirms, Circle cancels.
+  Disconnect clears local access and asks RomM to revoke the session token. Cancelling during an approval
+  request also tries to revoke a token returned by that request.
+- If the app closes unexpectedly, the connection is lost during sign-out or revocation fails, check the
+  device in RomM and revoke any remaining token there. Pair again on the next launch. A new launch may
+  add a separate device to RomM. The app does not persist an account or install identifier.
+
+The standalone client in `ps5/standalone/session.cpp` uses a single network worker and bounded messages.
+Pairing replies are limited to 16 KiB and library replies to 2 MiB. The shared browser and controller code
+is in `shared/ui/ps/browser.*`. The standalone client and PC reference client both use `tv_paint.hpp`.
+The current font substitutes a question mark for characters outside printable ASCII.
+
 ### PC checks
+
+- Run `bash tests/ps_session_frames.sh` in Git Bash with both local Docker images below. It runs the
+  standalone controller and session tests, then writes ten PNGs under `out/ps5/native-library/`.
+  It also links the actual standalone entry point and its worker thread on the PC. Simulated pad events
+  drive a second pass through the PS5 screens and compare ten frames pixel for pixel, including the
+  return to Settings. The fixture substitutes the pad, clock, drawing, HTTP and random-number APIs. Only a temporary loopback server
+  receives HTTPS requests. The approval is simulated, and the QR code is only for that fixture.
+- `bash tests/run.sh ps_session` in the host test image covers both console modes, retries, expiry during
+  a request, cancellation during approval, extra permissions, malformed replies and revocation failures.
 
 - `bash tests/run.sh ps_preview` in the host test image checks navigation, held buttons, duplicate entries, removal
   and the method saved with each choice. It also checks entering, editing and cancelling a server address.
@@ -57,17 +91,18 @@ copy for this package with thread-local storage and locale switching disabled. O
    controller in Settings. Switch to Save first, then choose whether to keep packages. Earlier entries keep their method.
 6. Confirm that the version check works with a test server and a valid certificate and fails on an untrusted
    certificate. Check the timeout and redirect behaviour. The PC tests cannot verify the native API or TLS settings.
-7. Circle from the Home tile grid opens the menu, then Circle with Home focused closes the app. Reopen it three times.
+7. Once HTTPS behaviour is confirmed, use a test account to check pairing, cancellation, browsing and
+   disconnect. Check that RomM revoked the token. Do not share a live QR screenshot or pairing code.
+8. Circle from the Home tile grid opens the menu, then Circle with Home focused closes the app. Reopen it three times.
    The queue and Installed should start empty. Check a return from the system menu with Circle held.
 
-This test checks direct startup, input, drawing and an optional version request. It cannot establish what caused the earlier crash or verify
-the workaround in `f4609ab`. Pairing, real library data and background work need separate tests.
+These checks cannot establish the cause of the earlier crash or verify the workaround in `f4609ab`.
+Background work and actual downloads remain separate from this preview.
 
 ## Read-only TV library on the PC
 
-This is a separate test of the PS4 and PS5 screens. The PC uses the existing RomM client with curl,
-json-c and C++ exceptions. The standalone package only checks the version. It still needs device pairing,
-authenticated requests and library browsing with the native network API.
+This is a reference test of the PS4 and PS5 screens using the existing RomM client with curl, json-c
+and C++ exceptions. The standalone test above uses the native request code with PC substitutes for SDK calls.
 
 Run `bash tests/tv_library_frames.sh` in Git Bash with the local `rb-ps5-starter:1` and `sb-hosttest:local`
 images. Both containers run with external networking disabled. The second one starts a temporary RomM

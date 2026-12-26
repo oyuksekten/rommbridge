@@ -1,5 +1,6 @@
 #pragma once
 #include "rb/console.hpp"
+#include "rb/view_keys.hpp"
 #include "rb/cover_counts.hpp"
 #include "rb/files.hpp"
 #include "rb/http.hpp"
@@ -15,13 +16,6 @@
 #include <vector>
 
 namespace rb {
-
-// Select is Square, Search is Triangle, Downloads is Start, Previous and Next (a page, or 5 rows of a list) are L1 and R1,
-// PreviousLetter and NextLetter are L2 and R2, ChangeView is the Select button, Sort is R3. View::keys says what each one
-// does now. Without a menu, so on a PSP: L and R are PreviousTab and NextTab where View::keys has NextTab, else Previous and
-// Next. Left and Right go to another letter in a library.
-enum class Key { Up, Down, Left, Right, Ok, Back, Select, Search, Downloads, Previous, Next, PreviousLetter, NextLetter,
-                 ChangeView, Sort, PreviousTab, NextTab };
 
 enum class Tick { None, Off, On };
 enum class RowKind { Plain, Heading, Fact, Button };  // the cursor is never on a Heading or Fact
@@ -76,9 +70,6 @@ struct Keyboard {
     std::string title, text;  // text: what is already filled in
     bool operator==(const Keyboard&) const = default;
 };
-// How the page is laid out. Card: a panel over the page in View::under, with a title, rows and keys. Room: the games that may
-// be deleted, only on a PSP.
-enum class Kind { Rows, Pairing, Home, Library, Game, Downloads, Card, Room };
 // All there is to draw. It holds only what fits on the screen, and never the token or the device code.
 struct View {
     Kind kind = Kind::Rows;

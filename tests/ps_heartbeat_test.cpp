@@ -72,6 +72,10 @@ int sceHttp2SetTimeOut(int id, unsigned timeout) {
     mock.timeout = true;
     return mock.result();
 }
+int sceHttp2AddRequestHeader(int, const char*, const char*, unsigned) {
+    CHECK(false);  // A version check never sends credentials or a JSON body.
+    return -1;
+}
 int sceHttp2SendRequest(int id, const void* payload, size_t bytes) {
     CHECK(id == 5 && !payload && !bytes && mock.redirectsOff && mock.timeout);
     if (mock.local) {
