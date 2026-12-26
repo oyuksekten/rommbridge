@@ -62,7 +62,7 @@ public:
                       const std::vector<int>& unread = {});
     // To be called once all of the console was read, and before since. Replaces damaged files by what is good in them. When a newer
     // record can have been lost, `since` is forgotten before that, on the drive too, so that it doesn't count at the next start either.
-    // Without damage it does nothing.
+    // That is also done, once, for a file that can't be read now. It stays, because it can be good. Without either it does nothing.
     Result mend(const std::string& origin, int console);
     // The server has only these. The others go from the drive with what is written later.
     void keep_only(const std::string& origin, int console, const std::vector<int>& ids);
@@ -82,6 +82,8 @@ public:
 private:
     std::optional<std::string> read_whole(const std::string& path, char kind);
     Result write_whole(const std::string& path, char kind, std::string content);
+    bool gaps_are_known(const std::string& origin, const std::string& shelf);
+    std::string unread_parts(const std::string& origin, const std::string& shelf);
     std::string order_path(const std::string& origin, int console, Sort) const;
 
     Lock lock_;

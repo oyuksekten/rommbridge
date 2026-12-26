@@ -218,11 +218,13 @@ bool Parts::read_part(Shelf& shelf, Part& part) {
         return true;
     }
     const size_t before = shelf.records.size();
+    const bool gaps = shelf.gaps;
     if (!read_list(shelf, part)) {
         shelf.records.resize(before);
         if (away()) return false;
         if (!scan(shelf, part)) {
             shelf.records.resize(before);
+            shelf.gaps = gaps;
             return skip_part(shelf);
         }
         // Only the newest one of each kind goes on.
@@ -243,7 +245,7 @@ bool Parts::skip_part(Shelf& shelf) {
     if (away()) return false;
     Part& part = shelf.parts[shelf.next++];
     part.records = part.empty = 0;
-    shelf.gaps = part.broken = true;
+    part.unread = true;
     for (Part& one : shelf.parts) one.open.reset();
     return true;
 }
@@ -436,6 +438,13 @@ std::vector<std::optional<std::string>> Parts::read_all(const std::string& origi
         }
     }
     return all;
+}
+
+std::vector<uint32_t> Parts::unread(const std::string& origin, const std::string& name) {
+    std::vector<uint32_t> numbers;
+    for (const Part& part : shelf_of(origin, name).parts)
+        if (part.unread) numbers.push_back(part.number);
+    return numbers;
 }
 
 bool Parts::is_broken(const std::string& origin, const std::string& name) {

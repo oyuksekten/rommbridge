@@ -91,10 +91,12 @@ public:
     uint32_t version_of(const std::string& origin, const std::string& name, uint32_t record);
     // Reads those that are saved, in whichever version, with as few reads as there can be. In the same order.
     std::vector<std::optional<std::string>> read_all(const std::string& origin, const std::string& name, const std::vector<uint32_t>& records);
-    // Whether some record may be missing while an older one of the same name is still here, because a part is damaged or can't be
-    // read. Not for the end of a part that a power loss has cut: what came later isn't there either.
+    // Whether some record may be missing while an older one of the same name is still here, because a part is damaged. Not for the
+    // end of a part that a power loss has cut: what came later isn't there either.
     bool has_gaps(const std::string& origin, const std::string& name) { return shelf_of(origin, name).gaps; }
-    // Whether a part is damaged or can't be read, also at its end.
+    // The same for parts that can't be read now, by number. They can be good, and then they are here again at another start.
+    std::vector<uint32_t> unread(const std::string& origin, const std::string& name);
+    // Whether a part is damaged, also at its end.
     bool is_broken(const std::string& origin, const std::string& name);
     // Saves what is good in such parts once more, deletes them, and then nothing is broken and there are no gaps. Of a record that can't
     // be read an empty one stays, so that no older one takes its place at the next start. False when a part has to stay for now.
@@ -140,6 +142,7 @@ private:
         uint32_t empty = 0;    // so many of them
         std::optional<int> open = {};  // its row, when more can be added
         bool broken = false;           // see is_broken
+        bool unread = false;           // it can't be read since the start of the app
     };
     struct Shelf {
         std::string start;  // of the parts' paths

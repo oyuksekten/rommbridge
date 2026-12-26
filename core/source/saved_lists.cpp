@@ -14,6 +14,7 @@ namespace {
 
 constexpr uint8_t formatVersion = 1;
 constexpr uint32_t sinceName = 0;  // the record with `since`. No game has this id
+constexpr char beforeUnread = '@';  // behind `since`, before the number of each part that couldn't be read then
 constexpr std::string_view unknown = "-";  // takes the place of a `since` that no longer counts
 constexpr const char icons[] = "icons";
 constexpr uint32_t iconVersion = 1;
@@ -276,9 +277,26 @@ bool SavedLists::holds(const std::string& origin, int console, int game) {
 std::string SavedLists::since(const std::string& origin, int console) {
     const std::lock_guard<Lock> guard(lock_);
     const std::string shelf = std::to_string(console);
-    if (parts_.has_gaps(origin, shelf)) return {};
+    if (!gaps_are_known(origin, shelf)) return {};
     const auto found = parts_.read_all(origin, shelf, {sinceName});
-    return found[0] && *found[0] != unknown ? *found[0] : "";
+    const std::string since = found[0] ? found[0]->substr(0, found[0]->find(beforeUnread)) : "";
+    return since != unknown ? since : "";
+}
+// Whether what is hidden doesn't matter for `since`. A part that can't be read doesn't once `since` was forgotten because of it: from
+// then on all games were read again, and what was in that part is saved in a later one.
+bool SavedLists::gaps_are_known(const std::string& origin, const std::string& shelf) {
+    if (parts_.has_gaps(origin, shelf)) return false;
+    const std::string unread = unread_parts(origin, shelf);
+    if (unread.empty()) return true;
+    const auto found = parts_.read_all(origin, shelf, {sinceName});
+    const size_t at = found[0] ? found[0]->find(beforeUnread) : std::string::npos;
+    return at != std::string::npos && found[0]->substr(at) == unread;
+}
+// As it is behind `since` in its record. Empty when all can be read.
+std::string SavedLists::unread_parts(const std::string& origin, const std::string& shelf) {
+    std::string text;
+    for (const uint32_t part : parts_.unread(origin, shelf)) text += beforeUnread + std::to_string(part);
+    return text;
 }
 
 std::vector<std::optional<Rom>> SavedLists::games(const std::string& origin, int console, const std::vector<int>& ids) {
@@ -312,19 +330,23 @@ SavedLists::Result SavedLists::save_games(const std::string& origin, int console
     const std::lock_guard<Lock> guard(lock_);
     // The last, so that it is never there without the games. With gaps it can't be true: another program has damaged the files since
     // the changes were first asked for.
-    if (!since.empty() && !parts_.has_gaps(origin, shelf)) records.push_back({key_for(sinceName, since), since});
+    if (!since.empty() && gaps_are_known(origin, shelf)) {
+        std::string text = since + unread_parts(origin, shelf);
+        const Parts::Key key = key_for(sinceName, text);
+        records.push_back({key, std::move(text)});
+    }
     return records.empty() ? Result::Ok : parts_.save_all(origin, shelf, records, 0);
 }
 
 SavedLists::Result SavedLists::mend(const std::string& origin, int console) {
     const std::string shelf = std::to_string(console);
     const std::lock_guard<Lock> guard(lock_);
-    if (!parts_.is_broken(origin, shelf)) return Result::Ok;
-    if (parts_.has_gaps(origin, shelf)) {
-        const std::string none(unknown);
+    const bool broken = parts_.is_broken(origin, shelf);
+    if (!gaps_are_known(origin, shelf)) {
+        const std::string none = std::string(unknown) + unread_parts(origin, shelf);
         if (const Result result = parts_.save_all(origin, shelf, {{key_for(sinceName, none), none}}, 0); result != Result::Ok) return result;
     }
-    return parts_.mend(origin, shelf) ? Result::Ok : Result::Failed;
+    return !broken || parts_.mend(origin, shelf) ? Result::Ok : Result::Failed;
 }
 
 void SavedLists::keep_only(const std::string& origin, int console, const std::vector<int>& ids) {

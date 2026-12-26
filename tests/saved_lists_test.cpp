@@ -301,6 +301,49 @@ TEST(damage_is_noted_and_mended_once) {
     }
 }
 
+// One that only can't be read now isn't damaged. It stays, and what was in it is read again once, not at each start.
+TEST(a_part_that_can_not_be_read_for_a_while) {
+    Lists drive;
+    drive.save({game(1), game(2)}, "a");
+    for (int i = 10; i < 400; i += 10) {
+        std::vector<Rom> some;
+        for (int j = i; j < i + 10; ++j) some.push_back(game(j, 1, 100));
+        if (i == 200) some.push_back(game(1, 2));
+        drive.save(some, i == 390 ? "z" : "");
+    }
+    std::string away;  // the end of the file's name
+    drive.files.before = [&](std::string_view, const std::string& path) {
+        if (!away.empty() && path.ends_with(away)) drive.files.failAt = drive.files.calls + 1;
+    };
+    const auto parts = [&] { return std::ranges::count_if(drive.files.files, [](const auto& file) { return file.first.ends_with(".games"); }); };
+    const auto all = parts();
+    CHECK(all >= 3 && drive.since() == "z");
+    away = "10-2.games";
+    drive.start();
+    CHECK(drive.since().empty() && drive.holds(game(1)));  // the older one
+    CHECK(drive.save({game(3)}, "y") == Result::Ok && drive.since().empty());  // too early
+    CHECK(drive.lists->mend(home, 10) == Result::Ok && drive.since().empty() && parts() == all);
+    // All games are read again.
+    CHECK(drive.save({game(1, 2)}, "b") == Result::Ok && drive.since() == "b");
+    for (int i = 0; i < 3; ++i) {
+        drive.start();
+        CHECK(drive.since() == "b" && drive.holds(game(1, 2)));
+        const int calls = drive.files.calls;
+        CHECK(drive.lists->mend(home, 10) == Result::Ok && drive.files.calls <= calls + 1);
+    }
+    CHECK(drive.save({game(4)}, "c") == Result::Ok);
+    drive.start();
+    CHECK(drive.since() == "c" && drive.holds(game(4)));
+    // Another one: that is a new gap.
+    away = "10-1.games";
+    drive.start();
+    CHECK(drive.since().empty());
+    // It can be read again, and the newer ones still count.
+    away.clear();
+    drive.start();
+    CHECK(drive.since() == "c" && parts() == all && drive.holds(game(2)) && drive.holds(game(1, 2)) && drive.holds(game(195, 1, 100)));
+}
+
 TEST(mending_through_failures_and_power_losses) {
     for (const bool power : {false, true}) {
         for (int at = 1; at < 40; ++at) {
