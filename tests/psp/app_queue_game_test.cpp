@@ -188,6 +188,25 @@ TEST(a_finished_game_that_is_not_on_the_stick) {
     }
 }
 
+// The network comes back while the stick is out, so the look that comes with the server's answer proves nothing.
+TEST(a_look_without_the_stick_changes_nothing) {
+    Psp psp;
+    psp.start();
+    psp.download_one("Alpha").download();
+    psp.files.files.erase("ms0:/ISO/Alpha.iso");
+    start_offline(psp, false);
+    open(psp, "Alpha");
+    CHECK(!shows(psp, "On this PSP"));
+    psp.files.losePowerAt = psp.files.calls + 1;
+    psp.site.nets.clear();
+    psp.app->network_back();
+    psp.settle();
+    CHECK(!shows(psp, "On this PSP"));
+    psp.files.restart();
+    psp.pass(3);
+    CHECK(!shows(psp, "On this PSP") && shows(psp, "Download"));
+}
+
 // It finished while no list was open, and its file is gone when the page opens.
 TEST(finished_under_home_and_gone_from_the_stick) {
     Psp psp;

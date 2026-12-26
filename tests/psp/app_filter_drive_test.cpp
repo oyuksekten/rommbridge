@@ -71,6 +71,24 @@ TEST(out_after_the_walk) {
     }
 }
 
+// Without the stick every file seems to exist, so what is in the rows by then stays as it was.
+TEST(paging_while_it_is_out_marks_nothing) {
+    for (const char* slug : {"psp", "snes"}) {
+        Pulled psp(slug);
+        psp.filter().set("On this PSP").set("On this PSP").show();
+        const auto marked = [&] { return std::ranges::any_of(psp.view().cells, &Cell::onThisPs3); };
+        CHECK(!marked());
+        psp.pull();
+        for (int i = 0; i < 8; ++i) {
+            psp.press(Key::Next);
+            CHECK(!marked());
+        }
+        psp.put_back();
+        psp.pass(30);
+        CHECK(!marked() && psp.view().detail == "Not on this PSP: 99 games");
+    }
+}
+
 // Something else can be on it then.
 TEST(another_stick_comes_back) {
     Pulled psp("psp");

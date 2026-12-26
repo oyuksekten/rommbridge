@@ -4996,8 +4996,10 @@ private:
         const Looked looked = look_for({std::move(rom)}, origin);
         const std::lock_guard<Lock> guard(lock_);
         if (!queueGame_ || visit != queueGame_->visit) return;
-        looked.tell(queueGame_->game, id);
-        if (arrived && looked.sure) arrived_.erase(std::to_string(id));
+        if (looked.there) {
+            looked.tell(queueGame_->game, id);
+            if (arrived && looked.sure) arrived_.erase(std::to_string(id));
+        }
         list_files(*queueGame_);
     }
 
@@ -5005,7 +5007,7 @@ private:
     struct Looked {
         std::map<int, Game> games = {};  // by id; without what isn't about the stick
         bool sure = false;               // of what isn't there
-        bool there = false;              // the drive, before the look and after it: without it every file seems to exist
+        bool there = false;              // the drive, before the look and after it. Without it every file seems to exist: use nothing
         std::optional<uint64_t> free = {};
         void tell(Game& game, int id) const {
             const auto now = games.find(id);
@@ -5062,9 +5064,11 @@ private:
             const Looked looked = look_for(std::move(roms), account_now().origin);
             const std::lock_guard<Lock> guard(lock_);
             const auto take = [&](Game& game) { looked.tell(game, game.rom.id); };
-            games_.each(take);
-            take(library_.game);
-            for (const std::string& id : arrived) arrived_.erase(id);
+            if (looked.there) {
+                games_.each(take);
+                take(library_.game);
+                for (const std::string& id : arrived) arrived_.erase(id);
+            }
             if (looked.free) freeBytes_ = *looked.free;
             if (console != 0 && console == local_.console() && learn(looked)) show_matching();
             list_open_games();
