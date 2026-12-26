@@ -2,6 +2,7 @@
 #define SDL_MAIN_HANDLED
 #include <SDL2/SDL.h>
 #include "canvas.hpp"
+#include "sdl_memory.hpp"
 #include "version.hpp"
 
 #ifndef RB_SDL_PC
@@ -140,15 +141,26 @@ struct App {
 };
 
 #ifndef RB_SDL_PC
+extern "C" int sceKernelSendNotificationRequest(uint32_t, void*, size_t, int);
+void failed(const char* step, const char* detail) {
+    // Same notification layout as the pinned renderer. No user data or network addresses.
+    struct Notice { uint8_t reserved[45]; char message[3075]; };
+    static Notice notice{};
+    std::snprintf(notice.message, sizeof notice.message, "RomMBridge: %s failed. %.128s", step, detail ? detail : "");
+    sceKernelSendNotificationRequest(0, &notice, sizeof notice, 0);
+}
 void run() {
-    if (sceSysmoduleLoadModule(0x0096) < 0 || SDL_Init(SDL_INIT_VIDEO)) return;
+    if (!rb::sdl_memory::install()) return failed("SDL memory setup", "");
+    if (sceSysmoduleLoadModule(0x0096) < 0) return failed("keyboard module", "");
+    if (SDL_Init(SDL_INIT_VIDEO)) return failed("video", SDL_GetError());
     SDL_DisplayMode mode{};
-    if (SDL_GetCurrentDisplayMode(0, &mode)) return;
+    if (SDL_GetCurrentDisplayMode(0, &mode)) return failed("display mode", SDL_GetError());
     auto* window = SDL_CreateWindow("RomMBridge", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, mode.w, mode.h, 0);
     auto* renderer = window ? SDL_CreateRenderer(window, -1, 0) : nullptr;
-    if (!renderer) return;
+    if (!renderer) return failed(window ? "renderer" : "window", SDL_GetError());
     auto* texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, width, height);
-    if (!texture || SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER)) return;
+    if (!texture) return failed("1080p texture", SDL_GetError());
+    if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER)) return failed("controller", SDL_GetError());
     static App app;
     for (;;) {
         app.tick(SDL_GetTicks() / 1000);
@@ -160,7 +172,8 @@ void run() {
                 break;
             }
         }
-        if (!app.paint(texture) || SDL_RenderCopy(renderer, texture, nullptr, nullptr)) return;
+        if (!app.paint(texture)) return failed("drawing", SDL_GetError());
+        if (SDL_RenderCopy(renderer, texture, nullptr, nullptr)) return failed("display copy", SDL_GetError());
         SDL_RenderPresent(renderer);
     }
 }

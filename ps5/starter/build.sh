@@ -23,7 +23,7 @@ case "${1:-starter}" in
     sdl)
         name=RomMBridgeSDL
         folder=ps5/standalone
-        files=(ps5/standalone/{sdl.cpp,canvas.hpp} shared/ui/ps/{preview.cpp,preview.hpp,preview_draw.hpp,server.hpp})
+        files=(ps5/standalone/{sdl.cpp,canvas.hpp,sdl_memory.hpp} shared/ui/ps/{preview.cpp,preview.hpp,preview_draw.hpp,server.hpp})
         cp -R "$repo/ps5/prefix/include/SDL2" src/
         cp "$repo/ps5/prefix/lib/libSDL2.a" .
         # SDL's string helper also exists in WebKit. Select the native C library implementation.
@@ -105,7 +105,7 @@ with open(sys.argv[1]) as source:
 title, version = {
     "RomMBridgeOffline": ("RomMBridge offline test", "01.000.008"),
     "RomMBridgeCheck": ("RomMBridge HTTPS test", "01.000.009"),
-    "RomMBridgeSDL": ("RomMBridge SDL test", "01.000.012"),
+    "RomMBridgeSDL": ("RomMBridge SDL test", "01.000.013"),
     "RomMBridgeController": ("RomMBridge controller test", "01.000.011"),
 }[sys.argv[2]]
 param["localizedParameters"]["en-US"]["titleName"] = title

@@ -54,7 +54,16 @@ Those checks included screen output, ordinary controller input and HTTPS. They d
 opening the system menu with the PS button. Test D used the same exit API as the failed
 RomMBridge session. That observation does not establish the cause of CE-108262-9.
 
-`bash ps5/build.sh sdl` produces `out/ps5/RomMBridgeSDL.pkg` (01.000.012) for the RomMBridge
+The installed 01.000.012 payload matched the PC build. It returned to the console Home screen
+before the tiles appeared, with no error message. The PS button was never tested in that build.
+SDL's PS5 backend allocates a 1920 by 1080 display surface during initialization. SaveBridge
+test D provided a separate heap. Running out of memory on startup is a hypothesis.
+
+Version 01.000.013 reserves four reusable slots for large SDL allocations, each sized for a
+1080p surface plus 64 KiB of padding. Smaller allocations stay on the normal heap. If startup
+fails, the app requests a notification identifying the stage before it returns to Home.
+
+`bash ps5/build.sh sdl` produces `out/ps5/RomMBridgeSDL.pkg` (01.000.013) for the RomMBridge
 test tile. This separate comparison uses SDL2 for video, current controller state and events.
 It keeps the existing shared screens. It uses the same pinned SDL2 archive as test D, resolves
 `strcasestr` from the SDK C library, and leaves USB keyboard support unavailable. The build
