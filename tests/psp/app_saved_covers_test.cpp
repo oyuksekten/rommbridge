@@ -100,6 +100,7 @@ TEST(a_second_visit_asks_for_nothing) {
     psp.site.nets.clear();
     // A changed cover comes from the server.
     psp.site.coverTime = "2";
+    for (Game& game : psp.site.games) game.changed = "2026-02-01T00:00:00+00:00";  // which is where RomM takes that from
     psp.restart().open_library();
     CHECK(psp.shown() != first && psp.asked() == 12);
 }

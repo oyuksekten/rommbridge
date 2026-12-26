@@ -41,7 +41,7 @@ struct Shelves : Psp {
         app->key(Key::Right);
         app->key(Key::Ok);
     }
-    // The workers go on until so many requests, or a few more, have this in their address. All orders of a console come in one step.
+    // The workers go on until so many requests, or a few more, have this in their address.
     void until(const std::string& part, int count) {
         for (int i = 0; i < 2000 && site.count(part) < count; ++i) app->work(Worker::Jobs) || app->work(Worker::Covers);
         CHECK(site.count(part) >= count);
@@ -139,7 +139,7 @@ TEST(switching_off_stops_only_its_own_download) {
     psp.app->key(Key::Ok);  // "Save game lists"
     CHECK(psp.the("Save game lists") == "Off" && psp.the(allLists).empty());
     psp.settle();
-    CHECK(psp.site.count(orders) == 6 && psp.the(allCovers) == "Done" && psp.has_covers());
+    CHECK(psp.site.count(orders) == 2 && psp.the(allCovers) == "Done" && psp.has_covers());
 }
 
 // ---- One of them

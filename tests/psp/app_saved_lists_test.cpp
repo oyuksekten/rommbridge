@@ -29,6 +29,11 @@ struct Shelves : Psp {
         restart().open_library();
         return *this;
     }
+    // The same, and no worker has done anything yet.
+    void begin_library() {
+        go_to_tile("PSP");
+        app->key(Key::Ok);
+    }
     void go_offline() { site.nets[origin] = rb::Net::Offline; }
     void go_online() {
         site.nets.clear();
@@ -37,7 +42,7 @@ struct Shelves : Psp {
     }
     std::string name() const {
         const View now = view();
-        return now.cursor < 0 ? "" : now.cells.at(static_cast<size_t>(now.cursor)).name;
+        return now.cursor < 0 || static_cast<size_t>(now.cursor) >= now.cells.size() ? "" : now.cells.at(static_cast<size_t>(now.cursor)).name;
     }
     size_t saved() const {
         return static_cast<size_t>(std::ranges::count_if(files.files, [](const auto& file) { return file.first.starts_with(lists); }));
@@ -54,6 +59,22 @@ struct Shelves : Psp {
         for (int i = 0; i < rows; ++i) press(Key::Down);
         return *this;
     }
+    // All of them, in this many seconds.
+    void change_all(int perSecond, const std::string& more = "x") {
+        int i = 0;
+        for (Game& game : site.games) {
+            const std::string second = std::to_string(100 + i++ / perSecond);
+            game.changed = "2026-03-01T00:0" + second.substr(0, 1) + ":" + second.substr(1) + "+00:00", game.name += more;
+        }
+    }
+    // The games from here on whose name doesn't end with this.
+    std::string others(int games, const std::string& end) {
+        std::string names;
+        for (int i = 0; i < games; ++i, down(1))
+            if (!name().ends_with(end)) names += name() + ",";
+        return names;
+    }
+    Game& of(int id) { return *std::ranges::find(site.games, id, &Game::id); }
     // One step of a worker after the other, until the server was asked for this.
     void until(const std::string& part) {
         const int before = site.count(part);
@@ -286,19 +307,185 @@ TEST(a_console_that_is_empty_now) {
     CHECK(psp.view().total == 0 && psp.view().cells.empty() && !psp.view().message.empty());
 }
 
-TEST(many_changes_are_not_loaded_at_once) {
+// The list shows, and the server is asked for the games on the screen. The rest comes later, once, and also when it is interrupted.
+TEST(many_changes_come_in_the_background) {
     Shelves psp(230);
     psp.visit();
     for (int round = 0; round < 9; ++round) psp.press(Key::NextLetter), psp.down(12);
-    for (Game& game : psp.site.games) game.changed = "2026-03-01T00:00:00+00:00", game.name += "x";
+    psp.change_all(40);
+    psp.restart().begin_library();
     const int ids = psp.site.count(byIds), after = psp.site.count(newer);
+    for (int i = 0; i < 100 && (psp.name() != "Game 1000x" || psp.site.count(byIds) == ids); ++i) psp.app->work(Worker::Jobs);
+    CHECK(psp.name() == "Game 1000x" && psp.site.count(newer) == after + 1);
+    // Not while the player is somewhere else.
+    psp.press(Key::Back).pass(5);
+    CHECK(psp.view().kind == Kind::Home && psp.site.count(newer) <= after + 3);
     psp.visit();
-    CHECK(psp.name() == "Game 1000x");
-    CHECK(psp.site.count(newer) == after + 1 && psp.site.count(byIds) > ids && psp.site.count(byIds) <= ids + 3);
-    // Each of them only once.
-    const int now = psp.site.count(byIds);
-    psp.down(3).pass(20);
-    CHECK(psp.site.count(byIds) == now);
+    const int now = psp.site.count(byIds), changes = psp.site.count(newer);
+    CHECK(changes > after + 8 && changes < after + 18);
+    CHECK(psp.others(100, "x").empty() && psp.site.count(byIds) == now);
+    psp.pass(20);
+    CHECK(psp.site.count(newer) == changes);
+    // From now on it is as if there had been few, also without the server.
+    psp.visit();
+    CHECK(psp.site.count(newer) <= changes + 2);
+    psp.go_offline();
+    psp.visit();
+    CHECK(psp.others(100, "x").empty());
+}
+
+TEST(the_changes_go_on_at_the_next_start) {
+    Shelves psp(230);
+    psp.visit();
+    psp.down(5);
+    psp.change_all(5);
+    const int before = psp.site.count(newer);
+    int most = 0;
+    for (int start = 0; start < 6; ++start) {
+        psp.restart().begin_library();
+        const int now = psp.site.count(newer);
+        for (int i = 0; i < 200 && psp.site.count(newer) < now + 4; ++i) psp.app->work(Worker::Jobs) || psp.app->work(Worker::Covers);
+        most = psp.site.count(newer) - before;
+    }
+    CHECK(most <= 24);
+    const int now = psp.site.count(newer);
+    psp.visit();
+    CHECK(psp.site.count(newer) <= now + 2);
+}
+
+TEST(the_changes_wait_for_a_download) {
+    Shelves psp(230);
+    psp.visit();
+    psp.change_all(40);
+    psp.restart().begin_library();
+    psp.until(newer);
+    // One is in the queue, and the Downloads thread doesn't run.
+    const auto run = [&](int steps) {
+        for (int i = 0; i < steps; ++i) psp.app->work(Worker::Jobs) || psp.app->work(Worker::Covers);
+    };
+    psp.serve();
+    psp.app->key(Key::Ok);  // its page
+    run(5);
+    psp.app->key(Key::Ok);
+    for (int i = 0; i < 40 && psp.view().title != "Downloads"; ++i) run(1);
+    CHECK(psp.view().title == "Downloads" && psp.view().rows.size() == 1);
+    const int now = psp.site.count(newer);
+    for (int i = 0; i < 3 && psp.view().kind != Kind::Library; ++i) psp.app->key(Key::Back);
+    run(300);
+    CHECK(psp.site.count(newer) == now && psp.view().kind == Kind::Library);
+    psp.download().settle();
+    CHECK(psp.site.count(newer) > now + 5);
+}
+
+// The look at the free space isn't lost when a list opens in the same moment.
+TEST(the_free_space_is_looked_up_behind_a_list) {
+    Shelves psp;
+    psp.visit();
+    psp.press(Key::Back);
+    psp.files.space = 5'500'000'000;
+    for (int i = 0; i < 3; ++i) psp.app->key(Key::NextTab);  // past Downloads and back
+    CHECK(psp.view().kind == Kind::Home);
+    psp.app->key(Key::Ok);
+    psp.settle();
+    CHECK(psp.view().kind == Kind::Library && psp.name() == "Game 1000");
+    psp.files.space = 0;
+    psp.press(Key::Ok);
+    CHECK(has(psp.view().bar, "5.1 GB free"));
+}
+
+// A scan of the server gives many games one time. They are asked for once, or a second time when that time was perhaps not over.
+TEST(many_games_with_the_newest_time) {
+    Shelves psp(230);
+    psp.visit();
+    psp.change_all(1000);
+    for (int i = 0; i < 2; ++i) psp.visit();
+    const int now = psp.site.count(byIds), changes = psp.site.count(newer);
+    for (int i = 0; i < 3; ++i) psp.visit();
+    CHECK(psp.site.count(byIds) == now && psp.site.count(newer) == changes + 3);
+    CHECK(psp.others(100, "x").empty());
+}
+
+// One of the first page is changed again before the second page comes.
+TEST(a_change_between_two_pages) {
+    Shelves psp;
+    psp.visit();
+    psp.down(45);
+    psp.change_all(40);
+    bool done = false;
+    psp.site.afterPage = [&] {
+        if (!has(psp.site.asked.back().url, newer) || std::exchange(done, true)) return;
+        psp.of(13).changed = "2026-03-02T00:00:00+00:00";
+        psp.of(13).name += "x";
+    };
+    psp.visit();
+    psp.site.afterPage = {};
+    CHECK(done);
+    for (int i = 0; i < 2; ++i) {
+        psp.visit();
+        CHECK(psp.others(50, "x").empty());
+    }
+    psp.go_offline();
+    psp.visit();
+    CHECK(psp.others(50, "x").empty());
+}
+
+// The newest change couldn't be read when the list was saved. So nobody knows until when its games are right.
+TEST(a_list_without_a_time) {
+    Shelves psp;
+    psp.site.replies["&order_dir=desc&offset=0&limit=1&"] = {200, "[]"};
+    psp.visit();
+    psp.down(45);
+    psp.site.replies.clear();
+    psp.visit();
+    const int now = psp.site.count(byIds), changes = psp.site.count(newer);
+    psp.change(50, "Game 1039x");
+    psp.visit();
+    CHECK(psp.site.count(byIds) == now && psp.site.count(newer) <= changes + 2);
+    psp.down(39);
+    CHECK(psp.name() == "Game 1039x");
+}
+
+// Damage can hide a change behind the time up to which the copy has all of them.
+TEST(a_change_that_damage_hides) {
+    Shelves psp;
+    psp.visit();
+    psp.down(50);
+    psp.change(50, "Game 1039x");
+    psp.visit();
+    int damaged = 0;
+    for (auto& [path, file] : psp.files.files) {
+        if (!path.starts_with(lists) || !has(path, "/10-") || !path.ends_with(".games")) continue;
+        const size_t at = file.data.rfind("Game 1039x");
+        if (at == file.data.npos) continue;
+        file.data[at / 512 * 512] ^= 1;  // the head of its record
+        ++damaged;
+    }
+    CHECK(damaged == 1);
+    psp.visit();
+    psp.go_offline();
+    psp.visit();
+    psp.down(39);
+    CHECK(psp.name() == "Game 1039x");
+    // That was once: the next start asks for no more than what is new.
+    psp.go_online();
+    psp.visit();
+    const int now = psp.site.count(byIds), changes = psp.site.count(newer);
+    psp.visit();
+    CHECK(psp.site.count(byIds) == now && psp.site.count(newer) == changes + 1);
+}
+
+// The games are asked for by their ids, and the answer is of no use. That says nothing about them.
+TEST(a_bad_answer_for_games_by_their_ids) {
+    Shelves psp;
+    psp.site.replies[byIds] = {200, "<html></html>"};
+    psp.visit();
+    CHECK(psp.view().total == 60 && psp.name() == "This game can't be shown");
+    psp.site.replies.clear();
+    psp.visit();
+    CHECK(psp.view().total == 60 && psp.name() == "Game 1000");
+    psp.site.replies[byIds] = {200, "[]"};
+    psp.visit();
+    CHECK(psp.view().total == 60 && psp.name() == "Game 1000");
 }
 
 // ---- The console list
@@ -537,6 +724,51 @@ TEST(another_run_brings_only_what_is_new) {
     psp.go_offline();
     psp.visit();
     CHECK(psp.view().total == 61 && psp.name() == "Game 1000b");
+}
+
+// So that covers and the player's keys never wait for all of them.
+TEST(the_walk_asks_once_in_a_step) {
+    Shelves psp(400);
+    const auto choose = [&] { psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press(Key::Ok); };
+    choose();
+    psp.press({Key::Right, Key::Ok});
+    psp.change_all(40);
+    choose();
+    CHECK(psp.view().asks);
+    psp.app->key(Key::Right);
+    psp.app->key(Key::Ok);
+    size_t most = 0;
+    for (int i = 0; i < 400; ++i) {
+        const size_t before = psp.site.asked.size();
+        psp.app->work(Worker::Jobs) || psp.app->work(Worker::Covers);
+        most = std::max(most, psp.site.asked.size() - before);
+    }
+    CHECK(most == 1);
+    psp.settle();
+    CHECK(row(psp.view(), "Download all game lists").detail == "Done");
+    psp.go_offline();
+    psp.visit();
+    CHECK(psp.others(100, "x").empty());
+}
+
+// It goes on where it was, and never says Done without having all of them.
+TEST(the_walk_through_a_failure) {
+    Shelves psp(200);
+    const auto choose = [&] {
+        psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to("Download all game lists").press({Key::Ok, Key::Right, Key::Ok});
+    };
+    choose();
+    psp.change_all(40);
+    psp.site.noMemoryFor = newer;
+    choose();
+    CHECK(row(psp.view(), "Download all game lists").detail != "Done");
+    psp.site.noMemoryFor.clear();
+    psp.pass(400);
+    if (psp.view().title != "Lists and covers" || row(psp.view(), "Download all game lists").detail != "Done") choose();
+    CHECK(row(psp.view(), "Download all game lists").detail == "Done");
+    psp.go_offline();
+    psp.visit();
+    CHECK(psp.others(100, "x").empty());
 }
 
 // ---- Memory and threads
