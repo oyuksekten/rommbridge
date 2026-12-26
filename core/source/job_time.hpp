@@ -24,7 +24,8 @@ struct JobSeconds {
     uint64_t download, check, unpack;
     uint64_t all() const { return download + check + unpack; }
 };
-// Nothing until all speeds are known that the game needs, and all sizes. Every file is read back after its download.
+// Nothing until all speeds are known that the game needs, and all sizes. Nor from 100 hours on: then a speed can't be right.
+// Every file is read back after its download.
 std::optional<JobSeconds> expected(const Placement&, const Speeds&);
 
 // The item's download, check and unpacking as one.

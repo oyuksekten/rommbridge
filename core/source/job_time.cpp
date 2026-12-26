@@ -92,7 +92,8 @@ Speeds read_speeds(std::string_view text) {
 
 std::optional<JobSeconds> expected(const Placement& placed, const Speeds& speeds) {
     if (!sizes_known(placed)) return {};
-    return seconds(all_of(placed), speeds);
+    const auto time = seconds(all_of(placed), speeds);
+    return time && time->all() < longestTime ? time : std::nullopt;
 }
 
 int WholeJob::percent(const Item& item, const Speeds& speeds) {

@@ -257,6 +257,8 @@ std::string expected_text(const JobSeconds& time) {
 Row timed_row(const Item& item, WholeJob& whole, const Speeds& speeds, uint64_t bytesPerSecond, bool stalled) {
     if (item.state != State::Downloading && item.state != State::Checking && item.state != State::Unpacking) {
         Row row = item_row(item, 0);
+        // A game waits after each lost connection, and then goes on: its bar stays where it is.
+        if (row.percent >= 0) row.percent = whole.percent(item, speeds);
         const bool waits = item.state == State::Waiting && item.reason.empty();
         if (const auto left = waits ? whole.left(item, speeds, 0) : std::nullopt) row.detail += ", " + duration_text(*left);
         return row;

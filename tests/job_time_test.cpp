@@ -196,6 +196,14 @@ TEST(speed_zero) {
     CHECK(!WholeJob().left(item, {down, down, down}, 1));  // 17 years would be no answer
 }
 
+TEST(a_time_that_is_too_long_is_none) {
+    constexpr uint64_t most = 100 * 60 * 60;  // seconds
+    CHECK(!rb::expected(files({{"Iron Tide.iso", 74 * GB / 10}}), {1, 1, 1}));
+    CHECK(!rb::expected(files({{"a.iso", most / 2}}), {1, 1, 0}));
+    const auto time = rb::expected(files({{"a.iso", most / 2 - 1}}), {1, 1, 0});
+    CHECK(time && time->all() == most - 2);
+}
+
 TEST(speeds_as_text) {
     const Speeds speeds = {8283750, 62914560, 0};
     const std::string text = rb::speeds_text(speeds);

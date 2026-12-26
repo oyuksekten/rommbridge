@@ -2134,6 +2134,14 @@ TEST(time_on_the_game_page) {
     ps3.press({Key::Ok, Key::Downloads});
     CHECK(ps3.view().title == "Iron Tide" && !has_time(ps3.view()) && ps3.view().rows.at(0).detail == "Waiting, 7.4 GB, about 18 min");
 
+    // Speeds that can't be right say nothing, neither here nor in the list.
+    const std::string slow = rb::speeds_text({1, 1, 1});
+    ps3.files.files[speedsFile] = {slow, slow.size(), true};
+    ps3.start().open_platform("PlayStation 3").press(Key::Ok);
+    CHECK(ps3.view().rows.at(0).text == "Download" && !has_time(ps3.view()));
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().title == "Downloads" && ps3.view().rows.at(0).detail == "Waiting, 7.4 GB");
+
     Ps3 small;
     small.files.files[speedsFile] = {ps3Speeds, ps3Speeds.size(), true};
     with_iron_tide(small, 100 * MB).start().open_platform("PlayStation 3").press(Key::Ok);
@@ -2246,6 +2254,40 @@ TEST(two_bars_only_for_the_running_one) {
     CHECK(whole.size() == 38 && std::ranges::is_sorted(whole) && whole.front() < 5 && whole.back() > 80 && whole.back() < 100);
     CHECK((steps == std::set<std::string>{"Downloading, file 1 of 2, a.sfc", "Downloading, file 2 of 2, b.sfc"}));
     CHECK(std::ranges::all_of(ps3.view().rows, [](const Row& row) { return row.step == rb::JobStep{} && row.percent == -1; }));
+}
+
+TEST(the_bar_stays_when_the_connection_drops) {
+    // Without speeds, and with some that weigh the check more than the download.
+    for (const std::string& speeds : {std::string(), rb::speeds_text({100, 50, 0})}) {
+        Ps3 ps3;
+        if (!speeds.empty()) ps3.files.files[speedsFile] = {speeds, speeds.size(), true};
+        ps3.site.games.resize(1);
+        start_all(ps3);
+        ps3.downloads.dropAfter = 800;
+        std::vector<Row> seen;
+        const auto look = [&] {
+            ps3.app->tick();
+            seen.push_back(ps3.view().rows.at(0));
+        };
+        ps3.downloads.beforeSink = [&](size_t) {
+            ++ps3.clock;
+            look();
+        };
+        ps3.onWait = look;
+        ps3.download();
+        CHECK(ps3.view().detail == "1 ready" && ps3.downloads.fetches.size() == 2);
+        const auto waits = [](const Row& row) { return row.step.text.empty(); };
+        const auto drop = std::ranges::find_if(seen, waits), again = std::find_if_not(drop, seen.end(), waits);
+        CHECK(drop != seen.begin() && drop != seen.end() && again != seen.end());
+        if (check::failed) return;
+        const int before = std::prev(drop)->percent;
+        std::printf("  before %d, during %d, after %d\n", before, drop->percent, again->percent);
+        CHECK(before > 0 && drop->percent >= before && drop->percent <= before + 2);  // what came last is counted by now
+        CHECK(again->percent >= drop->percent && again->percent <= drop->percent + 2);
+        CHECK(std::ranges::is_sorted(seen, {}, &Row::percent));
+        // Its text has the bytes, and no other percentage than the bar's.
+        CHECK(drop->detail.starts_with("Waiting, 800 of 1000 B") && !has(drop->detail, "%"));
+    }
 }
 
 TEST(speeds_are_remembered) {
