@@ -436,18 +436,22 @@ public:
         for (size_t i = 0; i < plan.steps.size(); ++i) {
             name_ = std::to_string(i + 1) + " " + name_of(plan.steps[i].what);
             asked_.clear();
+            if (tools_.stop) {
+                log("not begun, because the program ends");
+                return false;
+            }
+            stopped_ = false;
             Outcome outcome = failed("");
             try {
                 outcome = one(plan.steps[i]);
             } catch (const std::exception& error) {
                 outcome = failed(error.what());
             }
-            if (tools_.stop) {
-                log("stopped");
-                return false;
-            }
-            good = good && outcome.end == Outcome::Ok;
-            const char* const word = outcome.end == Outcome::Ok ? "ok: " : outcome.end == Outcome::Failed ? "failed: " : "skipped: ";
+            good = good && outcome.end == Outcome::Ok && !stopped_;
+            const char* const word = stopped_                          ? "stopped: "
+                                     : outcome.end == Outcome::Ok     ? "ok: "
+                                     : outcome.end == Outcome::Failed ? "failed: "
+                                                                      : "skipped: ";
             log(word + outcome.text, outcome.bytes, outcome.speed);
         }
         return good;
@@ -484,24 +488,31 @@ private:
     // Waits between tries, and gives up when no byte has come for too long.
     class Patience {
     public:
-        Patience(const ProbeTools& tools, milliseconds most) : tools_(tools), most_(most), since_(tools.now()) {}
+        Patience(Run& run, milliseconds most) : run_(run), most_(most), since_(run.tools_.now()) {}
         // came: whether the last try brought bytes. False: no more tries.
         bool again(FetchEnd end, bool came) {
+            if (end == FetchEnd::Stopped) run_.stopped_ = true;
             if (end != FetchEnd::Offline && end != FetchEnd::ServerBusy) return false;
             if (came) {
                 delay_ = 1s;
-                since_ = tools_.now();
+                since_ = run_.tools_.now();
             }
-            if (tools_.now() - since_ >= most_ || !tools_.wait(delay_, tools_.stop)) return false;
+            if (run_.tools_.now() - since_ >= most_ || !run_.wait(delay_)) return false;
             delay_ = std::min<milliseconds>(delay_ * 2, 10s);
             return true;
         }
 
     private:
-        const ProbeTools& tools_;
+        Run& run_;
         const milliseconds most_;
         milliseconds since_, delay_ = 1s;
     };
+
+    // False when the program ends: then the step does too.
+    bool wait(milliseconds time) {
+        if (!tools_.wait(time, tools_.stop)) stopped_ = true;
+        return !stopped_;
+    }
 
     void log(const std::string& text, std::optional<uint64_t> bytes = {}, std::optional<double> speed = {}) {
         tools_.log.add({name_, text + asked_, bytes, speed});
@@ -525,8 +536,7 @@ private:
                 tools_.installer.notify(tools_.log.hidden(step.text));
                 return ok(step.text);
             case ProbeDo::Wait:
-                tools_.wait(std::chrono::seconds(step.seconds), tools_.stop);
-                return ok("waited " + std::to_string(step.seconds) + " s");
+                return ok((wait(std::chrono::seconds(step.seconds)) ? "waited " : "didn't wait all of ") + std::to_string(step.seconds) + " s");
             case ProbeDo::Stream: return stream(step);
             case ProbeDo::Save: return save(step);
             case ProbeDo::InstallSaved: return install_saved(step);
@@ -566,6 +576,11 @@ private:
         package.info = info;
         package.offer = offer;
         package.unfinished = false;
+        // The program may have been told to end while the package was read.
+        if (tools_.stop) {
+            stopped_ = true;
+            return failed("the package was read, but not installed");
+        }
         // A task from before a restart: with a second one, the console would have the package twice.
         const InstallPhase phase = tools_.installer.status(info).phase;
         const bool there = phase == InstallPhase::Working || phase == InstallPhase::Paused;
@@ -601,7 +616,7 @@ private:
             part.end = offset + length;
             part.stop = &tools_.stop;
             part.validator = &validator;
-            Patience patience(tools_, 2min);
+            Patience patience(*this, 2min);
             for (bool came = false;; came = false) {
                 end = https_->fetch(part, [&](const char* data, size_t size) {
                     std::copy(data, data + size, buffer + (part.offset - offset));
@@ -664,7 +679,7 @@ private:
         request.stop = &tools_.stop;
         request.validator = &part.validator;
         request.keepGoing = look;
-        Patience patience(tools_, 60min);
+        Patience patience(*this, 60min);
         for (int changes = 0;;) {
             const uint64_t before = request.offset = part.length();
             const FetchEnd end = https_->fetch(request, [&](const char* data, size_t size) {
@@ -734,12 +749,18 @@ private:
     }
 
     Outcome status_until(const ProbeStep& step) {
-        if (step.contentId.empty() && !last_) return skipped("the package before it wasn't installed");
+        if (step.contentId.empty() && !last_)
+            return skipped("the package before it wasn't installed, or is uninstalled by now. Another one needs a \"content_id\"");
         Known& package = step.contentId.empty() ? known(*last_) : named(step);
         if (package.failed) return skipped("the package wasn't installed");
 
         const milliseconds began = tools_.now(), end = began + std::chrono::minutes(step.minutes);
         InstallStatus status = tools_.installer.status(package.info);
+        // After a restart it can take a while until the console knows a task, but not when this run may have failed to begin it.
+        if (!package.read && !unread_.empty() && step.phase != InstallPhase::None && status.phase == InstallPhase::None) {
+            forget_named(step);
+            return skipped("the console doesn't know the package, and one before it couldn't be read, which may be this one");
+        }
         const uint64_t before = status.done;
         const auto text = [&] {
             std::string all = word_for(phases, status.phase);
@@ -758,7 +779,7 @@ private:
         };
         Progress progress(*this, before);
         while (status.phase != step.phase && !over() && tools_.now() < end) {
-            if (!tools_.wait(std::min<milliseconds>(1s, end - tools_.now()), tools_.stop)) break;
+            if (!wait(std::min<milliseconds>(1s, end - tools_.now()))) break;
             status = tools_.installer.status(package.info);
             if (status.phase != step.phase && progress.due()) progress.show(text(), status.done);
         }
@@ -768,19 +789,33 @@ private:
         Outcome outcome = reached ? ok(text()) : failed(text() + ", and not " + word_for(phases, step.phase));
         outcome.bytes = status.done;
         outcome.speed = speed_of(before, status.done, tools_.now() - began);
+        if (!package.read && reached && step.phase == InstallPhase::None) forget_named(step);
         return outcome;
     }
 
+    // One that no install step has read, and that the console doesn't know either: it says nothing about whether the game is there.
+    void forget_named(const ProbeStep& step) {
+        packages_.erase(std::remove_if(packages_.begin(), packages_.end(), [&](const Known& each) {
+                            return !each.read && each.info.contentId == step.contentId && each.info.kind == step.kind;
+                        }), packages_.end());
+    }
+
+    // Only the game itself stops it: without its update the game runs too, and without an add-on.
     Outcome start(const ProbeStep& step) {
+        const Known* game = nullptr;  // the last one
         bool good = false;
+        std::string text = "started " + step.titleId;
         for (const Known& each : packages_) {
-            // The game runs without an add-on.
-            if (each.info.titleId != step.titleId || each.info.kind == PackageKind::AddOn) continue;
-            if (each.failed || each.unfinished) return skipped("its package wasn't installed");
-            good = true;
+            if (each.info.titleId != step.titleId) continue;
+            const bool there = !each.failed && !each.unfinished;
+            if (each.info.kind == PackageKind::Game) game = &each;
+            if (each.info.kind == PackageKind::Update && !there)
+                text += ", but its update " + each.info.version + (each.info.version.empty() ? "" : " ") + "wasn't installed";
+            if (each.info.kind != PackageKind::AddOn) good = good || there;
         }
-        if (!good && !unread_.empty()) return skipped("a package before it couldn't be read, and it may be this one's");
-        return done(tools_.installer.start(step.titleId), "started " + step.titleId);
+        if (game && (game->failed || game->unfinished)) return skipped("its game wasn't installed");
+        if (!good && !unread_.empty()) return skipped("a package before it couldn't be read, and it may be this game");
+        return done(tools_.installer.start(step.titleId), text);
     }
 
     Outcome uninstall(const ProbeStep& step) {
@@ -790,7 +825,21 @@ private:
             if (!each.read || each.info.titleId != step.titleId) continue;
             if (info.contentId.empty() || info.kind != PackageKind::Game || each.info.kind == PackageKind::Game) info = each.info;
         }
-        return done(tools_.installer.uninstall(info), std::string("uninstalled ") + word_for(kinds, info.kind) + " " + step.titleId);
+        const int32_t code = tools_.installer.uninstall(info);
+        if (code == 0) forget(info);
+        return done(code, std::string("uninstalled ") + word_for(kinds, info.kind) + " " + step.titleId);
+    }
+
+    // What went with this package: with a game all of its title, with an update every update of it, and else only itself.
+    void forget(const PackageInfo& removed) {
+        const auto went = [&](const PackageInfo& each) {
+            if (each.titleId != removed.titleId) return false;
+            if (removed.kind == PackageKind::Game) return true;
+            return each.kind == removed.kind && (removed.kind == PackageKind::Update || each.contentId == removed.contentId);
+        };
+        if (last_ && went(*last_)) last_.reset();
+        packages_.erase(std::remove_if(packages_.begin(), packages_.end(), [&](const Known& each) { return went(each.info); }),
+                        packages_.end());
     }
 
     Outcome running() {
@@ -806,8 +855,10 @@ private:
     const std::shared_ptr<HttpPool> https_;
     std::string tokenServer_;
     std::string name_, asked_;  // of the step: what its lines begin with, and whether its requests have the token
-    std::vector<Known> packages_;
-    std::optional<PackageInfo> last_;  // of the last install step. Nothing when that one failed before its package was read
+    bool stopped_ = false;         // the step was cut short, because the program ends
+    std::vector<Known> packages_;  // without those that were uninstalled
+    // Of the last install step. Nothing when that one failed before its package was read, or when the package was uninstalled.
+    std::optional<PackageInfo> last_;
     std::set<std::string> unread_;     // addresses and paths of install steps whose package couldn't be read
     std::set<std::string> unsaved_;    // files whose save step failed
 };

@@ -31,15 +31,21 @@ public:
         std::optional<uint64_t> bytes = {};
         std::optional<double> speed = {};  // bytes a second
     };
-    // The line is on the disk when this returns. False when the disk refused it: then it comes before the next one.
+    // True: the line is on the disk. False: the disk took nothing more, and the line comes before the next one, or it is written but
+    // the system couldn't say that it is on the disk. More than 64 KB don't wait: later lines are left out, and counted in a line
+    // of their own once the disk takes lines again.
     bool add(const Line&);
 
 private:
+    std::string written(const Line&) const;
+    bool write_waiting();
+
     const std::string path_;
     const Clock now_;
     const std::function<uint64_t()> freeMemory_;
     std::vector<std::string> secrets_;  // in small letters
-    std::string waiting_;
+    std::string waiting_;  // not written yet
+    size_t leftOut_ = 0;   // lines after those
     int file_ = -1;
 };
 

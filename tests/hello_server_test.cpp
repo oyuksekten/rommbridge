@@ -50,4 +50,31 @@ TEST(hello_and_clients_that_do_not_ask) {
     CHECK(!second.start());
 }
 
+TEST(hello_ends_a_client_that_sends_a_byte_now_and_then) {
+    Hello hello;
+    sim::Client slow(hello.server.port());
+    const auto begin = std::chrono::steady_clock::now();
+    const auto time = [&] { return std::chrono::steady_clock::now() - begin; };
+    bool ended = false;
+    while (!ended && time() < 5s) {
+        try {
+            slow.send("a");
+        } catch (const std::exception&) {
+            ended = true;
+        }
+        std::this_thread::sleep_for(100ms);
+    }
+    CHECK(ended && time() > 900ms && time() < 3s);
+}
+
+TEST(hello_ends_quickly_while_a_client_is_silent) {
+    auto hello = std::make_unique<Hello>();
+    sim::Client silent(hello->server.port());
+    std::this_thread::sleep_for(150ms);  // until it is talked to
+    const auto begin = std::chrono::steady_clock::now();
+    hello.reset();
+    CHECK(std::chrono::steady_clock::now() - begin < 500ms);
+    CHECK(silent.ended());
+}
+
 TEST_MAIN

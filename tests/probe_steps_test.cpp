@@ -550,6 +550,151 @@ TEST(status_until_ends) {
     CHECK(after({InstallPhase::Working}, InstallPhase::Working).first == 0);
 }
 
+// The phase that each step finds, by how many calls the installer has had: a list of (calls, phase), the last that fits counts.
+std::function<InstallStatus(const PackageInfo&)> phases_by_calls(Console& console, std::vector<std::pair<size_t, InstallPhase>> phases) {
+    return [&console, phases](const PackageInfo&) {
+        InstallStatus status{InstallPhase::None};
+        for (const auto& [calls, phase] : phases)
+            if (console.installer.calls.size() >= calls) status.phase = phase;
+        return status;
+    };
+}
+
+TEST(a_removed_update_does_not_stop_a_later_game) {
+    Console console;
+    console.installer.next = phases_by_calls(console, {{1, InstallPhase::Failed}, {2, InstallPhase::None}, {3, InstallPhase::Done}});
+    CHECK(!console.run({stream(path_of(update(), "forget1")), until(InstallPhase::Done), uninstall(), stream(path_of(game(), "forget2")),
+                        until(InstallPhase::Done), start()}));
+    CHECK(console.installer.names() == "install uninstall install start");
+    CHECK(has(console.text(), "6 start | ok: started CUSA00000 |"));
+}
+
+TEST(what_an_uninstall_forgets) {
+    const PackageKind kinds[] = {PackageKind::Game, PackageKind::Update};
+    for (const PackageKind removed : kinds) {
+        Console console;
+        std::vector<ProbeStep> steps;
+        if (removed == PackageKind::Game) steps.push_back(stream(path_of(game(), "forget3")));
+        steps.push_back(stream(path_of(update(), "forget4")));
+        steps.push_back(uninstall());
+        steps.push_back(until(InstallPhase::Done));  // the last one is gone
+        steps.push_back(uninstall());                // nothing that was read is left
+        CHECK(!console.run(steps));
+        CHECK(has(console.text(), "status_until | skipped: ") && console.time == 0);
+        CHECK(console.installer.calls.back().package.contentId.empty());
+    }
+    // Not when it failed, and nothing of another title.
+    Console console;
+    console.installer.found = {InstallPhase::Done};
+    CHECK(console.run({stream(path_of(game(), "forget5")), uninstall("CUSA00001"), until(InstallPhase::Done)}));
+    console.installer.code = 5;
+    const size_t asked = console.installer.asked.size();
+    console.installer.found = {InstallPhase::Working};  // so that the error code doesn't make the install fail
+    CHECK(!console.run({stream(path_of(game(), "forget5")), uninstall(), until(InstallPhase::Working)}));
+    CHECK(console.installer.asked.size() == asked + 2);
+}
+
+TEST(only_the_game_itself_stops_start) {
+    // A failed update is said, and one that wasn't done in time too.
+    for (const InstallPhase phase : {InstallPhase::Failed, InstallPhase::Working}) {
+        Console console;
+        console.installer.next = phases_by_calls(console, {{1, InstallPhase::Done}, {2, phase}});
+        CHECK(!console.run({stream(path_of(game(), "itself1")), until(InstallPhase::Done), stream(path_of(update(), "itself2")),
+                            until(InstallPhase::Done), start()}));
+        CHECK(console.installer.names() == "install install start");
+        CHECK(has(console.text(), "5 start | ok: started CUSA00000, but its update 01.04 wasn't installed |"));
+    }
+    // The game was there before this run.
+    Console before;
+    before.installer.next = phases_by_calls(before, {{1, InstallPhase::Failed}});
+    CHECK(!before.run({stream(path_of(update(), "itself3")), until(InstallPhase::Done), start()}));
+    CHECK(before.installer.names() == "install start");
+    // The game failed, and the update after it didn't.
+    Console console;
+    console.installer.next = phases_by_calls(console, {{1, InstallPhase::Failed}, {2, InstallPhase::Done}});
+    CHECK(!console.run({stream(path_of(game(), "itself4")), until(InstallPhase::Done), stream(path_of(update(), "itself5")),
+                        until(InstallPhase::Done), start()}));
+    CHECK(console.installer.names() == "install install");
+    CHECK(has(console.text(), "5 start | skipped: "));
+}
+
+ProbeStep until_named(InstallPhase phase, int minutes = 1) {
+    ProbeStep step = until(phase, minutes);
+    step.contentId = contentId;
+    return step;
+}
+TEST(status_until_of_a_package_whose_address_could_not_be_read) {
+    const ProbeStep gone = stream("/status/404/file/1000/gone.pkg", 1000);
+    Console console;
+    CHECK(!console.run({gone, until_named(InstallPhase::Done), start(), until_named(InstallPhase::None), start()}));
+    CHECK(console.time == 0 && console.installer.calls.empty());
+    CHECK(has(console.text(), "2 status_until | skipped: ") && has(console.text(), "3 start | skipped: "));
+    CHECK(has(console.text(), "4 status_until | ok: none"));
+    // The console knows it from before.
+    Console known;
+    known.installer.found = {InstallPhase::Working};
+    CHECK(!known.run({gone, until_named(InstallPhase::Done)}));
+    CHECK(known.time == 60'000);
+    // Nothing is unread: it may take a while until the console knows the task.
+    Console restarted;
+    CHECK(!restarted.run({until_named(InstallPhase::Done)}));
+    CHECK(restarted.time == 60'000);
+    // This one was read in this run.
+    Console read;
+    CHECK(!read.run({stream(path_of(game(), "known")), gone, until_named(InstallPhase::Done)}));
+    CHECK(read.time == 60'000);
+}
+
+TEST(nothing_begins_after_a_stop) {
+    // It comes while a step runs that doesn't notice it. That one says what it did.
+    Console console;
+    console.installer.next = [&](const PackageInfo&) -> InstallStatus {
+        console.stop = !console.installer.calls.empty();
+        return {console.installer.calls.empty() ? InstallPhase::None : InstallPhase::Done, 7, 7, 3};
+    };
+    CHECK(!console.run({stream(path_of(game(), "stop1")), until(InstallPhase::Done), uninstall(), start()}));
+    CHECK(console.installer.names() == "install");
+    const auto log = lines(console.text());
+    CHECK(log.size() == 3);
+    CHECK(has(log.at(1), "2 status_until | ok: done of 7, code 0x00000003 | 7 bytes"));
+    CHECK(has(log.at(2), "3 uninstall | not begun, because the program ends |"));
+    // Before the first one.
+    Console never;
+    never.stop = true;
+    CHECK(!never.run({uninstall(), note("a")}));
+    CHECK(never.installer.calls.empty() && lines(never.text()).size() == 1);
+    // While the package's header is read.
+    Console reading;
+    const auto real = reading.http;
+    struct Stopping : rb::Http {
+        std::unique_ptr<rb::Http> http;
+        std::atomic<bool>& stop;
+        Stopping(std::unique_ptr<rb::Http> http, std::atomic<bool>& stop) : http(std::move(http)), stop(stop) {}
+        rb::Net send(const rb::Request&, rb::Reply&) override { return rb::Net::Offline; }
+        rb::FetchEnd fetch(const rb::Fetch& request, const rb::Sink& sink) override {
+            const bool last = request.offset > 0x100;  // after the header and the table
+            const rb::FetchEnd end = http->fetch(request, sink);
+            if (last) stop = true;
+            return end;
+        }
+    };
+    reading.http = [&] { return std::make_unique<Stopping>(real(), reading.stop); };
+    CHECK(!reading.run({stream(path_of(game(), "stop2"))}));
+    CHECK(reading.installer.calls.empty() && has(reading.text(), "1 stream | stopped: the package was read, but not installed,"));
+}
+
+TEST(a_wait_that_is_cut_short) {
+    Console console;
+    console.meanwhile = [&] { console.stop = true; };
+    CHECK(!console.run({{.what = ProbeDo::Wait, .seconds = 90}}));
+    CHECK(has(console.text(), "1 wait | stopped: ") && !has(console.text(), "ok"));
+    Console status;
+    status.meanwhile = [&] { status.stop = true; };
+    status.installer.found = {InstallPhase::Working, 5, 9};
+    CHECK(!status.run({until_named(InstallPhase::Done)}));
+    CHECK(has(status.text(), "1 status_until | stopped: working of 9, and not done | 5 bytes |"));
+}
+
 TEST(status_until_can_wait_again) {
     Console console;
     console.installer.next = [&](const PackageInfo&) -> InstallStatus {
@@ -567,10 +712,12 @@ TEST(status_until_of_a_package_from_before_a_restart) {
     ProbeStep step = until(InstallPhase::Done);
     step.contentId = contentId;
     step.kind = PackageKind::Update;
-    CHECK(!console.run({step, start()}));
+    CHECK(!console.run({step, start(), until_named(InstallPhase::Done), start()}));
     const PackageInfo asked = console.installer.asked.at(0);
     CHECK(asked.contentId == contentId && asked.titleId == one && asked.kind == PackageKind::Update && asked.console == rb::PackageFor::Ps4);
-    CHECK(console.installer.calls.empty());
+    // Its update doesn't stop a game, but the game does.
+    CHECK(console.installer.names() == "start" && has(console.text(), "2 start | ok: started CUSA00000, but its update wasn't installed |"));
+    CHECK(has(console.text(), "4 start | skipped: "));
     // One that this run has read is given as it was read.
     Console again;
     again.installer.found = {InstallPhase::Done};
@@ -626,7 +773,8 @@ uint64_t interrupted(Console& console, const ProbeStep& step) {
     console.meanwhile = [&] { console.stop = true; };
     CHECK(!console.run({step, note("never")}));
     CHECK(console.installer.calls.empty());
-    CHECK(has(console.text(), " | stopped, with token | "));
+    CHECK(has(console.text(), " 2 note | not begun, because the program ends | "));
+    CHECK(has(console.text(), " 1 save | stopped: the server doesn't answer, with token | "));
     console.meanwhile = nullptr;
     console.stop = false;
     return std::filesystem::file_size(console.packages() + "/a.pkg.part");

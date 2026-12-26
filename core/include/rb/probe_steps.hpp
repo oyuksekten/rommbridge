@@ -47,6 +47,7 @@ struct ProbePlan {
 //     {"do": "status_until", "phase": "none", "minutes": 1, "content_id": "...", "kind": "update"},
 //     {"do": "start", "title_id": "CUSA00000"}, {"do": "uninstall", "title_id": "CUSA00000"}, {"do": "running"}]}
 // Only addresses with the scheme, host and port of token_server are asked with the token. Without that field none is.
+// save doesn't ask for a file again that is in the folder with the same name and size, whatever is in it: delete it by hand first.
 // phase: none, working, paused, done or failed. kind: game (when it isn't there), update or add-on.
 // start and uninstall only take the title ids in "allowed". One bad step refuses the whole file. why: the reason, with the step's
 // number, and never an address or another long text of the file.
@@ -64,7 +65,8 @@ struct ProbeTools {
     StreamServer::Wait wait;
     const std::atomic<bool>& stop;  // the program ends
 };
-// True when all steps worked. A step that fails doesn't end the run, but what needs it is skipped.
+// True when all steps worked. A step that fails doesn't end the run, but what needs it is skipped: start only when the game itself
+// wasn't installed. Once stop is set, no other step begins.
 bool run_steps(const ProbePlan&, const ProbeTools&);
 
 }  // namespace rb

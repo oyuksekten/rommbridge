@@ -93,8 +93,7 @@ std::string ProbeLog::hidden(std::string_view text) const {
     return result;
 }
 
-bool ProbeLog::add(const Line& line) {
-    constexpr size_t mostWaiting = 64 << 10;
+std::string ProbeLog::written(const Line& line) const {
     char number[48];
     const long long now = now_().count();
     std::snprintf(number, sizeof number, "%5lld.%03lld | ", now / 1000, now % 1000);
@@ -102,13 +101,30 @@ bool ProbeLog::add(const Line& line) {
     text += line.bytes ? std::to_string(*line.bytes) + " bytes | " : "- | ";
     std::snprintf(number, sizeof number, "%.1f MB/s | ", line.speed.value_or(0) / 1e6);
     text += line.speed ? number : "- | ";
-    text += std::to_string(freeMemory_() / 1'000'000) + " MB free\n";
-    if (waiting_.size() + text.size() <= mostWaiting) waiting_ += text;
+    return text + std::to_string(freeMemory_() / 1'000'000) + " MB free\n";
+}
 
+bool ProbeLog::write_waiting() {
     if (file_ < 0) file_ = open(path_.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0666);
     if (file_ < 0) return false;
     waiting_.erase(0, write_all(file_, waiting_.data(), waiting_.size()));
-    return waiting_.empty() && fsync(file_) == 0;
+    return waiting_.empty();
+}
+
+bool ProbeLog::add(const Line& line) {
+    constexpr size_t mostWaiting = 64 << 10;
+    // The lines stay in their order, so after one that was left out all are, until those before it are written.
+    if (leftOut_ > 0 && write_waiting()) {
+        waiting_ = written({"log", std::to_string(leftOut_) + " lines were left out, because the disk took none"});
+        leftOut_ = 0;
+    }
+    const std::string text = written(line);
+    if (leftOut_ > 0 || waiting_.size() + text.size() > mostWaiting) {
+        ++leftOut_;
+        return false;
+    }
+    waiting_ += text;
+    return write_waiting() && fsync(file_) == 0;
 }
 
 }  // namespace rb
