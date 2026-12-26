@@ -509,6 +509,23 @@ TEST(a_change_that_damage_hides) {
     CHECK(psp.site.count(byIds) == now && psp.site.count(newer) == changes + 1);
 }
 
+// A saved game that can't be checked keeps its row.
+TEST(a_game_that_can_not_be_read_stays_in_its_list) {
+    Shelves psp(230);
+    psp.visit();
+    psp.change_all(40);
+    psp.site.monsters = {psp.site.games[2].id};
+    psp.restart().begin_library();
+    const int asked = psp.site.count(byIds);
+    for (int i = 0; i < 100 && psp.site.count(byIds) == asked; ++i) psp.app->work(Worker::Jobs);
+    CHECK(psp.site.count(byIds) > asked);
+    for (int i = 0; i < 12; ++i) psp.app->work(Worker::Jobs);
+    psp.app->key(Key::Down);
+    CHECK(psp.name() == "Game 1001x");
+    psp.app->key(Key::Down);
+    CHECK(psp.name() == "Game 1002");
+}
+
 // The games are asked for by their ids, and the answer is of no use. That says nothing about them.
 TEST(a_bad_answer_for_games_by_their_ids) {
     Shelves psp;

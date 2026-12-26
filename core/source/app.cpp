@@ -1065,7 +1065,8 @@ private:
         const Account account = account_now();
         std::vector<Rom> roms;
         Romm romm(*jobsHttp_, account);
-        const std::optional<Api> api = read_these(romm, wanted.ids, [&] { return still_open(visit); }, roms);
+        std::vector<int> unread;
+        const std::optional<Api> api = read_these(romm, wanted.ids, [&] { return still_open(visit); }, roms, &unread);
         if (!api) return;
         if (*api != Api::Ok) return list_failed(*api, visit, console);
         const bool saved = save_seen_games(account, console, roms);
@@ -1077,6 +1078,11 @@ private:
             if (saved) copy_.fresh.insert(rom.id);
             games[static_cast<size_t>(std::ranges::find(wanted.ids, rom.id) - wanted.ids.begin())] = as_game(std::move(rom));
         }
+        // One that couldn't be checked stays as it is.
+        games_.each([&](Game& game) {
+            if (std::ranges::contains(unread, game.rom.id))
+                games[static_cast<size_t>(std::ranges::find(wanted.ids, game.rom.id) - wanted.ids.begin())] = game;
+        });
         later([this] { look_at_games_again(false); });
         games_.put(wanted, std::move(games), {});
         refresh();
