@@ -93,6 +93,11 @@ does not call the PS5 system exit function.
 
 ### SDL HTTPS check
 
+**PS5 result for 01.000.014 (commit `0a8683a`)** — The Settings capture shows a successful
+HTTPS version check against RomM 5.5.2 after controller entry of the host. This confirms the
+successful request path only. Invalid certificates, redirects, pairing and library access were
+not exercised on the console.
+
 Build with `bash ps5/build.sh sdl-check`. The output is `out/ps5/RomMBridgeSDLCheck.pkg`
 (01.000.014, **RomMBridge SDL HTTPS**). The offline target remains separate. The new build
 uses the same display buffers, renderer and controls. Its additional runtime dependencies
@@ -105,7 +110,7 @@ The sample library stays in place even on success. Close through the PS5 menu.
 
 The SDL frame test runs both builds. A simulated heartbeat checks that the screen remains
 responsive, retries work and pairing stays unavailable. The separate heartbeat tests use a
-local HTTPS fixture and substitute the PS5 HTTP functions. Native TLS still needs hardware
+local HTTPS fixture and substitute the PS5 HTTP functions. Native certificate rejection still needs hardware
 verification.
 
 ### Isolated controller test
