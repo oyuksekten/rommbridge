@@ -369,8 +369,11 @@ private:
     }
 
     // Before a request, so that no request ever has to be sent a second time.
+    // On a PSP steady_clock is the console's own clock: it counts the time asleep, but the player can set it back. Then nobody knows
+    // how long the rest was.
     void drop_rested() {
-        if (multi_ && (!lastUse_ || Clock::now() - *lastUse_ <= longestRest_)) return;
+        const Clock::duration rest = lastUse_ ? Clock::now() - *lastUse_ : Clock::duration::zero();
+        if (multi_ && rest >= Clock::duration::zero() && rest <= longestRest_) return;
         if (multi_) curl_multi_cleanup(multi_);
         multi_ = curl_multi_init();
         lastUse_.reset();
