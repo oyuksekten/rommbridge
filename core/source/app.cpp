@@ -2072,7 +2072,9 @@ private:
     void choose_covers(CoversChoice choice) {
         CoversPage* const shown = own_page<CoversPage>();
         if (!shown) return;
-        shown->tell("");
+        // Also on the first page, below that of a part: what it told is over.
+        for (const auto& own : own_)
+            if (auto* page = dynamic_cast<CoversPage*>(own.get())) page->tell("");
         switch (choice) {
             case CoversChoice::OpenLists: return open_covers(CoversPage::Of::Lists);
             case CoversChoice::OpenCovers: return open_covers(CoversPage::Of::Covers);

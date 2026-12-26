@@ -157,6 +157,24 @@ TEST(a_late_answer_is_only_told_where_it_belongs) {
             }
 }
 
+// What the player does next on the page of the lists is news too: the first page doesn't go on telling of the covers.
+TEST(what_was_told_is_gone_after_the_next_choice_on_any_page) {
+    Shelves psp;
+    psp.restart().choose(allCovers).agree();
+    psp.settle();
+    psp.keys_to(deleteCovers);
+    for (const Key key : {Key::Ok, Key::Right, Key::Ok}) psp.app->key(key);
+    psp.keys_to(allLists);
+    psp.settle();  // the covers are deleted now, and the first page has that
+    psp.press({Key::Ok, Key::Downloads});
+    psp.agree();
+    CHECK(psp.view().title == "Game lists");
+    psp.app->key(Key::Back);
+    CHECK(psp.view().title == "Lists and covers" && !has(psp.view().message, "are deleted") && has(psp.view().message, "left"));
+    psp.app->hold("The battery is low.");
+    CHECK(psp.view().message == "The battery is low.");
+}
+
 // The stick was away when the first page opened.
 TEST(a_size_that_was_not_known_is_counted_on_the_page_of_the_part) {
     for (const bool lists : {true, false}) {
