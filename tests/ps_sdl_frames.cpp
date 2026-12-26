@@ -79,6 +79,19 @@ int main() {
     auto* texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, width, height);
     assert(texture);
     assert(slots[0].used && slots[1].used);
+    Navigation held;
+    held.button(Key::R1, 0);
+    assert(held.repeat(399) == Key::Other && held.repeat(400) == Key::R1);
+    assert(held.repeat(489) == Key::Other && held.repeat(490) == Key::R1);
+    for (auto k : {Key::Cross, Key::Square, Key::Options, Key::Sort, Key::R2}) {
+        held.button(k, 0);
+        assert(held.repeat(1000) == Key::Other);
+    }
+    assert(held.axis(SDL_CONTROLLER_AXIS_LEFTX, 22000, 0) == Key::Right);
+    assert(held.axis(SDL_CONTROLLER_AXIS_LEFTY, 22500, 5) == Key::Other);
+    assert(held.axis(SDL_CONTROLLER_AXIS_LEFTY, 0, 10) == Key::Other);
+    assert(held.axis(SDL_CONTROLLER_AXIS_LEFTX, 0, 20) == Key::Other);
+    assert(held.repeat(800) == Key::Other);
     static App app;
     app.id = 7;
     auto press = [&](Uint8 button, int id = 7) {
@@ -246,6 +259,17 @@ int main() {
     drain(21);
     assert(v.kind == rb::Kind::Library && v.total == 10);
     save("library-games.rgba");
+    SDL_Event stick{};
+    stick.type = SDL_CONTROLLERAXISMOTION;
+    stick.caxis.which = 7;
+    stick.caxis.axis = SDL_CONTROLLER_AXIS_LEFTY;
+    stick.caxis.value = 24000;
+    app.event(stick);
+    assert(v.cursor == 1);
+    stick.caxis.value = 0;
+    app.event(stick);
+    press(SDL_CONTROLLER_BUTTON_DPAD_UP);
+    assert(v.cursor == 0);
     press(square);
     press(SDL_CONTROLLER_BUTTON_START);
     assert(v.kind == rb::Kind::Downloads && v.total == 1);

@@ -87,7 +87,47 @@ constexpr bool offline = false;
 #else
 constexpr bool offline = true;
 #endif
+// Match the PS3 delay and repeat interval. Use a neutral dead zone so
+// releasing the stick cannot generate spurious diagonal directions.
+struct Navigation {
+    Key held = Key::Other, stick = Key::Other;
+    int x = 0, y = 0;
+    Uint32 next = 0;
+    bool analog = false;
+    void button(Key k, Uint32 now, bool fromStick = false) {
+        held = Key::Other;
+        if (k == Key::Left || k == Key::Right || k == Key::Up || k == Key::Down ||
+            k == Key::L1 || k == Key::R1) {
+            held = k;
+            next = now + 400;
+            analog = fromStick;
+        }
+    }
+    Key axis(int which, int value, Uint32 now) {
+        (which == SDL_CONTROLLER_AXIS_LEFTX ? x : y) = value;
+        const int ax = x < 0 ? -x : x, ay = y < 0 ? -y : y;
+        if (std::max(ax, ay) < 11000) {
+            stick = Key::Other;
+            if (analog) held = Key::Other;
+            return Key::Other;
+        }
+        if (std::max(ax, ay) < 16384) return Key::Other;
+        const auto k = ax > ay ? (x < 0 ? Key::Left : Key::Right) : (y < 0 ? Key::Up : Key::Down);
+        if (stick == k) return Key::Other;
+        if (stick != Key::Other && std::max(ax, ay) - std::min(ax, ay) < 4000) return Key::Other;
+        stick = k;
+        button(k, now, true);
+        return k;
+    }
+    Key repeat(Uint32 now) {
+        if (held == Key::Other || !SDL_TICKS_PASSED(now, next)) return Key::Other;
+        next = now + 90;
+        return held;
+    }
+};
+
 struct App {
+    Navigation navigation;
 #ifdef RB_SDL_NETWORK
     // The native app lives until process exit. Only the frame loop mutates Screens.
     SystemKeyboard keyboard{};
@@ -179,6 +219,7 @@ struct App {
     const char* last = "None yet";
 
     void cancel() {
+        navigation = {};
         confirming = false;
         dirty = true;
         triggers[0] = triggers[1] = false;
@@ -197,6 +238,10 @@ struct App {
         }
         update_network(now);
 #endif
+        if (focused && !confirming && !dialog_active()) {
+            const auto k = navigation.repeat(SDL_GetTicks());
+            if (k != Key::Other) dispatch(k);
+        }
         if (now == seconds) return;
         screens.advance(now - seconds);
         seconds = now;
@@ -230,8 +275,17 @@ struct App {
         settling = false;
 #endif
         Key k = Key::Other;
-        if (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.which == id) {
+        if (e.type == SDL_CONTROLLERBUTTONUP && e.cbutton.which == id) {
+            if (!navigation.analog && key(e.cbutton.button) == navigation.held) navigation.held = Key::Other;
+            return false;
+        }
+        if (e.type == SDL_CONTROLLERAXISMOTION && e.caxis.which == id &&
+            (e.caxis.axis == SDL_CONTROLLER_AXIS_LEFTX || e.caxis.axis == SDL_CONTROLLER_AXIS_LEFTY)) {
+            k = navigation.axis(e.caxis.axis, e.caxis.value, SDL_GetTicks());
+            if (k == Key::Other) return false;
+        } else if (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.which == id) {
             k = key(e.cbutton.button);
+            navigation.button(k, SDL_GetTicks());
             last = SDL_GameControllerGetStringForButton(static_cast<SDL_GameControllerButton>(e.cbutton.button));
             if (!last) last = "Unknown";
         } else if (e.type == SDL_CONTROLLERAXISMOTION && e.caxis.which == id &&
@@ -241,8 +295,12 @@ struct App {
             if (triggers[i] || e.caxis.value < 16000) return false;
             triggers[i] = true;
             k = i ? Key::R2 : Key::L2;
+            navigation.button(k, SDL_GetTicks());
             last = i ? "R2" : "L2";
         } else return false;
+        return dispatch(k);
+    }
+    bool dispatch(Key k) {
         dirty = true;
 #ifdef RB_SDL_NETWORK
         if (keyboard.handle(k)) return false;

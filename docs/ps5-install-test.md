@@ -148,7 +148,10 @@ showed a single file marked missing. One filename also appeared on an available
 record with a different game title. Equal filenames alone cannot identify a file.
 
 Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
-(01.000.027, **RomMBridge Library**). This diagnostic uses the same test tile.
+(01.000.028, **RomMBridge Library**). This diagnostic uses the same test tile.
+In .028 the left stick navigates alongside the D-pad. A held direction or page
+button repeats after 400 ms and then every 90 ms. Action buttons do not repeat.
+
 In .027 L3 at Home opens Library settings. The connected client keeps up to 64
 recent pages of lists and file details in memory. A repeat visit shows a recent
 copy during refresh and labels it if RomM becomes unreachable. Choose a shelf
