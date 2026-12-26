@@ -113,6 +113,7 @@ std::expected<GameStart, std::string> start_in(Files& files, const Player& playe
             // RetroArch's own packages have the first name, single downloads the others.
             const std::string small = lower(name);
             if (small != wanted + ".pbp" && small != wanted + "_psp.pbp" && small != wanted + "_psp1.pbp") continue;
+            if (!bytes_of(files, cores + "/" + name)) continue;
             start.file = cores + "/" + name;
             start.arguments = own + '\0' + game.path;  // it finds its folders beside the first one
             return true;

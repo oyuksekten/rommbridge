@@ -183,6 +183,23 @@ TEST(a_missing_program) {
           "RetroArch is there, but not what it needs for this game: snes9x2005_libretro.PBP in its folder cores.");
 }
 
+// What a copy that was cut off leaves.
+TEST(an_empty_program_is_not_there) {
+    Psp psp;
+    psp.put("ms0:/ROMs/snes/Alpha.sfc");
+    psp.put("ms0:/ROMs/gb/Alpha.gb");
+    psp.put("ms0:/PSP/GAME/GBAdhoc/EBOOT.PBP", "");
+    CHECK(psp.start("gb", "ms0:/ROMs/gb/Alpha.gb").error() == "GBAdhoc isn't on this memory stick. This game needs it in PSP/GAME.");
+    const std::string cores = "ms0:/PSP/GAME/RETROARCH/cores/";
+    psp.put(cores + "snes9x2005_libretro.PBP", "");
+    CHECK(psp.start("snes", "ms0:/ROMs/snes/Alpha.sfc").error() ==
+          "RetroArch is there, but not what it needs for this game: snes9x2005_libretro.PBP in its folder cores.");
+    // Another copy of it works.
+    psp.put(cores + "snes9x2005_libretro_psp.PBP");
+    const auto start = psp.start("snes", "ms0:/ROMs/snes/Alpha.sfc");
+    CHECK(start && start->file == cores + "snes9x2005_libretro_psp.PBP");
+}
+
 // Only PSP/GAME and its CAT_ folders are looked at.
 TEST(programs_are_not_looked_for_everywhere) {
     Psp psp;
