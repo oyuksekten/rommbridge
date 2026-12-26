@@ -1,4 +1,4 @@
-// The page on which the player ticks consoles before "Download all covers" and "Download all game lists".
+// The page on which the player ticks consoles before "Download all" and "Download both".
 #include "../check.hpp"
 #include "../../core/source/consoles_page.hpp"
 

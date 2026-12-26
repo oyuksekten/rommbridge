@@ -147,7 +147,7 @@ struct Outside {
 // Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures, and saves those
 // for ps3gba. Downloads runs the queue. On a PSP Covers also saves covers, reads and unpacks them, and Jobs reads
 // and unpacks them only while Covers waits for the server. Covers deletes those of an older version of the app
-// and asks for the lists of games for "Download all covers" and "Download all game lists".
+// and asks for the lists of games when all covers or all game lists are downloaded.
 enum class Worker { Jobs, Covers, Downloads };
 
 // The app without drawing: keys go in and a View comes out.

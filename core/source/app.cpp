@@ -1498,7 +1498,7 @@ private:
         return true;
     }
 
-    // ---- "Download all game lists" and "Download all covers", see all_covers.hpp. The first ones need lock_ held.
+    // ---- "Download all" for the game lists and for the covers, see all_covers.hpp. The first ones need lock_ held.
 
     Half& other_of(const Half& half) { return &half == &listsHalf_ ? coversHalf_ : listsHalf_; }
     static bool loads(const Half& half) { return half.all.stage() == AllCovers::Stage::Loading; }
@@ -1969,7 +1969,7 @@ private:
             } else if (api != Api::BadReply) {
                 failure = Failure::Server;
             }
-            // Without a picture it is done too, and only the next "Download all covers" asks for it again.
+            // Without a picture it is done too, and only the next "Download all" asks for it again.
             none = !failure && !png && file.empty();
             if (api == Api::Ok && !later && !none) {
                 const Saving saving(*this, account, &coversHalf_, run);
@@ -5314,7 +5314,7 @@ private:
     bool noOrders_ = false;          // this RomM doesn't give the order of a whole console
     mutable bool homeChanged_ = false;  // another console is under Home's cursor than the player has seen
     uint64_t sinceSaved_ = 0;  // the second when the server last said until when a copy has all changes
-    // The console that "Download all game lists" is at, and what comes next for it.
+    // The console that "Download all" for the game lists is at, and what comes next for it.
     struct Walk {
         int run = 0, platform = 0;
         enum Step { Home, Orders, Look, Changed, Games } step = Home;

@@ -1,4 +1,4 @@
-// Before "Download all covers" and "Download all game lists" on a PSP: the player ticks the consoles that they are for.
+// Before "Download all" and "Download both" on a PSP: the player ticks the consoles that they are for.
 #pragma once
 #ifdef RB_PSP
 #include "covers_page.hpp"

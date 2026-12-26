@@ -1,4 +1,4 @@
-// What "Download all covers" or "Download all game lists" has to know after a restart, one small file for each server and each of
+// What "Download all" for the covers or for the game lists has to know after a restart, one small file for each server and each of
 // the two. The file's name has a hash of the server's address, and nothing in it says which server it is.
 #pragma once
 #include "rb/files.hpp"

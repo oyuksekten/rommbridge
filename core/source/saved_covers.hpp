@@ -2,7 +2,7 @@
 //
 // data/covers has a folder for each server, and there each console has its covers in parts, see parts.hpp, which end with ".covers".
 // A record is a cover: a JPEG file, or nothing when it is known that there is no picture. Its key is a hash of the cover's path. The
-// two rows keep those that were seen while browsing apart from those that came with "Download all covers".
+// two rows keep those that were seen while browsing apart from those that came with "Download all".
 // This version of the parts is the second: in the first the covers weren't compressed, so those are deleted, see remove_old. No file has
 // an address, a name or a token in it.
 //
