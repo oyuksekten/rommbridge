@@ -59,6 +59,7 @@ inline constexpr bool remindsPowerOff = false;  // the player has to turn off th
 inline constexpr bool hasLicences = false, hasPs3gba = false;
 inline constexpr bool hasEboots = true;  // games are placed by the id in their EBOOT.PBP
 inline constexpr bool canKeepZips = false;  // whether a setting can keep the zips of unpacked games
+inline constexpr bool canStartGames = true;  // the app can end and start a game in its place
 // How many times its zip's size a game is taken to need before the zip is there. 0: only the zip itself counts.
 inline constexpr uint64_t unpackedZips = 2;
 
@@ -98,6 +99,7 @@ inline constexpr int noDataSeconds = 30;  // without a byte from the server, a r
 inline constexpr bool remindsPowerOff = true;
 inline constexpr bool hasLicences = true, hasPs3gba = true, hasEboots = false;
 inline constexpr bool canKeepZips = true;
+inline constexpr bool canStartGames = false;
 inline constexpr uint64_t unpackedZips = 0;
 
 }  // namespace rb
