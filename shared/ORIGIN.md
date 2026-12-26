@@ -73,6 +73,13 @@ SaveBridge's repository for Switch, branch `open-source`, commit `a301819cba051c
 | `shared/ui/sbui/theme.hpp`, `nav.hpp`, `nav.cpp` | `app/include/sbui/`, `app/source/sbui/` | no |
 | `shared/ui/sbui/qr.hpp`, `qr.cpp` | `app/include/sbui/`, `app/source/sbui/` | takes the size of the whole code |
 
+## Made here
+
+| Here | From | Copied code |
+| --- | --- | --- |
+| `psp/assets/PIC1.PNG` | our own drawing, `tools/psp_menu/back.py` | none |
+| `psp/assets/ICON1.PMF` | the app's own mark, drawn by `core/source/startup_mark.cpp` (below); encoded with ffmpeg's x264; put into the PSP's format by our own muxer, `tools/psp_menu/pmf.py` | none; the format is from public descriptions: ISO 13818-1, `docs/VIDEO.md` of github.com/ItsNoHax/pspbuild, MultimediaWiki, YAPSPD |
+
 ## Other sources
 
 | Here | From | Changed |

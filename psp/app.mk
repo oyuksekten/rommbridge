@@ -30,6 +30,9 @@ PSP_FW_VERSION  := 660
 EXTRA_TARGETS   := EBOOT.PBP
 PSP_EBOOT_TITLE := $(NAME)
 PSP_EBOOT_ICON  := $(REPO)/psp/assets/ICON0.PNG
+# The home menu's moving icon and background. They are kept as files (tools/psp_menu), so the build needs no ffmpeg.
+PSP_EBOOT_ICON1 := $(REPO)/psp/assets/ICON1.PMF
+PSP_EBOOT_PIC1  := $(REPO)/psp/assets/PIC1.PNG
 PSPSDK := $(shell psp-config --pspsdk-path)
 include $(PSPSDK)/lib/build.mak
 
