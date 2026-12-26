@@ -22,7 +22,8 @@ along with this program; see the file COPYING. If not, see
    Changed for RomMBridge, 2026-12, whose helper goes on running afterwards and may launch again: the deadline and the launch's
    state start anew each time; no launch begins while the one before it hasn't answered; an ended process is waited for, so that
    none stays in the list as dead; a process that isn't ours and can't be let go within 10 seconds is kept in a list and tried
-   again (hbldr_release_held), instead of a wait without an end. */
+   again (hbldr_release_held), instead of a wait without an end; the ELF can also go into our own installed starter, which waits for
+   it (hbldr_take_over, starter_mark.h). */
 
 #include <errno.h>
 #include <pthread.h>
@@ -48,6 +49,7 @@ along with this program; see the file COPYING. If not, see
 #include "elfldr.h"
 #include "hbldr.h"
 #include "pt.h"
+#include "starter_mark.h"
 
 
 #define APP_WAIT_SECONDS 15
@@ -62,6 +64,9 @@ along with this program; see the file COPYING. If not, see
 #define RELEASE_SECONDS 10
 // More than one launch can add, and no launch begins while there is one.
 #define HELD_MAX 4
+// For our starter to come to its mark after its request was answered, and for anybody else who traces it to let it go.
+#define MARK_SECONDS 4
+#define ATTACH_SECONDS 2
 
 
 typedef struct app_launch_ctx {
@@ -641,6 +646,38 @@ break_at(pid_t pid, intptr_t addr) {
 
 
 /**
+ * What both ways have in common: the process is stopped, has done its own
+ * start and is about to do, or does, nothing of its own any more.
+ **/
+static int
+put_app(pid_t pid, uint8_t* elf, const char* progname, int stdio,
+	const char* cwd, char** envp, const char** why) {
+  bigapp_set_argv0(pid, progname);
+  elfldr_raise_privileges(pid);
+  elfldr_set_procname(pid, basename(progname));
+  elfldr_set_environ(pid, envp);
+  elfldr_set_cwd(pid, cwd);
+  elfldr_set_stdio(pid, stdio);
+
+  // invoke sys_set_butget(0). This allows bigapp homebrew to operate on
+  // relative paths using open, mkdir, etc. TODO: On older firmwares, this
+  // causes a kernel panic when the bigapp is restarted. Figure out what
+  // firmwares this issue affect, and how to address it.
+  if(kernel_get_fw_version() > 0x10000000) {
+    pt_syscall(pid, 0x23b, 0);
+  }
+
+  // Execute the ELF
+  if(elfldr_exec(pid, elf)) {
+    *why = "eboot.elf couldn't be loaded";
+    return -1;
+  }
+
+  return 0;
+}
+
+
+/**
  * Load the ELF into the stopped process and let it go. On failure *why says
  * what failed, and the process is still stopped: the caller ends it.
  **/
@@ -681,28 +718,7 @@ bigapp_replace(pid_t pid, uint8_t* elf, const char* progname, int stdio,
     return -1;
   }
 
-  bigapp_set_argv0(pid, progname);
-  elfldr_raise_privileges(pid);
-  elfldr_set_procname(pid, basename(progname));
-  elfldr_set_environ(pid, envp);
-  elfldr_set_cwd(pid, cwd);
-  elfldr_set_stdio(pid, stdio);
-
-  // invoke sys_set_butget(0). This allows bigapp homebrew to operate on
-  // relative paths using open, mkdir, etc. TODO: On older firmwares, this
-  // causes a kernel panic when the bigapp is restarted. Figure out what
-  // firmwares this issue affect, and how to address it.
-  if(kernel_get_fw_version() > 0x10000000) {
-    pt_syscall(pid, 0x23b, 0);
-  }
-
-  // Execute the ELF
-  if(elfldr_exec(pid, elf)) {
-    *why = "eboot.elf couldn't be loaded";
-    return -1;
-  }
-
-  return 0;
+  return put_app(pid, elf, progname, stdio, cwd, envp, why);
 }
 
 
@@ -733,4 +749,120 @@ hbldr_launch(const char* cwd, const char* path, uint8_t* elf, int stdio,
   }
 
   return pid;
+}
+
+
+int
+hbldr_is_starter(pid_t pid) {
+  char title[15];
+
+  title_of(pid, title);
+
+  return rb_is_starter_title(title);
+}
+
+
+/**
+ * NULL: the process, stopped by us, is our starter at its mark. Reads only.
+ * Asked again here because the pid may have got another owner before the stop;
+ * from the stop on it can't.
+ **/
+static const char*
+check_starter(pid_t pid, uint64_t nonce, rb_mark* mark) {
+  rb_registers seen;
+  char title[15];
+  struct reg r;
+  int has_mark;
+
+  title_of(pid, title);
+  if(pt_getregs(pid, &r)) {
+    return "the starter's registers couldn't be read";
+  }
+  seen.rip = r.r_rip;
+  seen.rbx = r.r_rbx;
+  seen.r12 = r.r_r12;
+  seen.r13 = r.r_r13;
+  has_mark = rb_is_starter_title(title) && rb_registers_have_mark(&seen, nonce) &&
+             !pt_copyout(pid, seen.rbx, mark, sizeof(*mark));
+
+  return rb_not_our_starter(title, &seen, has_mark ? mark : 0, nonce);
+}
+
+
+/**
+ * The SDK's start code takes the C library from module 2 without looking at
+ * its name, and what isn't there it can't call.
+ **/
+static const char*
+check_modules(pid_t pid) {
+  uint32_t libc = 0;
+
+  if(!pt_resolve(pid, "HoLVWNanBBc")) { // getpid
+    return "the starter's libkernel wasn't found";
+  }
+  if(!kernel_dynlib_handle(pid, "libc.prx", &libc) && libc == 2) {
+    return "the starter's modules are in another order than the app needs";
+  }
+  if(!kernel_dynlib_dlsym(pid, 2, "malloc")) {
+    return "the starter's C library wasn't found";
+  }
+
+  return 0;
+}
+
+
+int
+hbldr_take_over(pid_t pid, uint64_t nonce, const char* cwd, const char* path,
+		uint8_t* elf, int stdio, char** envp, const char** why) {
+  int64_t until = now_ms() + MARK_SECONDS * 1000;
+  int ours = 0, err = -1;
+  rb_mark mark = {0};
+  struct reg r;
+
+  if(hbldr_release_held()) {
+    *why = "a process from the launch before it isn't free yet";
+    return -1;
+  }
+
+  // The answer to the starter and this can come in any order, so it may not be at its mark yet.
+  for(;;) {
+    if(!hbldr_is_starter(pid)) {
+      *why = "it isn't our starter, or has ended";
+      return -1;
+    }
+    wait_deadline = now_ms() + ATTACH_SECONDS * 1000;
+    *why = pt_attach(pid) ? "couldn't take hold of the starter" : check_starter(pid, nonce, &mark);
+    if(!*why) {
+      ours = 1;
+      *why = check_modules(pid);
+    }
+    wait_deadline = 0;
+    if(!*why) {
+      break;
+    }
+    release_process(pid);
+    if(ours || hbldr_held() || now_ms() >= until) {
+      return -1;
+    }
+    usleep(50000);
+  }
+
+  wait_deadline = now_ms() + LOAD_SECONDS * 1000;
+  // Where the app returns to: not into the loop, which would go on as if nobody had come.
+  if(pt_getregs(pid, &r)) {
+    *why = "the starter's registers couldn't be read";
+  } else {
+    r.r_rip = mark.after;
+    if(pt_setregs(pid, &r)) {
+      *why = "the starter's registers couldn't be set";
+    } else {
+      err = put_app(pid, elf, path, stdio, cwd, envp, why);
+    }
+  }
+  wait_deadline = 0;
+  if(err) {
+    end_process(pid);
+  }
+
+  return err;
 }

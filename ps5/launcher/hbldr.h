@@ -36,6 +36,22 @@ pid_t hbldr_launch(const char* cwd, const char* path, uint8_t* elf, int stdio,
 
 
 /**
+ * Whether this process has the title id of our installed starter.
+ **/
+int hbldr_is_starter(pid_t pid);
+
+
+/**
+ * Put the ELF into our starter, which waits at its mark with this nonce. Any
+ * other process is let go as it was. -1: *why says what failed. The starter is
+ * ended only when something was changed in it already; before that it goes on
+ * and says itself that nobody came.
+ **/
+int hbldr_take_over(pid_t pid, uint64_t nonce, const char* cwd, const char* path,
+		    uint8_t* elf, int stdio, char** envp, const char** why);
+
+
+/**
  * Whether the system is still busy with the launch call.
  **/
 int hbldr_unanswered(void);

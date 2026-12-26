@@ -20,12 +20,13 @@ using namespace std::chrono_literals;
 constexpr int stepMilliseconds = 100;  // the longest time in which nobody looks at ending
 
 struct HelloServer::Impl {
-    Impl(uint16_t port, std::string key, std::string version, Clock now)
-        : port(port), key(std::move(key)), version(std::move(version)), now(std::move(now)) {}
+    Impl(uint16_t port, std::string key, std::string version, Clock now, Starter starter)
+        : port(port), key(std::move(key)), version(std::move(version)), now(std::move(now)), starter(std::move(starter)) {}
 
     uint16_t port;
     const std::string key, version;
     const Clock now;
+    const Starter starter;
     int listener = -1;
     std::thread thread;
     std::atomic<bool> ending = false;
@@ -47,7 +48,10 @@ struct HelloServer::Impl {
         std::string status = "200 OK", body;
         if (!protocol || protocol->substr(0, 7) != "HTTP/1.") status = "400 Bad Request";
         else if (method != "GET") status = "405 Method Not Allowed\r\nAllow: GET";
-        else if (path != "/hello") status = "404 Not Found";
+        else if (path == "/start" && starter) {
+            if (auto text = starter(query.value_or(""))) body = std::move(*text);
+            else status = "400 Bad Request";
+        } else if (path != "/hello") status = "404 Not Found";
         else if (given.substr(0, name.size()) != name || !right_key(given.substr(name.size()))) status = "403 Forbidden";
         else body = version + "\n" + std::to_string(now().count() / 1000) + "\n";
         return "HTTP/1.1 " + status + "\r\nContent-Type: text/plain\r\nContent-Length: " + std::to_string(body.size()) +
@@ -97,8 +101,8 @@ struct HelloServer::Impl {
     }
 };
 
-HelloServer::HelloServer(uint16_t port, std::string key, std::string version, Clock now)
-    : impl_(new Impl(port, std::move(key), std::move(version), std::move(now))) {}
+HelloServer::HelloServer(uint16_t port, std::string key, std::string version, Clock now, Starter starter)
+    : impl_(new Impl(port, std::move(key), std::move(version), std::move(now), std::move(starter))) {}
 
 HelloServer::~HelloServer() {
     impl_->ending = true;

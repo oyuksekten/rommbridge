@@ -1,5 +1,6 @@
 // The console test helper on the PS5 (docs/ps5-install-test.md): a program without a picture that goes on running. It answers the test
-// app, does the steps in steps.json, and opens the test app when it is asked to. Everything it writes is in /data/rommbridge-test.
+// app, does the steps in steps.json, and opens the test app: when it is asked to, or in our installed starter (ps5/starter) when that one
+// asks. Everything it writes is in /data/rommbridge-test.
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -8,6 +9,7 @@
 #include <chrono>
 #include <csignal>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <optional>
 #include <string>
@@ -19,6 +21,7 @@
 #include "../shared.hpp"
 #include "rb/helper_start.hpp"
 #include "rb/probe_steps.hpp"
+#include "rb/starter_desk.hpp"
 #include "system_ps5.hpp"
 
 extern "C" const char rb_roots[], rb_roots_end[];
@@ -50,6 +53,14 @@ bool wait(milliseconds time, const std::atomic<bool>& stop) {
     return false;
 }
 
+// 0 when the system gives none.
+uint64_t random_number() {
+    uint64_t number = 0;
+    const std::string bytes = read_file("/dev/urandom", sizeof number).value_or("");
+    if (bytes.size() == sizeof number) std::memcpy(&number, bytes.data(), sizeof number);
+    return number;
+}
+
 // Each thread has a log of its own. They all write behind the same file's end, a line at a time.
 struct Log : ProbeLog {
     explicit Log(const std::vector<std::string>& secrets) : ProbeLog(folder + "/log.txt", secrets, since_start, ps5::free_memory) {}
@@ -66,6 +77,7 @@ struct Helper {
     ps5::Ps5System system;
     std::string key, token;
     std::vector<std::string> secrets;
+    StarterDesk desk{random_number};
     std::atomic<bool> stop{false}, ended{false};
     std::thread watcher;  // runs watch_the_end
     bool rightsLost = false;
@@ -75,6 +87,17 @@ struct Helper {
         const char* const why = open_app(ps5::testAppPath);
         log.say("open", why ? why : "the test app was opened");
         if (why) ps5::show(why);
+        note_rights(log);
+    }
+
+    // The starter said that it is there. What it says of itself is only for the log: the launcher looks at the process.
+    void open_in_starter(Log& log, const StarterRequest& request) {
+        log.say("starter", "version " + request.version + " asks for the test app, process " + std::to_string(request.pid) +
+                               (request.modules.empty() ? "" : ", modules that it couldn't load: " + request.modules));
+        const char* const why = put_app_into_starter(ps5::testAppPath, request.pid, request.nonce);
+        log.say("starter", why ? why : "the test app is in the starter now");
+        if (why) ps5::show(why);
+        desk.done(!why);
         note_rights(log);
     }
 
@@ -145,7 +168,7 @@ struct Helper {
         std::thread steps([&] { do_steps(server); });
         while (!take_switch(stopPath)) {
             busy(log);
-            std::this_thread::sleep_for(500ms);
+            if (const std::optional<StarterRequest> request = desk.wait(500ms)) open_in_starter(log, *request);
         }
         log.say("end", "the stop file came");
         stop = true;
@@ -171,7 +194,7 @@ struct Helper {
 
         ServersStart start;
         {
-            HelloServer hello(ps5::helloPort, key, version, since_start);
+            HelloServer hello(ps5::helloPort, key, version, since_start, [this](std::string_view query) { return desk.answer(query); });
             StreamServer stream(ps5::streamPort);
             start = start_servers(hello, stream, *curl_http(""), key);
             if (start.how == HelperStart::First) {

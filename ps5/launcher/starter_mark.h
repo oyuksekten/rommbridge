@@ -1,0 +1,41 @@
+// How the helper knows our starter (ps5/starter), the small installed app that waits to be turned into the real one. Both are built
+// with this file. Plain C without the console, so that a PC test reaches it.
+#pragma once
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define RB_STARTER_TITLE "PPSA97512"
+// "ROMMBRG" and the form of the mark, which changes with anything in this file.
+#define RB_STARTER_MAGIC 0x524f4d4d42524701ull
+
+// What the starter has in its memory while it waits.
+typedef struct rb_mark {
+    uint64_t magic;
+    uint64_t nonce;     // from the helper's answer to its request
+    uint64_t from, to;  // the loop in which its only thread goes round
+    uint64_t after;     // where the thread has to go on when the app that was put into it returns
+} rb_mark;
+
+// Its registers meanwhile.
+typedef struct rb_registers {
+    uint64_t rip;
+    uint64_t rbx;  // where its rb_mark is
+    uint64_t r12;  // RB_STARTER_MAGIC
+    uint64_t r13;  // the nonce
+} rb_registers;
+
+int rb_is_starter_title(const char* title);
+
+// Whether rbx is worth following: a stranger's register can be anything.
+int rb_registers_have_mark(const rb_registers* registers, uint64_t nonce);
+
+// NULL: this stopped process is our starter, it waits, and it is the one that got this nonce. Otherwise why not. mark: a copy of what rbx
+// names, NULL when it couldn't be read.
+const char* rb_not_our_starter(const char* title, const rb_registers* registers, const rb_mark* mark, uint64_t nonce);
+
+#ifdef __cplusplus
+}
+#endif

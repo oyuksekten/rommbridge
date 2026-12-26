@@ -66,22 +66,36 @@ read_elf(const char* path) {
 }
 
 
+static char line[200];
+
+
+/* The folder of the app, where it is started. -1: none. */
+static int
+folder_of(const char* path, char dir[256]) {
+  const char* slash = strrchr(path, '/');
+
+  if(!slash || slash - path >= 256) {
+    return -1;
+  }
+  memcpy(dir, path, slash - path);
+  dir[slash - path] = 0;
+
+  return 0;
+}
+
+
 /* With the launcher's rights. NULL, or why nothing was started. */
 static const char*
 launch(const char* path, uint8_t* elf) {
   static char* argv[] = {0}; // the launch call may read it after this function
-  static char line[200];
   char* envp[] = {0};
   char dir[256];
-  const char* slash = strrchr(path, '/');
   const char* why = "";
   int app_open;
 
-  if(!slash || (size_t)(slash - path) >= sizeof(dir)) {
+  if(folder_of(path, dir)) {
     return "The app's path is wrong";
   }
-  memcpy(dir, path, slash - path);
-  dir[slash - path] = 0;
 
   sceUserServiceInitialize(0);
 
@@ -154,6 +168,51 @@ open_app(const char* path) {
   why = launch(path, elf);
   put_rights_back();
   free(elf);
+
+  return why;
+}
+
+
+/* With the launcher's rights. NULL, or why the starter isn't the app now. */
+static const char*
+take_over(const char* path, int pid, uint64_t nonce) {
+  char* envp[] = {0};
+  char dir[256];
+  const char* why = "";
+  uint8_t* elf;
+  int err;
+
+  // First, because it costs little: the request can come from anybody.
+  if(!hbldr_is_starter(pid)) {
+    return "A program that isn't our starter asked for the app";
+  }
+  if(folder_of(path, dir)) {
+    return "The app's path is wrong";
+  }
+  if(!(elf=read_elf(path))) {
+    return "The app isn't there, or not all of it";
+  }
+  err = hbldr_take_over(pid, nonce, dir, path, elf, -1, envp, &why);
+  free(elf);
+  if(err) {
+    snprintf(line, sizeof(line), "The app didn't start: %s", why);
+    return line;
+  }
+
+  return 0;
+}
+
+
+const char*
+put_app_into_starter(const char* path, int pid, uint64_t nonce) {
+  const char* why;
+
+  if(read_rights()) {
+    return "Couldn't read this program's own rights";
+  }
+  kernel_set_ucred_authid(getpid(), LAUNCHER_AUTHID);
+  why = take_over(path, pid, nonce);
+  put_rights_back();
 
   return why;
 }
