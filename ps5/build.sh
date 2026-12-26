@@ -1,18 +1,19 @@
 #!/bin/sh
-# Builds the PS5's test programs in Docker (docs/ps5-install-test.md). From Git Bash:  bash ps5/build.sh [helper|test-app|starter|standalone|all]
+# Builds the PS5's test programs in Docker (docs/ps5-install-test.md). From Git Bash:  bash ps5/build.sh [helper|test-app|starter|standalone|offline|all]
 #   helper    out/ps5/rommbridge-helper.elf, which goes to the PS5's ELF loader
 #   test-app  out/ps5/RomMBridgeTest/eboot.elf, which goes to /data/rommbridge-test/RomMBridgeTest/eboot.elf
 #   starter   out/ps5/RomMBridgeStarter.pkg, the tile with our own id, installed with a package installer
 #   standalone   out/ps5/RomMBridgeStandalone.pkg, the screen and HTTPS test, built separately from the helper tests
+#   offline   out/ps5/RomMBridgeOffline.pkg, same UI with the network worker's requests disabled
 # The first build also makes the libraries in ps5/prefix and fetches the starter's tools into build/, which takes some minutes and the
 # network.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 what=${1:-all}
 case "$what" in
-    helper | test-app | starter | standalone) targets=$what ;;
+    helper | test-app | starter | standalone | offline) targets=$what ;;
     all) targets="helper test-app starter" ;;
-    *) echo "usage: ps5/build.sh [helper|test-app|starter|standalone|all]" >&2; exit 2 ;;
+    *) echo "usage: ps5/build.sh [helper|test-app|starter|standalone|offline|all]" >&2; exit 2 ;;
 esac
 
 # Before anything can fail, so a failed build leaves no older program there.
@@ -20,6 +21,7 @@ for target in $targets; do
     case "$target" in
         helper) rm -f "$here/out/ps5/rommbridge-helper.elf" ;;
         test-app) rm -rf "$here/out/ps5/RomMBridgeTest" ;;
+        offline) rm -f "$here/out/ps5/RomMBridgeOffline.pkg" ;;
         standalone) rm -f "$here/out/ps5/RomMBridgeStandalone.pkg" ;;
         starter) rm -rf "$here"/out/ps5/RomMBridgeStarter* ;;
     esac
@@ -34,7 +36,7 @@ The Docker image $image is missing. Build it once, from the repository's folder:
 END
     exit 1
 fi
-programs=$(echo "$targets" | sed 's/ *starter//;s/standalone//')
+programs=$(echo "$targets" | sed 's/ *starter//;s/standalone//;s/offline//')
 [ -z "$programs" ] || [ -e "$here/ps5/prefix/all-built" ] || bash "$here/ps5/toolchain/build-libs.sh"
 
 # From here, where git is: the short commit, and "+" when files have changes that aren't in it.
@@ -60,7 +62,7 @@ done'
 
 case "$targets" in
     *starter*) package=starter ;;
-    standalone) package=standalone ;;
+    standalone | offline) package=$targets ;;
     *) exit 0 ;;
 esac
 image=rb-ps5-starter:1

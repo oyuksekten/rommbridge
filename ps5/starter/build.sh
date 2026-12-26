@@ -20,12 +20,18 @@ case "${1:-starter}" in
         files=(ps5/starter/{main,ask,mark}.cpp ps5/starter/{ask,mark,pictures}.hpp ps5/shared.hpp ps5/launcher/starter_mark.h
                core/install/local_socket.hpp)
         ;;
-    standalone)
+    standalone | offline)
         name=RomMBridgeStandalone
         folder=ps5/standalone
-        files=(ps5/standalone/{main.cpp,buttons.hpp,canvas.hpp,heartbeat.cpp,heartbeat.hpp,session.cpp,session.hpp}
+        files=(ps5/standalone/{main.cpp,buttons.hpp,canvas.hpp,heartbeat.hpp,session.hpp}
                shared/ui/ps/{preview.cpp,preview.hpp,preview_draw.hpp,server.hpp,browser.hpp,browser.cpp,tv_paint.hpp}
                shared/qrcodegen/{qrcodegen.c,qrcodegen.h} core/include/rb/{romm_version.hpp,view_keys.hpp})
+        if [ "$1" = offline ]; then
+            name=RomMBridgeOffline
+            files+=(ps5/standalone/offline.cpp)
+        else
+            files+=(ps5/standalone/{heartbeat,session}.cpp)
+        fi
         ;;
     *) exit 2 ;;
 esac
@@ -35,7 +41,7 @@ for file in "${files[@]}"; do
 done
 printf '#pragma once\n#define RB_VERSION "%s"\n' "$VERSION" > "src/$folder/version.hpp"
 
-if [ "$folder" = ps5/standalone ]; then
+if [ "$name" = RomMBridgeStandalone ]; then
     # A single worker parses JSON. Native libc lacks the optional locale and thread-local facilities.
     # The SDK finds arc4random in WebKit, which native apps don't load. Use json-c's
     # portable hash seed path. Pairing still gets its identifier from sceRandomGetRandomNumber.
@@ -50,6 +56,8 @@ if [ "$folder" = ps5/standalone ]; then
     cp -R /tmp/json/include/json-c src/
     cp /tmp/json/lib/libjson-c.a .
     export APP_STATIC_ARCHIVES=libjson-c.a
+fi
+if [ "$folder" = ps5/standalone ]; then
     export APP_DEFINITIONS=NDEBUG
     python3 "$repo/$folder/make-fonts.py" "$repo/shared/fonts" "src/$folder/fonts.hpp"
 else
@@ -62,7 +70,19 @@ fi
 sed 's/width="320" height="176" viewBox="0 0 320 176"/width="512" height="512" viewBox="72 0 176 176"/' "$repo/shared/logo.svg" > /tmp/icon.svg
 rsvg-convert -w 512 -h 512 -b '#11151B' /tmp/icon.svg -o sce_sys/icon0.png
 # The boilerplate wants a version of one digit first, installed games have two: ours goes into the finished folder.
-sed 's/"contentVersion": "0/"contentVersion": "/' "$repo/$folder/param.json" > sce_sys/param.json
+param="$repo/$folder/param.json"
+if [ "$name" = RomMBridgeOffline ]; then
+    python3 - "$param" > /tmp/offline-param.json <<'PY'
+import json, sys
+with open(sys.argv[1]) as source:
+    param = json.load(source)
+param["localizedParameters"]["en-US"]["titleName"] = "RomMBridge offline test"
+param["contentVersion"] = "01.000.007"
+print(json.dumps(param, indent=2))
+PY
+    param=/tmp/offline-param.json
+fi
+sed 's/"contentVersion": "0/"contentVersion": "/' "$param" > sce_sys/param.json
 
 APP_ASSETS= APP_INCLUDE_PATHS="src src/shared/qrcodegen" USE_CCACHE=0 BUILD_JOBS=4 bash tools/build.sh > /tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
 if grep -E 'src/(ps5|core|shared)/.*warning:' /tmp/build.log; then exit 1; fi
@@ -75,7 +95,15 @@ if [ "$folder" = ps5/standalone ]; then
         exit 1
     fi
 fi
-cp "$repo/$folder/param.json" "dist/$title/sce_sys/param.json"
+if [ "$name" = RomMBridgeOffline ]; then
+    # Only the display, controller and system libraries used by the working starter.
+    awk '/NEEDED/ { print $NF }' /tmp/app-dynamic.txt > /tmp/offline-imports.txt
+    if grep -Ev '^\[(libkernel|libSce(LibcInternal|Pad|SystemService|UserService|VideoOut))\.prx\]$' /tmp/offline-imports.txt; then
+        echo 'Unexpected dependency in the offline launch test' >&2
+        exit 1
+    fi
+fi
+cp "$param" "dist/$title/sce_sys/param.json"
 
 pkgkit() { PYTHONPATH=$(echo "$source"/ps5_pkgkit-*.whl) python3 -m ps5_pkgkit "$@"; }
 pkgkit build "dist/$title" -o "/tmp/$name.pkg" --level stored

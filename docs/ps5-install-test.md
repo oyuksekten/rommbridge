@@ -17,8 +17,21 @@ Compare the payload separately because the transfer package contains additional 
 The pinned SDK linked json-c's `arc4random` to `libScePosixForWebKit`. The boilerplate's
 `docs/CURL.md` warns that native apps cannot rely on this module. Version `01.000.006` uses json-c's
 portable hash seed path instead and rejects the WebKit dependency at build time. The device identifier
-still uses `sceRandomGetRandomNumber`. This fixes an import problem. Its relationship to the launch
-error is unconfirmed. The earlier helper crash in `f4609ab` involved a separate startup path.
+still uses `sceRandomGetRandomNumber`. The same launch message appeared on `01.000.006`. All 7,340,032 installed
+bytes matched that build too. Removing the WebKit import was insufficient to restore launch.
+The earlier helper crash in `f4609ab` involved a separate startup path.
+
+### Offline launch test
+
+Run `bash ps5/build.sh offline` to build `out/ps5/RomMBridgeOffline.pkg` (version `01.000.007`,
+**RomMBridge offline test**). This uses the same test tile. Stop if the installer asks to delete anything.
+The first diagnostic package was built separately from `759ac76` with the same two requests stubbed out.
+
+The screen, controller and worker loop stay in place. The version check reports an unavailable connection
+and pairing returns offline. No account or network is needed. The build checks that only the six runtime,
+display and input libraries shared with the working starter are required. Check for PS4 and PS5 tiles,
+then try Cross and Circle. A successful launch would narrow the investigation to differences in the
+connected build, including its linked libraries and size. It would not identify a specific library.
 
 ### Preview behaviour
 
