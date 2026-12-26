@@ -178,6 +178,44 @@ TEST(no_row_is_left_out) {
         }
 }
 
+// At the right of a row that opens a page, after its value: only on the first page of "Lists and covers".
+TEST(arrows) {
+    const auto arrows_of = [](const std::vector<Piece>& pieces) {
+        std::vector<Piece> arrows;
+        for (const Piece& piece : pieces)
+            if (piece.kind == PieceKind::Text && piece.text == "\u203a") arrows.push_back(piece);
+        return arrows;
+    };
+    CHECK(fonts().holds(0x203A));
+    int pages = 0;
+    for (const Shot& one : shots()) {
+        const bool first = one.view.title == "Lists and covers";
+        pages += first;
+        CHECK(arrows_of(laid_out(one.view, one.around)).size() == (first ? 2u : 0u));
+        if (!first) continue;
+        for (const std::string& longer : {std::string(), std::string("Stopped, 123,456 covers left"), repeated("A long value ", 200)}) {
+            View view = one.view;
+            for (Row& row : view.rows)
+                if (!longer.empty() && row.opens) row.detail = longer;
+            check_page(one.name + " with arrows", view, one.around);
+            const std::vector<Piece> pieces = laid_out(view, one.around), arrows = arrows_of(pieces);
+            CHECK(arrows.size() == 2);
+            for (size_t i = 0; i < arrows.size(); ++i) {
+                const Rect at = arrows[i].box;
+                CHECK(arrows[i].color == layout::quiet && at.right() == arrows[0].box.right());
+                // The value ends before it, and is only cut when it is far too long.
+                const std::string& detail = view.rows[i].detail;
+                if (detail.empty()) continue;
+                const auto value = std::ranges::find_if(pieces, [&](const Piece& piece) {
+                    return piece.kind == PieceKind::Text && piece.box.y >= at.y && piece.box.bottom() <= at.bottom() && piece.text.starts_with(detail.substr(0, 4));
+                });
+                CHECK(value != pieces.end() && value->box.right() < at.x && (longer.size() > 100 || value->text == detail));
+            }
+        }
+    }
+    CHECK(pages >= 9);
+}
+
 // What one of the pages can have at most, see the notes of the core.
 TEST(full_lists) {
     const auto with_rows = [](Kind kind, int count, const Row& row, const std::string& message) {

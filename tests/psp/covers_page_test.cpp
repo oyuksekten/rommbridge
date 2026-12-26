@@ -57,6 +57,17 @@ TEST(the_rows) {
     CHECK(texts(covers) == (std::vector<std::string>{"Download all", "Save while browsing", "Delete saved covers"}));
 }
 
+TEST(only_rows_that_open_a_page_have_the_arrow) {
+    for (const SavedNow& now : {SavedNow{}, loads(720), comes_next(), SavedNow{.all = Stage::NoServer}}) {
+        const Shown both(Of::Both, {now, now});
+        CHECK(both.row(0).opens && both.row(1).opens && !both.row(2).opens);
+        for (const Of of : {Of::Lists, Of::Covers}) {
+            const Shown part(of, {now, now});
+            for (size_t i = 0; i < 3; ++i) CHECK(!part.row(i).opens);
+        }
+    }
+}
+
 TEST(what_x_chooses) {
     using enum CoversChoice;
     const auto chosen = [](Of of) {

@@ -422,6 +422,8 @@ private:
                           }});
     }
 
+    static constexpr std::string_view arrow = "\u203a";  // of a row that opens a page
+
     // One line, or two when there is height for them.
     void draw_item(const Row& row, Rect at, bool chosen, bool room) {
         box(at, chosen);
@@ -434,6 +436,7 @@ private:
             check(x, at.y + (at.h - 14) / 2, row.tick == Tick::On, chosen);
             x += 22;
         }
+        if (row.opens) right = write_to(right, at.y, at.h, Style::Small, quiet, 20, arrow) - 6;
         if (view_.kind == Kind::Room && !row.detail.empty()) {
             write_to(right, at.y, at.h, Style::Small, quiet, 60, row.detail);
             right = write_to(right - 60, at.y, at.h, Style::Small, color_of(row.tone, quiet), 180, row.before) - 8;
@@ -459,8 +462,8 @@ private:
         if (percent > 0) round({track.x, track.y, std::max(3, track.w * std::min(percent, 100) / 100), 3}, 1, accent);
     }
     bool wants_two_lines(const Row& row, int widest) const {
-        const int tick = row.tick != Tick::None ? 22 : 0;
-        return !row.detail.empty() && width(Style::Bold, row.text) + width(Style::Small, row.detail) + 12 + 16 + tick > widest;
+        const int more = (row.tick != Tick::None ? 22 : 0) + (row.opens ? width(Style::Small, arrow) + 6 : 0);
+        return !row.detail.empty() && width(Style::Bold, row.text) + width(Style::Small, row.detail) + 12 + 16 + more > widest;
     }
 
     void draw_download(const Row& row, Rect at, bool chosen) {

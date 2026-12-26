@@ -129,7 +129,7 @@ std::string CoversPage::state(const SavedNow& one) const {
 }
 
 Row CoversPage::row_of(std::string name, const SavedNow& one) const {
-    Row row = {std::move(name), state(one)};
+    Row row = {.text = std::move(name), .detail = state(one), .opens = of_ == Of::Both};
     if (one.all == Stage::Loading && !one.after && one.left > 0) row.percent = one.percent;
     // On the first page what is saved says more than that all of it came.
     if (of_ == Of::Both && one.used && (row.detail.empty() || one.all == Stage::Done))

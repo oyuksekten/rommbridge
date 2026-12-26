@@ -43,6 +43,7 @@ struct Row {
     bool coverReady = false;
     std::vector<FileLine> files = {};  // only of the chosen download, when it has several
     Tone tone = Tone::Plain;           // only on a PSP
+    bool opens = false;                // it has an arrow at its right, as it opens a page. Only on a PSP
     bool operator==(const Row&) const = default;
 };
 inline bool takes_cursor(const Row& row) { return row.kind == RowKind::Plain || row.kind == RowKind::Button; }
