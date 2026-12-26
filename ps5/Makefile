@@ -9,7 +9,7 @@ LAUNCHER := $(addprefix ps5/launcher/,elfldr.c hbldr.c open_app.c proc_entry.c p
 HELPER := ps5/helper/main.cpp ps5/helper/system_ps5.cpp ps5/helper/roots.S $(LAUNCHER) \
           $(addprefix core/source/,http.cpp sfo.cpp text.cpp url.cpp) \
           $(addprefix core/install/,hello_client.cpp hello_server.cpp helper_start.cpp package.cpp probe_log.cpp probe_steps.cpp starter_desk.cpp stream_server.cpp)
-APP    := ps5/test-app/main.cpp ps5/test-app/fonts.S core/install/hello_client.cpp \
+APP    := $(addprefix ps5/test-app/,first_steps.cpp fonts.S main.cpp starter_call.cpp) ps5/launcher/starter_mark.c core/install/hello_client.cpp \
           $(addprefix core/source/,http.cpp text.cpp url.cpp) $(addprefix shared/ui/ps/,bar_glyph.cpp gfx_sdl.cpp texture_pixels.cpp)
 objects = $(patsubst %,%.o,$(1))
 OBJECTS := $(sort $(call objects,$(HELPER) $(APP)))
@@ -30,8 +30,9 @@ helper.elf: $(call objects,$(HELPER)) helper-crt1.o
 helper-crt1.o: $(PS5_PAYLOAD_SDK)/target/lib/crt1.o
 	$(PS5_PAYLOAD_SDK)/bin/prospero-nm -S $< | grep -q ' 0000000000000640 b proc_cache$$'
 	$(PS5_PAYLOAD_SDK)/bin/prospero-objcopy --globalize-symbol=proc_cache $< $@
+# pthread_setspecific: see test-app/starter_call.hpp.
 test-app.elf: $(call objects,$(APP))
-	$(CXX) -o $@ $^ -L$(PREFIX)/lib -Wl,-Map=test-app.map -lSDL2 $(NET) -lSceVideoOut -lScePad -lSceUserService -lSceSystemService \
+	$(CXX) -o $@ $^ -L$(PREFIX)/lib -Wl,--wrap=pthread_setspecific -Wl,-Map=test-app.map -lSDL2 $(NET) -lSceVideoOut -lScePad -lSceUserService -lSceSystemService \
 	    -lSceAudioOut -lSceImeDialog -lSceKeyboard -lSceSysmodule -lSceNet -lkernel_sys -lpthread
 
 # Copied and unchanged, or hardly.

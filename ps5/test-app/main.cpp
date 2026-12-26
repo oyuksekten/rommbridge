@@ -1,4 +1,5 @@
-// The console test app on the PS5: shows whether the helper runs, and the last button. It reads the helper's key and writes nothing.
+// The console test app on the PS5: shows whether the helper runs, and the last button. It reads the helper's key, and writes only lines
+// into its log.
 #include <SDL2/SDL.h>
 
 #include <atomic>
@@ -9,6 +10,7 @@
 #include <thread>
 
 #include "../shared.hpp"
+#include "first_steps.hpp"
 #include "ps/gfx.hpp"
 #include "rb/hello_client.hpp"
 #include "rb/name.hpp"
@@ -46,11 +48,14 @@ public:
 private:
     void ask() {
         const auto http = rb::curl_http("", &stop_);
+        bool answered = false;
         while (!stop_) {
             const auto next = std::chrono::steady_clock::now() + 1s;
             const std::string key = rb::read_secret(rb::ps5::keyPath);
             const auto hello = key.empty() ? std::nullopt : rb::ask_hello(*http, rb::ps5::helloPort, key, 1s);
             const std::string text = hello ? hello->version + ", " + uptime(hello->seconds) : "no answer";
+            if (hello && !answered) rb::ps5::say("the helper answered");
+            answered = answered || hello;
             {
                 const std::lock_guard guard(mutex_);
                 text_ = text;
@@ -118,6 +123,7 @@ void show(SDL_Renderer* renderer) {
     SDL_GameController* pad = nullptr;
     std::string button = "Last button: none yet";
     Trigger left, right;
+    bool first = true;
     for (bool on = true; on;) {
         for (SDL_Event event{}; SDL_PollEvent(&event);) {
             if (event.type == SDL_QUIT) on = false;
@@ -139,12 +145,18 @@ void show(SDL_Renderer* renderer) {
             }
         }
         draw(renderer, helper.text(), button);
+        if (first) rb::ps5::say("the picture is there");
+        first = false;
     }
     if (pad) SDL_GameControllerClose(pad);
 }
 
 int run() {
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) return 1;
+    rb::ps5::say("SDL_Init...");
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
+        rb::ps5::say(SDL_GetError());
+        return 1;
+    }
     SDL_DisplayMode mode{};
     SDL_GetCurrentDisplayMode(0, &mode);
     SDL_Window* const window =
@@ -152,6 +164,7 @@ int run() {
     SDL_Renderer* const renderer = window ? SDL_CreateRenderer(window, -1, 0) : nullptr;
     int width = 0, height = 0;
     const bool good = renderer && SDL_GetRendererOutputSize(renderer, &width, &height) == 0;
+    rb::ps5::say(good ? "the window is open" : SDL_GetError());
     if (good) {
         ps::gfx::initialize(renderer, static_cast<float>(height) / sb::gfx::SCREEN_H);
         ps::gfx::fonts_start({rb_regular, rb_regular_end}, {rb_semibold, rb_semibold_end});
@@ -167,7 +180,8 @@ int run() {
 }  // namespace
 
 int main(int, char**) {
-    const int result = run();
+    const int result = rb::ps5::first_steps() ? run() : 1;
+    rb::ps5::say(result == 0 ? "closed" : "ended without its picture");
     // A full-screen app has to tell the console that it ends.
     sceSystemServiceLoadExec("exit", nullptr);
     return result;

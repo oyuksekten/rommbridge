@@ -1,5 +1,6 @@
 #include "starter_mark.h"
 
+#include <stdio.h>
 #include <string.h>
 
 // Both are far shorter: a mark that says more is broken.
@@ -43,4 +44,28 @@ rb_not_our_starter(const char* title, const rb_registers* registers, const rb_ma
   }
 
   return 0;
+}
+
+
+int
+rb_write_note(char* text, uint64_t size, int pid, uint64_t after) {
+  int length = snprintf(text, size, "%d %llx\n", pid, (unsigned long long)after - 1);
+
+  return length > 0 && (uint64_t)length < size ? length : -1;
+}
+
+
+uint64_t
+rb_read_note(const char* text, int pid) {
+  unsigned long long at = 0;
+  char again[64];
+  int owner = 0;
+
+  // Written again it has to be the same text: that finds anything too much, too long or missing.
+  if(sscanf(text, "%d %llx", &owner, &at) != 2 || owner != pid || !at ||
+     rb_write_note(again, sizeof(again), owner, at + 1) < 0 || strcmp(again, text)) {
+    return 0;
+  }
+
+  return at;
 }

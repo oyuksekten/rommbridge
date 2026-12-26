@@ -45,6 +45,13 @@ int rb_registers_have_mark(const rb_registers* registers, uint64_t nonce);
 // names, NULL when it couldn't be read.
 const char* rb_not_our_starter(const char* title, const rb_registers* registers, const rb_mark* mark, uint64_t nonce);
 
+// What the helper leaves beside the app for it (RB_STARTER_NOTE), one line: the process, and where in the starter's code there is a return
+// instruction, the one just before `after`. The app needs it for ps5/test-app/starter_call.hpp.
+#define RB_STARTER_NOTE "starter"
+int rb_write_note(char* text, uint64_t size, int pid, uint64_t after);
+// That address. 0: the note is wrong or for another process.
+uint64_t rb_read_note(const char* text, int pid);
+
 #ifdef __cplusplus
 }
 #endif

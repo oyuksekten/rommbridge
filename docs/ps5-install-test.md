@@ -97,10 +97,23 @@ afterwards, means no: then delete the tile (Options > Delete) and install again.
 | 5 | Send the helper, let it open the test app, close it with Circle, send the helper again | "Helper" both times, and its time goes on | Passed on firmware 14.00 with build `58cf334`: opened in under 3 s each time, the time went on from 35 s to 1 min 20 s. All buttons work. With the test app still open, the helper refused to open it again. `stop` ended the helper in 0.2 s |
 | 6a | Start the helper without a PC after a restart and a jailbreak | a new `start` line in the log | |
 | 7a | A package with an id of our own | it installs, starts from its tile and closes | Passed on firmware 14.00 through nexHEN's Package Installer: own tile, own id `PPSA97512`, clean end with Circle |
-| 7b | The starter without the helper | its message after about 5 s; Circle closes it | |
-| 7c | The starter with the helper | the test app, with "Helper" and its time | |
+| 7b | The starter without the helper | its message after about 5 s; Circle closes it | Passed |
+| 7c | The starter with the helper | the test app, with "Helper" and its time | First run: the helper puts the app in, and the app then crashes, twice in the same way. See "The crash in 7c" |
 | 7d | Close it with Circle and open it again, three times | the same each time | |
 | 8 | Decision | | |
+
+## The crash in 7c
+
+SDL's first use of data for each thread, `pthread_setspecific`, read address 0x70 inside libkernel. The same app works in `FAKE00000`. In the
+crash's registers: the address in our app that the call returns to, handed to a function that had just come back with 0. That fits a search
+for the module that the caller is in. The app's code is in none, because the helper puts it into memory without the system's loader.
+
+The same is true in `FAKE00000`, so libkernel must search only in some processes. The known difference is the SDK version that the kernel log
+names: 8.05/2.00 for our starter, 14.09/14.00 for `FAKE00000`. That this decides it is a guess.
+
+So the app now calls `pthread_setspecific` in a way that returns through the starter's own code, which is in a module
+(`ps5/test-app/starter_call.hpp`). The app also tries what it needs step by step before its picture, and writes each step into `log.txt`.
+**Not yet tried on a console.** If "keys" is ok there, the explanation is right.
 
 ## Steps 7b to 7d
 
@@ -108,11 +121,15 @@ Close every game first and save. A mistake in taking over a process can freeze t
 
 1. Copy the new test app to `/data/rommbridge-test/RomMBridgeTest/eboot.elf`. Delete the file `open`, if it is there.
 2. End an older helper with `stop`. Record the kernel log (port 3232) from here on.
-3. Copy `RomMBridgeStarter.pkg` to `/data/nexHEN/pkgs/` and install it: Toolbox > Package Installer. The tile's name is then
+3. Only when the starter isn't installed yet, or `ps5/starter` has changed: copy `RomMBridgeStarter.pkg` to `/data/nexHEN/pkgs/` and install it: Toolbox > Package Installer. The tile's name is then
    "RomMBridge test".
 4. 7b: open the tile. Close the message with Circle.
 5. Send the helper. 7c: open the tile, look at both lines, press some buttons, close with Circle.
 6. 7d. Then `stop`, and read `log.txt`.
+
+The app's own lines in `log.txt` begin with `app:`. Each step has a line before it and one after it: versions, memory, locks, keys, files,
+sockets, exceptions, threads. Then `SDL_Init...`, `the window is open`, `the picture is there`, `the helper answered`, `closed`. If a step
+fails, the app writes that and closes by itself: one opening is enough, don't repeat it.
 
 What `log.txt` says of each opening: `starter: version ... asks for the test app, process ...`, with the modules that couldn't be loaded, and
 then `the test app is in the starter now` or the reason. When it says the first and the screen still goes dark or back to the home screen, the

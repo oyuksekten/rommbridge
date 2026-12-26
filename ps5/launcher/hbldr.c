@@ -27,6 +27,7 @@ along with this program; see the file COPYING. If not, see
    anew (proc_entry.h); a process is only ended while we hold it; without its rights the app isn't started. */
 
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -865,6 +866,27 @@ check_modules(pid_t pid) {
 }
 
 
+/**
+ * For the app, which can't find it itself: see RB_STARTER_NOTE.
+ **/
+static int
+leave_note(pid_t pid, const char* cwd, const rb_mark* mark) {
+  char path[300];
+  char text[64];
+  int length = rb_write_note(text, sizeof(text), pid, mark->after);
+  int good;
+  int fd;
+
+  if(length < 0 || snprintf(path, sizeof(path), "%s/%s", cwd, RB_STARTER_NOTE) >= (int)sizeof(path) ||
+     (fd=open(path, O_WRONLY | O_CREAT | O_TRUNC, 0666)) < 0) {
+    return -1;
+  }
+  good = write(fd, text, length) == length;
+
+  return close(fd) || !good ? -1 : 0;
+}
+
+
 int
 hbldr_take_over(pid_t pid, uint64_t nonce, const char* cwd, const char* path,
 		uint8_t* elf, int stdio, char** envp, const char** why) {
@@ -890,6 +912,9 @@ hbldr_take_over(pid_t pid, uint64_t nonce, const char* cwd, const char* path,
     if(!*why) {
       ours = 1;
       *why = check_modules(pid);
+      if(!*why && leave_note(pid, cwd, &mark)) {
+        *why = "couldn't write the file starter beside the app";
+      }
     }
     wait_deadline = 0;
     if(!*why) {

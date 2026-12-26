@@ -12,5 +12,7 @@ inline constexpr uint16_t helloPort = 9471, streamPort = 9472;
 inline constexpr char folder[] = RB_PS5_FOLDER;
 inline constexpr char keyPath[] = RB_PS5_FOLDER "/key.txt";
 inline constexpr char testAppPath[] = RB_PS5_FOLDER "/RomMBridgeTest/eboot.elf";
+inline constexpr char notePath[] = RB_PS5_FOLDER "/RomMBridgeTest/starter";  // RB_STARTER_NOTE
+inline constexpr char logPath[] = RB_PS5_FOLDER "/log.txt";
 
 }  // namespace rb::ps5
