@@ -56,7 +56,7 @@ public:
     };
     static constexpr uint32_t damaged = 0;  // no record has this version
 
-    // Unread: call read_on first. Away: the drive can't be read now.
+    // Unread: call read_on first. Here can be said before the whole shelf was read, and then it can be read already. Away: the drive can't be read now.
     enum class Known { Unread, Missing, Here, Away };
     // None: an empty record was saved. Else ask look again.
     enum class Read { Ok, None, Failed };
@@ -148,6 +148,15 @@ private:
         bool broken = false;           // see is_broken
         bool unread = false;           // it can't be read since the start of the app
     };
+    // A part without a list that was looked through up to here.
+    struct Scan {
+        uint64_t at = sectorBytes;
+        int row = 0;
+        bool good = true;
+        bool skipped = false;       // something that wasn't a good head
+        size_t recordsBefore = 0;   // of the shelf
+        bool gapsBefore = false;
+    };
     struct Shelf {
         std::string start;  // of the parts' paths
         std::vector<Entry> records = {};  // once it is known: sorted by name, and each name once
@@ -155,6 +164,7 @@ private:
         size_t next = 0;            // the part to read next
         bool listed = false, known = false;
         bool gaps = false;  // see has_gaps
+        std::optional<Scan> scan = {};  // of the part to read next
     };
     struct Head {
         uint8_t kind = 0;
@@ -183,6 +193,7 @@ private:
     bool skip_part(Shelf&);
     bool read_list(Shelf&, Part&);
     bool scan(Shelf&, Part&);
+    bool read_scanned(Shelf&, Part&);
     static void finish(Shelf&);
     static Entry* find(Shelf&, const Key&);
     static void make_room(Shelf&, size_t more);

@@ -175,6 +175,22 @@ TEST(neighbours_are_read_together) {
     CHECK(psp.unpacked == unpacked + 100 && psp.reads - reads <= 100 / 4);
 }
 
+// A console whose covers have no list yet: the first ones don't wait until all heads are read.
+TEST(the_first_look_at_a_console) {
+    Shelf psp(150);
+    std::vector<std::pair<std::string, long long>> log;
+    psp.log = [&](const char* text, long long number) { log.emplace_back(text, number); };
+    psp.start();
+    psp.reads = 0;
+    psp.app->key(Key::Ok);  // the only console
+    for (int i = 0; i < 500 && (psp.view().cells.empty() || !psp.shows()); ++i) psp.app->work(Worker::Jobs) || psp.app->work(Worker::Covers);
+    std::printf("  the first cover after %d reads", psp.reads);
+    CHECK(psp.shows() && psp.reads <= 25);
+    psp.settle();
+    std::printf(", those around it after %d\n", psp.reads);
+    CHECK(std::ranges::count(log, "the list's first saved cover was here after ms:", &std::pair<std::string, long long>::first) == 1);
+}
+
 // The others come from the server only as far as the player can see them soon.
 TEST(few_covers_are_asked_for) {
     Shelf psp;

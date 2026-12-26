@@ -109,6 +109,63 @@ TEST(a_saved_cover_comes_back) {
     CHECK(covers.start().here(3));
 }
 
+// The part that goes on has no list yet, so every head in it is read. Who waits for one of the first doesn't wait for all.
+TEST(a_cover_is_here_before_all_are_known) {
+    Covers covers;
+    covers.read_all();
+    const auto small = [](int number) { return picture(number, 9'000); };
+    for (int i = 1; i <= 150; ++i) CHECK(covers.saved->save(home, cover(i), small(i), From::Browsing) == Saved::Ok);
+    CHECK(covers.saved->save(home, cover(2, "2"), small(200), From::Browsing) == Saved::Ok);  // another picture for the second
+    covers.start();
+    int reads = 0;
+    covers.files.before = [&](std::string_view call, const std::string&) { reads += call == "read"; };
+    std::string found;
+    const auto steps_until = [&](int number) {
+        while (covers.saved->look(home, cover(number)) == Known::Unread && covers.saved->read_on(home, "snes")) {}
+        return covers.saved->look(home, cover(number)) == Known::Here && covers.saved->read(home, cover(number), found) == Read::Ok && found == small(number);
+    };
+    CHECK(steps_until(3) && reads <= 20);
+    // This one was replaced later, and it is still the right picture for its name.
+    CHECK(steps_until(2) && covers.saved->look(home, cover(2, "2")) == Known::Unread && reads <= 21);
+    std::vector<std::optional<std::string>> more;
+    CHECK(covers.saved->read_near(home, cover(5), found, {cover(6).path, cover(140).path}, more) == Read::Ok && found == small(5) && more[0] == small(6) && !more[1]);
+    CHECK(steps_until(100) && reads > 100 && reads < 130);
+    // One that is damaged then isn't given again, and all others are as ever.
+    std::string& part = covers.part(0);
+    part[part.find(small(50)) + 9] ^= 1;
+    CHECK(covers.saved->look(home, cover(50)) == Known::Here && covers.saved->read(home, cover(50), found) == Read::Failed);
+    CHECK(covers.saved->look(home, cover(50)) == Known::Unread);
+    covers.read_all();
+    CHECK(covers.saved->look(home, cover(50)) == Known::Missing && covers.saved->look(home, cover(2)) == Known::Missing && covers.gone(151));
+    CHECK(covers.shown(cover(2, "2")) == small(200));
+    for (const int number : {1, 3, 49, 51, 150}) CHECK(covers.shown(cover(number)) == small(number));
+    CHECK(covers.saved->saved(home, "snes") == 149);
+    CHECK(covers.saved->save(home, cover(50), small(50), From::Browsing) == Saved::Ok && covers.shown(cover(50)) == small(50) && covers.paths().size() == 1);
+}
+
+// The stick goes away between two steps, or a file does.
+TEST(a_look_that_is_cut) {
+    for (const bool gone : {true, false}) {
+        Covers covers;
+        covers.read_all();
+        const auto small = [](int number) { return picture(number, 9'000); };
+        for (int i = 1; i <= 100; ++i) CHECK(covers.saved->save(home, cover(i), small(i), From::Browsing) == Saved::Ok);
+        covers.start();
+        for (int i = 0; i < 4; ++i) covers.saved->read_on(home, "snes");
+        CHECK(covers.saved->look(home, cover(3)) == Known::Here && covers.saved->look(home, cover(90)) == Known::Unread);
+        if (gone) covers.files.files.clear();
+        else covers.files.losePowerAt = covers.files.calls + 1;
+        std::string found;
+        CHECK(covers.saved->read(home, cover(3), found) == Read::Failed && covers.saved->look(home, cover(3)) != Known::Here);
+        covers.read_all();
+        if (gone) CHECK(covers.gone(3) && covers.gone(90) && covers.saved->save(home, cover(3), small(3), From::Browsing) == Saved::Ok);
+        covers.files.restart();
+        covers.now += SavedCovers::pauseSeconds;
+        CHECK(covers.shown(cover(3)) == small(3));
+        if (!gone) CHECK(covers.saved->saved(home, "snes") == 100);
+    }
+}
+
 // With one call for the drive. A damaged one, one without a picture, one of another part and one that isn't there have to be read alone.
 TEST(covers_come_with_one_that_is_near) {
     Covers covers;

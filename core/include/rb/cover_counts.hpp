@@ -19,14 +19,20 @@ public:
     // Of one saved cover: from the drive, and then until it can be drawn. One with a sleep in it doesn't count.
     void add_reading(int64_t microseconds) { reading_.add(microseconds); }
     void add_unpacking(int64_t microseconds) { unpacking_.add(microseconds); }
+    // The player went to another game. ready: its cover was here already.
+    void add_visit(bool ready) {
+        ++visits_;
+        if (ready) ++ready_;
+    }
     // One line about what came since the last call, or nothing.
     std::string take() {
         std::array<int, 9> now;
         int all = 0;
         for (size_t i = 0; i < now.size(); ++i) all += now[i] = counts_[i].exchange(0);
         const Time read = reading_.take(), unpacked = unpacking_.take();
-        if (all + read.count + unpacked.count == 0) return {};
-        char line[320];
+        const int visits = visits_.exchange(0), ready = ready_.exchange(0);
+        if (all + read.count + unpacked.count + visits == 0) return {};
+        char line[400];
         int length = std::snprintf(line, sizeof line, "covers: %d fetched, %d failed, %d offline; %d opened, %d not a PNG, %d too large, "
                                    "%d damaged or no memory; %d saved, %d not saved",
                                    now[Fetched], now[Failed], now[Offline], now[Opened], now[NotPng], now[TooLarge], now[Damaged], now[Saved],
@@ -35,6 +41,7 @@ public:
             if (time.count > 0)
                 length += std::snprintf(line + length, sizeof line - static_cast<size_t>(length), "; %d %s, average %d ms, longest %d", time.count,
                                         name, (time.all / time.count + 500) / 1000, (time.longest + 500) / 1000);
+        if (visits > 0) std::snprintf(line + length, sizeof line - static_cast<size_t>(length), "; at %d of %d games it was there at once", ready, visits);
         return line;
     }
 
@@ -58,6 +65,7 @@ private:
 
     std::array<std::atomic<int>, 9> counts_{};
     Times reading_, unpacking_;
+    std::atomic<int> visits_ = 0, ready_ = 0;
 };
 
 }  // namespace rb

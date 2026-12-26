@@ -21,6 +21,7 @@ constexpr size_t sectorBytes = Parts::sectorBytes, headBytes = 32, listEntryByte
 constexpr size_t usualRead = 16 << 10;    // more than nearly every record takes, so that it comes with one read
 constexpr size_t searchBytes = 16 << 10;  // read at once while looking for the next good head
 constexpr size_t magicBytes = 4;
+constexpr int readsInStep = 16;           // of a part without a list, so that somebody who waits for one record can have it
 constexpr size_t atOnce = 64 << 10;       // read or written with one call, for many small records
 enum Kind : uint8_t { Start = 1, Full = 2, Empty = 3, List = 4 };
 
@@ -130,6 +131,10 @@ FileResult Parts::read_file(const std::string& path, uint64_t at, char* buffer, 
 }
 
 Parts::Entry* Parts::find(Shelf& shelf, const Key& key) {
+    if (!shelf.known) {  // not sorted yet
+        const auto found = std::ranges::find_if(shelf.records, [&](const Entry& one) { return one.name == key.index() && one.version == key.version; });
+        return found == shelf.records.end() ? nullptr : &*found;
+    }
     const auto at = std::ranges::lower_bound(shelf.records, key.index(), {}, &Entry::name);
     return at != shelf.records.end() && at->name == key.index() ? &*at : nullptr;
 }
@@ -193,6 +198,7 @@ bool Parts::list_parts(Shelf& shelf) {
 }
 
 bool Parts::read_part(Shelf& shelf, Part& part) {
+    if (shelf.scan) return read_scanned(shelf, part);
     const std::string path = path_of(shelf, part.number);
     char sector[sectorBytes];
     size_t got = 0;
@@ -218,22 +224,34 @@ bool Parts::read_part(Shelf& shelf, Part& part) {
         return true;
     }
     const size_t before = shelf.records.size();
-    const bool gaps = shelf.gaps;
     if (!read_list(shelf, part)) {
         shelf.records.resize(before);
         if (away()) return false;
-        if (!scan(shelf, part)) {
-            shelf.records.resize(before);
-            shelf.gaps = gaps;
-            return skip_part(shelf);
-        }
-        // Only the newest one of each kind goes on.
-        shelf.gaps = shelf.gaps || (part.broken && later);
-        if (part.open) {
-            part.open = start->key.name == 0 ? 0 : 1;
-            for (Part& other : shelf.parts)
-                if (&other != &part && other.open == part.open) other.open.reset();
-        }
+        part.records = part.empty = 0;
+        shelf.scan = Scan{.row = start->key.name == 0 ? 0 : 1, .good = part.size % sectorBytes == 0 && part.size <= format_.partBytes,
+                          .recordsBefore = before, .gapsBefore = shelf.gaps};
+        return read_scanned(shelf, part);
+    }
+    ++shelf.next;
+    return true;
+}
+// Some more of a part without a list.
+bool Parts::read_scanned(Shelf& shelf, Part& part) {
+    if (!scan(shelf, part)) {
+        shelf.records.resize(shelf.scan->recordsBefore);
+        shelf.gaps = shelf.scan->gapsBefore;
+        shelf.scan.reset();
+        return skip_part(shelf);
+    }
+    if (shelf.scan->at + sectorBytes <= std::min(part.size, format_.partBytes)) return true;
+    const Scan done = *std::exchange(shelf.scan, std::nullopt);
+    part.broken = done.skipped || part.size % sectorBytes != 0;
+    shelf.gaps = shelf.gaps || (part.broken && shelf.next + 1 < shelf.parts.size());
+    // Only the newest one of each kind goes on.
+    if (done.good) {
+        part.open = done.row;
+        for (Part& other : shelf.parts)
+            if (&other != &part && other.open == part.open) other.open.reset();
     }
     ++shelf.next;
     return true;
@@ -280,21 +298,24 @@ bool Parts::read_list(Shelf& shelf, Part& part) {
     return false;
 }
 
-// Goes from head to head. Past anything else to the next good one. False when it can't be read.
+// Goes on from head to head, and ends after some reads. Past anything else to the next good one. False when it can't be read.
 bool Parts::scan(Shelf& shelf, Part& part) {
     const std::string path = path_of(shelf, part.number);
     const uint64_t size = std::min(part.size, format_.partBytes);
-    bool good = part.size % sectorBytes == 0 && part.size <= format_.partBytes;
-    bool skipped = false;  // something that wasn't a good head
+    auto& [at, row, good, skipped, recordsBefore, gapsBefore] = *shelf.scan;
+    int reads = 0;
     std::string window(std::max(searchBytes, format_.readBytes), '\0');
     uint64_t from = 0;
     size_t held = 0;
-    part.records = part.empty = 0;
-    for (uint64_t at = sectorBytes; at + sectorBytes <= size;) {
+    while (at + sectorBytes <= size) {
         if (at < from || at + sectorBytes > from + held) {
+            if (reads++ == readsInStep) return true;
             from = at;
             if (read_file(path, at, window.data(), good ? format_.readBytes : window.size(), held) != FileResult::Ok) return false;
-            if (held < sectorBytes) break;  // it became shorter
+            if (held < sectorBytes) {  // it became shorter
+                at = size;
+                break;
+            }
         }
         const auto record = read_head(window.data() + (at - from));
         if (!record || at + uint64_t{sectors(*record)} * sectorBytes > size) {
@@ -314,8 +335,6 @@ bool Parts::scan(Shelf& shelf, Part& part) {
         }
         at += uint64_t{sectors(*record)} * sectorBytes;
     }
-    part.broken = skipped || part.size % sectorBytes != 0;
-    if (good) part.open = 0;  // read_part knows which one it is
     return true;
 }
 
@@ -341,15 +360,15 @@ size_t Parts::saved(const std::string& origin, const std::string& name) {
 Parts::Known Parts::look(const std::string& origin, const std::string& name, const Key& key) {
     if (away()) return Known::Away;
     Shelf& shelf = shelf_of(origin, name);
-    if (!shelf.known) return Known::Unread;
     const Entry* const entry = find(shelf, key);
-    return entry && entry->version == key.version ? Known::Here : Known::Missing;
+    if (entry && entry->version == key.version) return Known::Here;
+    return shelf.known ? Known::Missing : Known::Unread;
 }
 
 Parts::Read Parts::read(const std::string& origin, const std::string& name, const Key& key, std::string& data) {
     data.clear();
     Shelf& shelf = shelf_of(origin, name);
-    Entry* const entry = away() || !shelf.known ? nullptr : find(shelf, key);
+    Entry* const entry = away() ? nullptr : find(shelf, key);
     if (!entry || entry->version != key.version) return Read::Failed;
     const uint32_t number = part_at(*entry);
     const std::string path = path_of(shelf, number);
@@ -379,7 +398,7 @@ Parts::Read Parts::read(const std::string& origin, const std::string& name, cons
     }
     data.clear();
     if (result == FileResult::Failed && away()) return Read::Failed;
-    if (result == FileResult::Missing) forget_part(shelf, number);  // the player deleted it
+    if (result == FileResult::Missing && shelf.known) forget_part(shelf, number);  // the player deleted it
     else entry->version = damaged;
     return Read::Failed;
 }
@@ -393,7 +412,7 @@ Parts::Read Parts::read_near(const std::string& origin, const std::string& name,
         const Entry* const entry = find(shelf, one);
         return entry && entry->version == one.version ? entry : nullptr;
     };
-    const Entry* const entry = away() || !shelf.known ? nullptr : here(key);
+    const Entry* const entry = away() ? nullptr : here(key);
     if (!entry) return Read::Failed;
     const uint32_t number = part_at(*entry);
     const auto at_of = [&](const Entry& one) { return uint64_t{sector_at(one)} * sectorBytes; };

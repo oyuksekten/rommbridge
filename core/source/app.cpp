@@ -804,7 +804,8 @@ private:
             else std::ranges::copy_if(covers_to_read(near), std::back_inserter(others), [&](const std::string& one) { return one != cover && from_drive(one); });
         }
         const CoverName name = cover_name(cover);
-        if (read_about_covers(account.origin, name.console)) return true;
+        // One that is found already doesn't wait until all of its console's are known.
+        if (saved.empty() && saved_.look(account.origin, name) != SavedCovers::Known::Here && read_about_covers(account.origin, name.console)) return true;
         PictureFile picture;
         bool found = false;
         if (!saved.empty()) {
@@ -824,6 +825,7 @@ private:
         if (account.token != account_now().token || !std::ranges::contains(covers_near(), cover)) return true;
         if (found) {
             covers_.insert_or_assign(cover, std::move(picture));
+            if (listOpened_ > 0 && log_ && list_open()) log_("the list's first saved cover was here after ms:", milliseconds() - std::exchange(listOpened_, 0));
         } else {
             notSaved_.insert(cover);
             covers_.erase(cover);
@@ -3143,6 +3145,9 @@ private:
 
     void close_list() {
         ++listVisit_;
+#ifdef RB_PSP
+        listOpened_ = milliseconds();
+#endif
         games_ = GameList();
         listProblem_.clear();
 #ifdef RB_PSP
@@ -3295,6 +3300,8 @@ private:
             case Key::NextLetter: games_.jump(key == Key::NextLetter); break;
             default: return;
         }
+        if (!sideMenu && !asList_.value && coverCounts_)
+            if (const Game* game = games_.at(games_.cursor()); game && !game->rom.cover.empty()) coverCounts_->add_visit(cover_ready(game->rom.cover));
         if (games_.cursor() / GameList::perLoad != before && !copy_waits()) listProblem_.clear();
         if (!busy_) page(Screen::Games).message.clear();  // it stands where the game's name belongs
     }
@@ -4983,6 +4990,7 @@ private:
         std::optional<Changes> changes = {};
     } walk_;
     int64_t aboutCoversTime_ = 0;    // milliseconds, for the log
+    int64_t listOpened_ = 0;         // the same: when that was, until its first cover is here
     uint64_t oldCoversAgain_ = 0;    // the second for the next look at old parts; only for the Covers thread
     size_t ticked_ = 0;          // how many games the queue may delete
     std::optional<uint64_t> deletedAt_;  // the second when it had one less
