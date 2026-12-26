@@ -1586,10 +1586,11 @@ private:
         std::optional<ConsolesPage::Count> count;
         Half* half = nullptr;
         std::string origin;
-        int run = 0;
+        int run = 0, visit = 0;
         {
             const std::lock_guard<Lock> guard(lock_);
             if (!held_.empty()) return false;
+            visit = ownVisit_;
             origin = account_now().origin;
             if (const ConsolesPage* shown = own_page<ConsolesPage>()) count = shown->to_count();
             for (Half* const one : {&listsHalf_, &coversHalf_}) {
@@ -1610,7 +1611,7 @@ private:
         }
         std::optional<size_t> saved;
         if (!count_saved(*count, origin, saved)) return true;  // the next step goes on with it
-        if (!half) return count_for_page(*count, saved);
+        if (!half) return count_for_page(*count, saved, visit);
         const std::lock_guard<Lock> guard(lock_);
         if (run != half->all.run()) return true;
         if (saved) half->all.counted(*saved);
@@ -1634,18 +1635,19 @@ private:
         if (look != SavedCovers::Known::Away) saved = saved_.saved(origin, console);
         return true;
     }
-    bool count_for_page(const ConsolesPage::Count& count, const std::optional<size_t>& saved) {
+    // visit: the value of ownVisit_ when the page wanted it.
+    bool count_for_page(const ConsolesPage::Count& count, const std::optional<size_t>& saved, int visit) {
         const uint64_t eachCover = saved_.usual_bytes();
         const std::lock_guard<Lock> guard(lock_);
         ConsolesPage* const shown = own_page<ConsolesPage>();
-        if (!shown) return true;
+        if (!shown || visit != ownVisit_) return true;
         if (!saved) {
             shown->count_failed();
             return true;
         }
         shown->measured(freeForAll_, eachCover);
         shown->counted(count, *saved, known_without(coversHalf_, count.platform));
-        if (shown->take_ready()) later([this] { ask_for_all(); });
+        if (shown->take_ready()) later([this, visit] { ask_for_all(visit); });
         return true;
     }
     // Locks. For jobs.
@@ -1657,13 +1659,13 @@ private:
         freeForAll_ = free;
         if (ConsolesPage* shown = own_page<ConsolesPage>()) shown->measured(free, eachCover);
     }
-    // Locks. The last step before all of them are loaded.
-    void ask_for_all() {
+    // Locks. The last step before all of them are loaded. visit: as above.
+    void ask_for_all(int visit) {
         measure_for_page();
         const std::lock_guard<Lock> guard(lock_);
-        after_question([this] {
+        after_question([this, visit] {
             ConsolesPage* const shown = own_page<ConsolesPage>();
-            if (!shown) return;
+            if (!shown || visit != ownVisit_ || !shown->take_request()) return;
             std::optional<Missing> lists = shown->lists(), covers = shown->covers();
             if (lists) lists->perHour = listsHalf_.notes.perHour;
             if (covers) covers->perHour = coversHalf_.notes.perHour;
@@ -2087,7 +2089,7 @@ private:
         if (of == ConsolesPage::Of::Both && differ)
             for (ConsoleChoice& console : consoles) console.ticked = true;
         freeForAll_ = 0;
-        const auto go = [this] { later([this] { ask_for_all(); }); };
+        const auto go = [this] { later([this, visit = ownVisit_] { ask_for_all(visit); }); };
         own_.push_back(std::make_unique<ConsolesPage>(of, std::move(consoles), games_drive(), listBytes, go));
         ++ownVisit_;
         later([this] { measure_for_page(); });

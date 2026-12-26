@@ -26,7 +26,7 @@ public:
     // Not for the arrows, Previous, Next and Back.
     virtual Action press(Key) = 0;
 
-    void move(int by) { move_in_list(page_, by); }
+    virtual void move(int by) { move_in_list(page_, by); }
     const Page& page() const { return page_; }
     // Until fill or fail of a page that waits for the memory stick. Its keys do nothing then, but Back.
     bool waiting() const { return waiting_; }

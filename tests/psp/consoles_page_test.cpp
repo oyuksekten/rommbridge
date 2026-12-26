@@ -87,14 +87,32 @@ TEST(going_on) {
     CHECK(shown.went == 0 && has(shown.page.page().message, "Counting") && !shown.page.take_ready());
     shown.count_all();
     CHECK(shown.page.take_ready() && !shown.page.take_ready());
+    CHECK(shown.page.take_request() && !shown.page.take_request() && shown.page.page().message.empty());
     shown.press(Key::Downloads);
-    CHECK(shown.went == 1);
+    CHECK(shown.went == 1 && has(shown.page.page().message, "Counting"));
+    shown.press(Key::Downloads);
+    CHECK(shown.went == 2 && shown.page.take_request() && !shown.page.take_request());
     shown.tick(0).press(Key::Downloads);
-    CHECK(shown.went == 1 && shown.page.page().message == "Choose at least one console.");
+    CHECK(shown.went == 2 && !shown.page.take_request() && shown.page.page().message == "Choose at least one console.");
     // Another choice while it counts isn't gone on with.
     Shown other(Of::Lists);
     other.press(Key::Downloads).tick(1).count_all();
     CHECK(!other.page.take_ready());
+    // Nor after an arrow.
+    Shown moved(Of::Lists);
+    moved.press(Key::Downloads).page.move(1);
+    CHECK(moved.page.page().cursor == 1 && moved.page.page().message.empty());
+    moved.count_all();
+    CHECK(!moved.page.take_ready());
+}
+
+// Such as one that was begun for the page before this one.
+TEST(a_count_of_the_other_kind) {
+    Shown shown(Of::Covers);
+    shown.count_all().page.measured(0, 1000);
+    const std::string before = shown.rows()[1].detail;
+    shown.page.counted({4, true}, 0, 0);
+    CHECK(before != "..." && shown.rows()[1].detail == before);
 }
 
 TEST(a_drive_that_can_not_be_read) {

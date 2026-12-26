@@ -178,6 +178,73 @@ TEST(what_does_not_fit) {
     CHECK(psp.view().asks && has(psp.view().message, "There is no room for them now"));
 }
 
+// What is asked is about the ticked ones, and all of them are counted.
+TEST(another_console_right_after_start) {
+    Shelves psp;
+    psp.restart().pick(allCovers).tick(psx).tick(snes).download().settle();
+    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to(allCovers);
+    psp.app->key(Key::Ok);
+    for (int i = 0; i < 200 && psp.view().bar == "Counting"; ++i) psp.app->work(Worker::Jobs);
+    CHECK(psp.the(psp10) == "Saved" && psp.the(snes) == "...");
+    for (const Key key : {Key::Down, Key::Down, Key::Down, Key::Downloads, Key::Ok}) psp.app->key(key);
+    psp.settle();
+    CHECK(psp.ticked() == psp10 + " " + snes + " " && !psp.view().asks && psp.view().message.empty());
+    // Now START comes after the tick.
+    psp.press(Key::Downloads);
+    CHECK(psp.view().asks && has(psp.view().message, "About 10 covers are missing."));
+}
+
+TEST(start_twice_while_the_app_is_busy) {
+    for (const bool counted : {false, true}) {
+        Shelves psp;
+        psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to(allCovers);
+        psp.app->key(Key::Ok);
+        if (counted) psp.settle();
+        psp.app->key(Key::Downloads);
+        CHECK(has(psp.view().message, "Counting what is saved already"));  // so the player sees that it was taken
+        psp.app->key(Key::Downloads);
+        psp.settle();
+        CHECK(psp.view().asks);
+        psp.press(Key::Back);
+        CHECK(!psp.view().asks && psp.view().kind == Kind::Room && psp.view().message.empty());
+        psp.press(Key::Downloads);
+        CHECK(psp.view().asks);
+    }
+}
+
+// After any other key nothing is asked any more, also when the page was closed and opened again.
+TEST(another_key_after_start) {
+    for (const std::vector<Key>& keys : {std::vector{Key::Down}, {Key::Back, Key::Ok}, {Key::Next}}) {
+        Shelves psp;
+        psp.restart().pick(allCovers);
+        psp.app->key(Key::Downloads);
+        for (const Key key : keys) psp.app->key(key);
+        psp.settle();
+        CHECK(!psp.view().asks && psp.view().kind == Kind::Room && psp.view().message.empty());
+    }
+}
+
+// The drive answers for the page about the lists when that about the covers is open already.
+TEST(a_late_count_is_not_for_another_page) {
+    Shelves psp;
+    psp.restart().pick(allLists).download().settle();
+    psp.site.platforms.replace(psp.site.platforms.find("\"rom_count\":30"), 14, "\"rom_count\":3030");
+    psp.restart().pick(allCovers);
+    const std::string covers = psp.the(psp10);
+    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to(allLists);
+    bool once = false;
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (once || call != "size" || !has(path, "/10-name-up") || psp.view().kind != Kind::Room) return;
+        once = true;
+        psp.app->key(Key::Back);
+        while (psp.view().rows[static_cast<size_t>(psp.view().cursor)].text != allCovers) psp.app->key(Key::Down);
+        psp.app->key(Key::Ok);
+    };
+    psp.press(Key::Ok);
+    std::printf("  %s, %s\n", covers.c_str(), psp.the(psp10).c_str());
+    CHECK(once && psp.view().title == "Covers: which consoles?" && psp.the(psp10) == covers);
+}
+
 // Looking at a console saves its covers, whether it is ticked or not.
 TEST(browsing_saves_the_others_too) {
     Shelves psp;

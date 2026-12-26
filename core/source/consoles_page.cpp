@@ -34,7 +34,7 @@ std::optional<ConsolesPage::Count> ConsolesPage::to_count() const {
 
 void ConsolesPage::counted(const Count& count, size_t saved, size_t without) {
     const auto one = std::ranges::find(consoles_, count.platform, [](const One& each) { return each.console.platform; });
-    if (one == consoles_.end()) return;
+    if (one == consoles_.end() || !about(count.lists)) return;
     const size_t missing = one->console.games - std::min(one->console.games, saved);
     if (count.lists) {
         one->lists = missing;
@@ -47,7 +47,7 @@ void ConsolesPage::counted(const Count& count, size_t saved, size_t without) {
 
 void ConsolesPage::count_failed() {
     failed_ = true;
-    wantsToGo_ = false;
+    request_ = Request::None;
     tell(about_drive("The memory stick can't be read now. Try again.", drive_));
 }
 
@@ -58,10 +58,16 @@ void ConsolesPage::measured(uint64_t free, uint64_t eachCover) {
 }
 
 bool ConsolesPage::take_ready() {
-    if (!wantsToGo_ || !all_counted()) return false;
-    wantsToGo_ = false;
-    list();
+    if (request_ != Request::Counting || !all_counted()) return false;
+    request_ = Request::Counted;
     return true;
+}
+bool ConsolesPage::take_request() {
+    if (request_ != Request::Counted) return false;
+    const bool ready = all_counted();
+    request_ = ready ? Request::None : Request::Counting;
+    list();
+    return ready;
 }
 
 std::vector<int> ConsolesPage::ticked() const {
@@ -113,7 +119,7 @@ void ConsolesPage::list() {
                         .detail = !known(one) ? "..." : size(one.lists.value_or(0) * eachList_ + one.covers.value_or(0) * eachCover_),
                         .before = games_text(one.console.games),
                         .tick = one.console.ticked ? Tick::On : Tick::Off});
-    std::string text = !told_.empty() ? told_ : wantsToGo_ ? "Counting what is saved already..." : "";
+    std::string text = !told_.empty() ? told_ : request_ != Request::None ? "Counting what is saved already..." : "";
     if (text.empty() && !fits()) text = about_drive(std::to_string(spareBytes >> 20) + " MB on the memory stick always stay free.", drive_);
     page_.detail = ticked == consoles_.size() ? "all " + consoles_text(ticked) : std::to_string(ticked) + " of " + consoles_text(consoles_.size());
     page_.shown = text.empty() ? 6 : 5;
@@ -136,9 +142,19 @@ OwnPage::Keys ConsolesPage::keys() const {
     return keys;
 }
 
+void ConsolesPage::move(int by) {
+    request_ = Request::None;
+    list();
+    OwnPage::move(by);
+}
+
 OwnPage::Action ConsolesPage::press(Key key) {
-    if (key != Key::Ok && key != Key::Downloads) return {};
-    failed_ = wantsToGo_ = false;
+    request_ = Request::None;
+    if (key != Key::Ok && key != Key::Downloads) {
+        list();
+        return {};
+    }
+    failed_ = false;
     told_.clear();
     if (key == Key::Ok) {
         const bool all = !all_ticked();
@@ -152,9 +168,9 @@ OwnPage::Action ConsolesPage::press(Key key) {
         tell("Choose at least one console.");
         return {};
     }
-    wantsToGo_ = !all_counted();
+    request_ = all_counted() ? Request::Counted : Request::Counting;
     list();
-    return wantsToGo_ ? Action() : go_;
+    return request_ == Request::Counted ? go_ : Action();
 }
 
 }  // namespace rb
