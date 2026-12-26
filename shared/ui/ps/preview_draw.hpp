@@ -13,6 +13,7 @@ struct Status {
     const char* version;
     const char* lastButton;
     unsigned seconds;
+    bool sdlTest = false, confirmClose = false;
 };
 
 inline const char* method_name(Method method) { return method == Method::Stream ? "Stream" : "Save first"; }
@@ -352,11 +353,12 @@ class ScreenPainter : private TvControls<Canvas> {
         const auto* host = s.server().host;
         const auto n = std::strlen(host);
         const char* label = !n ? "Enter address" : n > 40 ? format("...%s", host + n - 37) : host;
-        row(140, "RomM server", label, 0);
+        row(140, "RomM server", status.sdlTest ? "Offline" : label, 0);
         const char* note = "";
         uint32_t color = 0xFFC078;
         switch (result.state) {
-            case CheckState::Idle: note = "Check the server version over HTTPS. No account is needed."; color = quiet; break;
+            case CheckState::Idle: note = status.sdlTest ? "Server access is disabled in this test." :
+                "Check the server version over HTTPS. No account is needed."; color = quiet; break;
             case CheckState::Queued:
             case CheckState::Checking: note = "Checking the server over HTTPS..."; color = mint; break;
             case CheckState::Ready:
@@ -429,14 +431,17 @@ class ScreenPainter : private TvControls<Canvas> {
         }
     }
     void footer() {
-        if (s.card() == Card::Server) {
+        if (status.confirmClose) {
+            hint("O", "Cancel"); hint("S", "Close");
+        } else if (s.card() == Card::Server) {
             hint("O", "Cancel"); hint("OPTIONS", "Check"); hint("S", "Delete"); hint("X", "Type");
         } else if (s.card() == Card::Search) {
             this->search_hints();
         } else if (s.card() != Card::None) {
             hint("O", "Back"); hint("X", "Choose");
         } else if (s.in_menu()) {
-            hint("O", s.page() == Page::Home ? "Back" : "Home");
+            hint("O", status.sdlTest && s.page() == Page::Home && !s.menu_row() ? "Close..." :
+                      s.page() == Page::Home ? "Back" : "Home");
             hint("X", "Open");
         } else if (s.details() >= 0) {
             hint("O", "Back");
@@ -449,7 +454,7 @@ class ScreenPainter : private TvControls<Canvas> {
                     if (s.rows() > (s.list() ? 8 : 10)) hint("L1 R1", "Page");
                 }
                 hint("R3", s.reverse() ? "A-Z" : "Z-A");
-                hint("TOUCH", s.list() ? "Covers" : "List");
+                hint(status.sdlTest ? "L3" : "TOUCH", s.list() ? "Covers" : "List");
             }
             hint("T", "Search");
             if (s.selected_count()) hint("OPTIONS", "Add");
@@ -464,7 +469,7 @@ class ScreenPainter : private TvControls<Canvas> {
                 case Page::Installed: if (s.rows()) hint("X", "Open"); break;
                 case Page::Settings:
                     if (s.row()) hint("X", "Change");
-                    else if (!s.checking()) {
+                    else if (!s.checking() && !status.sdlTest) {
                         hint("X", "Edit server");
                         if (s.can_pair()) hint("T", "Pair with RomM");
                     }
@@ -487,7 +492,7 @@ class ScreenPainter : private TvControls<Canvas> {
 public:
     ScreenPainter(Canvas& canvas, const Screens& screens, Status state) : Base(canvas), s(screens), status(state) {}
     void paint() {
-        c.dimmed = s.card() != Card::None;
+        c.dimmed = status.confirmClose || s.card() != Card::None;
         c.clear(ground);
         sidebar();
         if (s.details() >= 0) details();

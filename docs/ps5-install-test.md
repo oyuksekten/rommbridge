@@ -47,6 +47,29 @@ failures is still open. The offline build checks for dependencies outside the si
 by that diagnostic. The HTTPS test checks for the HTTP, TLS and network libraries and rejects the
 pairing library dependency. Neither diagnostic includes the real pairing client.
 
+### SDL comparison with SaveBridge test D
+
+The SaveBridge hardware notes record three successful runs of test D, build `b912252`.
+Those checks included screen output, ordinary controller input and HTTPS. They did not test
+opening the system menu with the PS button. Test D used the same exit API as the failed
+RomMBridge session. That observation does not establish the cause of CE-108262-9.
+
+`bash ps5/build.sh sdl` produces `out/ps5/RomMBridgeSDL.pkg` (01.000.012) for the RomMBridge
+test tile. This separate comparison uses SDL2 for video, current controller state and events.
+It keeps the existing shared screens. It uses the same pinned SDL2 archive as test D, resolves
+`strcasestr` from the SDK C library, and leaves USB keyboard support unavailable. The build
+limits dependencies to the subset of D's libraries needed without networking. The server row
+is disabled. L3 switches views. Circle on the focused Home menu item asks to close. Square
+confirms, Circle cancels, and the prompt expires after eight seconds. Losing window focus or
+disconnecting the active controller cancels the prompt. A close request that returns without
+ending the app allows input to resume. The hardware caveats above still apply.
+
+For PC checks, mount this repository read-only at `/work` and a dedicated output folder at
+`/out` in `rb-ps5-starter:1`. Run `bash /work/tests/ps_sdl_frames.sh` with the pinned SDL
+source already in `build/ps5-libs-src/SDL`. The first run builds the Linux SDL library.
+The test uses a software renderer with synthetic input and exports three 1080p frames. It
+does not call the PS5 system exit function.
+
 ### Isolated controller test
 
 `bash ps5/build.sh controller` builds `out/ps5/RomMBridgeController.pkg` (01.000.011). This is a

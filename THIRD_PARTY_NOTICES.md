@@ -43,7 +43,7 @@ Only test programs so far. `ps5/build.sh` makes single files, so whoever passes 
 | --- | --- | --- |
 | PS5 payload SDK (ps5-payload-dev/sdk, John Törnblom): start-up code, kernel access and C library parts | 0.50 | GPL-3.0-or-later, `LICENSE`; its FreeBSD, OpenBSD and musl files under their own notices, `licenses/ps5-sdk-libc.txt` |
 | LLVM libc++, libc++abi and libunwind, as in the SDK | 18.1.8 | Apache-2.0 with LLVM exceptions, `licenses/Apache-2.0.txt` and `licenses/LLVM-exception.txt` |
-| SDL2, ps5-payload-dev's PS5 port (Sam Lantinga and, for the PS5 parts, John Törnblom), only in the test app | ee4c47d | zlib, `licenses/SDL2.txt` |
+| SDL2, ps5-payload-dev's PS5 port (Sam Lantinga and, for the PS5 parts, John Törnblom), in the test app and the optional SDL diagnostic | ee4c47d | zlib, `licenses/SDL2.txt` |
 | curl | 7.64.1 of bucanero/oosdk_libraries 5b86e2d | curl (MIT-style), `licenses/curl-7.64.1.txt` |
 | mbedTLS | 2.16.12 | Apache-2.0, `licenses/Apache-2.0.txt` |
 | json-c | 0.17, used by the helper and standalone preview | MIT, `licenses/json-c.txt` |
@@ -59,7 +59,8 @@ Only test programs so far. `ps5/build.sh` makes single files, so whoever passes 
 
 Both packages use IBM Plex Sans for text. The standalone preview includes the Nayuki QR Code generator
 (MIT, `licenses/qrcodegen.txt`) and json-c 0.17 (MIT, `licenses/json-c.txt`). It calls the system HTTP2
-library. Neither package contains SDL2, curl or mbedTLS.
+library. The separate SDL diagnostic includes the PS5 SDL2 port listed above. The starter and
+the standalone preview do not contain SDL2, curl or mbedTLS.
 
 ## From the PSP build image (`sb-psp:2026.11`, for the app and the download test)
 

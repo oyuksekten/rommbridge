@@ -20,6 +20,17 @@ case "${1:-starter}" in
         files=(ps5/starter/{main,ask,mark}.cpp ps5/starter/{ask,mark,pictures}.hpp ps5/shared.hpp ps5/launcher/starter_mark.h
                core/install/local_socket.hpp)
         ;;
+    sdl)
+        name=RomMBridgeSDL
+        folder=ps5/standalone
+        files=(ps5/standalone/{sdl.cpp,canvas.hpp} shared/ui/ps/{preview.cpp,preview.hpp,preview_draw.hpp,server.hpp})
+        cp -R "$repo/ps5/prefix/include/SDL2" src/
+        cp "$repo/ps5/prefix/lib/libSDL2.a" .
+        # SDL's string helper also exists in WebKit. Select the native C library implementation.
+        ar p "$PS5_PAYLOAD_SDK/target/lib/libc.a" strcasestr.o > strcasestr.o
+        ar rcs libstring.a strcasestr.o
+        export APP_STATIC_ARCHIVES="libSDL2.a libstring.a"
+        ;;
     controller)
         name=RomMBridgeController
         folder=ps5/standalone
@@ -94,6 +105,7 @@ with open(sys.argv[1]) as source:
 title, version = {
     "RomMBridgeOffline": ("RomMBridge offline test", "01.000.008"),
     "RomMBridgeCheck": ("RomMBridge HTTPS test", "01.000.009"),
+    "RomMBridgeSDL": ("RomMBridge SDL test", "01.000.012"),
     "RomMBridgeController": ("RomMBridge controller test", "01.000.011"),
 }[sys.argv[2]]
 param["localizedParameters"]["en-US"]["titleName"] = title
@@ -109,9 +121,11 @@ if [ -d src/shared/qrcodegen ]; then includes+=" src/shared/qrcodegen"; fi
 APP_ASSETS= APP_INCLUDE_PATHS="$includes" USE_CCACHE=0 BUILD_JOBS=4 bash tools/build.sh > /tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
 if grep -E 'src/(ps5|core|shared)/.*warning:' /tmp/build.log; then exit 1; fi
 if [ "$folder" = ps5/standalone ]; then
-    # Only the isolated controller diagnostic has a confirmed close request.
+    # Only the controller and SDL diagnostics include a system exit request.
     nm -D -u build/llvm-pie.elf > /tmp/app-undefined.txt
-    if [ "$name" = RomMBridgeController ]; then
+    if [ "$name" = RomMBridgeSDL ]; then
+        grep -Fwq sceSystemServiceLoadExec /tmp/app-undefined.txt
+    elif [ "$name" = RomMBridgeController ]; then
         grep -Fwq scePadClose /tmp/app-undefined.txt
         grep -Fwq sceSystemServiceLoadExec /tmp/app-undefined.txt
     elif grep -F 'sceSystemServiceLoadExec' /tmp/app-undefined.txt; then
@@ -131,6 +145,13 @@ if [ "$name" = RomMBridgeOffline ] || [ "$name" = RomMBridgeController ]; then
     awk '/NEEDED/ { print $NF }' /tmp/app-dynamic.txt > /tmp/offline-imports.txt
     if grep -Ev '^\[(libkernel|libSce(LibcInternal|Pad|SystemService|UserService|VideoOut))\.prx\]$' /tmp/offline-imports.txt; then
         echo 'Unexpected dependency in the offline launch test' >&2
+        exit 1
+    fi
+fi
+if [ "$name" = RomMBridgeSDL ]; then
+    awk '/NEEDED/ { print $NF }' /tmp/app-dynamic.txt > /tmp/sdl-imports.txt
+    if grep -Ev '^\[(libkernel|libSce(LibcInternal|Pad|SystemService|UserService|VideoOut|Sysmodule|AudioOut|ImeDialog))\.prx\]$' /tmp/sdl-imports.txt; then
+        echo 'Unexpected SDL diagnostic dependency' >&2
         exit 1
     fi
 fi
