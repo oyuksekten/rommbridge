@@ -126,6 +126,27 @@ responsive, retries work and pairing stays unavailable. The separate heartbeat t
 local HTTPS fixture and substitute the PS5 HTTP functions. Native certificate rejection still needs hardware
 verification.
 
+### Single-file transfers on the PC
+
+The native SDL build through .030 requests metadata and covers only. In the host
+tests, `rb::tv::open_source` connects the shared HTTPS client to `StreamSource`.
+It uses the individual file route from RomM 5.5.2. Give it a fresh file record,
+a normalized HTTPS origin, a bearer and an HTTP factory safe to call concurrently.
+The first one-byte request must return a range of the expected total size and
+a strong ETag. No tag means the source stays closed. Each reader uses its own
+HTTP client and checks the version again. A matching tag is not a content hash.
+
+Run `bash tests/run.sh tv_source` in the host test image. The local fixture
+models a 12 GiB file. The tests read small ranges across 4 GiB and near the end,
+check changed size and cancellation, and exercise loopback delivery without a
+token on the consumer side. No console installer runs in these tests.
+
+For comparison, [RommPS v1.5.1](https://github.com/s0liton/RommPS/tree/v1.5.1)
+uses the individual file route in [its library client](https://github.com/s0liton/RommPS/blob/v1.5.1/src/library.c).
+Its [HTTP implementation](https://github.com/s0liton/RommPS/blob/v1.5.1/src/http.c)
+also distinguishes an incomplete transfer from the final file. This is a design
+reference only. No third-party implementation is included here.
+
 ### SDL read-only library
 
 **PS5 result for 01.000.017 (commit `7534ecb`)** — The corrected address passed

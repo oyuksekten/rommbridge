@@ -500,6 +500,13 @@ def api(answer, *parts):
         case "GET", ("roms", rom_id):
             found = [rom for rom in roms if str(rom["id"]) == rom_id]
             send_json(answer, found[0] if found else {"detail": f"Rom {rom_id} not found"}, 200 if found else 404)
+        case "GET", ("roms", file_id, "files", "content", _):
+            for game in roms:
+                for entry in game["files"]:
+                    if str(entry["id"]) == file_id and not game["missing_from_fs"] and not entry["missing_from_fs"]:
+                        file(answer, entry["file_size_bytes"], file_id)
+                        return
+            send_json(answer, {"detail": "File not found"}, 404)
         case "GET", ("roms", rom_id, "content", _):
             rom_content(answer, rom_id, query)
         case "DELETE", ("client-tokens", token_id):
