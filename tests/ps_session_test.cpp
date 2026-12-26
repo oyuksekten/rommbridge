@@ -114,6 +114,35 @@ TEST(native_tv_paging_and_search) {
     }
 }
 
+TEST(native_tv_refresh_selected_files) {
+    Trip t;
+    t.pair();
+    t.press(Button::Right);
+    t.press(Button::Cross);
+    t.step(Action::List);
+    t.press(Button::Square);
+    t.press(Button::Options);
+    t.press(Button::Cross);
+    t.press(Button::Circle);
+    t.step(Action::CheckFile);
+    CHECK(!t.browser.busy() && std::string_view(t.v.rows[0].text) == "Base.PKG");
+    t.press(Button::Cross);
+    fixture.substitute(503);
+    t.step(Action::CheckFile);
+    CHECK(std::string_view(t.v.rows[0].detail).find("Retry") != std::string_view::npos);
+    fixture.substitute(200, R"({"id":501,"name":"Changed","platform_id":45,"platform_slug":"ps5","missing_from_fs":false,
+        "files":[{"id":902,"file_name":"Update.pkg","missing_from_fs":false,"file_size_bytes":1234}]})");
+    t.step(Action::CheckFile);
+    CHECK(std::string_view(t.v.message).starts_with("0 of 2"));
+    t.press(Button::Cross);
+    t.step(Action::CheckFile);
+    t.step(Action::CheckFile);
+    CHECK(std::string_view(t.v.message).starts_with("2 of 2"));
+    t.press(Button::Circle);
+    t.press(Button::Circle);
+    t.disconnect();
+}
+
 TEST(native_tv_recent_pages) {
     Trip t;
     static rb::tv::PageCache pages;

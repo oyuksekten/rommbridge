@@ -142,6 +142,41 @@ void Browser::select() {
     mark();
 }
 
+void Browser::checkNext() {
+    const auto& choice = chosen_[checking_];
+    Request job{Action::CheckFile};
+    job.game = choice.package.game;
+    job.expected = choice.package;
+    for (const auto& shelf : home_.tiles)
+        if (shelf.ps5 == (std::string_view(choice.console) == "PS5"))
+            (shelf.ps5 ? job.query.ps5 : job.query.ps4) = shelf.id;
+    review(checking_);
+    submit(job);
+    panel_.keys.count = 0;
+    panel_.hint(Key::Back, "Stop");
+    panel_.message.format("Checking RomM file details   /   %d of %d", checking_ + 1, chosen_.size());
+}
+
+void Browser::checkedFile(const Answer& reply) {
+    auto& item = chosen_[checking_];
+    item.status = reply.result == Result::Ok ? FileState::Available :
+                  reply.result == Result::Retry ? FileState::Retry : FileState::Changed;
+    if (item.status == FileState::Available) item.fileName = reply.panel.title;
+    const int done = checking_ + 1;
+    if (done < chosen_.size() && !stopChecks_) {
+        ++checking_;
+        return checkNext();
+    }
+    checking_ = -1;
+    review(done - 1);
+    if (stopChecks_) panel_.message = "Stopped. Press Cross to check the selection again.";
+    else {
+        int available = 0;
+        for (const auto& choice : chosen_) if (choice.status == FileState::Available) ++available;
+        panel_.message.format("%d of %d available in RomM. No files downloaded.", available, chosen_.size());
+    }
+}
+
 void Browser::review(int index) {
     panel_ = {};
     panel_.kind = Kind::Downloads;
@@ -159,13 +194,22 @@ void Browser::review(int index) {
         const auto& item = chosen_[i];
         size_text(size, item.package.bytes);
         FileRow row;
-        row.text = item.title;
-        row.detail.format("%s   /   File %d   /   %s", item.console.c_str(), item.package.file, size.c_str());
+        row.text = item.fileName.empty() ? item.title : item.fileName;
+        if (item.status == FileState::Unchecked)
+            row.detail.format("%s   /   File %d   /   %s", item.console.c_str(), item.package.file, size.c_str());
+        else {
+            const char* state = item.status == FileState::Available ? "Available" :
+                                item.status == FileState::Retry ? "Retry" : "Check file";
+            row.detail.format("%s   /   %s   /   %s", item.console.c_str(), state, size.c_str());
+        }
         panel_.rows.add(row);
     }
     panel_.message = panel_.total ? "Review only. No transfers will start." : "Select games or individual packages with Square.";
     panel_.hint(Key::Back, "Back");
-    if (panel_.total) panel_.hint(Key::Select, "Remove");
+    if (panel_.total) {
+        panel_.hint(Key::Select, "Remove");
+        panel_.hint(Key::Ok, "Check files");
+    }
     if (panel_.total > 8) panel_.hint(Key::Next, "Page");
 }
 
@@ -176,6 +220,15 @@ void Browser::reviewKey(Button key) {
         return;
     }
     if (!panel_.total) return;
+    if (key == Button::Cross) {
+        checking_ = 0;
+        stopChecks_ = false;
+        for (int i = 0; i < chosen_.size(); ++i) {
+            chosen_[i].status = FileState::Unchecked;
+            chosen_[i].fileName = {};
+        }
+        return checkNext();
+    }
     int index = panel_.first + panel_.cursor;
     if (key == Button::Square) remove(index);
     else if (key == Button::Up) --index;
@@ -316,6 +369,12 @@ void Browser::loaded(const Answer& reply) {
 void Browser::worker_failed() {
     // No worker is running. Keep the signed-in session available for a disconnect retry.
     sent_ = queued_ = false;
+    if (checking_ >= 0) {
+        checking_ = -1;
+        review(0);
+        panel_.message = "Could not start the check. Press Cross to retry.";
+        return;
+    }
     if (loading_) {
         loading_ = false;
         return settings(panel_.cursor, "Could not start loading this shelf.");
@@ -368,6 +427,7 @@ void Browser::accept(const Answer& reply, uint64_t now) {
         return submit({Action::Shelves});
     }
 
+    if (action == Action::CheckFile) return checkedFile(reply);
     if (loading_) return loaded(reply);
     if (reply.result != Result::Ok) {
         if (cached_) {
@@ -441,6 +501,10 @@ void Browser::press(Button button) {
         return;
     }
     if (busy()) {
+        if (checking_ >= 0 && button == Button::Circle) {
+            stopChecks_ = true;
+            panel_.message = "Stopping after this file...";
+        }
         if (loading_ && button == Button::Circle) {
             cancelLoad_ = true;
             panel_.message = "Stopping after the current request...";

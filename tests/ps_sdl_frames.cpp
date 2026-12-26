@@ -274,6 +274,10 @@ int main() {
     press(SDL_CONTROLLER_BUTTON_START);
     assert(v.kind == rb::Kind::Downloads && v.total == 1);
     save("library-selected.rgba");
+    press(cross);
+    drain(21);
+    assert(std::string_view(v.message).starts_with("1 of 1"));
+    save("library-checked.rgba");
     press(square);
     press(circle);
     assert(!v.selected && v.kind == rb::Kind::Library);

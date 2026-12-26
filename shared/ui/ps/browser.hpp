@@ -46,10 +46,13 @@ struct Package {
     int game = 0, file = 0;
     uint64_t bytes = 0;
 };
+enum class FileState { Unchecked, Available, Changed, Retry };
 struct Choice {
     Package package;
     Label<192> title;
     Label<8> console;
+    Label<192> fileName{};
+    FileState status = FileState::Unchecked;
 };
 inline void size_text(Label<40>& out, uint64_t bytes) {
     unsigned unit = 0;
@@ -97,7 +100,7 @@ struct Panel {
     std::optional<KeyboardTitle> keyboard;
     void hint(Key key, const char* name) { keys.add({key, name}); }
 };
-enum class Action { None, Start, Poll, Shelves, List, Details, Disconnect };
+enum class Action { None, Start, Poll, Shelves, List, Details, CheckFile, Disconnect };
 struct Query {
     int ps4 = 0, ps5 = 0, offset = 0;
     int order = 0, focus = 0;
@@ -109,6 +112,7 @@ struct Request {
     bool ps5 = false;
     Query query{};
     int game = 0, firstFile = 0;
+    Package expected{};
 };
 enum class Result { Ok, DeviceUnavailable, Pending, Slow, Retry, Denied, Expired, SignedOut, Invalid, Offline, RevokeFailed };
 struct Answer {
@@ -187,6 +191,10 @@ private:
     void remove(int index);
     void mark();
     void select();
+    int checking_ = -1;
+    bool stopChecks_ = false;
+    void checkNext();
+    void checkedFile(const Answer&);
     void review(int index);
     void reviewKey(preview::Key key);
     Lines<Choice, 64> chosen_;

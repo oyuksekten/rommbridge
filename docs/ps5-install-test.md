@@ -148,7 +148,12 @@ showed a single file marked missing. One filename also appeared on an available
 record with a different game title. Equal filenames alone cannot identify a file.
 
 Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
-(01.000.028, **RomMBridge Library**). This diagnostic uses the same test tile.
+(01.000.029, **RomMBridge Library**). This diagnostic uses the same test tile.
+In .029 Cross on Selected packages requests the current game metadata for each
+selected file. It compares console, game ID, file ID, availability, .pkg extension
+and size, bypassing the display cache. Circle stops after the current request.
+Cross checks again. This does not fetch package contents or establish integrity.
+
 In .028 the left stick navigates alongside the D-pad. A held direction or page
 button repeats after 400 ms and then every 90 ms. Action buttons do not repeat.
 

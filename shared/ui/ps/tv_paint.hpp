@@ -170,7 +170,7 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
                     line(x, y + 19, space, title, ui.bold, white, bg);
                 else wrap(x, y + 4, space, title, ui.small, 2, 36, bg);
                 if (i == view.cursor) {
-                    ui.text(48, 265, view.kind == Kind::Downloads ? "Game" : files ? "Selected file" : "Selected game", ui.small, mint, side);
+                    ui.text(48, 265, view.kind == Kind::Downloads ? "Selected package" : files ? "Selected file" : "Selected game", ui.small, mint, side);
                     wrap(48, 318, 312, title, ui.small, 14, 39, side);
                 }
                 ui.end(1800, y + 22, detail, ui.small, quiet, bg);

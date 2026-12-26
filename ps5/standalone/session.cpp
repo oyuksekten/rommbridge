@@ -337,7 +337,7 @@ Answer Session::load(const Request& request) {
     if (request.action == Action::Shelves) std::snprintf(path, sizeof path, "/api/platforms");
     else {
         if (q.ps4 < 0 || q.ps5 < 0 || (!q.ps4 && !q.ps5) || (!ps5_ && q.ps5)) return {};
-        if (request.action == Action::Details) {
+        if (request.action == Action::Details || request.action == Action::CheckFile) {
             if (request.game < 1 || request.firstFile < 0) return {};
             std::snprintf(path, sizeof path, "/api/roms/%d", request.game);
         } else {
@@ -385,6 +385,24 @@ Answer Session::load(const Request& request) {
         panel.kind = Kind::Game;
         panel.first = request.firstFile;
         if (!game(response.root, q, entry, &panel) || entry.id != request.game) return {};
+        if (request.action == Action::CheckFile) {
+            const auto expected = request.expected;
+            if (expected.game != entry.id || expected.file < 1 || !expected.bytes) return {};
+            auto* files = field(response.root, "files", json_type_array);
+            if (json_object_get_boolean(field(response.root, "missing_from_fs", json_type_boolean))) return {};
+            for (size_t i = 0; i < json_object_array_length(files); ++i) {
+                auto* file = json_object_array_get_idx(files, i);
+                if (number(file, "id") != expected.file) continue;
+                const auto name = text(file, "file_name");
+                if (!panel.title.empty() || !package_name(name) ||
+                    json_object_get_boolean(field(file, "missing_from_fs", json_type_boolean)) ||
+                    json_object_get_uint64(field(file, "file_size_bytes", json_type_int)) != expected.bytes) return {};
+                panel.title = name.data();
+            }
+            if (panel.title.empty()) return {};
+            answer.result = Result::Ok;
+            return answer;
+        }
         panel.title = entry.name.c_str();
         panel.detail = entry.size.c_str();
         if (!panel.total) panel.message = "RomM listed no files for this game.";
@@ -407,6 +425,7 @@ Answer Session::perform(const Request& request) {
         case Action::Disconnect: return disconnect();
         case Action::Shelves:
         case Action::List:
+        case Action::CheckFile:
         case Action::Details: return load(request);
         default: return {};
     }
