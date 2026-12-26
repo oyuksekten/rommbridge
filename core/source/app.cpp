@@ -1102,10 +1102,12 @@ private:
     // Always the list.
     void open_downloads() {
         if (underGame_ && place_ == MenuPlace::Downloads) return close_game_of_download(true);
-        if (underGame_) leave_game_of_download(true);  // from Settings
+        const bool leaves = underGame_.has_value();  // from Settings
+        if (leaves) leave_game_of_download(true);
         const MenuPlace from = place_ == MenuPlace::Downloads ? downloadsFrom_.value_or(MenuPlace::Home) : place_;
         inMenu_ = false;
         open_place(MenuPlace::Downloads, from);
+        if (leaves) load_under_again();
     }
     void close_downloads() {
         inMenu_ = false;
@@ -1373,6 +1375,13 @@ private:
         if (key == Key::Ok && !pairing_ && !busy_) connect(Screen::Pairing, pairOrigin_, "");
     }
 
+    // When a pairing ends. go_to has dropped offerThere_, and a look that is still under way finds out itself.
+    void forget_offers() {
+        offer_.reset();
+        offerInDownloads_.reset();
+        kept_.clear();
+    }
+
     // The server refused this PS3's sign-in.
     void sign_in_again() {
         Account account = account_now();
@@ -1386,8 +1395,7 @@ private:
         place_ = MenuPlace::Home;
         inMenu_ = false;
         options_.reset();
-        offer_.reset();
-        offerInDownloads_.reset();
+        forget_offers();
         keyboard_.reset();
         typed_ = std::move(address);
     }
@@ -1458,8 +1466,7 @@ private:
         forget_library();
         place_ = MenuPlace::Home;
         inMenu_ = false;
-        offer_.reset();
-        offerInDownloads_.reset();
+        forget_offers();
         pairing_.reset();
         typed_ = std::move(address);
     }
@@ -1480,9 +1487,9 @@ private:
         covers_.clear();
         search_.clear();
     }
+    // What the player asked for stays: Home also loads again while the pairing lasts. See forget_offers.
     void forget_library() {
         underGame_.reset();
-        kept_.clear();
         close_library();
         consoles_.clear();
         homeCursor_ = homeFirst_ = 0;
@@ -2147,7 +2154,8 @@ private:
             const bool starts = one && !needs_room(offer) && offer.clear() && !offer.remind;
             if (visit != visit_) {
                 // Another page is open now. It stays, and a question waits until the player is in Downloads.
-                if (!*kept || !has_menu() || account_now().origin != origin) return;
+                const Account now = account_now();
+                if (!*kept || !has_menu() || now.origin != origin || now.token != account.token) return;
                 if (starts) return start(offer, false);
                 kept_.push_back(std::move(offer));
                 return show_waiting_offer(true);

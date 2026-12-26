@@ -4806,13 +4806,89 @@ TEST(two_requests_wait_for_each_other_in_downloads) {
     CHECK(ps3.press(Key::Back).view().title == "Downloads" && ps3.view().rows.size() == 1);
 }
 
+namespace {
+// Alpha is finished, and its page is open from Downloads. Home has no consoles: the server couldn't be reached at the start.
+Ps3& over_an_empty_home(Ps3& ps3) {
+    start_all(ps3).download();
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    ps3.start();
+    CHECK(ps3.view().kind == Kind::Home && ps3.view().tiles.empty() && !ps3.view().waiting);
+    ps3.site.nets.clear();
+    open_page(ps3.press(Key::Downloads).go_to("Alpha"));
+    CHECK(on_alphas_page(ps3.view()) && ps3.view().rows.at(0).text == "Download again");
+    return ps3;
+}
+bool asks_to_replace(const View& view) { return has(all_text(view), "Replace the games"); }
+}  // namespace
+
+TEST(a_kept_question_survives_an_empty_home) {
+    for (const bool arrived : {false, true}) {
+        for (const Key way : {Key::Up, Key::Downloads}) {  // from the menu to Home, or to the list
+            Ps3 ps3;
+            keys_only(over_an_empty_home(ps3), {Key::Ok, Key::Left});
+            if (arrived) ps3.settle();
+            CHECK(on_alphas_page(ps3.view()) == arrived && ps3.view().inMenu);
+            keys_only(ps3, way);
+            ps3.settle();
+            if (way == Key::Up) ps3.press({Key::Down, Key::Right});
+            CHECK(asks_to_replace(ps3.view()));
+            CHECK(ps3.press(Key::Back).view().title == "Downloads");
+            CHECK(ps3.press(Key::Downloads).view().kind == Kind::Home && ps3.view().tiles.size() == 2);
+            if (check::failed) std::printf("  arrived %d, %s\n", arrived, way == Key::Up ? "to Home" : "with Start");
+        }
+    }
+}
+
+TEST(a_kept_question_survives_another_try_of_home) {
+    Ps3 ps3;
+    over_an_empty_home(ps3).site.nets["https://"] = rb::Net::Offline;
+    keys_only(ps3, {Key::Ok, Key::Left, Key::Up});
+    ps3.settle().press(Key::Right);
+    CHECK(ps3.view().kind == Kind::Home && ps3.view().tiles.empty() && label(ps3.view(), Key::Ok) == "Try again");
+    ps3.site.nets.clear();
+    CHECK(ps3.press(Key::Ok).view().tiles.size() == 2);
+    CHECK(asks_to_replace(ps3.press(Key::Downloads).view()));
+}
+
+TEST(start_in_settings_loads_an_empty_home_too) {
+    Ps3 ps3;
+    over_an_empty_home(ps3).press({Key::Left, Key::Down, Key::Right, Key::Downloads});
+    CHECK(ps3.view().kind == Kind::Downloads);
+    ps3.press({Key::Left, Key::Up});
+    CHECK(ps3.view().kind == Kind::Home && ps3.view().inMenu && ps3.view().tiles.size() == 2);
+}
+
 TEST(a_kept_request_ends_with_the_pairing) {
+    const auto disconnect = [](Ps3& ps3) {
+        keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
+        CHECK(ps3.view().title == "Your RomM server");
+    };
+    const auto refused = [](Ps3& ps3) {
+        ps3.downloads.next = {FetchEnd::Unauthorized};
+        CHECK(ps3.download().view().kind == Kind::Pairing);
+    };
+    // The question is there already. It doesn't come back, also not after pairing with the same server.
+    for (const bool byServer : {false, true}) {
+        Ps3 ps3;
+        with_alpha_waiting(ps3).press({Key::Right, Key::Select});
+        keys_only(ps3, {Key::Downloads, Key::Left, Key::Left, Key::Down, Key::Right, Key::Search, Key::Down, Key::Ok});
+        CHECK(on_alphas_page(ps3.settle().view()));
+        if (byServer) refused(ps3);
+        else disconnect(ps3);
+        CHECK(ps3.settle().press(Key::Downloads).view().title == "Downloads" && ps3.view().rows.size() == 1);
+        ps3.site.polls = {"approved"};
+        ps3.press(Key::Downloads);
+        if (!byServer) ps3.pair_with("romm.example.com");
+        CHECK(ps3.pass(6).view().kind == Kind::Home && ps3.view().tiles.size() == 2);
+        CHECK(ps3.press(Key::Downloads).view().title == "Downloads" && ps3.view().rows.size() == 1);
+        if (check::failed) std::printf("  by the server: %d\n", byServer);
+    }
+    // The look is still under way.
     Ps3 ps3;
     with_alpha_waiting(ps3).press({Key::Right, Key::Ok});
     keys_only(ps3, Key::Ok);
     keys_only(ps3, toAlphasPage);
-    keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
-    CHECK(ps3.view().title == "Your RomM server");
+    disconnect(ps3);
     CHECK(ps3.settle().press(Key::Downloads).view().title == "Downloads" && ps3.view().rows.size() == 1);
 }
 
