@@ -76,7 +76,7 @@ void Browser::files(int first) {
     submit(job);
 }
 
-bool Browser::tick(uint64_t now, bool allowPoll) {
+bool Browser::tick(uint64_t now) {
     if (!active_ || panel_.kind != Kind::Pairing) return false;
     if (now >= expires_) {
         expired_ = true;
@@ -84,7 +84,7 @@ bool Browser::tick(uint64_t now, bool allowPoll) {
         panel_.message = "The code expired.";
         return true;
     }
-    if (allowPoll && !busy() && now >= nextPoll_) {
+    if (!busy() && now >= nextPoll_) {
         submit({Action::Poll});
         return true;
     }
@@ -115,6 +115,7 @@ void Browser::accept(const Answer& reply, uint64_t now) {
     if (cancelling_) return submit({Action::Disconnect});
     if (reply.result == Result::SignedOut) return end("RomM signed you out. Pair again.");
     if (action == Action::Start || action == Action::Poll) {
+        if (reply.result == Result::DeviceUnavailable) return end("Could not create a device ID. Press Circle to return.");
         if (reply.result == Result::Denied) return end("Pairing was declined.");
         if (reply.result == Result::Expired) return end("The code expired. Pair again.");
         if (action == Action::Poll && (reply.result == Result::Pending || reply.result == Result::Slow ||

@@ -9,10 +9,9 @@ public:
     constexpr Session() = default;
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
-    // Only call while the worker is idle. No connection or pairing request.
-    bool prepare_device();
     Answer perform(const Request& request);
 private:
+    bool prepare_device();
     Answer start(const Request& request);
     Answer poll();
     Answer load(const Request& request);

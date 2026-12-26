@@ -74,19 +74,26 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
         }
         const int left = encoded ? 785 : 90;
         if (view.rows.size() == 2) {
-            ui.text(left, 170, view.rows[0].text.c_str(), ui.normal, quiet);
+            if (encoded) {
+                ui.text(left, 158, "Scan the QR code with your phone", Font::Brand, white);
+                ui.text(left, 226, "Check the server and approve read access in RomM.", ui.normal, quiet);
+                ui.text(left, 276, "The QR link already includes your code.", ui.normal, quiet);
+            }
+            ui.text(left, 380, encoded ? "Or enter the code manually at" : "Open this page on your phone", ui.normal, quiet);
             const std::string_view page = view.rows[0].detail;
             if (canvas.measure(ui.bold, page) <= 1820 - left)
-                line(left, 222, 1820 - left, page, ui.bold, white, ground);
+                line(left, 435, 1820 - left, page, ui.bold, white, ground);
             else {
                 for (size_t at = 0; at < page.size() && at < 144; at += 36)
-                    line(left, 217 + 34 * int(at / 36), 1820 - left,
+                    line(left, 430 + 34 * int(at / 36), 1820 - left,
                          {page.data() + at, std::min<size_t>(36, page.size() - at)}, ui.small, white, ground);
             }
-            ui.text(left, 375, "Code", ui.normal, quiet);
-            line(left, 433, 1820 - left, view.rows[1].detail, Font::Title, mint, ground);
+            const auto code = std::string_view(view.rows[1].detail);
+            const auto font = canvas.measure(Font::Title, code) <= 1820 - left ? Font::Title : ui.normal;
+            line(left, 596, 1820 - left, code, font, mint, ground);
         }
-        line(left, 610, 1820 - left, view.message, ui.normal, quiet, ground);
+        line(left, 732, 1820 - left, view.message, ui.normal, quiet, ground);
+        ui.text(90, 858, "Keep the QR and code private.", ui.small, quiet);
     } else {
         canvas.fill(0, 0, 408, 960, side);
         canvas.logo(64, 39);

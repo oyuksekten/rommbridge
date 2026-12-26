@@ -56,6 +56,7 @@ struct Choice {
 
 class Screens {
 public:
+    void connection() { open(Page::Settings); }
     constexpr explicit Screens(bool ps5, bool pairing = true) : consoles_(ps5 ? 2 : 1), pairing_(pairing) {}
     void press(Key key);
     bool submit_text(std::string_view text);

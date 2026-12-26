@@ -77,7 +77,7 @@ struct Request {
     Query query{};
     int game = 0, firstFile = 0;
 };
-enum class Result { Ok, Pending, Slow, Retry, Denied, Expired, SignedOut, Invalid, Offline, RevokeFailed };
+enum class Result { Ok, DeviceUnavailable, Pending, Slow, Retry, Denied, Expired, SignedOut, Invalid, Offline, RevokeFailed };
 struct Answer {
     Result result = Result::Invalid;
     Panel panel{};
@@ -99,7 +99,7 @@ public:
     bool take(Request& request, uint64_t now);
     void accept(const Answer& reply, uint64_t now);
     void worker_failed();
-    bool tick(uint64_t now, bool allowPoll = true);
+    bool tick(uint64_t now);
 
 private:
     void submit(Request request);

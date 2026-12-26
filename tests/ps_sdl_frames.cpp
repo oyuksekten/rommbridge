@@ -113,6 +113,7 @@ int main() {
         assert(!app.confirming);
         app.resume_at = SDL_GetTicks();
     };
+#ifndef RB_PS_LIBRARY
     available = true;
     press(SDL_CONTROLLER_BUTTON_Y);
     finish(L"Test", true);
@@ -133,6 +134,13 @@ int main() {
     press(circle);
     available = false;
 #endif
+#endif
+#ifdef RB_PS_LIBRARY
+    save("library-start.rgba");
+    press(SDL_CONTROLLER_BUTTON_DPAD_DOWN);
+    press(SDL_CONTROLLER_BUTTON_Y);
+    assert(!app.browser.active() && app.screens.row() == 0);
+#else
     save("home.rgba");
     press(SDL_CONTROLLER_BUTTON_DPAD_RIGHT);
     press(SDL_CONTROLLER_BUTTON_A);
@@ -143,6 +151,7 @@ int main() {
     press(circle);
     press(circle);
     assert(app.screens.in_menu());
+#endif
     press(circle);
     assert(app.confirming);
     save("close.rgba");
@@ -161,8 +170,10 @@ int main() {
     assert(!press(circle) && !app.confirming);
     press(circle);
     assert(press(square));
+#ifndef RB_PS_LIBRARY
     for (int i = 0; i < 3; ++i) press(SDL_CONTROLLER_BUTTON_DPAD_DOWN);
     press(SDL_CONTROLLER_BUTTON_A);
+#endif
     assert(app.screens.page() == Page::Settings);
     press(SDL_CONTROLLER_BUTTON_A);
 #ifdef RB_PS_LIBRARY
@@ -189,44 +200,27 @@ int main() {
     save("library-ready.rgba");
     constexpr auto cross = SDL_CONTROLLER_BUTTON_A;
     constexpr auto triangle = SDL_CONTROLLER_BUTTON_Y;
-    press(triangle);
-    app.tick(9);
-    assert(app.step == App::Step::Device && fixture.sends == 1);
-    save("pair-device.rgba");
+    const auto& v = app.browser.view();
     fixture.randomFails = true;
-    press(cross);
-    app.tick(9);
-    assert(app.step == App::Step::Failed && fixture.sends == 1);
-    press(circle);
+    press(triangle);
     drain(9);
+    assert(v.kind == rb::Kind::Rows && !v.message.empty() && fixture.sends == 1);
+    press(circle);
     assert(!app.browser.active());
     fixture.randomFails = false;
     short_read = true;
     press(triangle);
-    press(cross);
-    app.tick(9);
-    assert(app.step == App::Step::Failed && fixture.sends == 1);
-    press(circle);
     drain(9);
+    assert(v.kind == rb::Kind::Rows && !v.message.empty() && fixture.sends == 1);
+    press(circle);
     short_read = false;
     press(triangle);
-    press(cross);
-    app.tick(9);
-    assert(app.step == App::Step::Request && fixture.sends == 1);
-    save("pair-request.rgba");
     press(circle);
     drain(9);
     assert(!app.browser.active() && fixture.sends == 1);
     press(triangle);
-    press(cross);
-    press(cross);
     drain(10);
-    const auto& v = app.browser.view();
-    assert(app.step == App::Step::Show && v.kind == rb::Kind::Pairing && fixture.sends == 2);
-    assert(app.prompt.qr.empty() && app.prompt.rows.empty());
-    save("pair-show.rgba");
-    press(cross);
-    assert(app.step == App::Step::None);
+    assert(v.kind == rb::Kind::Pairing && fixture.sends == 2);
     save("library-pair.rgba");
     drain(15);
     assert(v.kind == rb::Kind::Pairing);
@@ -286,23 +280,17 @@ int main() {
     drain(25);
     assert(!app.browser.active() && fixture.revoked == 1 && app.screens.can_pair());
     press(triangle);
-    press(cross);
-    press(cross);
     drain(26);
-    assert(app.step == App::Step::Show);
+    assert(v.kind == rb::Kind::Pairing);
     const int before = fixture.sends;
-    drain(40);
-    assert(app.step == App::Step::Show && fixture.sends == before);
     press(circle);
     drain(41);
     assert(!app.browser.active() && v.qr.empty() && fixture.sends == before);
     press(triangle);
-    press(cross);
-    press(cross);
     drain(42);
-    assert(app.step == App::Step::Show);
+    assert(v.kind == rb::Kind::Pairing);
     drain(642);
-    assert(app.step == App::Step::None && v.qr.empty() && !v.message.empty());
+    assert(v.qr.empty() && !v.message.empty());
     press(circle);
     assert(!app.browser.active());
 #elif defined(RB_PS_VERSION_ONLY)

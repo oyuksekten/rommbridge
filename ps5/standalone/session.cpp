@@ -218,7 +218,7 @@ Answer Session::start(const Request& request) {
         !preview::ServerAddress::valid(request.server.host)) return {};
     server_ = request.server;
     ps5_ = request.ps5;
-    if (!prepare_device()) return {};
+    if (!prepare_device()) return {Result::DeviceUnavailable};
     char body[360];
     std::snprintf(body, sizeof body, R"({"client_device_identifier":"%s","client":"rommbridge","client_version":"0.1",)"
         R"("name":"RomMBridge on %s","platform":"%s","requested_scopes":["platforms.read","roms.read"]})",

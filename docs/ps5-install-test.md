@@ -148,7 +148,7 @@ showed a single file marked missing. One filename also appeared on an available
 record with a different game title. Equal filenames alone cannot identify a file.
 
 Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
-(01.000.021, **RomMBridge Library**). This diagnostic uses the same test tile.
+(01.000.022, **RomMBridge Library**). This diagnostic uses the same test tile.
 Square on **Your consoles** refreshes the shelf counts without pairing again.
 Long titles and filenames wrap in the list and the selected name appears in the sidebar.
 The native client distinguishes missing games, missing or empty packages, no listed
@@ -164,15 +164,12 @@ The HTTPS-only package remains available. The PS5 compiler's stack reservation i
 Browser::start dropped from 25,368 to 304 bytes by copying a static empty browser.
 This does not establish why .017 crashed.
 
-After the version check, Triangle on the server row opens step 1. Press Cross once per
-step and note the last number selected if the app closes. Circle cancels.
-
-1. Prepare the temporary device ID locally. No pairing request has been sent.
-   The SDL library build uses a complete 16-byte read from `/dev/urandom` and excludes
-   libSceRandom. The .020 console test passed this step. If unavailable,
-   the preview stays on a failure prompt. Press Circle to return.
-2. Ask RomM for a pairing code. The app checks the reply and keeps it private.
-3. Show the QR and begin polling for approval. Hidden codes still expire.
+On .021 the console displayed the authenticated shelves and library.
+The connected build now starts on the server address. After the version check,
+Triangle prepares a temporary device ID, requests the QR and begins polling.
+The worker requires a complete 16-byte read from `/dev/urandom`. On failure
+it sends no request. Circle cancels. Hidden codes still expire. The QR includes
+the code so phone users only approve or deny. Manual entry uses the displayed code.
 
 For a subsequent QR check, cancel at the QR screen without approving. For a later
 full test, follow **Pair and browse** below. Use a test account and

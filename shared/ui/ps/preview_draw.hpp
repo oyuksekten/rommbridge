@@ -13,7 +13,7 @@ struct Status {
     const char* version;
     const char* lastButton;
     unsigned seconds;
-    bool sdlTest = false, confirmClose = false, offline = false;
+    bool sdlTest = false, confirmClose = false, offline = false, connectOnly = false;
 };
 
 inline const char* method_name(Method method) { return method == Method::Stream ? "Stream" : "Save first"; }
@@ -343,7 +343,7 @@ class ScreenPainter : private TvControls<Canvas> {
         }
     }
     void settings() {
-        text(left, 47, "Settings", Font::Title);
+        text(left, 47, status.connectOnly ? "Connect to RomM" : "Settings", Font::Title);
         const auto row = [&](int y, const char* name, const char* value, int index = -1) {
             const auto bg = focus(437, y, 1412, 58, !s.in_menu() && s.row() == index, ground);
             text(left, y + 6, name, bold, white, bg);
@@ -376,6 +376,14 @@ class ScreenPainter : private TvControls<Canvas> {
         if (result.state == CheckState::Ready && c.measure(small, note) > width)
             note = s.can_pair() ? "RomM is compatible. Press Triangle to pair." : "RomM version check passed.";
         text(left, 213, note, small, color);
+        if (status.connectOnly) {
+            c.fill(left, 315, width, 2, line);
+            text(left, 368, "Pair with your phone", bold);
+            text(left, 432, "Enter your HTTPS address, then press Triangle to show the QR code.", small, quiet);
+            text(left, 480, "Approve access on your phone to browse your library.", small, quiet);
+            text(left, 805, "Disconnect from Home before closing to revoke access.", small, quiet);
+            return;
+        }
         row(302, "Download method", method_name(s.method()), 1);
         if (s.rows() == 3) row(370, "Keep the package after installation", s.keep() ? "Yes" : "No", 2);
         text(left, 460, "These choices and the server address are cleared when you close the preview.", small, quiet);
@@ -439,6 +447,10 @@ class ScreenPainter : private TvControls<Canvas> {
             this->search_hints();
         } else if (s.card() != Card::None) {
             hint("O", "Back"); hint("X", "Choose");
+        } else if (status.connectOnly) {
+            hint("O", "Close...");
+            if (s.can_pair()) hint("T", "Pair");
+            hint("X", "Server address");
         } else if (s.in_menu()) {
             hint("O", status.sdlTest && s.page() == Page::Home && !s.menu_row() ? "Close..." :
                       s.page() == Page::Home ? "Back" : "Home");
@@ -494,7 +506,12 @@ public:
     void paint() {
         c.dimmed = status.confirmClose || s.card() != Card::None;
         c.clear(ground);
-        sidebar();
+        if (status.connectOnly) {
+            c.fill(0, 0, 408, 960, side);
+            c.logo(64, 39);
+            text(147, 49, "RomMBridge", Font::Brand, white, side);
+            text(72, 892, status.version, small, quiet, side);
+        } else sidebar();
         if (s.details() >= 0) details();
         else switch (s.page()) {
             case Page::Home: home(); break;
