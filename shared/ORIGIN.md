@@ -78,6 +78,7 @@ SaveBridge's repository for Switch, branch `open-source`, commit `a301819cba051c
 | Here | From | Changed |
 | --- | --- | --- |
 | `core/install/package.cpp`: where the CNT header is in an `FIH` and an `LIH` file, and what makes a PS5 package an update or an add-on | `src/pkg_parser.c` of PKG Manager, github.com/itsPLK/ps5-pkg-manager, commit `914311f945d14a555e1c09635346bb069c3368e8` (GPL-3.0) | written anew; only those rules are followed |
+| `tests/installer_sim.hpp`: which requests the PS5's installer makes, and in which order | section 5 of `ARCHITECTURE.md` of PKG Manager, the same commit (GPL-3.0) | written anew from the description |
 | `shared/stb/stb_image.h` (2.30), `licenses/stb.txt` | github.com/nothings/stb, commit `4e9b368bfc071e97206ea5c6adba68dd0cbf8897` | no |
 | `shared/stb/stb_image_write.h` (1.16), only for the PSP | the PSP build image `sb-psp:2026.11`, SHA-256 `cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05` | `STBIW_JPG_HALVES_COLOUR`, so that a JPEG below quality 91 can keep its colours whole |
 | `ps3/assets/roots.pem` | Mozilla's root certificates as `certifi/cacert.pem` in github.com/certifi/python-certifi 2026.11.20, commit `bf6a4859116b0cba96673893e394298bbe529b1f`, SHA-256 `bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1` | no |

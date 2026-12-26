@@ -11,7 +11,7 @@ folder has them beside `EBOOT.PBP`.
 | Component | Where | Licence |
 | --- | --- | --- |
 | SaveBridge for PlayStation (Copyright (C) 2026 The SaveBridge authors) | see `shared/ORIGIN.md` | GPL-3.0, `LICENSE` |
-| PKG Manager (itsPLK): its rules for reading a PS5 package, followed | `core/install/package.cpp` | GPL-3.0, `LICENSE` |
+| PKG Manager (itsPLK): its rules for reading a PS5 package and its description of the installer's requests, followed | `core/install/package.cpp`, `tests/installer_sim.hpp` | GPL-3.0, `LICENSE` |
 | PSL1GHT sample code: screen setup and debug font (Copyright (c) 2011 PSL1GHT Development Team) | `shared/ps3/rsxutil.cpp`, `rsxutil.h`, `fontdata.h` | MIT, `licenses/PSL1GHT.txt` |
 | stb_image 2.30 (Sean Barrett) | `shared/stb/stb_image.h` | MIT or public domain, `licenses/stb.txt` |
 | stb_image_write 1.16 (Sean Barrett), only in the PSP's app | `shared/stb/stb_image_write.h` | MIT or public domain, `licenses/stb.txt` |
