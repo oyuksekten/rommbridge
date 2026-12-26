@@ -33,7 +33,8 @@ static bool available = false;
 static wchar_t* input = nullptr;
 static SceImeDialogStatus dialog{};
 static SceImeDialogResult result{};
-int sceUserServiceGetForegroundUser(int* id) { *id = 5; return 0; }
+static int profile = 5;
+int sceUserServiceGetForegroundUser(int* id) { *id = profile; return profile < 0 ? -1 : 0; }
 int sceImeDialogInit(const SceImeDialogParam* p, void*) {
     assert(!input && p->userId == 5);
     assert(p->type == SceImeDialogParam::SCE_IME_TYPE_DEFAULT);
@@ -220,6 +221,11 @@ int main() {
     finish(std::wstring(url.begin(), url.end()).c_str());
     drain(9);
     assert(app.screens.can_pair() && fixture.sends == 1 && !app.browser.active());
+    struct stat info{};
+    assert(lstat("/tmp/RomMBridge", &info) != 0 && errno == ENOENT);
+    profile = -1;
+    assert(!rb::tv::Preferences{}.remember(app.screens.server()));
+    profile = 5;
     for (int error : {ENOENT, EACCES, EROFS}) {
         addressError = error;
         press(square);
@@ -234,12 +240,25 @@ int main() {
     denyRead = false;
     press(square);
     assert(std::string_view(app.preferences.saved().host) == host());
+    assert(lstat("/tmp/RomMBridge/user-00000005", &info) == 0 && S_ISDIR(info.st_mode));
+    assert((info.st_mode & 077) == 0);
+    profile = 6;
+    assert(!app.preferences.remember({}));
+    rb::tv::Preferences second;
+    assert(!*second.saved().host);
+    ServerAddress other{};
+    std::strcpy(other.host, "second.example");
+    assert(second.remember(other));
+    profile = 5;
     {
         static App reopened;
         assert(std::string_view(reopened.screens.server().host) == host());
         assert(!reopened.screens.can_pair() && !reopened.screens.checking() && fixture.sends == 1);
         assert(reopened.preferences.remember({}));
         assert(!*rb::tv::Preferences{}.saved().host);
+        profile = 6;
+        assert(std::string_view(rb::tv::Preferences{}.saved().host) == "second.example");
+        profile = 5;
     }
     save("library-ready.rgba");
     constexpr auto cross = SDL_CONTROLLER_BUTTON_A;

@@ -169,7 +169,16 @@ showed a single file marked missing. One filename also appeared on an available
 record with a different game title. Equal filenames alone cannot identify a file.
 
 Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
-(01.000.031, **RomMBridge Library**). This diagnostic uses the same test tile.
+(01.000.032, **RomMBridge Library**). This diagnostic uses the same test tile.
+On .031 Square reported a missing folder. The SDL port returns a path even if
+directory creation failed. In .032 the app creates its own directory under
+`/data/RomMBridge` and a separate folder for the foreground user on explicit
+save. It checks each directory, then writes and reopens the address file.
+The profile name separates settings within the app. It does not encrypt the
+address or protect it against other tools with access to the data folder.
+After a successful save close through the system menu and reopen to check
+that the host appears without a network request. No pairing is needed.
+
 On .030 the reopened connection screen showed no remembered host. In .031
 press Square after a successful version check. The app verifies the saved file
 by reopening it and reading back the host. Note the storage message before

@@ -1,5 +1,7 @@
 #pragma once
-#include <SDL2/SDL.h>
+#include <sys/stat.h>
+
+extern "C" int sceUserServiceGetForegroundUser(int*);
 #include "shared/ui/ps/server.hpp"
 #include <cerrno>
 #include <cstdio>
@@ -7,8 +9,10 @@
 namespace rb::tv {
 // Only the explicitly saved host and optional port go to disk. No automatic connection.
 class Preferences {
-    char path_[512]{};
-    char temp_[520]{};
+    int user_ = -1;
+    char folder_[128]{};
+    char path_[160]{};
+    char temp_[168]{};
     preview::ServerAddress saved_{};
     const char* error_ = nullptr;
     bool fail(const char* message) {
@@ -16,6 +20,9 @@ class Preferences {
         return false;
     }
     bool read(preview::ServerAddress& out, bool first) {
+        struct stat info{};
+        if (lstat(path_, &info) == 0 && !S_ISREG(info.st_mode))
+            return fail("Invalid settings file.");
         auto* file = std::fopen(path_, "rb");
         if (!file) {
             if (first && errno == ENOENT) return true;
@@ -30,22 +37,37 @@ class Preferences {
         std::memcpy(out.host, input, size);
         return true;
     }
+    // Use only an app-owned directory. Never create a user home or the data mount.
+#ifdef RB_SDL_PC
+    static constexpr const char* root = "/tmp/RomMBridge";
+#else
+    static constexpr const char* root = "/data/RomMBridge";
+#endif
+    bool directory(const char* path, bool create) {
+        struct stat info{};
+        if (lstat(path, &info) == 0)
+            return S_ISDIR(info.st_mode) || fail("A settings path is not a folder.");
+        if (errno == ENOENT && !create) return false;
+        if (errno == ENOENT && create) {
+            if (mkdir(path, 0700) == 0) return true;
+            if (errno == EEXIST && lstat(path, &info) == 0 && S_ISDIR(info.st_mode)) return true;
+        }
+        if (errno == ENOENT) return fail("The app data location is unavailable.");
+        if (errno == EROFS) return fail("The app data location is read-only.");
+        if (errno == EACCES || errno == EPERM) return fail("Access to app storage was denied.");
+        if (errno == ENOSPC) return fail("No free space for settings.");
+        return fail("Could not open the settings folder.");
+    }
 public:
     Preferences() {
-        char* dir = SDL_GetPrefPath("", "RomMBridge");
-        if (!dir) { fail("No settings folder available."); return; }
-#ifndef RB_SDL_PC
-        if (!std::string_view(dir).starts_with("/user/home/")) {
-            SDL_free(dir);
-            fail("User folder unavailable. Shared storage was skipped.");
+        if (sceUserServiceGetForegroundUser(&user_) || user_ <= 0) {
+            fail("No active user. Reopen RomMBridge after signing in.");
             return;
         }
-#endif
-        const int n = std::snprintf(path_, sizeof path_, "%sserver-v1.txt", dir);
-        SDL_free(dir);
-        if (n < 1 || n >= int(sizeof path_)) { path_[0] = 0; fail("Settings path too long."); return; }
+        std::snprintf(folder_, sizeof folder_, "%s/user-%08x", root, unsigned(user_));
+        std::snprintf(path_, sizeof path_, "%s/server-v1.txt", folder_);
         std::snprintf(temp_, sizeof temp_, "%s.tmp", path_);
-        read(saved_, true);
+        if (directory(root, false) && directory(folder_, false)) read(saved_, true);
     }
     const preview::ServerAddress& saved() const { return saved_; }
     const char* status() const {
@@ -55,9 +77,17 @@ public:
     }
     bool remember(const preview::ServerAddress& address) {
         if (!*path_) return false;
+        int current = -1;
+        if (sceUserServiceGetForegroundUser(&current) || current != user_)
+            return fail("Active user changed. Reopen RomMBridge.");
         const size_t n = std::strlen(address.host);
         if (n && !preview::ServerAddress::valid(address.host)) return fail("Check the server address.");
-        auto* file = std::fopen(temp_, "wb");
+        if (!directory(root, true) || !directory(folder_, true)) return false;
+        // An interrupted write can leave our temporary file. Never follow a link.
+        struct stat temp{};
+        if (lstat(temp_, &temp) == 0 && (!S_ISREG(temp.st_mode) || std::remove(temp_)))
+            return fail("Could not clear the temporary settings file.");
+        auto* file = std::fopen(temp_, "wbx");
         if (!file) {
             if (errno == ENOENT) return fail("The settings folder is missing.");
             if (errno == EACCES || errno == EPERM) return fail("Access to the settings folder was denied.");
