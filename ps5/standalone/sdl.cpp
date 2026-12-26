@@ -82,6 +82,38 @@ struct App {
     rb::tv::Request request{};
     rb::tv::Answer answer{};
     bool library_job = false;
+
+    // Diagnostic checkpoints are local to this preview. Never display the server reply
+    // until the user chooses to show it. The clock still expires a pending code.
+    enum class Step { None, Device, Request, Show, Failed };
+    Step step = Step::None;
+    rb::tv::Panel prompt{};
+    void checkpoint(Step next) {
+        step = next;
+        dirty = true;
+        if (next == Step::None) return;
+        prompt.title = "Pair with RomM";
+        prompt.keys.count = 0;
+        prompt.hint(rb::Key::Back, "Cancel");
+        if (next == Step::Failed) {
+            prompt.message = "The PS5 could not create a device ID. Press Circle to return.";
+            return;
+        }
+        prompt.hint(rb::Key::Ok, "Continue");
+        if (next == Step::Device) prompt.message = "1 of 3   Create a temporary device ID on this PS5.";
+        if (next == Step::Request) prompt.message = "2 of 3   Ask RomM for a pairing code.";
+        if (next == Step::Show) prompt.message = "3 of 3   Show the private QR code. Do not share it.";
+    }
+    void step_input(Key k) {
+        if (k == Key::Circle) {
+            checkpoint(Step::None);
+            browser.press(k);
+        } else if (k == Key::Cross) {
+            // Start remains queued here, so no worker can be using the session.
+            if (step == Step::Device) checkpoint(session.prepare_device() ? Step::Request : Step::Failed);
+            else if (step == Step::Request || step == Step::Show) checkpoint(Step::None);
+        }
+    }
 #endif
     std::atomic<bool> completed{false};
     static void* check_server(void* arg) noexcept {
@@ -99,6 +131,8 @@ struct App {
 #ifdef RB_PS_LIBRARY
             if (library_job) {
                 browser.accept(answer, now);
+                if (request.action == rb::tv::Action::Start && browser.view().kind == rb::Kind::Pairing)
+                    checkpoint(Step::Show);
                 answer = {};
             } else
 #endif
@@ -106,7 +140,9 @@ struct App {
             dirty = true;
         }
 #ifdef RB_PS_LIBRARY
-        if (browser.tick(now)) dirty = true;
+        if (browser.tick(now, step != Step::Show)) dirty = true;
+        if (step == Step::Show && browser.view().kind != rb::Kind::Pairing) checkpoint(Step::None);
+        if (step != Step::None) return;
         if (browser.active()) {
             if (!browser.take(request, now)) return;
             library_job = true;
@@ -210,13 +246,20 @@ struct App {
         }
 #ifdef RB_PS_LIBRARY
         if (browser.active()) {
+            if (step != Step::None) {
+                step_input(k);
+                return false;
+            }
             const bool editing = browser.view().keyboard.has_value();
             browser.press(k);
             if (!editing && browser.view().keyboard && use_system_keyboard())
                 keyboard.open(false, browser.draft());
             return false;
         }
-        if (k == Key::Triangle && browser.start(screens)) return false;
+        if (k == Key::Triangle && browser.start(screens)) {
+            checkpoint(Step::Device);
+            return false;
+        }
 #endif
         if (k == Key::Circle && screens.in_menu() && screens.page() == Page::Home && !screens.menu_row()) {
             confirming = true;
@@ -253,7 +296,7 @@ struct App {
         if (SDL_LockTexture(texture, nullptr, &pixels, &pitch)) return false;
         Canvas<Surface> canvas{{static_cast<uint32_t*>(pixels), pitch / 4}};
 #ifdef RB_PS_LIBRARY
-        if (browser.active()) rb::tv::draw_library(canvas, browser.view(), browser);
+        if (browser.active()) rb::tv::draw_library(canvas, step == Step::None ? browser.view() : prompt, browser);
         else
 #endif
             draw(canvas, screens, {"PS5 SDL", RB_VERSION, last, seconds, true, confirming, offline});

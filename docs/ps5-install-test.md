@@ -132,13 +132,25 @@ verification.
 the HTTPS check at 23:37:40 local time. System captures at 23:37:44 and 23:37:46
 show the RomMBridge Library app error after Triangle. The console's error history
 records CE-108255-1 for PPSA97512 with an empty logReport. All 8,650,752 installed
-bytes match. The captures do not establish whether the pairing request reached RomM.
+bytes match. The tester saw no QR code before the crash. Whether the pairing request
+reached RomM is unknown.
 The helper log predates this run. Avoid repeating the same test on this build.
 
 Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
-(01.000.017, **RomMBridge Library**). This is a separate build for the same test tile.
-The HTTPS-only package remains available. After the version check, Triangle on the
-server row starts pairing. Follow **Pair and browse** below. Use a test account and
+(01.000.018, **RomMBridge Library**). This diagnostic uses the same test tile.
+The HTTPS-only package remains available. The PS5 compiler's stack reservation in
+Browser::start dropped from 25,368 to 304 bytes by copying a static empty browser.
+This does not establish why .017 crashed.
+
+After the version check, Triangle on the server row opens step 1. Press Cross once per
+step and note the last number selected if the app closes. Circle cancels.
+
+1. Prepare the temporary device ID locally. No pairing request has been sent.
+2. Ask RomM for a pairing code. The app checks the reply and keeps it private.
+3. Show the QR and begin polling for approval. Hidden codes still expire.
+
+For the first hardware check, cancel at the QR screen without approving. For a later
+full test, follow **Pair and browse** below. Use a test account and
 keep the approval screen private. The PS5 keyboard's Search action submits a library
 query. Hold L1 while opening search for the controller editor. Disconnect from the
 connected Home screen with Circle then Square before closing the app.

@@ -99,7 +99,7 @@ public:
     bool take(Request& request, uint64_t now);
     void accept(const Answer& reply, uint64_t now);
     void worker_failed();
-    bool tick(uint64_t now);
+    bool tick(uint64_t now, bool allowPoll = true);
 
 private:
     void submit(Request request);

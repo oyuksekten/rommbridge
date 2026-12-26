@@ -7,7 +7,9 @@ using Button = preview::Key;
 bool Browser::start(const preview::Screens& screens) {
     if (active_ || screens.page() != preview::Page::Settings || screens.in_menu() || screens.row() ||
         screens.card() != preview::Card::None || !screens.can_pair()) return false;
-    *this = {};
+    // Copy from static storage so resetting four panels needs no Browser-sized stack temporary.
+    static constexpr Browser empty{};
+    *this = empty;
     active_ = true;
     panel_.title = "Pair with RomM";
     panel_.who = screens.server().host;
@@ -32,7 +34,9 @@ bool Browser::take(Request& request, uint64_t now) {
 }
 
 void Browser::end(const char* message) {
-    *this = {};
+    // Copy from static storage so resetting four panels needs no Browser-sized stack temporary.
+    static constexpr Browser empty{};
+    *this = empty;
     if (!message) return;
     active_ = true;
     panel_.title = "RomM server";
@@ -72,7 +76,7 @@ void Browser::files(int first) {
     submit(job);
 }
 
-bool Browser::tick(uint64_t now) {
+bool Browser::tick(uint64_t now, bool allowPoll) {
     if (!active_ || panel_.kind != Kind::Pairing) return false;
     if (now >= expires_) {
         expired_ = true;
@@ -80,7 +84,7 @@ bool Browser::tick(uint64_t now) {
         panel_.message = "The code expired.";
         return true;
     }
-    if (!busy() && now >= nextPoll_) {
+    if (allowPoll && !busy() && now >= nextPoll_) {
         submit({Action::Poll});
         return true;
     }

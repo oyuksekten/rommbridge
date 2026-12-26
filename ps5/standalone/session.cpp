@@ -196,16 +196,24 @@ bool library(json_object* root, const Query& q, Panel& panel) {
 }
 }  // namespace
 
+bool Session::prepare_device() {
+    if (*installation_) return true;
+    unsigned char random[16]{};
+    if (sceRandomGetRandomNumber(random, sizeof random) != 0) return false;
+    constexpr char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < sizeof random; ++i) {
+        installation_[2 * i] = hex[random[i] >> 4];
+        installation_[2 * i + 1] = hex[random[i] & 15];
+    }
+    return true;
+}
+
 Answer Session::start(const Request& request) {
     if (*token_ || !std::memchr(request.server.host, 0, sizeof request.server.host) ||
         !preview::ServerAddress::valid(request.server.host)) return {};
     server_ = request.server;
     ps5_ = request.ps5;
-    if (!*installation_) {
-        unsigned char random[16]{};
-        if (sceRandomGetRandomNumber(random, sizeof random) != 0) return {};
-        for (size_t i = 0; i < sizeof random; ++i) std::snprintf(installation_ + 2 * i, 3, "%02x", unsigned(random[i]));
-    }
+    if (!prepare_device()) return {};
     char body[360];
     std::snprintf(body, sizeof body, R"({"client_device_identifier":"%s","client":"rommbridge","client_version":"0.1",)"
         R"("name":"RomMBridge on %s","platform":"%s","requested_scopes":["platforms.read","roms.read"]})",
