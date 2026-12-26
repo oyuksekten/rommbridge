@@ -102,6 +102,11 @@ not exercised on the console.
 and game search dialogs and a successful RomM 5.5.2 check. An HTTPS prefix caused
 a duplicate scheme in the fallback editor. Search submission and cancellation remain unverified.
 
+**PS5 result for 01.000.016 (commit `ec1275b`)** — The tester entered a full HTTPS
+address with a trailing slash using the system keyboard. Settings showed the normalized
+host and a successful RomM 5.5.2 version check. The installed app matched the local build.
+This verifies server entry and version checking only. The library still shows sample data.
+
 Build with `bash ps5/build.sh sdl-check`. The output is `out/ps5/RomMBridgeSDLCheck.pkg`
 (01.000.016, **RomMBridge SDL HTTPS**). The offline target remains separate. The new build
 uses the same display buffers, renderer and controls. Its additional runtime dependencies
