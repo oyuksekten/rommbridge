@@ -142,12 +142,6 @@ OwnPage::Keys ConsolesPage::keys() const {
     return keys;
 }
 
-void ConsolesPage::move(int by) {
-    request_ = Request::None;
-    list();
-    OwnPage::move(by);
-}
-
 OwnPage::Action ConsolesPage::press(Key key) {
     request_ = Request::None;
     if (key != Key::Ok && key != Key::Downloads) {

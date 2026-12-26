@@ -98,12 +98,15 @@ TEST(going_on) {
     Shown other(Of::Lists);
     other.press(Key::Downloads).tick(1).count_all();
     CHECK(!other.page.take_ready());
-    // Nor after an arrow.
+    // An arrow doesn't change what was asked for.
     Shown moved(Of::Lists);
     moved.press(Key::Downloads).page.move(1);
-    CHECK(moved.page.page().cursor == 1 && moved.page.page().message.empty());
+    CHECK(moved.page.page().cursor == 1 && has(moved.page.page().message, "Counting"));
     moved.count_all();
-    CHECK(!moved.page.take_ready());
+    moved.page.move(1);
+    CHECK(moved.page.take_ready());
+    moved.page.move(-1);
+    CHECK(moved.page.take_request() && moved.page.page().cursor == 1);
 }
 
 // Such as one that was begun for the page before this one.

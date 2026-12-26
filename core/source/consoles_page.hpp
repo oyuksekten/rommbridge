@@ -41,7 +41,7 @@ public:
     void measured(uint64_t free, uint64_t eachCover);
     // Once: the player wanted to go on before all was counted, and now it is. Then take_request comes.
     bool take_ready();
-    // Once after START, unless the player has pressed another key since. When something isn't counted after all, it waits for that.
+    // Once after START, unless the player has done something else since, but looking through the consoles is fine. When something isn't counted after all, it waits for that.
     bool take_request();
 
     std::vector<int> ticked() const;
@@ -51,7 +51,6 @@ public:
     std::optional<Missing> covers() const { return sum(false, false); }
     void tell(std::string message);
 
-    void move(int by) override;
     Kind kind() const override { return Kind::Room; }
     std::string bar() const override;
     Keys keys() const override;
@@ -77,7 +76,7 @@ private:
     std::function<void()> go_;
     std::vector<One> consoles_;
     uint64_t free_ = 0, eachCover_ = 0;
-    // What the last key, START, has asked for: Counting waits for the counts, Counted for take_request.
+    // What START has asked for: Counting waits for the counts, Counted for take_request.
     enum class Request { None, Counting, Counted } request_ = Request::None;
     bool failed_ = false;
     std::string told_;

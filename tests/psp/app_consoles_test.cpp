@@ -329,9 +329,22 @@ TEST(start_twice_while_the_app_is_busy) {
     }
 }
 
-// After any other key nothing is asked any more, also when the page was closed and opened again.
+// Looking through the consoles meanwhile changes nothing.
+TEST(arrows_after_start) {
+    for (const Key key : {Key::Down, Key::Up, Key::Next, Key::Previous}) {
+        Shelves psp;
+        psp.restart().pick(allCovers);
+        psp.app->key(Key::Downloads);
+        psp.app->key(key);
+        CHECK(has(psp.view().message, "Counting what is saved already"));
+        psp.settle();
+        CHECK(psp.view().asks);
+    }
+}
+
+// After another choice nothing is asked any more, also when the page was closed and opened again.
 TEST(another_key_after_start) {
-    for (const std::vector<Key>& keys : {std::vector{Key::Down}, {Key::Back, Key::Ok}, {Key::Next}}) {
+    for (const std::vector<Key>& keys : {std::vector{Key::Ok}, {Key::Down, Key::Ok}, {Key::Back, Key::Ok}, {Key::Select}}) {
         Shelves psp;
         psp.restart().pick(allCovers);
         psp.app->key(Key::Downloads);
