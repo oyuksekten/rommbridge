@@ -148,7 +148,13 @@ showed a single file marked missing. One filename also appeared on an available
 record with a different game title. Equal filenames alone cannot identify a file.
 
 Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
-(01.000.025, **RomMBridge Library**). This diagnostic uses the same test tile.
+(01.000.026, **RomMBridge Library**). This diagnostic uses the same test tile.
+In .026 Square after the version check saves only the host and optional port to
+the active user's SDL preference directory. Square again forgets it. Check that
+after reopening the app the host is prefilled and the user must still press Cross
+and confirm to connect. If the directory is unavailable, check that the app says
+so and pairing still works. No tokens or device codes go to disk.
+
 In .023 L3 or touchpad switches between list and grid. R3 opens the six PS3 sort
 orders. L2 and R2 jump through the server's name index where available. L1 and R1
 page. Directional movement continues onto adjacent pages. Sort and view survive

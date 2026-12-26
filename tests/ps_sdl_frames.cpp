@@ -197,6 +197,14 @@ int main() {
     finish(std::wstring(url.begin(), url.end()).c_str());
     drain(9);
     assert(app.screens.can_pair() && fixture.sends == 1 && !app.browser.active());
+    press(square);
+    {
+        App reopened;
+        assert(std::string_view(reopened.screens.server().host) == host());
+        assert(!reopened.screens.can_pair() && !reopened.screens.checking() && fixture.sends == 1);
+        assert(reopened.preferences.remember({}));
+        assert(!*rb::tv::Preferences{}.saved().host);
+    }
     save("library-ready.rgba");
     constexpr auto cross = SDL_CONTROLLER_BUTTON_A;
     constexpr auto triangle = SDL_CONTROLLER_BUTTON_Y;

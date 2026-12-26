@@ -7,6 +7,7 @@
 #ifdef RB_PS_LIBRARY
 #include "session.hpp"
 #include "art.hpp"
+#include "preferences.hpp"
 #include "shared/ui/ps/tv_paint.hpp"
 #endif
 #if defined(RB_PS_VERSION_ONLY) || defined(RB_PS_LIBRARY)
@@ -163,7 +164,8 @@ struct App {
 #ifdef RB_PS_LIBRARY
     static constexpr bool libraryBuild = true;
     Screens screens{true, true};
-    App() { screens.connection(); }
+    rb::tv::Preferences preferences;
+    App() { screens.connection(preferences.saved()); }
 #else
     static constexpr bool libraryBuild = false;
     Screens screens{true, false};
@@ -257,6 +259,11 @@ struct App {
             return false;
         }
         if (screens.card() == Card::None) {
+            if (k == Key::Square && !screens.checking()) {
+                if (*preferences.saved().host) {
+                    if (preferences.remember({})) screens.connection();
+                } else if (screens.can_pair()) preferences.remember(screens.server());
+            }
             if (k == Key::Triangle) browser.start(screens);
             if (k == Key::Circle) {
                 confirming = true;
@@ -314,7 +321,14 @@ struct App {
         if (browser.active()) rb::tv::draw_library(canvas, browser.view(), browser);
         else
 #endif
-            draw(canvas, screens, {"PS5 SDL", RB_VERSION, last, seconds, true, confirming, offline, libraryBuild});
+        {
+            Status status{"PS5 SDL", RB_VERSION, last, seconds, true, confirming, offline, libraryBuild};
+#ifdef RB_PS_LIBRARY
+            status.remembered = *preferences.saved().host != 0;
+            status.storage = preferences.status();
+#endif
+            draw(canvas, screens, status);
+        }
         if (confirming) {
             using UI = TvControls<Canvas<Surface>>;
             UI ui(canvas);

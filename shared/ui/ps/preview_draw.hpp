@@ -14,6 +14,8 @@ struct Status {
     const char* lastButton;
     unsigned seconds;
     bool sdlTest = false, confirmClose = false, offline = false, connectOnly = false;
+    bool remembered = false;
+    const char* storage = nullptr;
 };
 
 inline const char* method_name(Method method) { return method == Method::Stream ? "Stream" : "Save first"; }
@@ -381,6 +383,7 @@ class ScreenPainter : private TvControls<Canvas> {
             text(left, 368, "Pair with your phone", bold);
             text(left, 432, "Enter your HTTPS address, then press Triangle to show the QR code.", small, quiet);
             text(left, 480, "Approve access on your phone to browse your library.", small, quiet);
+            if (status.storage) text(left, 670, status.storage, small, quiet);
             text(left, 805, "Disconnect from Home before closing to revoke access.", small, quiet);
             return;
         }
@@ -450,6 +453,8 @@ class ScreenPainter : private TvControls<Canvas> {
         } else if (status.connectOnly) {
             hint("O", "Close...");
             if (s.can_pair()) hint("T", "Pair");
+            if (status.remembered) hint("S", "Forget address");
+            else if (s.can_pair()) hint("S", "Save address");
             hint("X", "Server address");
         } else if (s.in_menu()) {
             hint("O", status.sdlTest && s.page() == Page::Home && !s.menu_row() ? "Close..." :
