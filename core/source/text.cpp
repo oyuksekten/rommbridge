@@ -41,4 +41,15 @@ std::string clean(std::string_view text) {
     return result;
 }
 
+std::string cut_text(std::string_view data) {
+    data = data.substr(0, data.find('\0'));
+    // Of what is looked at, clean leaves at least half: more than is kept.
+    std::string text = clean(data.substr(0, 4 * longestText));
+    if (text.size() <= longestText) return text;
+    size_t length = longestText;
+    while (length > 0 && (static_cast<unsigned char>(text[length]) & 0xc0) == 0x80) --length;
+    text.resize(length);
+    return text;
+}
+
 }  // namespace rb

@@ -20,6 +20,10 @@ inline std::string lower(std::string_view text) {
 // Valid UTF-8, with a space for each control character.
 std::string clean(std::string_view text);
 
+// For a text out of a file: up to its zero byte or the end, clean, and cut to longestText without splitting a UTF-8 letter.
+inline constexpr size_t longestText = 128;
+std::string cut_text(std::string_view data);
+
 template <typename Number>
 std::optional<Number> number(std::string_view text) {
     Number value{};

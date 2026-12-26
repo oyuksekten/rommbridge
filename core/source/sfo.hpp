@@ -1,11 +1,21 @@
-// The PARAM.SFO in an EBOOT.PBP: which game it is.
+// PARAM.SFO: which game it is. The PSP has one in its EBOOT.PBP, a PS4 package one of its own.
 #pragma once
 #include <cstddef>
+#include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
 
 namespace rb {
+
+struct SfoValue {
+    std::string text;     // as cut_text gives it
+    uint32_t number = 0;  // 0 when it isn't a number
+};
+using SfoTable = std::map<std::string, SfoValue, std::less<>>;
+// From a whole PARAM.SFO: each value by its key. Nothing when it is damaged.
+std::optional<SfoTable> read_sfo_table(std::string_view sfo);
 
 struct Sfo {
     std::string discId, title, category;  // empty when it doesn't say. Valid UTF-8 without control characters,
