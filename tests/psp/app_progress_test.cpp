@@ -206,7 +206,7 @@ TEST(the_time_in_the_question) {
     psp.to(allCovers);
     psp.tap({Key::Ok});  // stops it
     psp.restart().open().ask_for(allCovers);
-    CHECK(has(psp.view().message, " on the memory stick and about 5 min."));
+    CHECK(has(psp.view().message, " on the memory stick and about 4 min."));
     // Nobody has measured the lists yet.
     psp.tap({Key::Back, Key::Back});
     if (psp.view().title == "Settings") psp.open();

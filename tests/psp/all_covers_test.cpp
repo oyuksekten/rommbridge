@@ -89,7 +89,7 @@ TEST(what_was_saved_counts) {
     all.cover_came();
     all.cover_missing();
     CHECK(all.left() == 23 && all.came() == 4);
-    CHECK(all.without() == (std::map<int, size_t>{{4, 3}}));
+    CHECK(all.without() == (std::map<int, size_t>{{4, 3}, {9, 0}}));
 }
 
 // With what is saved and what is known to have no cover, it goes on where it was.
@@ -138,7 +138,7 @@ TEST(the_lists_come_by_the_page) {
     all.page_came(60, {}, 0, 0);  // these are the saved ones
     CHECK(all.left() == 35 && all.skips() && all.came() == 0);
     all.page_came(60, {}, 0, 25);
-    CHECK(all.left() == 10 && !all.skips() && all.came() == 25 && all.without().empty());
+    CHECK(all.left() == 10 && !all.skips() && all.came() == 25 && all.without().at(4) == 0);
     all.page_came(60, {}, 0, 10);
     CHECK(all.stage() == Stage::Done && all.left() == 0 && all.total() == 60);
 }

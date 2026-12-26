@@ -58,9 +58,12 @@ struct Missing {
     size_t count = 0;
     uint64_t each = 0;
     uint32_t perHour = 0;  // how many came in an hour when that was measured last; 0 without
+    size_t without = 0;    // so many games more had no cover when the server was asked
 };
-// The question before all of them are loaded. Without a value for those that aren't meant; the count of the covers is over 0. free:
-// bytes on the drive, 0 when it isn't known.
+// What of the free bytes may be used.
+uint64_t room_of(uint64_t free);
+// The question before all of them are loaded. Without a value for those that aren't meant. Of the covers, some are missing or are
+// asked for again. free: bytes on the drive, 0 when it isn't known.
 std::string all_question(const std::optional<Missing>& lists, const std::optional<Missing>& covers, uint64_t free, std::string_view drive);
 bool only_lists_fit(const std::optional<Missing>& lists, const std::optional<Missing>& covers, uint64_t free);
 std::string covers_text(size_t count);  // "1 cover"

@@ -1,0 +1,219 @@
+// "Download all covers" and "Download all game lists" for the consoles that the player has ticked, in the whole app.
+#include "app_tools_psp.hpp"
+
+namespace {
+
+const std::string byBoth = "Download all lists and covers", allLists = "Download all game lists", allCovers = "Download all covers";
+const std::string psp10 = "PlayStation Portable", snes = "Super Nintendo", psx = "PS one";
+
+// 30 games for the PSP, 10 for the PS1 and 10 for the Super Nintendo, and a console that Home hides.
+struct Shelves : Psp {
+    std::string more;
+    Shelves() {
+        packCover = [](const std::string& file, bool&) { return "packed " + file; };
+        site.coverTime = "1";
+        site.games.clear();
+        for (int i = 0; i < 30; ++i) add("Game " + std::to_string(100 + i), 1000);
+        for (int i = 0; i < 10; ++i) add("Old " + std::to_string(10 + i), 1000, "psx", ".bin");
+        for (int i = 0; i < 10; ++i) add("Other " + std::to_string(10 + i), 1000, "snes", ".sfc");
+        list();
+    }
+    void list(bool withPs1 = true) {
+        site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":30},)" +
+                         std::string(withPs1 ? R"({"id":5,"slug":"psx","name":"PS one","rom_count":10},)" : "") +
+                         R"({"id":2,"slug":"snes","name":"Super Nintendo","rom_count":10},{"id":8,"slug":"arcade","name":"Arcade","rom_count":70})" + more + "]";
+    }
+    Shelves& restart() {
+        start();
+        return *this;
+    }
+    // Opens the page with the consoles.
+    Shelves& pick(const std::string& what) {
+        if (view().title != "Lists and covers") to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        go_to(what).press(Key::Ok);
+        CHECK(view().kind == Kind::Room);
+        return *this;
+    }
+    Shelves& tick(const std::string& console) {
+        go_to(console).press(Key::Ok);
+        return *this;
+    }
+    Shelves& download() {
+        press(Key::Downloads);
+        CHECK(view().asks);
+        press({Key::Right, Key::Ok});
+        CHECK(view().title == "Lists and covers");
+        return *this;
+    }
+    Shelves& back() {
+        press(Key::Back);
+        return *this;
+    }
+    // The ticked ones, with a space after each.
+    std::string ticked() const {
+        std::string all;
+        for (const Row& row : view().rows) all += row.tick == rb::Tick::On ? row.text + " " : "";
+        return all;
+    }
+    std::string the(const std::string& text) const { return row(view(), text).detail; }
+    // How many covers of a console came.
+    int covers(int platform) {
+        int count = 0;
+        for (const auto& [path, file] : files.files)
+            if (path.starts_with(data + "/covers/") && has(path, "/" + std::to_string(platform) + "-")) ++count;
+        return count;
+    }
+    int asked(int platform) { return site.count("platform_ids=" + std::to_string(platform) + "&"); }
+};
+
+const std::string all = "All consoles " + psp10 + " " + psx + " " + snes + " ";
+
+}  // namespace
+
+TEST(at_first_all_are_ticked) {
+    Shelves psp;
+    for (const std::string& what : {byBoth, allLists, allCovers}) {
+        psp.restart().pick(what);
+        CHECK(psp.ticked() == all && psp.view().rows.size() == 4);  // without the hidden one
+        CHECK(row(psp.view(), snes).before == "10 games" && !psp.the(snes).empty() && psp.the(snes) != "...");
+        CHECK(has(psp.view().bar, " free: fits"));
+    }
+}
+
+TEST(only_the_ticked_ones_come) {
+    Shelves psp;
+    psp.restart().pick(allCovers).tick(psp10).press(Key::Downloads);
+    CHECK(psp.view().asks && has(psp.view().message, "About 20 covers are missing."));
+    psp.press(Key::Back);
+    CHECK(psp.view().kind == Kind::Room && psp.ticked() == psx + " " + snes + " ");  // not now, and the ticks stay
+    psp.press({Key::Downloads, Key::Right});
+    psp.app->key(Key::Ok);
+    CHECK(has(psp.the(allCovers), "Counting"));
+    while (psp.app->work(Worker::Jobs)) {}
+    ++psp.clock;
+    psp.app->tick();
+    CHECK(psp.the(allCovers) == "0 of 20 covers, 0%");
+    psp.settle();
+    CHECK(psp.the(allCovers) == "Done" && psp.covers(10) == 0 && psp.covers(5) == 1 && psp.covers(2) == 1 && psp.site.count("/cover/small") == 20);
+    // What was chosen is there the next time, and what is saved.
+    psp.restart().pick(allCovers);
+    CHECK(psp.ticked() == psx + " " + snes + " " && psp.the(snes) == "Saved" && psp.the(psp10) != "Saved");
+    psp.press(Key::Downloads);
+    CHECK(!psp.view().asks && has(psp.view().message, "All covers of these consoles are saved already."));
+    // Unticking deletes nothing.
+    psp.tick(psp10).tick(snes).download().settle();
+    CHECK(psp.covers(2) == 1 && psp.covers(10) == 1);
+}
+
+TEST(nothing_ticked) {
+    Shelves psp;
+    psp.restart().pick(allCovers).tick("All consoles").press(Key::Downloads);
+    CHECK(!psp.view().asks && psp.view().message == "Choose at least one console." && psp.site.count("/cover/small") == 0);
+}
+
+TEST(each_has_its_own_choice) {
+    Shelves psp;
+    psp.restart().pick(allLists).tick(psp10).download();
+    psp.settle();
+    CHECK(psp.the(allLists) == "Done");
+    psp.pick(allCovers);
+    CHECK(psp.ticked() == all);
+    psp.tick(snes).download();
+    psp.settle();
+    psp.restart().pick(allLists);
+    CHECK(psp.ticked() == psx + " " + snes + " ");
+    psp.back().pick(allCovers);
+    CHECK(psp.ticked() == psp10 + " " + psx + " ");
+    // They differ, so the page for both begins with all; and it sets both.
+    psp.back().pick(byBoth);
+    CHECK(psp.ticked() == all);
+    psp.back().pick(allLists);
+    CHECK(psp.ticked() == psx + " " + snes + " ");  // it was only looked at
+    psp.back().pick(byBoth).tick(psp10).tick(psx).download();
+    psp.settle();
+    for (const std::string& what : {allLists, allCovers, byBoth}) {
+        psp.pick(what);
+        CHECK(psp.ticked() == snes + " ");
+        psp.back();
+    }
+}
+
+TEST(the_same_consoles_after_a_restart) {
+    Shelves psp;
+    psp.restart().pick(allCovers).tick(psp10).press({Key::Downloads, Key::Right});
+    psp.app->key(Key::Ok);
+    for (int i = 0; i < 500 && psp.site.count("/cover/small") < 5; ++i) psp.app->work(Worker::Jobs) || psp.app->work(Worker::Covers);
+    while (psp.app->work(Worker::Jobs)) {}
+    psp.restart();  // settles until all are here
+    CHECK(psp.site.count("/cover/small") == 20 && psp.covers(10) == 0);
+}
+
+TEST(consoles_that_come_and_go) {
+    Shelves psp;
+    psp.restart().pick(allLists).tick(psx).download().settle();
+    psp.more = R"(,{"id":3,"slug":"nes","name":"Famicom","rom_count":4})";
+    psp.list();
+    psp.restart().pick(allLists);
+    CHECK(psp.ticked() == psp10 + " " + snes + " ");  // the new one isn't ticked
+    psp.back().pick(allCovers);
+    CHECK(has(psp.ticked(), "Famicom ") && psp.ticked().starts_with("All consoles "));  // here all were
+    // One that is gone is left out, and is ticked as before when it comes back.
+    psp.back().pick(allLists).tick("Famicom").tick(psx).tick(psp10);
+    psp.download().settle();
+    psp.list(false);
+    psp.restart().pick(allLists);
+    CHECK(psp.ticked() == snes + " Famicom " && psp.view().message.empty());
+    psp.tick("Famicom").download().settle();
+    psp.list();
+    psp.restart().pick(allLists);
+    CHECK(psp.ticked() == psx + " " + snes + " ");
+}
+
+TEST(what_does_not_fit) {
+    Shelves psp;
+    psp.files.space = rb::spareBytes + 1000;
+    psp.restart().pick(allCovers);
+    CHECK(has(psp.view().bar, " free: too much") && has(psp.view().message, "64 MB on the memory stick always stay free."));
+    psp.press(Key::Downloads);
+    CHECK(psp.view().asks && has(psp.view().message, "There is no room for them now"));
+}
+
+// Looking at a console saves its covers, whether it is ticked or not.
+TEST(browsing_saves_the_others_too) {
+    Shelves psp;
+    psp.restart().pick(allCovers).tick(psp10).download().settle();
+    psp.restart().open_library();
+    CHECK(psp.covers(10) == 1);
+}
+
+// One that loads goes on when its choice stays, and begins with the new one when it doesn't.
+TEST(choosing_again_while_the_covers_come) {
+    Shelves psp;
+    psp.restart().pick(allCovers).tick(psp10).press({Key::Downloads, Key::Right});
+    psp.app->key(Key::Ok);
+    for (int i = 0; i < 500 && psp.site.count("/cover/small") < 5; ++i) psp.app->work(Worker::Jobs) || psp.app->work(Worker::Covers);
+    psp.app->key(Key::Up);
+    while (psp.view().rows[static_cast<size_t>(psp.view().cursor)].text != byBoth) psp.app->key(Key::Up);
+    const auto jobs = [&](Key key) {
+        psp.app->key(key);
+        while (psp.app->work(Worker::Jobs)) {}
+    };
+    jobs(Key::Ok);
+    CHECK(psp.view().kind == Kind::Room && psp.ticked() == all);
+    for (const Key key : {Key::Down, Key::Down, Key::Ok, Key::Downloads, Key::Right, Key::Ok}) jobs(key);  // without the PS1
+    psp.settle();
+    CHECK(psp.the(allLists) == "Done" && psp.the(allCovers) == "Done" && psp.covers(10) == 1 && psp.covers(2) == 1);
+}
+
+TEST(disconnecting_forgets_the_choice) {
+    Shelves psp;
+    psp.restart().pick(allCovers).tick(psp10).download().settle();
+    const auto notes = [&] { return std::ranges::count_if(psp.files.files, [](const auto& file) { return has(file.first, "/all-covers-"); }); };
+    CHECK(notes() == 1);
+    psp.back().back();
+    psp.to_tab("Settings").go_to("Disconnect").press({Key::Ok, Key::Right, Key::Ok});
+    psp.settle();
+    CHECK(notes() == 0);
+}
+
+TEST_MAIN

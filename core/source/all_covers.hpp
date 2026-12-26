@@ -38,13 +38,11 @@ public:
     // Of all consoles, as far as it is known now. A game without a cover is done.
     size_t total() const;
     size_t left() const;
-    // For the question before it: also the games of which an earlier run has found no cover. They can have one now.
-    size_t not_saved() const;
     // How many came since the start of this run, or were found to have no cover. It never gets less in a run.
     size_t came() const { return came_; }
     // It only goes past what is there already, which says nothing about how long the rest takes.
     bool skips() const { return skips_; }
-    // The games without a cover, by console, as far as they were found in this run or before.
+    // How many games of each console have no cover, as far as they were found in this run or before.
     std::map<int, size_t> without() const;
     // Whether it waits for the next round, and what went wrong.
     bool pauses_at(uint64_t now) const { return stage_ == Stage::Loading && now < pauseUntil_; }

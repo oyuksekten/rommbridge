@@ -26,6 +26,7 @@ struct Shelves : Psp {
         return *this;
     }
     Shelves& open() {
+        if (view().kind == Kind::Room) press(Key::Back);
         if (view().title != "Lists and covers") to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
         CHECK(view().title == "Lists and covers" && view().rows.size() == 7);
         return *this;
@@ -33,6 +34,7 @@ struct Shelves : Psp {
     // Up to its question.
     Shelves& choose(const std::string& what) {
         open().go_to(what).press(Key::Ok);
+        if (view().kind == Kind::Room) press(Key::Downloads);
         return *this;
     }
     // Says yes, and nothing is done yet.
@@ -40,6 +42,7 @@ struct Shelves : Psp {
         CHECK(view().asks);
         app->key(Key::Right);
         app->key(Key::Ok);
+        while (app->work(Worker::Jobs)) {}  // only the count
     }
     // The workers go on until so many requests, or a few more, have this in their address.
     void until(const std::string& part, int count) {
@@ -64,8 +67,9 @@ struct Shelves : Psp {
     // The covers of all games are there.
     bool has_covers() {
         const int asked = site.count(pictures);
-        open().go_to(allCovers).press(Key::Ok);
-        const bool all = !view().asks && has(view().message, "All covers are saved already.");
+        choose(allCovers);
+        const bool all = !view().asks && has(view().message, "All covers of these consoles are saved already.");
+        press(Key::Back);
         return all && site.count(pictures) == asked;
     }
     // So are all games, in all orders.
@@ -206,6 +210,7 @@ TEST(the_other_one_waits) {
         // Without letting the first one go on: only the question's own steps.
         for (int i = 0; i < (listsFirst ? 3 : -3) || i > (listsFirst ? 3 : -3); i += listsFirst ? 1 : -1) psp.app->key(listsFirst ? Key::Down : Key::Up);
         psp.app->key(Key::Ok);
+        psp.app->key(Key::Downloads);
         while (!psp.view().asks && psp.app->work(Worker::Jobs)) {}
         psp.agree();
         CHECK(psp.the(second) == "Comes next" && psp.view().message == "Working out the time left. You can leave this page.");

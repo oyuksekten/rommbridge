@@ -3,6 +3,7 @@
 #include "all_covers.hpp"
 #include "app_text.hpp"
 #include "changes.hpp"
+#include "consoles_page.hpp"
 #include "covers_page.hpp"
 #include "folder_page.hpp"
 #include "game_page.hpp"
@@ -866,10 +867,9 @@ private:
         std::string notesOf = {};     // the server that they are about, once they were read. Empty while nobody knows them
         bool notesToWrite = false;    // they aren't on the drive yet
         bool notesUnsaved = false;    // that has failed, so it is tried again with the next change and when the app closes
-        enum class Ask { No, Yes, Asked } ask = Ask::No;  // whether the player has to agree first
-        bool ended = false;                               // it has come to an end, also without all of them
-        std::optional<uint64_t> used = {};                // bytes on the drive, once they were counted
-        bool noRoom = false;                              // the last one wasn't saved because of that
+        bool ended = false;                 // it has come to an end, also without all of them
+        std::optional<uint64_t> used = {};  // bytes on the drive, once they were counted
+        bool noRoom = false;                // the last one wasn't saved because of that
     };
 
     // While it exists, holding waits. Not when the PSP is about to sleep, when the player has disconnected, or when the run of
@@ -1467,7 +1467,7 @@ private:
         for (Half* const half : {&listsHalf_, &coversHalf_}) {
             {
                 const std::lock_guard<Lock> guard(lock_);
-                if (!half->notesToWrite || !held_.empty()) continue;
+                if (!half->notesToWrite || half->notesOf.empty() || !held_.empty()) continue;
                 savesNotes_ = true;  // so that holding waits
             }
             struct Done {
@@ -1481,8 +1481,9 @@ private:
     }
     // After each page.
     void note_page(Half& half) {
-        if (auto without = half.all.without(); without != half.notes.without) {
-            half.notes.without = std::move(without);
+        for (const auto& [console, games] : half.all.without()) {
+            if (games == known_without(half, console)) continue;
+            half.notes.without[console] = games;
             half.notesToWrite = true;
         }
         // Not each small change of it, because each write takes a moment.
@@ -1492,27 +1493,28 @@ private:
         half.notesToWrite = true;
     }
 
-    // From the start of the library: what is saved is only looked up. ask: the player has to agree first.
-    void start_all(Half& half, bool ask) {
+    // From the start of the ticked consoles: what is saved is only looked up.
+    void start_all(Half& half) {
         std::vector<AllCovers::Console> consoles;
         for (int i = 0; i < shown_consoles(); ++i) {
             const Platform& platform = consoles_[static_cast<size_t>(i)].platform;
-            const auto without = half.notes.without.find(platform.id);
-            consoles.push_back({platform.id, static_cast<size_t>(platform.romCount), without == half.notes.without.end() ? 0 : without->second});
+            if (half.notes.chose(platform.id)) consoles.push_back({platform.id, static_cast<size_t>(platform.romCount), known_without(half, platform.id)});
         }
         half.all.start(std::move(consoles));
         half.pace.forget();
-        half.ask = ask ? Half::Ask::Yes : Half::Ask::No;
         half.ended = false;
+    }
+    static size_t known_without(const Half& half, int platform) {
+        const auto found = half.notes.without.find(platform);
+        return found == half.notes.without.end() ? 0 : found->second;
     }
     void stop_all(Half& half) {
         half.all.stop();
         half.ended = false;
         if (half.want.value) change(half.want, false, half.wantAll);
     }
-    // The count is over, and the player agrees. While the other one loads it waits for that.
+    // The count is over. While the other one loads it waits for that.
     void go_all(Half& half) {
-        half.ask = Half::Ask::No;
         firstHalf_ = loads(other_of(half)) ? &other_of(half) : &half;
         half.all.go();
     }
@@ -1527,119 +1529,132 @@ private:
         update_covers();
     }
 
-    // These lock. For the Jobs thread, after all else: one step of the count, and the question before the server is asked.
+    // These lock. For the Jobs thread, after all else: one step of a count, first for the page on which the player waits.
     bool next_count_of_all() {
-        using Stage = AllCovers::Stage;
-        Half* counts = nullptr;
-        std::optional<int> console, listsRun, coversRun;
-        Account account;
+        std::optional<ConsolesPage::Count> count;
+        Half* half = nullptr;
+        std::string origin;
         int run = 0;
         {
             const std::lock_guard<Lock> guard(lock_);
             if (!held_.empty()) return false;
-            account = account_now();
-            for (Half* const half : {&listsHalf_, &coversHalf_}) {
-                console = half->all.to_count(seconds_());
-                const bool counted = half->all.stage() == Stage::Counted;
-                if (half->ask != Half::Ask::No && (console || counted) && !own_page<CoversPage>()) {
-                    half->all.stop();  // the player has gone on
+            origin = account_now().origin;
+            if (const ConsolesPage* shown = own_page<ConsolesPage>()) count = shown->to_count();
+            for (Half* const one : {&listsHalf_, &coversHalf_}) {
+                if (count) break;
+                if (one->all.stage() == AllCovers::Stage::Counted) {
+                    go_all(*one);
+                    all_changed(*one);
+                    update_covers();
                     return true;
                 }
-                if (counted && half->ask == Half::Ask::No) {
-                    go_all(*half);
-                    all_changed(*half);
-                    return true;
-                }
+                const std::optional<int> console = one->all.to_count(seconds_());
                 if (!console) continue;
-                counts = half;
-                run = half->all.run();
-                break;
+                count = {*console, one == &listsHalf_};
+                half = one;
+                run = one->all.run();
             }
-            // One question for both when both were chosen.
-            const auto asks = [&](Half& half, std::optional<int>& which) {
-                if (half.all.stage() != Stage::Counted || half.ask != Half::Ask::Yes) return;
-                half.ask = Half::Ask::Asked;
-                which = half.all.run();
-            };
-            if (!counts) {
-                asks(listsHalf_, listsRun);
-                asks(coversHalf_, coversRun);
-                if (!listsRun && !coversRun) return false;
-            }
+            if (!count) return false;
         }
-        if (counts) count_saved(*counts, *console, account.origin, run);
-        else ask_for_all(listsRun, coversRun);
+        std::optional<size_t> saved;
+        if (!count_saved(*count, origin, saved)) return true;  // the next step goes on with it
+        if (!half) return count_for_page(*count, saved);
+        const std::lock_guard<Lock> guard(lock_);
+        if (run != half->all.run()) return true;
+        if (saved) half->all.counted(*saved);
+        else half->all.count_failed(seconds_());
+        if (!saved) all_changed(*half);
         return true;
     }
-    void count_saved(Half& half, int platform, const std::string& origin, int run) {
-        bool known = false;
-        size_t saved = 0;
-        if (&half == &listsHalf_) {
-            if (lists_.read_on(origin, platform)) return;
-            known = lists_.known(origin, platform);
-            saved = lists_.count(origin, platform);
-            if (saved > 0 && !lists_.has_all_orders(origin, platform)) --saved;  // so that the console isn't done
-        } else {
-            const std::string console = std::to_string(platform);
-            if (read_about_covers(origin, console)) return;
-            const SavedCovers::Known look = saved_.look(origin, {console, ""});
-            if (look == SavedCovers::Known::Unread) return;  // it came back just now
-            known = look != SavedCovers::Known::Away;
-            saved = saved_.saved(origin, console);
+    // One step. False when there are more. saved stays without a value when the drive can't be read.
+    bool count_saved(const ConsolesPage::Count& count, const std::string& origin, std::optional<size_t>& saved) {
+        if (count.lists) {
+            if (lists_.read_on(origin, count.platform)) return false;
+            if (!lists_.known(origin, count.platform)) return true;
+            saved = lists_.count(origin, count.platform);
+            if (*saved > 0 && !lists_.has_all_orders(origin, count.platform)) --*saved;  // so that the console isn't done
+            return true;
         }
-        const std::lock_guard<Lock> guard(lock_);
-        if (run != half.all.run()) return;
-        if (known) return half.all.counted(saved);
-        if (half.ask == Half::Ask::No) {
-            half.all.count_failed(seconds_());
-            return all_changed(half);
-        }
-        for (Half* const one : {&listsHalf_, &coversHalf_})
-            if (one->ask != Half::Ask::No && one->all.stage() == AllCovers::Stage::Counting) one->all.stop();
-        update_covers();
-        if (CoversPage* shown = own_page<CoversPage>()) shown->tell(about_drive("The memory stick can't be read now. Try again.", games_drive()));
+        const std::string console = std::to_string(count.platform);
+        if (read_about_covers(origin, console)) return false;
+        const SavedCovers::Known look = saved_.look(origin, {console, ""});
+        if (look == SavedCovers::Known::Unread) return false;  // it came back just now
+        if (look != SavedCovers::Known::Away) saved = saved_.saved(origin, console);
+        return true;
     }
-    // The runs of those that are asked for.
-    void ask_for_all(std::optional<int> listsRun, std::optional<int> coversRun) {
+    bool count_for_page(const ConsolesPage::Count& count, const std::optional<size_t>& saved) {
+        const uint64_t eachCover = saved_.usual_bytes();
+        const std::lock_guard<Lock> guard(lock_);
+        ConsolesPage* const shown = own_page<ConsolesPage>();
+        if (!shown) return true;
+        if (!saved) {
+            shown->count_failed();
+            return true;
+        }
+        shown->measured(freeForAll_, eachCover);
+        shown->counted(count, *saved, known_without(coversHalf_, count.platform));
+        if (shown->take_ready()) later([this] { ask_for_all(); });
+        return true;
+    }
+    // Locks. For jobs.
+    void measure_for_page() {
         uint64_t free = 0;
         if (files_.free_bytes(games_drive(), free) != FileResult::Ok) free = 0;
-        const uint64_t eachCover = saved_.usual_bytes();  // all consoles were read for the count
+        const uint64_t eachCover = saved_.usual_bytes();
         const std::lock_guard<Lock> guard(lock_);
-        after_question([this, listsRun, coversRun, eachCover, free] {
-            CoversPage* shown = own_page<CoversPage>();
-            const bool asksLists = listsRun == listsHalf_.all.run();
-            bool asksCovers = coversRun == coversHalf_.all.run();
-            if (!shown || (!asksLists && !asksCovers)) return;
-            if (asksCovers && coversHalf_.all.not_saved() == 0) {
-                coversHalf_.all.stop();
-                asksCovers = false;
-                if (!asksLists) return shown->tell("All covers are saved already.");
+        freeForAll_ = free;
+        if (ConsolesPage* shown = own_page<ConsolesPage>()) shown->measured(free, eachCover);
+    }
+    // Locks. The last step before all of them are loaded.
+    void ask_for_all() {
+        measure_for_page();
+        const std::lock_guard<Lock> guard(lock_);
+        after_question([this] {
+            ConsolesPage* const shown = own_page<ConsolesPage>();
+            if (!shown) return;
+            std::optional<Missing> lists = shown->lists(), covers = shown->covers();
+            if (lists) lists->perHour = listsHalf_.notes.perHour;
+            if (covers) covers->perHour = coversHalf_.notes.perHour;
+            if (covers && covers->count == 0 && (lists || covers->without == 0)) {
+                if (!lists) return shown->tell("All covers of these consoles are saved already.");
+                covers.reset();
             }
-            update_covers();  // it no longer counts
-            std::optional<Missing> lists, covers;
-            if (asksLists) lists = {listsHalf_.all.left(), listBytes, listsHalf_.notes.perHour};
-            if (asksCovers) covers = {coversHalf_.all.not_saved(), eachCover, coversHalf_.notes.perHour};
-            std::string text = all_question(lists, covers, free, games_drive());
+            const bool both = shown->of() == ConsolesPage::Of::Both, onlyLists = only_lists_fit(lists, covers, freeForAll_);
+            std::string text = all_question(lists, covers, freeForAll_, games_drive());
             if (bothChosen_ && !coversHalf_.save.value) text += " \"Save covers\" is off, so the covers are left out.";
             if (bothChosen_ && !listsHalf_.save.value) text += " \"Save game lists\" is off, so the lists are left out.";
-            const bool onlyLists = only_lists_fit(lists, covers, free);
-            ask(bothChosen_  ? "Download all lists and covers?"
-                : asksLists ? "Download all game lists?"
-                            : "Download all covers?",
-                std::move(text), {{"Not now", nullptr}, {onlyLists ? "Only the lists" : "Download", [this, listsRun, coversRun, onlyLists] {
-                      if (onlyLists && coversRun == coversHalf_.all.run()) coversHalf_.all.stop();
-                      const auto go = [this](Half& half, const std::optional<int>& run) {
-                          if (run != half.all.run()) return;
-                          change(half.want, true, half.wantAll);
-                          half.notes.percent = 0;
-                          half.notesToWrite = true;
-                          go_all(half);
-                      };
-                      go(listsHalf_, listsRun);
-                      go(coversHalf_, coversRun);
+            const bool loadsCovers = covers && !onlyLists;
+            ask(bothChosen_ ? "Download all lists and covers?" : lists ? "Download all game lists?" : "Download all covers?", std::move(text),
+                {{"Not now", nullptr}, {onlyLists ? "Only the lists" : "Download", [this, both, loadsLists = lists.has_value(), loadsCovers, onlyLists] {
+                      const ConsolesPage* const page = own_page<ConsolesPage>();
+                      if (!page) return;
+                      std::optional<std::set<int>> chosen;
+                      if (const std::vector<int> ticked = page->ticked(); !page->all_ticked()) chosen.emplace(ticked.begin(), ticked.end());
+                      close_own();
+                      if (loadsLists) go_with(listsHalf_, chosen, true);
+                      if (loadsCovers || (both && !onlyLists)) go_with(coversHalf_, chosen, loadsCovers);
                       update_covers();
                   }}});
         });
+    }
+    // These consoles from now on. One that loads goes on when they are the same.
+    void go_with(Half& half, std::optional<std::set<int>> chosen, bool load) {
+        const auto hidden = [this](int platform) {
+            const auto shown = consoles_.begin() + shown_consoles();
+            return std::find_if(consoles_.begin(), shown, [&](const Console& console) { return console.platform.id == platform; }) == shown;
+        };
+        // What was ticked and isn't on Home now stays ticked.
+        if (chosen && half.notes.chosen)
+            for (const int platform : *half.notes.chosen)
+                if (hidden(platform)) chosen->insert(platform);
+        const bool same = chosen == half.notes.chosen;
+        half.notes.chosen = std::move(chosen);
+        half.notesToWrite = half.notesToWrite || !same;
+        if (half.all.going() ? same : !load) return;
+        half.notes.percent = 0;
+        half.notesToWrite = true;
+        change(half.want, true, half.wantAll);
+        start_all(half);
     }
     // For the Covers thread, as the next ones, so that none of it keeps the player's own requests on the Jobs thread waiting.
     void load_page_of_covers(const AllCovers::Page& page, const Account& account, int run) {
@@ -1900,6 +1915,7 @@ private:
         bool all = false;
         try {
             all = lists_.remove_server(origin, until_closed());
+            for (const Half* const half : {&listsHalf_, &coversHalf_}) all = files_.remove(notes_path(data_folder(), half->name, origin)) && all;
             all = saved_.remove_server(origin, until_closed()) && all;
         } catch (const std::exception&) {
             // They stay, and the rows for deleting find them.
@@ -1977,8 +1993,7 @@ private:
         bothChosen_ = false;
         if (half.all.going()) stop_all(half);
         else if (!half.save.value) shown.tell(off);
-        else if (shown_consoles() == 0) shown.tell(noConsolesYet);
-        else start_all(half, true);
+        else choose_consoles(shown, &half == &listsHalf_ ? ConsolesPage::Of::Lists : ConsolesPage::Of::Covers);
         update_covers();
     }
     // Only a way to choose the two together, those that are switched on.
@@ -1994,14 +2009,32 @@ private:
                     if (half->all.going()) stop_all(*half);
                 update_covers();
             };
-            if (std::ranges::any_of(halves, [](const Half* half) { return half->ask != Half::Ask::No; })) return stop();  // it only counts
             return ask(halves.size() > 1 ? "Stop both downloads?" : "Stop the download?", "What is saved already stays.", {{"Go on", nullptr}, {"Stop", stop}});
         }
-        if (shown_consoles() == 0) return shown.tell(noConsolesYet);
         bothChosen_ = true;
-        for (Half* const half : halves)
-            if (!half->all.going()) start_all(*half, true);
-        update_covers();
+        choose_consoles(shown, halves.size() > 1 ? ConsolesPage::Of::Both : halves[0] == &listsHalf_ ? ConsolesPage::Of::Lists : ConsolesPage::Of::Covers);
+    }
+    // Opens the page for it, with what was ticked the last time. When the two differ, that for both begins with all.
+    void choose_consoles(CoversPage& shown, ConsolesPage::Of of) {
+        if (shown_consoles() == 0) return shown.tell(noConsolesYet);
+        const Half& half = of == ConsolesPage::Of::Covers ? coversHalf_ : listsHalf_;
+        if (half.notesOf.empty() || (of == ConsolesPage::Of::Both && coversHalf_.notesOf.empty())) {
+            later([this] { read_notes(account_now().origin); });
+            return shown.tell(about_drive("The memory stick can't be read now. Try again.", games_drive()));
+        }
+        std::vector<ConsoleChoice> consoles;
+        bool differ = false;
+        for (int i = 0; i < shown_consoles(); ++i) {
+            const Platform& platform = consoles_[static_cast<size_t>(i)].platform;
+            consoles.push_back({platform.id, platform.name, static_cast<size_t>(platform.romCount), half.notes.chose(platform.id)});
+            differ = differ || listsHalf_.notes.chose(platform.id) != coversHalf_.notes.chose(platform.id);
+        }
+        if (of == ConsolesPage::Of::Both && differ)
+            for (ConsoleChoice& console : consoles) console.ticked = true;
+        freeForAll_ = 0;
+        own_.push_back(std::make_unique<ConsolesPage>(of, std::move(consoles), games_drive(), listBytes, [this] { later([this] { ask_for_all(); }); }));
+        ++ownVisit_;
+        later([this] { measure_for_page(); });
     }
     // Only this half: the other's files and its download stay as they are.
     void ask_to_delete(Half& half, std::string title, const std::string& what, const char* done, const char* failed) {
@@ -2590,7 +2623,7 @@ private:
         homeFirst_ = std::min(homeFirst_, std::max(lastRow - tilesShown + tileColumns, 0));
 #ifdef RB_PSP
         for (Half* const half : {&listsHalf_, &coversHalf_})
-            if (half->all.going() && half->ask == Half::Ask::No) start_all(*half, false);  // other consoles now
+            if (half->all.going()) start_all(*half);  // other consoles now
 #endif
     }
     void keep_zips(bool keep) {
@@ -2893,6 +2926,8 @@ private:
         for (Half* const half : {&listsHalf_, &coversHalf_}) {
             stop_all(*half);
             half->used.reset();
+            half->notesOf.clear();
+            half->notes = {};
         }
 #endif
         forget_library();
@@ -2976,7 +3011,7 @@ private:
         if (consolesFromCopy_ || !packCover_) return;
         // From before a restart.
         for (Half* const half : {&listsHalf_, &coversHalf_})
-            if (half->want.value && half->save.value && !half->notesOf.empty() && half->all.stage() == AllCovers::Stage::Off) start_all(*half, false);
+            if (half->want.value && half->save.value && !half->notesOf.empty() && half->all.stage() == AllCovers::Stage::Off) start_all(*half);
 #endif
     }
 
@@ -4867,7 +4902,8 @@ private:
                      .wantAll = &Work::want_covers,
                      .name = "covers"};
     Half* firstHalf_ = &listsHalf_;  // see running
-    bool bothChosen_ = false;        // the last question is about both
+    bool bothChosen_ = false;        // by the top row, so its question is about both
+    uint64_t freeForAll_ = 0;        // for ConsolesPage: free bytes on the drive, 0 when they aren't known
     // The list that is open, when it is one that is kept on the drive. Open: it is to be looked for there. Ask: the server is to be
     // asked for the order and the changes. Failed: it didn't answer. Off: the list comes from the server page by page.
     struct Copy {

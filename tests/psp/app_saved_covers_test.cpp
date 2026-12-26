@@ -59,12 +59,19 @@ struct Library : Psp {
         CHECK(view().title == "Lists and covers" && view().rows.size() == 7);
         return *this;
     }
-    // Agrees to the question, and does nothing of it yet.
+    // Up to the question, for all consoles.
+    Library& ask_for_all() {
+        if (view().kind != Kind::Room) open_covers().go_to("Download all covers").press(Key::Ok);
+        press(Key::Downloads);
+        return *this;
+    }
+    // Agrees to it, and nothing comes yet.
     Library& start_all() {
-        open_covers().go_to("Download all covers").press(Key::Ok);
+        ask_for_all();
         CHECK(view().asks);
         app->key(Key::Right);
         app->key(Key::Ok);
+        while (app->work(Worker::Jobs)) {}  // only the count
         return *this;
     }
     // Lets the workers go on until `count` covers were asked for since.
@@ -327,8 +334,8 @@ TEST(old_covers_go_and_come_again) {
     CHECK(psp.parts() == 1);  // also those of the consoles that weren't opened
     psp.open_covers();
     CHECK(psp.the("Delete saved covers").detail != "None");
-    psp.go_to("Download all covers").press(Key::Ok);
-    CHECK(has(psp.view().message, "About 27 covers are missing."));
+    psp.go_to("Download all covers").press({Key::Ok, Key::Downloads});
+    CHECK(has(psp.view().message, "About 26 covers are missing."));  // and one game has none
 }
 
 TEST(old_covers_and_new_ones_are_counted_and_deleted) {
@@ -380,9 +387,11 @@ TEST(old_covers_wait_for_sleep_and_the_end) {
 TEST(all_covers) {
     Library psp;
     psp.restart().open_library();
-    psp.open_covers().go_to("Download all covers").press(Key::Ok);
+    psp.ask_for_all();
     // 33 games, 6 of them saved. The console that isn't shown doesn't count.
     CHECK(psp.view().title == "Download all covers?" && has(psp.view().message, "About 27 covers are missing. They take 378 KB on the memory stick."));
+    psp.press(Key::Back);
+    CHECK(psp.view().kind == Kind::Room);
     psp.press(Key::Back);
     CHECK(psp.view().title == "Lists and covers" && psp.the("Download all covers").detail.empty() && psp.asked() == 6);
     psp.start_all();
@@ -398,8 +407,8 @@ TEST(all_covers) {
     for (const char* game : {"Game 10", "Game 25", "Game 39"}) CHECK(psp.to_game(game).view().kind == Kind::Library && psp.shown().starts_with("packed"));
     CHECK(psp.asked() == 32);
     // Another time there is only the game without one.
-    psp.open_covers().go_to("Download all covers").press(Key::Ok);
-    CHECK(has(psp.view().message, "About 1 cover is missing. It takes "));
+    psp.ask_for_all();
+    CHECK(has(psp.view().message, "All covers are saved, but 1 game had none. The server is asked for it once more."));
 }
 
 TEST(all_covers_goes_on_after_a_restart) {
@@ -422,7 +431,7 @@ TEST(all_covers_can_be_stopped) {
     CHECK(psp.asked() == 10 && psp.the("Download all covers").detail.empty() && !psp.view().working);
     psp.restart();
     CHECK(psp.asked() == 10);
-    psp.open_covers().go_to("Download all covers").press(Key::Ok);
+    psp.ask_for_all();
     CHECK(has(psp.view().message, "About 23 covers are missing"));
     psp.press({Key::Right, Key::Ok});
     CHECK(psp.asked() == 32);
@@ -557,10 +566,10 @@ TEST(all_covers_when_the_stick_can_not_be_read) {
     };
     psp.restart().open_library();
     away = true;
-    psp.restart().open_covers().go_to("Download all covers").press(Key::Ok);
+    psp.restart().ask_for_all();
     CHECK(!psp.view().asks && psp.view().message == "The memory stick can't be read now. Try again." && !psp.view().working);
     away = false;
-    psp.pass(10).press(Key::Ok);
+    psp.pass(10).press(Key::Downloads);
     CHECK(has(psp.view().message, "About 27 covers are missing"));
     psp.app->key(Key::Right);
     psp.app->key(Key::Ok);
@@ -578,7 +587,8 @@ TEST(leaving_the_page_ends_the_count) {
     Library psp;
     psp.restart().open_covers().go_to("Download all covers");
     psp.app->key(Key::Ok);
-    CHECK(psp.the("Download all covers").detail == "Counting" && psp.view().keys.front().second == "Stop");
+    psp.app->key(Key::Downloads);
+    CHECK(psp.view().kind == Kind::Room && has(psp.view().message, "Counting what is saved already"));
     psp.app->key(Key::Back);
     psp.settle();
     CHECK(!psp.view().asks && psp.asked() == 0 && !psp.view().working);
@@ -650,7 +660,7 @@ TEST(all_covers_on_a_stick_that_can_not_take_them) {
     for (const bool full : {true, false}) {
         Library psp;
         if (full) psp.files.space = rb::spareBytes + 10'000;
-        psp.restart().open_covers().go_to("Download all covers").press(Key::Ok);
+        psp.restart().ask_for_all();
         CHECK(has(psp.view().message, "There is no room for them now: 64 MB always stay free.") == full);
         if (!full)
             psp.files.before = [&](std::string_view call, const std::string&) {

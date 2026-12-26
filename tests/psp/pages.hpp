@@ -496,16 +496,83 @@ inline std::vector<Shot> all_shots() {
         keep(psp, "order-not-saved");
     }
 
+    // ---- The consoles that all of it is for
+    {
+        Sample psp;
+        psp.open().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        psp.files.space = rb::spareBytes + 400 * MB;
+        psp.go_to("Download all covers");
+        psp.app->key(Key::Ok);
+        keep(psp, "consoles-counting");
+        psp.settle();
+        keep(psp, "consoles-all");
+        psp.press({Key::Down, Key::Ok, Key::Down, Key::Down, Key::Ok});
+        keep(psp, "consoles-some");
+        psp.press({Key::Next, Key::Next, Key::Next});
+        keep(psp, "consoles-last");
+        for (int i = 0; i < 30; ++i) psp.press(Key::Up);
+        psp.press({Key::Ok, Key::Ok, Key::Downloads});
+        keep(psp, "consoles-none");
+        psp.press(Key::Ok);
+        psp.press(Key::Back);
+        psp.files.space = rb::spareBytes + 3 * MB;
+        psp.press(Key::Ok);
+        keep(psp, "consoles-no-room");
+    }
+    {
+        Sample psp;
+        psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":12034},
+            {"id":31,"slug":"genesis","name":"Mega Drive/Genesis: Sega's 16-bit console","rom_count":10021},
+            {"id":32,"slug":"nes","name":"Nintendo Entertainment System","rom_count":808},
+            {"id":33,"slug":"lynx","name":"TurboGrafx-16/PC Engine SuperGrafx CD-ROM","rom_count":1}])";
+        psp.open().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        psp.files.space = 28'000 * MB;
+        psp.press({Key::Ok, Key::Down, Key::Down});
+        keep(psp, "consoles-long-names");
+    }
+    // The bar in the middle, with the time that is left, and at the end.
+    {
+        Sample psp;
+        for (int i = 100; i < 160; ++i) psp.add("Later " + std::to_string(i), 1 * MB);
+        psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":)" + std::to_string(psp.site.games.size() - 2) +
+                             R"(},{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":2}])";
+        psp.open().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        psp.go_to("Download all covers").press({Key::Ok, Key::Downloads});
+        psp.app->key(Key::Right);
+        psp.app->key(Key::Ok);
+        const auto go = [&](int seconds) {
+            for (int i = 0; i < seconds; ++i) {
+                while (psp.app->work(Worker::Jobs)) {}
+                if (i % 2) psp.app->work(Worker::Covers);
+                ++psp.clock;
+                psp.app->tick();
+            }
+        };
+        go(70);
+        keep(psp, "covers-middle");
+        psp.app->key(Key::Back);
+        go(1);
+        keep(psp, "settings-covers-middle");
+        psp.app->key(Key::Back);
+        if (psp.view().kind != Kind::Home) psp.app->key(Key::Back);
+        go(1);
+        keep(psp, "home-covers-middle");
+        psp.settle();
+        psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        keep(psp, "covers-done");
+    }
+
     // ---- Lists and covers
     for (const bool room : {true, false}) {
         Sample psp;
         psp.open().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
         psp.files.space = rb::spareBytes + (room ? 400 : 20) * MB;
-        psp.press(Key::Ok);
+        psp.press({Key::Ok, Key::Downloads});
         keep(psp, room ? "question-both" : "question-both-only-lists-fit");
         if (!room) continue;
         psp.app->key(Key::Right);
         psp.app->key(Key::Ok);
+        while (psp.app->work(Worker::Jobs)) {}
         ++psp.clock;
         psp.app->tick();
         keep(psp, "both-going");
@@ -518,13 +585,12 @@ inline std::vector<Shot> all_shots() {
         psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
         keep(psp, "covers");
         psp.files.space = rb::spareBytes + 100 * MB;
-        psp.go_to("Download all covers").press(Key::Ok);
+        psp.go_to("Download all covers").press({Key::Ok, Key::Downloads});
         keep(psp, "question-covers");
         psp.app->key(Key::Right);
         psp.app->key(Key::Ok);
-        // One page of the list, without the covers.
-        psp.app->work(Worker::Jobs);
-        psp.app->work(Worker::Jobs);
+        // Without the covers.
+        while (psp.app->work(Worker::Jobs)) {}
         ++psp.clock;
         psp.app->tick();
         keep(psp, "covers-going");
@@ -546,7 +612,7 @@ inline std::vector<Shot> all_shots() {
         psp.open_library("Super Nintendo").to_game("Copper Kid 2").press({Key::Ok, Key::Ok});
         psp.files.space = rb::spareBytes - 4 * MB;
         psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
-        psp.go_to("Download all covers").press(Key::Ok);
+        psp.go_to("Download all covers").press({Key::Ok, Key::Downloads});
         keep(psp, "question-covers-no-room");
         psp.press({Key::Right, Key::Ok}).pass(1);
         keep(psp, "covers-after-games");

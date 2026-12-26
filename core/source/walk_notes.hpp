@@ -6,6 +6,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -15,6 +17,9 @@ struct WalkNotes {
     int percent = 0;                // the most that the player has seen since it was started: the bar never goes back
     uint32_t perHour = 0;           // how many came in an hour, the last time that it was measured. 0: never
     std::map<int, size_t> without;  // by console: how many games were found that have no cover
+    std::optional<std::set<int>> chosen = {};  // the consoles that the player has ticked. Without a value all, also new ones
+
+    bool chose(int console) const { return !chosen || chosen->contains(console); }
     bool operator==(const WalkNotes&) const = default;
 };
 

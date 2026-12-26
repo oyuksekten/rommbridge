@@ -22,16 +22,10 @@ size_t AllCovers::total() const {
     for (const Count& one : consoles_) all += one.games;
     return all;
 }
-size_t AllCovers::not_saved() const {
-    size_t all = 0;
-    for (const Count& one : consoles_) all += one.games - std::min(one.games, one.saved);
-    return all;
-}
 std::map<int, size_t> AllCovers::without() const {
     std::map<int, size_t> all;
     // What an earlier run has found counts until all of the console was looked through again.
-    for (const Count& one : consoles_)
-        if (const size_t games = one.left ? one.without : std::max(one.knownWithout, one.without); games > 0) all[one.platform] = games;
+    for (const Count& one : consoles_) all[one.platform] = one.left ? one.without : std::max(one.knownWithout, one.without);
     return all;
 }
 

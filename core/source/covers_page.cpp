@@ -30,9 +30,10 @@ std::string stopped_text(const SavedNow& one, bool lists, std::string_view drive
         return about_drive((lists ? "No more game lists are saved: " : "No more covers are saved: ") + spareText + " on the memory stick always stay free.", drive);
     return {};
 }
-uint64_t room_of(uint64_t free) { return free > spareBytes ? free - spareBytes : 0; }
 
 }  // namespace
+
+uint64_t room_of(uint64_t free) { return free > spareBytes ? free - spareBytes : 0; }
 
 std::string covers_text(size_t count) { return number_text(count) + (count == 1 ? " cover" : " covers"); }
 
@@ -57,6 +58,8 @@ std::string all_question(const std::optional<Missing>& lists, const std::optiona
     }
     const std::string onStick = about_drive(" on the memory stick", drive) + (time ? " and " + about_time(*time, 1) : "") + ".", stayFree = spareText + " always stay free.", last = " Games come first.";
     std::string text;
+    if (covers && covers->count == 0 && !lists)
+        return "All covers are saved, but " + games_text(covers->without) + " had none. The server is asked for " + (covers->without == 1 ? "it" : "them") + " once more." + last;
     if (lists && lists->count == 0) {
         if (!covers) return "All games are in the saved lists. They are compared with the server's once more." + last;
         text = "The saved lists are compared with the server's once more. ";

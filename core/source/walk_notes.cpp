@@ -23,6 +23,8 @@ std::string notes_text(const WalkNotes& notes) {
     if (notes.perHour > 0) text += "in an hour " + std::to_string(notes.perHour) + "\n";
     for (const auto& [console, games] : notes.without)
         if (games > 0) text += "without " + std::to_string(console) + " " + std::to_string(games) + "\n";
+    if (notes.chosen)
+        for (const int console : *notes.chosen) text += "chosen " + std::to_string(console) + "\n";
     return text;
 }
 
@@ -34,6 +36,10 @@ WalkNotes notes_from(std::string_view text) {
         const auto after = [&](std::string_view word) { return line.starts_with(word) ? line.substr(word.size()) : std::string_view(); };
         if (const auto percent = number<int>(after("percent "))) notes.percent = std::clamp(*percent, 0, 99);
         if (const auto rate = number<uint32_t>(after("in an hour "))) notes.perHour = *rate;
+        if (const auto id = number<int>(after("chosen "))) {
+            if (!notes.chosen) notes.chosen.emplace();
+            notes.chosen->insert(*id);
+        }
         const auto [console, games] = split(after("without "), ' ');
         if (const auto id = number<int>(console), count = number<int>(games.value_or("")); id && count && *count > 0) notes.without[*id] = static_cast<size_t>(*count);
     }

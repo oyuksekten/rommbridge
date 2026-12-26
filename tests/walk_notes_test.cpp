@@ -12,6 +12,9 @@ TEST(they_come_back) {
     notes.perHour = 5640;
     notes.without = {{10, 12}, {2, 700}};
     CHECK(rb::notes_from(rb::notes_text(notes)) == notes);
+    CHECK(notes.chose(10) && notes.chose(99));  // nobody has chosen, so it is for all, also for new ones
+    notes.chosen = {10, 5};
+    CHECK(rb::notes_from(rb::notes_text(notes)) == notes && notes.chose(5) && !notes.chose(99));
 }
 
 TEST(what_can_not_be_understood) {
