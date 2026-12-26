@@ -297,4 +297,40 @@ TEST(the_top_in_the_item_is_still_read) {
     CHECK(rb::to_text(read, false) == rb::to_text(entries, false) && rb::to_text(read, false) != old);
 }
 
+// Only the place at the top is lost then, and not by what the app knows the game.
+TEST(a_damaged_top_costs_nothing_else) {
+    World world;
+    rb::Entries entries, read;
+    for (const int id : {1, 2}) {
+        rb::Entry& entry = *entries.emplace_back(std::make_unique<rb::Entry>());
+        entry.item = real(world.http, id, 300);
+        entry.item.rom.platformSlug = "psp";
+        entry.item.rom.fsName = "Name " + entry.item.id;
+        entry.item.place.files[0].first.discId = "ABCD1234" + entry.item.id;
+        entry.parts.resize(entry.item.place.files.size());
+        entry.top = true;
+    }
+    const std::string text = rb::to_text(entries, false);
+    const auto knows = [&](size_t at) {
+        return read.at(at)->item.rom.fsName == entries[at]->item.rom.fsName &&
+               read[at]->item.place.files.at(0).first.discId == entries[at]->item.place.files[0].first.discId;
+    };
+    bool paused = true;
+    CHECK(rb::from_text(text, read, paused) == rb::Loaded::All && read.size() == 2 && knows(0) && knows(1) && read[0]->top);
+    const size_t top = text.find("top\t"), end = text.find('\n', top);
+    int wrong = 0;
+    for (size_t at = top; at <= end; ++at) {
+        std::string damaged = text;
+        damaged[at] ^= 1;
+        const bool fine = rb::from_text(damaged, read, paused) == rb::Loaded::SomeLost && read.size() == 2 && !read[0]->top && read[1]->top && knows(1);
+        // The line's end belongs to the next record too.
+        wrong += !fine || (at < end && !knows(0));
+    }
+    // Of a damaged item nothing goes to the one before it.
+    std::string damaged = text;
+    damaged[text.find("item\t2")] ^= 1;
+    CHECK(rb::from_text(damaged, read, paused) == rb::Loaded::SomeLost && read.size() == 1 && knows(0));
+    CHECK(wrong == 0);
+}
+
 TEST_MAIN

@@ -358,7 +358,8 @@ Loaded from_text(std::string_view text, Entries& entries, bool& allPaused, [[may
     allPaused = second != pause_line(false);
     bool lost = allPaused && second != pause_line(true);
 
-    Entry* latest = nullptr;  // the item before, unless it was left out
+    // The item before, unless it was left out. Another record that is damaged costs only itself.
+    Entry* latest = nullptr;
     while (text != "end\n") {
         if (text.empty()) return Loaded::SomeLost;
         if (text.starts_with('\n')) {
@@ -367,7 +368,12 @@ Loaded from_text(std::string_view text, Entries& entries, bool& allPaused, [[may
         }
         const size_t size = record_size(text);
         const std::string record = checked(text.substr(0, size));
+        const bool isItem = text.starts_with("item\t");
         text.remove_prefix(size);
+        if (record.empty() && !isItem) {
+            lost = true;
+            continue;
+        }
         Reader in(record);
         in.next_line();
         const std::string what = in.text();
