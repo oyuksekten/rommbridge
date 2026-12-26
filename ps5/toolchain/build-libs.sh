@@ -17,6 +17,8 @@ SRC=$W/build/ps5-libs-src
 P=$W/ps5/prefix
 B=/tmp/b
 mkdir -p "$SRC" "$P/include" "$P/lib" "$B"
+# ps5/build.sh looks for this file: it is there only when all of them were built.
+rm -f "$P/all-built"
 
 # fetch <name> <url> <ref>: a shallow checkout of a tag or commit, skipped when already there.
 fetch() {
@@ -94,3 +96,4 @@ ls -l "$P/lib"
 for lib in z json-c mbedtls mbedx509 mbedcrypto curl SDL2; do
     [ -s "$P/lib/lib$lib.a" ] || { echo "missing: lib$lib.a" >&2; exit 1; }
 done
+touch "$P/all-built"

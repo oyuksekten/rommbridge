@@ -23,6 +23,9 @@ public:
     void notify(const std::string& text) override;
 };
 
+// The same as notify, but without needing memory.
+void show(const char* text) noexcept;
+
 // What this program can still get. 0 when the system doesn't say.
 uint64_t free_memory();
 

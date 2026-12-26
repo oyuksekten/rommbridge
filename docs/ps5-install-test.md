@@ -28,8 +28,14 @@ partition `/system_ex` for each app that is there.
 
 - The test app opens in the app of nexHEN's Homebrew Launcher (`FAKE00000`), which has to have been started once. With a game open or
   suspended the helper refuses, says so, and closes nothing.
-- Sending the helper a second time, while one runs, only opens the test app.
-- The helper has the ports 9471 and 9472, on 127.0.0.1 only. When another program has one of them, it says so and ends.
+- Sending the helper a second time, while one runs, only opens the test app. So before a new build is sent, end the old one with `stop`.
+  Else the old one goes on, and the new one says so when their versions differ. Two builds from one commit with uncommitted changes
+  have the same version (with "+").
+- The helper has the ports 9471 and 9472, on 127.0.0.1 only. When one is taken, it says so and ends. That can be another program, or a
+  helper that hangs or has another key, because `key.txt` was deleted or changed meanwhile. `stop` ends such a helper too, unless it
+  hangs completely.
+- After `stop`, the helper can stay longer in one case: while it still holds a process of the system from opening the test app. It says so
+  on the screen and in the log, and ends once that process is free. Ending it before would kill the process.
 - In this first version the helper can't install, start or uninstall anything yet: such steps fail with `code 0x52420001`.
 
 ## What is known

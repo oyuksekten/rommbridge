@@ -64,6 +64,16 @@ TEST(a_broken_key_is_replaced) {
     CHECK(rb::own_key(folder.path + "/missing/key.txt").empty());
 }
 
+TEST(a_key_that_is_there_gets_its_mode_too) {
+    const Folder folder;
+    const std::string path = folder.path + "/key.txt";
+    write(path, key + "\n");
+    chmod(path.c_str(), 0666);
+    CHECK(rb::own_key(path) == key);
+    struct stat info {};
+    CHECK(stat(path.c_str(), &info) == 0 && (info.st_mode & 0777) == 0600);
+}
+
 TEST(a_replaced_file_is_whole) {
     const Folder folder;
     const std::string path = folder.path + "/a";
@@ -86,34 +96,50 @@ struct Servers {
     rb::StreamServer stream;
     Servers(uint16_t helloPort, uint16_t streamPort, const std::string& ownKey = key)
         : hello(helloPort, ownKey, "abc1234+", [] { return 61'999ms; }), stream(streamPort) {}
-    rb::HelperStart start(const std::string& ownKey = key) { return rb::start_servers(hello, stream, *rb::curl_http(""), ownKey); }
+    rb::ServersStart start(const std::string& ownKey = key) { return rb::start_servers(hello, stream, *rb::curl_http(""), ownKey); }
 };
 
 TEST(a_second_helper_knows_the_first) {
     Servers first(0, 0);
-    CHECK(first.start() == rb::HelperStart::First);
+    CHECK(first.start().how == rb::HelperStart::First);
     Servers second(first.hello.port(), first.stream.port());
-    CHECK(second.start() == rb::HelperStart::Second);
+    const rb::ServersStart start = second.start();
+    CHECK(start.how == rb::HelperStart::Second && start.running == "abc1234+");
     const auto hello = rb::ask_hello(*rb::curl_http(""), first.hello.port(), key, 1s);
     CHECK(hello && hello->version == "abc1234+" && hello->seconds == 61);
     // Also while a client that says nothing holds the first one.
     const sim::Client silent(first.hello.port());
     std::this_thread::sleep_for(150ms);
-    CHECK(second.start() == rb::HelperStart::Second);
+    CHECK(second.start().how == rb::HelperStart::Second);
 }
 
 TEST(another_program_on_a_port_blocks_the_helper) {
     Servers first(0, 0);
-    CHECK(first.start() == rb::HelperStart::First);
+    CHECK(first.start().how == rb::HelperStart::First);
     const std::string otherKey(64, 'b');
     Servers stranger(first.hello.port(), 0, otherKey);
-    CHECK(stranger.start(otherKey) == rb::HelperStart::Blocked);
+    CHECK(stranger.start(otherKey).how == rb::HelperStart::Blocked);
     rb::StreamServer page(0);
     CHECK(page.start());
     Servers other(page.port(), 0);
-    CHECK(other.start() == rb::HelperStart::Blocked);
+    CHECK(other.start().how == rb::HelperStart::Blocked);
     Servers half(0, first.stream.port());
-    CHECK(half.start() == rb::HelperStart::Blocked);
+    CHECK(half.start().how == rb::HelperStart::Blocked);
+}
+
+TEST(a_second_helper_names_both_versions) {
+    const rb::HelperWords same = rb::words_for({rb::HelperStart::Second, "abc1234"}, "abc1234", 9471, 9472);
+    CHECK(has(same.log, "abc1234") && same.notice.empty());
+    const rb::HelperWords other = rb::words_for({rb::HelperStart::Second, "abc1234"}, "def5678", 9471, 9472);
+    CHECK(has(other.log, "abc1234") && has(other.log, "def5678"));
+    CHECK(has(other.notice, "abc1234") && has(other.notice, "def5678") && has(other.notice, "stop"));
+}
+
+TEST(a_blocked_helper_says_what_can_have_the_port) {
+    const rb::HelperWords words = rb::words_for({rb::HelperStart::Blocked, ""}, "abc1234", 9471, 9472);
+    for (const std::string& text : {words.log, words.notice})
+        CHECK(has(text, "9471") && has(text, "9472") && has(text, "another key") && has(text, "hangs") && has(text, "stop") &&
+              has(text, "another program"));
 }
 
 TEST(no_answer_takes_no_longer_than_allowed) {

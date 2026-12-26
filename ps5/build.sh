@@ -29,8 +29,7 @@ The Docker image $image is missing. Build it once, from the repository's folder:
 END
     exit 1
 fi
-# curl is the last of them.
-[ -s "$here/ps5/prefix/lib/libcurl.a" ] && [ -s "$here/ps5/prefix/lib/libSDL2.a" ] || bash "$here/ps5/toolchain/build-libs.sh"
+[ -e "$here/ps5/prefix/all-built" ] || bash "$here/ps5/toolchain/build-libs.sh"
 
 # From here, where git is: the short commit, and "+" when files have changes that aren't in it.
 version=$(git -C "$here" rev-parse --short HEAD)

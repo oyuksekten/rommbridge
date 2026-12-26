@@ -54,9 +54,9 @@ bool wait(milliseconds time, const std::atomic<bool>& stop) {
 struct Log : ProbeLog {
     explicit Log(const std::vector<std::string>& secrets) : ProbeLog(folder + "/log.txt", secrets, since_start, ps5::free_memory) {}
     // Without memory the line is missing, and the helper goes on.
-    void say(const char* step, const std::string& result) noexcept {
+    void say(const char* step, std::string_view result) noexcept {
         try {
-            add({step, result});
+            add({step, std::string(result)});
         } catch (const std::exception&) {
         }
     }
@@ -68,25 +68,40 @@ struct Helper {
     std::vector<std::string> secrets;
     std::atomic<bool> stop{false}, ended{false};
     std::thread watcher;  // runs watch_the_end
+    bool rightsLost = false;
 
     // A failed one is said on the screen too.
     void open_test_app(Log& log) {
         const char* const why = open_app(ps5::testAppPath);
         log.say("open", why ? why : "the test app was opened");
-        if (why) system.notify(why);
+        if (why) ps5::show(why);
+        note_rights(log);
     }
 
-    // The system would kill what the launcher still holds.
+    // A line when they are lost, and one when they are back.
+    void note_rights(Log& log) {
+        if ((open_app_rights_lost() != 0) == rightsLost) return;
+        rightsLost = !rightsLost;
+        log.say("open", rightsLost ? "couldn't put this program's own rights back, trying again" : "this program has its own rights again");
+    }
+    bool busy(Log& log) {
+        const bool holds = open_app_busy() != 0;
+        note_rights(log);
+        return holds;
+    }
+
+    // The system would kill what the launcher still holds, so this has no time limit.
     void let_go(Log& log) {
-        if (!open_app_busy()) return;
+        if (!busy(log)) return;
         log.say("end", "a process of the system isn't free yet, waiting for it");
-        while (open_app_busy()) std::this_thread::sleep_for(step);
+        ps5::show("RomMBridge test: the helper ends as soon as a process of the system is free again");
+        while (busy(log)) std::this_thread::sleep_for(step);
     }
 
     // steps.json. What it names is hidden in the log from run_steps on; the reason for refusing the file has no address in it.
     void do_steps(StreamServer& server) {
-        Log log(secrets);
         try {
+            Log log(secrets);
             const std::optional<std::string> json = read_file(folder + "/steps.json", (1 << 20) + 1);  // one more than it may have
             if (!json) {
                 log.say("steps", "there is no steps.json");
@@ -106,7 +121,7 @@ struct Helper {
             log.say("steps", text);
             if (!stop) system.notify(std::string("RomMBridge test: the steps are over, ") + text);
         } catch (const std::exception&) {
-            log.say("steps", "ended, probably without enough memory");
+            ps5::show("RomMBridge test: the steps have ended, probably without enough memory");
         }
     }
 
@@ -115,7 +130,10 @@ struct Helper {
         const auto last = std::chrono::steady_clock::now() + longestEnd;
         while (!ended) {
             if (std::chrono::steady_clock::now() > last) {
-                Log(secrets).say("end", "something still waits for the network, ended without it");
+                try {
+                    Log(secrets).say("end", "something still waits for the network, ended without it");
+                } catch (const std::exception&) {
+                }
                 _exit(1);
             }
             std::this_thread::sleep_for(step);
@@ -126,13 +144,17 @@ struct Helper {
     void serve(Log& log, StreamServer& server) {
         std::thread steps([&] { do_steps(server); });
         while (!take_switch(stopPath)) {
-            open_app_busy();
+            busy(log);
             std::this_thread::sleep_for(500ms);
         }
         log.say("end", "the stop file came");
         stop = true;
         let_go(log);
-        watcher = std::thread([this] { watch_the_end(); });
+        try {
+            watcher = std::thread([this] { watch_the_end(); });
+        } catch (const std::exception&) {
+            log.say("end", "nobody watches how long it takes");  // it ends all the same, only maybe later
+        }
         steps.join();
     }
 
@@ -147,12 +169,12 @@ struct Helper {
         secrets = {token, key};
         Log log(secrets);
 
-        HelperStart start;
+        ServersStart start;
         {
             HelloServer hello(ps5::helloPort, key, version, since_start);
             StreamServer stream(ps5::streamPort);
             start = start_servers(hello, stream, *curl_http(""), key);
-            if (start == HelperStart::First) {
+            if (start.how == HelperStart::First) {
                 // Before this only the first helper may take it: it may be meant for that one.
                 take_switch(stopPath);
                 log.say("start", std::string("helper ") + version + (token.empty() ? ", no token" : ", with a token"));
@@ -163,22 +185,19 @@ struct Helper {
                 serve(log, stream);
             }
         }
-        if (start == HelperStart::First) {
+        if (start.how == HelperStart::First) {
             ended = true;
-            watcher.join();
+            if (watcher.joinable()) watcher.join();
             log.say("end", "ended");
             return 0;
         }
-        if (start == HelperStart::Second) {
-            log.say("start", "a helper runs already, so this one only opens the test app");
-            open_test_app(log);
-            let_go(log);
-            return 0;
-        }
-        const std::string ports = std::to_string(ps5::helloPort) + " or " + std::to_string(ps5::streamPort);
-        log.say("start", "another program has port " + ports + ", ended");
-        system.notify("RomMBridge test: another program has the helper's port. The helper has ended.");
-        return 1;
+        const HelperWords words = words_for(start, version, ps5::helloPort, ps5::streamPort);
+        log.say("start", words.log);
+        if (!words.notice.empty()) system.notify("RomMBridge test: " + words.notice);
+        if (start.how == HelperStart::Blocked) return 1;
+        open_test_app(log);
+        let_go(log);
+        return 0;
     }
 };
 
@@ -192,7 +211,8 @@ int main() {
     try {
         return helper.run();
     } catch (const std::exception&) {
-        helper.system.notify("RomMBridge test: the helper has ended, probably without enough memory");
+        ps5::show("RomMBridge test: the helper has ended, probably without enough memory");
     }
+    while (open_app_busy()) std::this_thread::sleep_for(step);  // as in let_go
     _exit(1);  // other threads may still run
 }

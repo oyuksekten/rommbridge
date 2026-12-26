@@ -29,17 +29,34 @@ bool replace_file(const std::string& path, std::string_view data, unsigned mode)
 
 std::string own_key(const std::string& path) {
     const std::string old = read_secret(path);
-    if (old.size() == keyBytes * 2 && old.find_first_not_of("0123456789abcdef") == old.npos) return old;
+    if (old.size() == keyBytes * 2 && old.find_first_not_of("0123456789abcdef") == old.npos) {
+        chmod(path.c_str(), 0600);  // it may have been copied there by hand
+        return old;
+    }
     const std::string random = read_file("/dev/urandom", keyBytes).value_or("");
     if (random.size() != keyBytes) return "";
     const std::string key = hex(reinterpret_cast<const uint8_t*>(random.data()), random.size());
     return replace_file(path, key + "\n", 0600) ? key : "";
 }
 
-HelperStart start_servers(HelloServer& hello, StreamServer& stream, Http& http, const std::string& key) {
-    if (hello.start()) return stream.start() ? HelperStart::First : HelperStart::Blocked;
+ServersStart start_servers(HelloServer& hello, StreamServer& stream, Http& http, const std::string& key) {
+    if (hello.start()) return {stream.start() ? HelperStart::First : HelperStart::Blocked};
     // Longer than a silent client can hold the other one.
-    return ask_hello(http, hello.port(), key, 3s) ? HelperStart::Second : HelperStart::Blocked;
+    const std::optional<Hello> other = ask_hello(http, hello.port(), key, 3s);
+    if (!other) return {HelperStart::Blocked};
+    return {HelperStart::Second, other->version};
+}
+
+HelperWords words_for(const ServersStart& start, const std::string& own, uint16_t helloPort, uint16_t streamPort) {
+    if (start.how == HelperStart::Second) {
+        HelperWords words{"helper " + start.running + " runs already, so this one (" + own + ") only opens the test app", ""};
+        if (start.running != own)
+            words.notice = "Helper " + start.running + " still runs, not the new one (" + own + "). The file \"stop\" ends it.";
+        return words;
+    }
+    const std::string text = "Port " + std::to_string(helloPort) + " or " + std::to_string(streamPort) +
+                             " is taken: by a helper with another key or one that hangs (the file \"stop\" ends it), or by another program.";
+    return {text, text + " This helper has ended."};
 }
 
 bool take_switch(const std::string& path) { return unlink(path.c_str()) == 0; }

@@ -42,6 +42,12 @@ int hbldr_unanswered(void);
 
 
 /**
+ * How many processes the next call would try to let go.
+ **/
+int hbldr_held(void);
+
+
+/**
  * Try again to let go of processes that aren't ours and couldn't be stopped
  * yet. Returns how many are left. If this program ends before that, the system
  * kills them.

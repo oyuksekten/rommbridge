@@ -85,6 +85,21 @@ const char* name_of(SDL_GameControllerButton button) {
     }
 }
 
+// SDL gives L2 and R2 as axes, from 0 to 32767, with many events for each press.
+class Trigger {
+public:
+    // True once for each press.
+    bool pressed(int value) {
+        const bool before = down_;
+        if (value > 24'000) down_ = true;
+        if (value < 8'000) down_ = false;
+        return down_ && !before;
+    }
+
+private:
+    bool down_ = false;
+};
+
 void draw(SDL_Renderer* renderer, const std::string& helper, const std::string& button) {
     SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
     SDL_RenderClear(renderer);
@@ -102,6 +117,7 @@ void show(SDL_Renderer* renderer) {
     Helper helper;
     SDL_GameController* pad = nullptr;
     std::string button = "Last button: none yet";
+    Trigger left, right;
     for (bool on = true; on;) {
         for (SDL_Event event{}; SDL_PollEvent(&event);) {
             if (event.type == SDL_QUIT) on = false;
@@ -110,6 +126,11 @@ void show(SDL_Renderer* renderer) {
                 event.cdevice.which == SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad))) {
                 SDL_GameControllerClose(pad);
                 pad = nullptr;
+            }
+            if (event.type == SDL_CONTROLLERAXISMOTION) {
+                const auto axis = event.caxis.axis;
+                if (axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT && left.pressed(event.caxis.value)) button = "Last button: L2";
+                if (axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT && right.pressed(event.caxis.value)) button = "Last button: R2";
             }
             if (event.type == SDL_CONTROLLERBUTTONDOWN) {
                 const auto pressed = static_cast<SDL_GameControllerButton>(event.cbutton.button);

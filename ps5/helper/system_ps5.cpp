@@ -24,9 +24,11 @@ Running Ps5System::game_open(std::string&) { return Running::Unknown; }
 int32_t Ps5System::start(const std::string&) { return notBuiltYet; }
 int32_t Ps5System::uninstall(const PackageInfo&) { return notBuiltYet; }
 
-void Ps5System::notify(const std::string& text) {
+void Ps5System::notify(const std::string& text) { show(text.c_str()); }
+
+void show(const char* text) noexcept {
     NotifyRequest request{};
-    std::snprintf(request.message, sizeof request.message, "%s", text.c_str());
+    std::snprintf(request.message, sizeof request.message, "%s", text);
     sceKernelSendNotificationRequest(0, &request, sizeof request, 0);
 }
 

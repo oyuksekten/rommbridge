@@ -102,11 +102,39 @@ launch(const char* path, uint8_t* elf) {
 }
 
 
+/* The program's own rights, read once, before anything here changes them. */
+static uint64_t own_authid;
+static uint8_t own_caps[16];
+static int rights_lost;
+
+
+static int
+read_rights(void) {
+  if(own_authid) {
+    return 0;
+  }
+  if(kernel_get_ucred_caps(getpid(), own_caps)) {
+    return -1;
+  }
+  own_authid = kernel_get_ucred_authid(getpid());
+
+  return own_authid ? 0 : -1;
+}
+
+
+/* Both, whatever the first one answers. pt.c leaves others there when it fails halfway. */
+static void
+put_rights_back(void) {
+  int authid = kernel_set_ucred_authid(getpid(), own_authid);
+  int caps = kernel_set_ucred_caps(getpid(), own_caps);
+
+  rights_lost = authid || caps;
+}
+
+
 const char*
 open_app(const char* path) {
   const char* why;
-  uint8_t caps[16];
-  uint64_t authid;
   struct stat st;
   uint8_t* elf;
 
@@ -116,7 +144,7 @@ open_app(const char* path) {
   if(!(elf=read_elf(path))) {
     return "The app isn't there, or not all of it";
   }
-  if(!(authid=kernel_get_ucred_authid(getpid())) || kernel_get_ucred_caps(getpid(), caps)) {
+  if(read_rights()) {
     free(elf);
     return "Couldn't read this program's own rights";
   }
@@ -124,8 +152,7 @@ open_app(const char* path) {
   // They are those of the whole program, so its other threads have them too until they are put back.
   kernel_set_ucred_authid(getpid(), LAUNCHER_AUTHID);
   why = launch(path, elf);
-  kernel_set_ucred_authid(getpid(), authid);
-  kernel_set_ucred_caps(getpid(), caps); // pt.c leaves others there when it fails halfway
+  put_rights_back();
   free(elf);
 
   return why;
@@ -134,5 +161,21 @@ open_app(const char* path) {
 
 int
 open_app_busy(void) {
-  return hbldr_release_held() > 0;
+  int left = 0;
+
+  // Only then does it need the rights, or have to try again to put them back.
+  if(hbldr_held()) {
+    left = hbldr_release_held();
+    put_rights_back();
+  } else if(rights_lost) {
+    put_rights_back();
+  }
+
+  return left > 0;
+}
+
+
+int
+open_app_rights_lost(void) {
+  return rights_lost;
 }

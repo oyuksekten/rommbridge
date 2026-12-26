@@ -287,6 +287,12 @@ release_process(pid_t pid) {
 
 
 int
+hbldr_held(void) {
+  return held_count;
+}
+
+
+int
 hbldr_release_held(void) {
   int left = 0;
 
