@@ -226,7 +226,8 @@ TEST(retro_games) {
         std::string why;
         CHECK(rb::supported(slug, why) && why.empty());
     }
-    CHECK(placed("gba", {file("Game.gba")}).whenReady == retroArch);
+    for (const char* slug : {"gb", "gbc", "gba"}) CHECK(placed(slug, {file(std::string("Game.") + slug)}).whenReady == "Open it in GBAdhoc.");
+    CHECK(placed("nes", {file("Game.nes")}).whenReady == retroArch);
     CHECK(placed("snes", {file("Game.sfc")}).whenReady == retroArch + " " + slow);
     CHECK(placed("sfam", {file("Game.zip")}).whenReady == retroArch + " " + slow);
     CHECK(rb::is_unpacked(only("gba", file("Game.zip"))));
