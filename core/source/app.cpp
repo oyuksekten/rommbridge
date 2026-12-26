@@ -2058,7 +2058,7 @@ private:
     }
     void choose_all(Half& half, CoversPage& shown, const char* off) {
         bothChosen_ = false;
-        if (half.all.going()) stop_all(half);
+        if (half.all.going() || half.nowhere) stop_all(half);
         else if (!half.save.value) shown.tell(off);
         else choose_consoles(shown, &half == &listsHalf_ ? ConsolesPage::Of::Lists : ConsolesPage::Of::Covers);
         update_covers();

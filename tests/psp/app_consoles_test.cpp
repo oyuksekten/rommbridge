@@ -225,6 +225,30 @@ TEST(a_new_choice_for_both_when_none_was_there) {
     CHECK(psp.the(allCovers).empty() && psp.covers(5) == 0);
 }
 
+// Nothing goes on, but it is still wanted. That can be taken back where it was asked for.
+TEST(what_waits_for_a_console_can_be_cancelled) {
+    for (const std::string& what : {allLists, allCovers}) {
+        Shelves psp;
+        const auto ok = [&] {
+            for (const auto& [key, does] : psp.view().keys)
+                if (key == Key::Ok) return does;
+            return std::string();
+        };
+        psp.restart().pick(what).tick("All consoles").tick(psx).jobs({Key::Downloads, Key::Right, Key::Ok});
+        psp.list(false);
+        psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to(what);
+        CHECK(psp.the(what) == "Stopped" && ok() == "Cancel");
+        psp.press(Key::Ok);
+        CHECK(psp.view().kind != Kind::Room && psp.the(what).empty() && ok() == "Download" && !has(psp.view().message, noneOnHome));
+        // Also after a restart with the console.
+        psp.list();
+        psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        CHECK(psp.the(what).empty() && psp.covers(5) == 0);
+        psp.pick(what);
+        CHECK(psp.ticked() == psx + " ");  // the choice stays
+    }
+}
+
 // The same for one that Home hides, while it loads.
 TEST(the_chosen_console_is_hidden) {
     Shelves psp;
@@ -237,6 +261,7 @@ TEST(the_chosen_console_is_hidden) {
     CHECK(psp.the(allCovers) == "0 of 70 covers, 0%" && !has(psp.view().message, noneOnHome));
     // Another choice ends it.
     psp.jobs({Key::Back}).jobs_at("Show all consoles").jobs_at("Lists and covers");
+    psp.go_to(allCovers).press(Key::Ok);
     psp.pick(allCovers).tick(snes).download().settle();
     CHECK(psp.the(allCovers) == "Done" && psp.covers(2) == 1);
 }

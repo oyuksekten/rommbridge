@@ -164,14 +164,15 @@ bool CoversPage::warns() const {
 
 OwnPage::Keys CoversPage::keys() const {
     const auto all = [](bool stops) { return Keys{{Key::Ok, stops ? "Stop" : "Download"}}; };
+    const auto one = [&](const SavedNow& half) { return half.nowhere ? Keys{{Key::Ok, "Cancel"}} : all(going(half)); };
     const auto remove = [](const SavedNow& one) { return one.used == 0 ? Keys() : Keys{{Key::Ok, "Delete"}}; };
     switch (static_cast<CoversChoice>(page_.cursor)) {
         case CoversChoice::AllOfBoth:
             return all((now_.lists.save || now_.covers.save) && (!now_.lists.save || going(now_.lists)) && (!now_.covers.save || going(now_.covers)));
         case CoversChoice::SaveLists:
         case CoversChoice::SaveCovers: return {{Key::Ok, "Change"}};
-        case CoversChoice::AllLists: return all(going(now_.lists));
-        case CoversChoice::AllCovers: return all(going(now_.covers));
+        case CoversChoice::AllLists: return one(now_.lists);
+        case CoversChoice::AllCovers: return one(now_.covers);
         case CoversChoice::DeleteLists: return remove(now_.lists);
         case CoversChoice::DeleteCovers: return remove(now_.covers);
     }
