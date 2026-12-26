@@ -625,6 +625,54 @@ TEST(rom_paging_and_search) {
     CHECK(has(http.last().url, "search_term=a%26limit%3D1%23%C5%9F"));
 }
 
+TEST(filtered_games) {
+    FakeServer http;
+    rb::Romm romm(http, paired());
+    const auto ids = [&](const rb::RomFilter& filter, const std::string& search = "") {
+        const rb::RomQuery query{.platformIds = {1}, .search = search, .filter = filter};
+        rb::RomPage page{};
+        CHECK(romm.roms(query, 0, 50, page) == Api::Ok && page.total == static_cast<int>(page.items.size()));
+        std::vector<int> found;
+        for (const rb::Rom& rom : page.items) found.push_back(rom.id);
+        std::optional<rb::RomOrder> order;
+        CHECK(romm.order(query, order) == Api::Ok && order && order->ids == found);
+        return found;
+    };
+    CHECK((ids({}) == std::vector{13, 11, 12}) && !has(http.last().url, "genres") && !has(http.last().url, "favorite"));
+    CHECK((ids({.genre = "Puzzle"}) == std::vector{11, 12}));
+    CHECK(ids({.genre = "Role-playing (RPG)"}) == std::vector{11} && has(http.last().url, "&genres=Role-playing%20%28RPG%29"));
+    CHECK(ids({.players = "1-2"}) == std::vector{11} && has(http.last().url, "&player_counts=1-2"));
+    CHECK(ids({.region = "Türkiye"}) == std::vector{11} && has(http.last().url, "&regions=T%C3%BCrkiye"));
+    CHECK(ids({.favourites = true}) == std::vector{12} && has(http.last().url, "&favorite=true"));
+    CHECK(ids({.genre = "Puzzle", .players = "1", .region = "Japan", .favourites = true}) == std::vector{12});
+    CHECK(ids({.genre = "Puzzle"}, "folder") == std::vector{12} && ids({.genre = "Racing"}).empty());
+    CHECK(ids({.genre = "a&b=c"}).empty() && has(http.last().url, "&genres=a%26b%3Dc"));
+    // The letters are those of these games.
+    std::optional<rb::RomOrder> order;
+    CHECK(romm.order({.platformIds = {1}, .sort = rb::Sort::NameUp, .filter = {.genre = "Puzzle"}}, order) == Api::Ok);
+    CHECK((order->letters == std::vector<rb::Letter>{{'E', 0}, {'F', 1}}));
+    CHECK(!rb::RomFilter().any() && rb::RomFilter{.players = "1"}.any() && rb::RomFilter{.favourites = true}.any());
+}
+
+TEST(values_to_filter_by) {
+    FakeServer http;
+    rb::RomValues values;
+    CHECK(rb::Romm(http, paired()).values(1, values) == Api::Ok);
+    CHECK((values.genres == std::vector<std::string>{"Puzzle", "Role-playing (RPG)"} && values.players == std::vector<std::string>{"1", "1-2"}));
+    CHECK((values.regions == std::vector<std::string>{"Europe", "Japan", "Türkiye"}) && http.last().url.ends_with("/api/roms/filter-values?platform_ids=1"));
+    const auto read = [&](const std::string& body, long status = 200) {
+        values = {{"old"}, {}, {}};
+        Canned canned(body, status);
+        return rb::Romm(canned, paired(publicOrigin)).values(1, values);
+    };
+    // One that would be asked for with another text finds nothing, so it isn't offered. Nor is one twice.
+    CHECK(read(R"({"genres":["A","a\nb","",null,7,"A","B"],"regions":null})") == Api::Ok);
+    CHECK((values.genres == std::vector<std::string>{"A", "B"}) && values.players.empty() && values.regions.empty());
+    CHECK(read("{}") == Api::Ok && values == rb::RomValues());
+    for (const char* bad : {"", "[]", "<html>", "null"}) CHECK(read(bad) == Api::BadReply && values == rb::RomValues());
+    CHECK(read("{}", 404) == Api::BadReply && read("{}", 503) == Api::Busy && read("{}", 422) == Api::BadReply);
+}
+
 TEST(rom_values) {
     rb::RomPage page{};
     CHECK(read_page(pageReply, page) == Api::Ok);

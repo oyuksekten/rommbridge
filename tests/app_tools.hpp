@@ -45,6 +45,9 @@ struct Game {
     std::string fsName = "x";  // its file or folder on the server
     bool webpCover = false;  // of a RomM that converts its covers
     std::string changed = "2026-01-02T03:04:05+00:00";  // its updated_at
+    std::vector<std::string> genres = {}, regions = {};
+    std::string players = {};
+    bool favourite = false;
 };
 
 // An icon file that holds only this PNG.
@@ -74,6 +77,7 @@ struct Site {
     std::set<int> monsters;   // more of them
     bool charIndex = true;    // false: a RomM that doesn't know with_char_index
     bool idIndex = true;      // the same for with_rom_id_index
+    bool filterValues = true;  // the same for /api/roms/filter-values
     std::function<std::string(const std::string& url)> picture = [](const std::string& url) { return "picture " + url; };
     std::function<rb::Reply(const std::string& url)> icon = [](const std::string&) { return rb::Reply{404, ""}; };
     std::string noMemoryFor;  // requests with this in their address throw bad_alloc, unless it is empty
@@ -121,6 +125,8 @@ struct Site {
         } else if (has(request.url, "/api/roms?")) {
             reply = page(request.url);
             if (afterPage) afterPage();
+        } else if (filterValues && has(request.url, "/api/roms/filter-values?")) {
+            reply = {200, values(request.url)};
         } else if (has(request.url, "/api/roms/")) {
             reply = {404, R"({"detail":"Not found"})"};
             const int id = std::atoi(request.url.c_str() + request.url.rfind('/') + 1);
@@ -186,13 +192,42 @@ private:
         else if (by != "name") std::ranges::stable_sort(found, {}, value);
         if (down) std::ranges::reverse(found);
     }
-    rb::Reply page(const std::string& url) const {
-        const std::string search = query(url, "search_term"), name = "&platform_ids=";
+    static std::set<std::string> slugs_of(const std::string& url) {
+        const std::string name = "platform_ids=";
         std::set<std::string> slugs;
         for (size_t at = url.find(name); at != url.npos; at = url.find(name, at + 1)) {
             const int id = std::atoi(url.c_str() + at + name.size());
             slugs.insert(id == 1 ? "ps3" : id == 4 ? "gb" : id == 5 ? "psx" : id == 6 ? "gbc" : id == 7 ? "gba" : id == 8 ? "n64" : id == 9 ? "ps2" : id == 10 ? "psp" : "snes");
         }
+        return slugs;
+    }
+    std::string values(const std::string& url) const {
+        const std::set<std::string> slugs = slugs_of(url);
+        std::set<std::string> genres, players, regions;
+        for (const Game& game : games) {
+            if (!slugs.contains(game.slug)) continue;
+            genres.insert(game.genres.begin(), game.genres.end());
+            regions.insert(game.regions.begin(), game.regions.end());
+            if (!game.players.empty()) players.insert(game.players);
+        }
+        const auto list = [](const std::set<std::string>& all) {
+            std::string text;
+            for (const std::string& one : all) text += (text.empty() ? "\"" : ",\"") + one + '"';
+            return "[" + text + "]";
+        };
+        return R"({"genres":)" + list(genres) + R"(,"companies":["Someone"],"player_counts":)" + list(players) + R"(,"regions":)" + list(regions) + "}";
+    }
+    static bool matches(const Game& game, const std::string& url) {
+        const auto asked = [&](const char* name, const std::vector<std::string>& values) {
+            const std::string wanted = query(url, name);
+            return wanted.empty() || std::ranges::any_of(values, [&](const std::string& one) { return rb::percent_encode(one) == wanted; });
+        };
+        return asked("&genres", game.genres) && asked("&player_counts", {game.players}) && asked("&regions", game.regions) &&
+               (query(url, "&favorite") != "true" || game.favourite);
+    }
+    rb::Reply page(const std::string& url) const {
+        const std::string search = query(url, "search_term");
+        const std::set<std::string> slugs = slugs_of(url);
         // These games, in this order and without a total.
         if (const std::string ids = "&rom_ids="; has(url, ids)) {
             std::string items;
@@ -209,7 +244,7 @@ private:
         const size_t offset = std::stoul(query(url, "offset")), limit = std::stoul(query(url, "limit"));
         std::vector<const Game*> found;
         for (const Game& game : games)
-            if ((slugs.empty() || slugs.contains(game.slug)) && has(game.name, search) &&
+            if ((slugs.empty() || slugs.contains(game.slug)) && has(game.name, search) && matches(game, url) &&
                 (after.empty() || rb::percent_encode(game.changed) > after + "~"))
                 found.push_back(&game);
         sort(found, query(url, "order_by"), query(url, "order_dir") == "desc");

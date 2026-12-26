@@ -55,12 +55,25 @@ struct Letter {
 // Name A-Z, name Z-A, newest added, largest, newest released and best rated first.
 enum class Sort { NameUp, NameDown, Added, Largest, Released, Rated };
 inline constexpr Sort allSorts[] = {Sort::NameUp, Sort::NameDown, Sort::Added, Sort::Largest, Sort::Released, Sort::Rated};
+// Only games that have all of these. What is empty or false doesn't matter.
+struct RomFilter {
+    std::string genre = {}, players = {}, region = {};  // as in RomValues
+    bool favourites = false;                            // of the player, on the server
+    bool any() const { return *this != RomFilter(); }
+    bool operator==(const RomFilter&) const = default;
+};
+// What the games of a console have, each once and in the server's order.
+struct RomValues {
+    std::vector<std::string> genres = {}, players = {}, regions = {};  // players: such as "1-4"
+    bool operator==(const RomValues&) const = default;
+};
 struct RomQuery {
     std::vector<int> platformIds = {};  // empty: all consoles
     std::string search = {};
     Sort sort = Sort::NameUp;
     bool letters = false;  // ask for them too. RomM has them only for the two sorts by name
     bool files = true;     // false: Rom::files stays empty, and the answer is much shorter
+    RomFilter filter = {};
 };
 struct RomPage {
     std::vector<Rom> items;
@@ -116,6 +129,10 @@ public:
     // The order of all games of the console, in one short answer. Nothing when this RomM doesn't give it. It is whole: a reply that
     // has another number of games than it says, or one of them twice, is a BadReply.
     Api order(int platform, Sort, std::optional<RomOrder>&);
+    // The same for a search or a filter. The letters come by themselves with a sort by name.
+    Api order(const RomQuery&, std::optional<RomOrder>&);
+    // What a filter can be for this console. BadReply also when this RomM doesn't say it.
+    Api values(int platform, RomValues&);
     // When a game of the console was last changed, as Rom::updatedAt. Empty for a console without games.
     Api newest_change(int platform, std::string& time);
     // Those that were changed after a second before this time, the last changed one last, with their files. since: an updatedAt.

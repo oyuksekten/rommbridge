@@ -28,6 +28,7 @@ constexpr size_t maxPictureBytes = 1 << 20, maxIconBytes = 256 << 10;
 // A game without its files is a few KB, but each file adds about 1 KB and a PS3 game folder can hold thousands.
 // More would not fit in the PS3's memory together with the parsed copy.
 constexpr size_t maxRomsBytes = 16 << 20;
+constexpr size_t maxValuesBytes = 1 << 20;  // the names of all companies and series of a console come with them
 
 struct FreeJson {
     void operator()(json_object* value) const { json_object_put(value); }
@@ -482,14 +483,28 @@ Api Romm::read_page(const std::string& query, RomPage& page) {
     return Api::Ok;
 }
 
+// The games that it is about, for the address.
+static std::string which(const RomQuery& query) {
+    std::string url;
+    for (const int id : query.platformIds) url += "&platform_ids=" + std::to_string(id);
+    const auto add = [&](const char* name, const std::string& value) {
+        if (!value.empty()) url += name + percent_encode(value);
+    };
+    add("&search_term=", query.search);
+    add("&genres=", query.filter.genre);
+    add("&player_counts=", query.filter.players);
+    add("&regions=", query.filter.region);
+    if (query.filter.favourites) url += "&favorite=true";
+    return url;
+}
+
 Api Romm::roms(const RomQuery& query, int offset, int limit, RomPage& page) {
     page = {};
     return guarded(Api::BadReply, [&] {
         std::string url = std::string("with_files=") + (query.files ? "true" : "false") + "&with_char_index=" + (query.letters ? "true" : "false") +
                           "&with_rom_id_index=false&with_provider_metadata=false&order_by=" + std::string(order_of(query.sort)) +
                           "&offset=" + std::to_string(offset) + "&limit=" + std::to_string(limit);
-        for (const int id : query.platformIds) url += "&platform_ids=" + std::to_string(id);
-        if (!query.search.empty()) url += "&search_term=" + percent_encode(query.search);
+        url += which(query);
         RomPage read{};
         const Api api = read_page(url, read);
         if (api != Api::Ok) return api;
@@ -500,11 +515,42 @@ Api Romm::roms(const RomQuery& query, int offset, int limit, RomPage& page) {
 }
 
 Api Romm::order(int platform, Sort sort, std::optional<RomOrder>& order) {
-    const bool letters = sort == Sort::NameUp || sort == Sort::NameDown;
-    return read_order(std::string("with_files=false&with_char_index=") + (letters ? "true" : "false") +
-                          "&with_rom_id_index=true&with_provider_metadata=false&order_by=" + std::string(order_of(sort)) +
-                          "&offset=0&limit=1&platform_ids=" + std::to_string(platform),
-                      letters, sort == Sort::NameDown, order);
+    return this->order({.platformIds = {platform}, .sort = sort}, order);
+}
+Api Romm::order(const RomQuery& query, std::optional<RomOrder>& order) {
+    order.reset();
+    return guarded(Api::BadReply, [&] {
+        const bool letters = query.sort == Sort::NameUp || query.sort == Sort::NameDown;
+        return read_order(std::string("with_files=false&with_char_index=") + (letters ? "true" : "false") +
+                              "&with_rom_id_index=true&with_provider_metadata=false&order_by=" + std::string(order_of(query.sort)) +
+                              "&offset=0&limit=1" + which(query),
+                          letters, query.sort == Sort::NameDown, order);
+    });
+}
+
+Api Romm::values(int platform, RomValues& values) {
+    values = {};
+    return guarded(Api::BadReply, [&] {
+        Reply reply;
+        const std::string url = account_.origin + "/api/roms/filter-values?platform_ids=" + std::to_string(platform);
+        const Api api = send({"GET", url, "", account_.token, maxValuesBytes}, reply);
+        if (api != Api::Ok) return api;
+        const Json root = parse(reply.body);
+        if (!json_object_is_type(root.get(), json_type_object)) return Api::BadReply;
+        RomValues read;
+        for (const auto& [name, all] : {std::pair("genres", &read.genres), std::pair("player_counts", &read.players), std::pair("regions", &read.regions)}) {
+            json_object* const list = member(root.get(), name, json_type_array);
+            for (size_t i = 0; list && i < json_object_array_length(list); ++i) {
+                json_object* const one = json_object_array_get_idx(list, i);
+                if (!json_object_is_type(one, json_type_string)) continue;
+                std::string value(json_object_get_string(one), static_cast<size_t>(json_object_get_string_len(one)));
+                // The server is asked with the same text.
+                if (!value.empty() && value == clean(value) && !std::ranges::contains(*all, value)) all->push_back(std::move(value));
+            }
+        }
+        values = std::move(read);
+        return Api::Ok;
+    });
 }
 
 // query: the rest of it.

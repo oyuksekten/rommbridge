@@ -383,6 +383,30 @@ ORDERS = {
 }
 
 
+# What only some of the games have, by id: genres, players and regions.
+ABOUT = {11: (["Puzzle", "Role-playing (RPG)"], "1-2", ["Europe", "Türkiye"]), 12: (["Puzzle"], "1", ["Japan"]), 21: (["Racing"], "1-4", ["USA"])}
+for one in ROMS:
+    if one["id"] in ABOUT:
+        one["metadatum"]["genres"], one["metadatum"]["player_count"], one["regions"] = ABOUT[one["id"]]
+FAVOURITES = {12}
+
+
+def values_of(rom):
+    return {"genres": rom["metadatum"]["genres"], "player_counts": [rom["metadatum"]["player_count"]], "regions": rom["regions"]}
+
+
+def matches(rom, filters):
+    if filters.get("favorite") == ["true"] and rom["id"] not in FAVOURITES:
+        return False
+    return all(set(filters[name]) & set(values) for name, values in values_of(rom).items() if name in filters)
+
+
+def filter_values(answer, platforms):
+    found = [values_of(rom) for rom in ROMS if not platforms or str(rom["platform_id"]) in platforms]
+    names = ("genres", "franchises", "collections", "companies", "game_modes", "age_ratings", "player_counts", "regions", "languages", "platforms")
+    send_json(answer, {name: sorted({value for rom in found for value in rom.get(name, []) if value}) for name in names})
+
+
 def pair_init(answer, sent):
     texts = {"client_device_identifier": 255, "name": 255, "client": 50, "platform": 50, "client_version": 50}
     scopes = sent.get("requested_scopes")
@@ -407,7 +431,7 @@ def pair_token(answer, sent):
         send_json(answer, {"detail": "authorization_pending" if state == "pending" else "expired_token"}, 400)
 
 
-def rom_list(answer, query, platforms, ids):
+def rom_list(answer, query, platforms, ids, filters):
     def on(name):
         return query.get(name, "true") == "true"
     if ids:  # in their order, and without a total
@@ -416,7 +440,7 @@ def rom_list(answer, query, platforms, ids):
                            "char_index": {}, "rom_id_index": []})
         return
     found = [rom for rom in ROMS if (not platforms or str(rom["platform_id"]) in platforms)
-             and query.get("search_term", "").lower() in (rom["name"] or rom["fs_name"]).lower()]
+             and query.get("search_term", "").lower() in (rom["name"] or rom["fs_name"]).lower() and matches(rom, filters)]
     if "updated_after" in query:
         after = datetime.fromisoformat(query["updated_after"])
         found = [rom for rom in found if datetime.fromisoformat(rom["updated_at"]) > after]
@@ -470,7 +494,10 @@ def api(answer, *parts):
         case "GET", ("platforms",):
             send_json(answer, PLATFORMS)
         case "GET", ("roms",):
-            rom_list(answer, query, parse_qs(address.query).get("platform_ids"), parse_qs(address.query).get("rom_ids"))
+            every = parse_qs(address.query)
+            rom_list(answer, query, every.get("platform_ids"), every.get("rom_ids"), every)
+        case "GET", ("roms", "filter-values"):
+            filter_values(answer, parse_qs(address.query).get("platform_ids"))
         case "GET", ("roms", rom_id):
             found = [rom for rom in ROMS if str(rom["id"]) == rom_id]
             send_json(answer, found[0] if found else {"detail": f"Rom {rom_id} not found"}, 200 if found else 404)
