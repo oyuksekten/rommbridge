@@ -214,6 +214,19 @@ TEST(no_warning_for_a_ps4_package_on_a_ps5_or_for_what_is_left) {
     CHECK(left.warned.empty() && left.left.size() == 1);
 }
 
+TEST(firmware_is_only_compared_with_packages_for_the_same_console) {
+    const std::vector<Candidate> chosen = {
+        needing(0x12500000, game("ps4 game")), needing(0x12500000, update("ps4 update", "01.01")),
+        needing(0x10010000, ps5(game("ps5 game", "01.00", two))), needing(0x09000000, ps5(update("ps5 update", "01.01", two)))};
+    const InstallOrder onPs5 = rb::install_order(chosen, {}, PackageFor::Ps5, 0x10000000);
+    CHECK(steps(onPs5) == Names{"ps4 game", "ps4 update", "ps5 game", "ps5 update"});
+    CHECK(reasons(onPs5.warned) == Reasons{{"ps5 game", "Made for system software 10.01 or newer. It may not start"}});
+    const InstallOrder onPs4 = rb::install_order(chosen, {}, PackageFor::Ps4, 0x09000000);
+    const char* const old = "Made for system software 12.50 or newer. It may not start";
+    CHECK(steps(onPs4) == Names{"ps4 game", "ps4 update"});
+    CHECK(reasons(onPs4.warned) == Reasons{{"ps4 game", old}, {"ps4 update", old}});
+}
+
 TEST(what_is_ticked_at_first) {
     const std::vector<Candidate> chosen = {update("old", "01.01"), game("game"), a("other", PackageKind::Other, one),
                                            update("new", "01.10"), addOn("add-on"), update("as new", "1.10"),

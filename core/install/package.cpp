@@ -126,7 +126,8 @@ bool read_ps5(std::string_view data, uint32_t type, uint32_t flags, bool patch, 
     return true;
 }
 
-// The ids of all real packages have these forms. Both later go into paths and calls of the console's installer.
+// Looks at the length and the letters only, not whether it is made up as "EP0000-CUSA00000_00-ALPHA00000000000" is. That is enough
+// for what it is used in: paths and calls of the console's installer.
 bool content_id(std::string_view id) {
     return id.size() == contentIdChars && std::all_of(id.begin(), id.end(), [](char c) {
         return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || digit(c) || c == '-' || c == '_';

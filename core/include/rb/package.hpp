@@ -13,7 +13,9 @@ enum class PackageFor { Ps4, Ps5 };
 struct PackageInfo {
     PackageFor console;
     PackageKind kind;
-    std::string contentId, titleId, title, version;  // version such as "01.04"; empty for add-ons without one
+    std::string contentId;  // from read_package always 36 letters, digits, '-' and '_'. A game's updates have the same one
+    std::string titleId;    // from read_package always four capital letters and five digits, such as "CUSA00000"
+    std::string title, version;  // version such as "01.04"; empty for add-ons without one
     uint32_t firmware = 0;                           // needed at least, 0x11500000 for 11.50; 0 when it isn't said
 };
 // Reads length bytes of the package from offset. False when it can't.
