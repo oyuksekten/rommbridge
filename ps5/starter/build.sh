@@ -37,12 +37,15 @@ printf '#pragma once\n#define RB_VERSION "%s"\n' "$VERSION" > "src/$folder/versi
 
 if [ "$folder" = ps5/standalone ]; then
     # A single worker parses JSON. Native libc lacks the optional locale and thread-local facilities.
+    # The SDK finds arc4random in WebKit, which native apps don't load. Use json-c's
+    # portable hash seed path. Pairing still gets its identifier from sceRandomGetRandomNumber.
     mkdir -p /tmp/nolibm
     printf "!<arch>\n" > /tmp/nolibm/libm.a
     "$PS5_PAYLOAD_SDK/bin/prospero-cmake" -Wno-dev -Wno-deprecated -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_INSTALL_PREFIX=/tmp/json -DCMAKE_EXE_LINKER_FLAGS=-L/tmp/nolibm -DBUILD_SHARED_LIBS=OFF -DBUILD_STATIC_LIBS=ON \
         -DBUILD_TESTING=OFF -DBUILD_APPS=OFF -DDISABLE_WERROR=ON -DDISABLE_THREAD_LOCAL_STORAGE=ON \
-        -DHAVE_SETLOCALE=OFF -DHAVE_USELOCALE=OFF -S "$repo/build/ps5-libs-src/json-c" -B /tmp/json-build > /tmp/json.log 2>&1 || { tail /tmp/json.log; exit 1; }
+        -DHAVE_ARC4RANDOM=OFF -DDISABLE_EXTRA_LIBS=ON -DHAVE_SETLOCALE=OFF -DHAVE_USELOCALE=OFF \
+        -S "$repo/build/ps5-libs-src/json-c" -B /tmp/json-build > /tmp/json.log 2>&1 || { tail /tmp/json.log; exit 1; }
     cmake --build /tmp/json-build --target install -j4 >>/tmp/json.log 2>&1 || { tail /tmp/json.log; exit 1; }
     cp -R /tmp/json/include/json-c src/
     cp /tmp/json/lib/libjson-c.a .
@@ -63,6 +66,15 @@ sed 's/"contentVersion": "0/"contentVersion": "/' "$repo/$folder/param.json" > s
 
 APP_ASSETS= APP_INCLUDE_PATHS="src src/shared/qrcodegen" USE_CCACHE=0 BUILD_JOBS=4 bash tools/build.sh > /tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
 if grep -E 'src/(ps5|core|shared)/.*warning:' /tmp/build.log; then exit 1; fi
+if [ "$folder" = ps5/standalone ]; then
+    # Check the final executable, including imports pulled in by static archives.
+    readelf -W -d build/eboot.elf > /tmp/app-dynamic.txt
+    grep -Fq 'libkernel.prx' /tmp/app-dynamic.txt || { echo 'Cannot read native imports' >&2; exit 1; }
+    if grep -F 'libScePosixForWebKit.prx' /tmp/app-dynamic.txt; then
+        echo 'Standalone app depends on a WebKit-only library' >&2
+        exit 1
+    fi
+fi
 cp "$repo/$folder/param.json" "dist/$title/sce_sys/param.json"
 
 pkgkit() { PYTHONPATH=$(echo "$source"/ps5_pkgkit-*.whl) python3 -m ps5_pkgkit "$@"; }

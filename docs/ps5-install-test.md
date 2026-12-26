@@ -4,8 +4,23 @@
 
 Build with `bash ps5/build.sh standalone` from Git Bash. The output is `out/ps5/RomMBridgeStandalone.pkg`.
 The default build and `all` still make the three earlier test programs below. The two packages share the test title ID
-`PPSA97512` and content ID. The preview uses version `01.000.005` and the name **RomMBridge preview**.
-Installing it would target the existing test tile. Whether the console accepts it as an update is untested.
+`PPSA97512` and content ID. The preview uses version `01.000.006` and the name **RomMBridge preview**.
+Installing it targets the existing test tile.
+
+### Launch investigation
+
+The PS5 accepted `01.000.005` over the starter and showed the new name and version. On launch it
+reported “The data is corrupted” without a code. No preview screen was confirmed. The staged package
+matched the PC build. The installed app payload also matched the first 7,340,032 bytes of that package.
+Compare the payload separately because the transfer package contains additional data.
+
+The pinned SDK linked json-c's `arc4random` to `libScePosixForWebKit`. The boilerplate's
+`docs/CURL.md` warns that native apps cannot rely on this module. Version `01.000.006` uses json-c's
+portable hash seed path instead and rejects the WebKit dependency at build time. The device identifier
+still uses `sceRandomGetRandomNumber`. This fixes an import problem. Its relationship to the launch
+error is unconfirmed. The earlier helper crash in `f4609ab` involved a separate startup path.
+
+### Preview behaviour
 
 The package starts its own screen and controller loop in `ps5/standalone/main.cpp`. The shared code in
 `shared/ui/ps/preview*` uses sample games and keeps choices in memory. The PS4 mode has PS4 samples only.
