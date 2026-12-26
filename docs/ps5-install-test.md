@@ -128,6 +128,13 @@ verification.
 
 ### SDL read-only library
 
+**PS5 result for 01.000.017 (commit `7534ecb`)** — The corrected address passed
+the HTTPS check at 23:37:40 local time. System captures at 23:37:44 and 23:37:46
+show the RomMBridge Library app error after Triangle. The console's error history
+records CE-108255-1 for PPSA97512 with an empty logReport. All 8,650,752 installed
+bytes match. The captures do not establish whether the pairing request reached RomM.
+The helper log predates this run. Avoid repeating the same test on this build.
+
 Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
 (01.000.017, **RomMBridge Library**). This is a separate build for the same test tile.
 The HTTPS-only package remains available. After the version check, Triangle on the
