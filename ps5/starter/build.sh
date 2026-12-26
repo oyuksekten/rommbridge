@@ -30,7 +30,7 @@ case "${1:-starter}" in
         fi
         if [ "$1" = sdl-library ]; then
             name=RomMBridgeSDLLibrary
-            files+=(ps5/standalone/{session.cpp,session.hpp} shared/ui/ps/{browser.cpp,browser.hpp,tv_paint.hpp}
+            files+=(ps5/standalone/{session.cpp,session.hpp,art.hpp} shared/stb/stb_image.h shared/ui/ps/{browser.cpp,browser.hpp,tv_paint.hpp}
                     shared/qrcodegen/{qrcodegen.c,qrcodegen.h} core/include/rb/{view_keys,tv_files}.hpp)
         fi
         cp -R "$repo/ps5/prefix/include/SDL2" src/
@@ -116,7 +116,7 @@ with open(sys.argv[1]) as source:
 title, version = {
     "RomMBridgeOffline": ("RomMBridge offline test", "01.000.008"),
     "RomMBridgeCheck": ("RomMBridge HTTPS test", "01.000.009"),
-    "RomMBridgeSDLLibrary": ("RomMBridge Library", "01.000.023"),
+    "RomMBridgeSDLLibrary": ("RomMBridge Library", "01.000.024"),
     "RomMBridgeSDLCheck": ("RomMBridge SDL HTTPS", "01.000.016"),
     "RomMBridgeSDL": ("RomMBridge SDL test", "01.000.013"),
     "RomMBridgeController": ("RomMBridge controller test", "01.000.011"),

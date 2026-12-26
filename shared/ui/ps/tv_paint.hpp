@@ -129,7 +129,10 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
                         const auto& entry = view.cells[i];
                         const int x = ui.left + i % 4 * 354, y = 138 + i / 4 * 373;
                         const auto bg = ui.focus(x, y, 333, 350, i == view.cursor);
-                        ui.cover(x + 16, y + 16, 301, 186, entry.id % 997);
+                        bool painted = false;
+                        if constexpr (requires { canvas.frame.artwork(0, 0, 0, 0, 0, false); })
+                            painted = canvas.frame.artwork(entry.id, x + 16, y + 16, 301, 186, canvas.dimmed);
+                        if (!painted) ui.cover(x + 16, y + 16, 301, 186, entry.id % 997);
                         wrap(x + 16, y + 218, 301, entry.name, ui.small, 2, 35, bg);
                         line(x + 16, y + 300, 301, entry.size, ui.small, quiet, bg);
                         if (i == view.cursor) {

@@ -139,6 +139,15 @@ bool game(json_object* item, const Query& query, Entry& entry, Panel* files = nu
     if (name.empty()) name = text(item, "fs_name");
     if (name.empty()) return false;
     entry.name = name.data();
+    // Recognize only this game's RomM thumbnail. Never send a server-supplied URL.
+    char prefix[128];
+    std::snprintf(prefix, sizeof prefix, "/assets/romm/resources/roms/%d/%d/cover/", platform, entry.id);
+    auto cover = text(item, "path_cover_small");
+    cover = cover.substr(0, cover.find('?'));
+    if (cover.starts_with(prefix)) {
+        cover.remove_prefix(std::strlen(prefix));
+        if (cover == "small.png" || cover == "small.webp") entry.artPlatform = platform;
+    }
     auto* missing = field(item, "missing_from_fs", json_type_boolean);
     auto* array = field(item, "files", json_type_array);
     if (!missing || !array) return false;
@@ -310,6 +319,16 @@ Answer Session::disconnect() {
     std::memset(device_, 0, sizeof device_);
     server_ = {};
     return {revoked ? Result::Ok : Result::RevokeFailed};
+}
+
+int Session::cover(int platform, int id, unsigned char* bytes, size_t capacity) {
+    if (!*token_ || platform < 1 || id < 1) return 0;
+    char path[128];
+    std::snprintf(path, sizeof path, "/assets/romm/resources/roms/%d/%d/cover/small.png", platform, id);
+    size_t size = 0;
+    const auto result = preview::send_https(server_, "GET", path, nullptr, token_,
+                                            reinterpret_cast<char*>(bytes), capacity, size);
+    return result.state == preview::CheckState::Ready && result.status == 200 ? int(size) : 0;
 }
 
 Answer Session::load(const Request& request) {

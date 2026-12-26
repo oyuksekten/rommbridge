@@ -74,7 +74,20 @@ CheckResult send_https(const ServerAddress& server, const char* method, const ch
         return {CheckState::BadReply};
     char url[1024];
     const int length = std::snprintf(url, sizeof url, "https://%s%s", server.host, path);
-    if (length < 0 || static_cast<size_t>(length) >= sizeof url || !std::string_view(path).starts_with("/api/"))
+    const auto thumbnail = [&] {
+        std::string_view rest(path);
+        constexpr std::string_view prefix = "/assets/romm/resources/roms/";
+        if (std::string_view(method) != "GET" || !rest.starts_with(prefix)) return false;
+        rest.remove_prefix(prefix.size());
+        for (int i = 0; i < 2; ++i) {
+            const auto n = rest.find_first_not_of("0123456789");
+            if (!n || n > 10 || rest[n] != '/') return false;
+            rest.remove_prefix(n + 1);
+        }
+        return rest == "cover/small.png";
+    };
+    if (length < 0 || static_cast<size_t>(length) >= sizeof url ||
+        (!std::string_view(path).starts_with("/api/") && !thumbnail()))
         return {CheckState::BadReply};
     const size_t bytes = body ? std::strlen(body) : 0;
 

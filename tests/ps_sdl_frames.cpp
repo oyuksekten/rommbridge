@@ -180,11 +180,11 @@ int main() {
     fixture.platform = "ps5";
     auto drain = [&](unsigned now) {
         app.tick(now);
-        for (int i = 0; i < 5000 && (app.screens.checking() || app.browser.busy()); ++i) {
+        for (int i = 0; i < 5000 && (app.screens.checking() || app.browser.busy() || app.art_job); ++i) {
             SDL_Delay(1);
             app.tick(now);
         }
-        assert(!app.screens.checking() && !app.browser.busy() && !check::failed);
+        assert(!app.screens.checking() && !app.browser.busy() && !app.art_job && !check::failed);
     };
     press(circle);
     available = true;
@@ -236,6 +236,19 @@ int main() {
     save("library-games.rgba");
     press(SDL_CONTROLLER_BUTTON_LEFTSTICK);
     assert(v.grid);
+    const unsigned char png[] = {
+        137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,4,0,0,0,181,28,12,2,
+        0,0,0,11,73,68,65,84,120,218,99,252,255,31,0,3,3,2,0,239,162,165,91,0,0,0,0,73,69,78,68,174,66,96,130
+    };
+    fixture.substitute(200, std::string(reinterpret_cast<const char*>(png), sizeof png));
+    drain(21);
+    const auto* first = rb::art::cache.find(v.cells[0].id);
+    assert(first && first->width == 192);
+    const auto* invalid = rb::art::cache.find(v.cells[1].id);
+    assert(invalid && !invalid->width);
+    const auto loaded = fixture.sends;
+    drain(21);
+    assert(loaded == fixture.sends);
     save("library-grid.rgba");
     press(SDL_CONTROLLER_BUTTON_RIGHTSTICK);
     press(SDL_CONTROLLER_BUTTON_DPAD_DOWN);

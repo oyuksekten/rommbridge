@@ -9,6 +9,7 @@ public:
     constexpr Session() = default;
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
+    int cover(int platform, int id, unsigned char* bytes, size_t capacity);
     Answer perform(const Request& request);
 private:
     bool prepare_device();

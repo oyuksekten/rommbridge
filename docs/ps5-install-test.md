@@ -148,11 +148,13 @@ showed a single file marked missing. One filename also appeared on an available
 record with a different game title. Equal filenames alone cannot identify a file.
 
 Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
-(01.000.023, **RomMBridge Library**). This diagnostic uses the same test tile.
+(01.000.024, **RomMBridge Library**). This diagnostic uses the same test tile.
 In .023 L3 or touchpad switches between list and grid. R3 opens the six PS3 sort
 orders. L2 and R2 jump through the server's name index where available. L1 and R1
 page. Directional movement continues onto adjacent pages. Sort and view survive
-returning to Home until disconnect. Artwork in this build is a placeholder.
+returning to Home until disconnect. In .024 the grid fetches small PNG covers from the connected server. A missing,
+oversized or unreadable cover keeps the placeholder. The in-memory cache holds
+16 results and clears on refresh or disconnect.
 Square on **Your consoles** refreshes the shelf counts without pairing again.
 Long titles and filenames wrap in the list and the selected name appears in the sidebar.
 The native client distinguishes missing games, missing or empty packages, no listed

@@ -67,8 +67,9 @@ int sceHttp2AddRequestHeader(int, const char* name, const char* value, unsigned)
 int sceHttp2SendRequest(int, const void* data, size_t size) {
     auto& f = fixture;
     ++f.sends;
-    CHECK(f.url.starts_with(base() + "/api/") && f.noRedirects && f.timeout);
-    if (!f.url.starts_with(base() + "/api/")) return -1;
+    const bool cover = f.url.starts_with(base() + "/assets/romm/resources/roms/44/") && f.url.ends_with("/cover/small.png");
+    CHECK((cover || f.url.starts_with(base() + "/api/")) && f.noRedirects && f.timeout);
+    if (!cover && !f.url.starts_with(base() + "/api/")) return -1;
     CHECK(f.url.find("rmm_") == f.url.npos && f.url.find("device_code") == f.url.npos);
     CHECK(size == f.contentLength && (size != 0) == f.json);
     const std::string body = data ? std::string(static_cast<const char*>(data), size) : "";
@@ -99,7 +100,7 @@ int sceHttp2SendRequest(int, const void* data, size_t size) {
             ++f.revoked;
         } else {
             CHECK(f.method == "GET" && f.url.find("/content/") == f.url.npos);
-            CHECK(f.url.ends_with("/platforms") || f.url.starts_with(base() + "/api/roms"));
+            CHECK(cover || f.url.ends_with("/platforms") || f.url.starts_with(base() + "/api/roms"));
         }
     }
     if (f.next) {

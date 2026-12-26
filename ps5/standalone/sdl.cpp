@@ -6,6 +6,7 @@
 #include "version.hpp"
 #ifdef RB_PS_LIBRARY
 #include "session.hpp"
+#include "art.hpp"
 #include "shared/ui/ps/tv_paint.hpp"
 #endif
 #if defined(RB_PS_VERSION_ONLY) || defined(RB_PS_LIBRARY)
@@ -36,6 +37,23 @@ constexpr int width = 1920, height = 1080;
 struct Surface {
     uint32_t* pixels;
     int stride;
+#ifdef RB_PS_LIBRARY
+    bool artwork(int id, int x, int y, int w, int h, bool dim) {
+        auto* art = rb::art::cache.find(id);
+        if (!art || !art->width) return false;
+        const int aw = std::min(w, h * art->width / art->height);
+        const int ah = std::min(h, w * art->height / art->width);
+        for (int row = 0; row < ah; ++row) {
+            auto* dest = pixels + (y + (h - ah) / 2 + row) * stride + x + (w - aw) / 2;
+            for (int col = 0; col < aw; ++col) {
+                auto* p = art->rgb + 3 * ((row * art->height / ah) * art->width + col * art->width / aw);
+                const uint32_t rgb = p[0] << 16 | p[1] << 8 | p[2];
+                dest[col] = pixel(dim ? (rgb & 0xfcfcfc) >> 2 : rgb);
+            }
+        }
+        return true;
+    }
+#endif
     void clear(uint32_t color) { fill(0, 0, width, height, color); }
     void fill(int x, int y, int w, int h, uint32_t color) {
         if (x < 0 || y < 0 || w <= 0 || h <= 0 || x > width - w || y > height - h) return;
@@ -81,14 +99,15 @@ struct App {
     rb::tv::Session session{};
     rb::tv::Request request{};
     rb::tv::Answer answer{};
-    bool library_job = false;
+    bool library_job = false, art_job = false;
 
 #endif
     std::atomic<bool> completed{false};
     static void* check_server(void* arg) noexcept {
         auto& app = *static_cast<App*>(arg);
 #ifdef RB_PS_LIBRARY
-        if (app.library_job) app.answer = app.session.perform(app.request);
+        if (app.art_job) rb::art::cache.fetch(app.session);
+        else if (app.library_job) app.answer = app.session.perform(app.request);
         else
 #endif
             app.reply = heartbeat(app.target);
@@ -98,7 +117,12 @@ struct App {
     void update_network([[maybe_unused]] unsigned now) {
         if (completed.exchange(false, std::memory_order_acquire)) {
 #ifdef RB_PS_LIBRARY
-            if (library_job) {
+            if (art_job) {
+                rb::art::cache.publish();
+                art_job = false;
+            } else if (library_job) {
+                if (request.action == rb::tv::Action::Shelves || request.action == rb::tv::Action::Disconnect)
+                    rb::art::cache.clear();
                 browser.accept(answer, now);
                 answer = {};
             } else
@@ -107,10 +131,15 @@ struct App {
             dirty = true;
         }
 #ifdef RB_PS_LIBRARY
+        if (art_job) return;
         if (browser.tick(now)) dirty = true;
         if (browser.active()) {
-            if (!browser.take(request, now)) return;
-            library_job = true;
+            if (browser.take(request, now)) library_job = true;
+            else {
+                if (browser.busy() || !focused || !rb::art::cache.next(browser.view())) return;
+                library_job = false;
+                art_job = true;
+            }
         } else {
             if (!screens.take_check(target)) return;
             library_job = false;
@@ -121,7 +150,11 @@ struct App {
         pthread_t thread{};
         if (pthread_create(&thread, nullptr, check_server, this) == 0) pthread_detach(thread);
 #ifdef RB_PS_LIBRARY
-        else if (library_job) browser.worker_failed();
+        else if (art_job) {
+            rb::art::cache.slots[rb::art::cache.slot].width = 0;
+            rb::art::cache.publish();
+            art_job = false;
+        } else if (library_job) browser.worker_failed();
 #endif
         else screens.checked({CheckState::Unavailable});
         dirty = true;

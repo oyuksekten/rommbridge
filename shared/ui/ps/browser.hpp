@@ -43,7 +43,7 @@ struct Shelf {
     std::string_view icon;
 };
 struct Entry {
-    int id = 0;
+    int id = 0, artPlatform = 0;
     Label<192> name;
     Label<40> size;
     Label<8> console;
