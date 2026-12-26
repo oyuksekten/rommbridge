@@ -12,6 +12,7 @@ struct Page {
     std::vector<Row> rows;
     size_t cursor = 0, first = 0;  // in rows; first: of those in the View
     size_t shown = rowsShown;      // the most rows in the View
+    size_t answers = 0;            // the last rows, which the View has together when the cursor is on one of them
     std::string detail = {};       // as in View; only on a PSP and in pages of own_page.hpp
 };
 

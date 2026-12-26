@@ -35,7 +35,8 @@ inline constexpr int rowPadding = 8, tickWidth = 40;
 RowText lay_out(const Measure&, const rb::Row&, int width);
 
 // The first row to draw, so that the cursor's row can be seen and the list moves as little as possible. `before`: the last result.
-int first_row(const std::vector<rb::Row>& rows, const std::vector<int>& heights, int cursor, int before, int area);
+// answers: so many of the last rows are shown together when the cursor is on one of them.
+int first_row(const std::vector<rb::Row>& rows, const std::vector<int>& heights, int cursor, int before, int area, int answers = 0);
 // firstRow, which counts from the first row of the View, when that is another one of the whole list than before.
 int row_after_sliding(int firstRow, int before, int now);
 // How many rows fit from `first` on.
@@ -132,6 +133,7 @@ struct RoomText {
     std::vector<std::string> note;
     int height = 0;  // of the box
 };
+// A name that is too long is cut in the middle, because files of one game often differ only at the end.
 RoomText lay_out_room(const Measure&, const rb::Row&);
 inline constexpr int roomGap = 8;  // below each box
 inline constexpr int roomRowsBottom = 556, spaceText = 564;

@@ -768,7 +768,7 @@ void making_room(Preview& preview) {
     const std::string server = "https://";
     {
         Ps3 ps3;
-        set_up_room(ps3, 22 * MB / 10);
+        set_up_room(ps3, 32 * MB / 10);
         put_all(ps3);
         ps3.open_platform("PlayStation 3").press(Key::Ok).app->key(Key::Ok);
         ps3.app->work(Worker::Jobs);  // the look at the game's own place
@@ -785,7 +785,7 @@ void making_room(Preview& preview) {
     }
     {
         Ps3 ps3;  // a server that is away, long names and many files
-        set_up_room(ps3, 22 * MB / 10);
+        set_up_room(ps3, 32 * MB / 10);
         put_all(ps3);
         ps3.site.games[0].name = longName;
         ps3.start();
@@ -808,11 +808,37 @@ void making_room(Preview& preview) {
     }
     {
         Ps3 ps3;
-        set_up_room(ps3, 22 * MB / 10);
+        set_up_room(ps3, 32 * MB / 10);
         std::erase_if(ps3.files.files, [](const auto& file) { return has(file.first, "/dev_hdd0/ROMS/"); });
         open(ps3);
         CHECK(ps3.view().kind == Kind::Room && ps3.view().rows.empty() && !ps3.view().waiting);
         preview.draw("room-empty", ps3);
+    }
+    {
+        Ps3 ps3;  // twelve that would be gone for good, some with long names
+        set_up_room(ps3, 32 * MB / 10);
+        for (int i = 10; i < 22; ++i)
+            put_file(ps3, "/dev_hdd0/PSPISO/" + std::string(i % 3 ? "Paper Boat" : longName) + " (Europe) (Rev " + std::to_string(i) + ").iso", a_disc(MB));
+        open(ps3);
+        for (int i = 10; i < 22; ++i) ps3.go_to("(Rev " + std::to_string(i) + ")").press(Key::Ok);
+        preview.draw("room-names-that-end-differently", ps3);
+        ps3.press(Key::Select);
+        CHECK(ps3.view().title == "Delete 12 files?");
+        preview.draw("room-question-many", ps3);
+        preview.draw("room-question-many-yes", ps3.press(Key::Down));
+    }
+    {
+        Ps3 ps3;  // a zip that isn't here yet
+        set_up_room(ps3, 25 * MB / 10);
+        put_all(ps3);
+        ps3.site.platforms = R"([{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":1}])";
+        ps3.site.games = {{1, "Amber Road", "snes", {{11, "Amber Road.zip", 26 * MB / 10}}}};
+        ps3.start().open_platform("Super Nintendo").press({Key::Ok, Key::Ok});
+        CHECK(ps3.view().kind == Kind::Room);
+        for (const char* name : {"Stone Valley", "Brick Harbor", "River Kings"}) ps3.go_to(name).press(Key::Ok);
+        CHECK(ps3.view().space && ps3.view().space->state == "Probably enough space");
+        preview.draw("room-probably-enough", ps3);
+        preview.draw("room-question-estimated", ps3.press(Key::Select));
     }
     Ps3 ps3;  // several games
     set_up_room(ps3, 6 * MB);

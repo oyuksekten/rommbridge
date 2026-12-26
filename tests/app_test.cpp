@@ -1,4 +1,5 @@
 #include "app_tools.hpp"
+#include "../core/source/making_room.hpp"
 #include "../core/source/queue_file.hpp"
 #include "ps3_games.hpp"
 #include "short_memory.hpp"
@@ -5294,28 +5295,35 @@ const std::string stone = "/dev_hdd0/PS3ISO/Stone Valley.iso", river = "/dev_hdd
 const std::string brick = "/dev_hdd0/packages/Brick Harbor.pkg", lost = "/dev_hdd0/packages/Lost Lake.pkg", ironTide = "/dev_hdd0/PS3ISO/Iron Tide.iso";
 const std::string again = "Can be downloaded again.", goneForGood = "Not in RomM: it would be gone for good.", notKnown = "It isn't known whether RomM has it.";
 
-// Files that may go, and so little free space that Iron Tide (200000 bytes) doesn't fit.
+// Files that may go, and so little free space that Iron Tide (6400000 bytes) doesn't fit.
 struct Crowded : Ps3 {
-    Crowded() {
+    // small: for a test that needs hundreds of them. Then Iron Tide has 100000 bytes, and both discs are needed on the page.
+    explicit Crowded(bool small = false) {
         site.platforms = R"([{"id":1,"slug":"ps3","name":"PlayStation 3","rom_count":4},{"id":11,"slug":"nds","name":"Nintendo DS","rom_count":1},
             {"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":1},{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":2}])";
-        site.games = {{1, "Iron Tide", "ps3", {{10, "Iron Tide.iso", 200000}}},
-                      {2, "Lost Lake", "ps3", {{20, "Lost Lake.pkg", 65000}}},
-                      {3, "Stone Valley", "ps3", {{30, "Stone Valley.iso", 120000}}},
-                      {4, "Cloud Courier", "nds", {{40, "Cloud Courier.nds", 3000}}},
-                      {5, "Other", "psp", {{50, "Other.iso", 90000}}},
-                      {6, "Amber Road", "snes", {{60, "Amber Road.sfc", 100000}}}};
+        site.games = {{1, "Iron Tide", "ps3", {{10, "Iron Tide.iso", small ? 100000ull : 6400000ull}}},
+                      {2, "Lost Lake", "ps3", {{20, "Lost Lake.pkg", 2080000}}},
+                      {3, "Stone Valley", "ps3", {{30, "Stone Valley.iso", 3840000}}},
+                      {4, "Cloud Courier", "nds", {{40, "Cloud Courier.nds", 96000}}},
+                      {5, "Other", "psp", {{50, "Other.iso", 2880000}}},
+                      {6, "Amber Road", "snes", {{60, "Amber Road.sfc", 3200000}}}};
         serve();
+        for (const Game& game : small ? std::vector<Game>{} : site.games) {  // serve leaves out what is as large as these
+            static std::map<int, std::string> made;
+            std::string& content = made[game.id];
+            if (content.empty()) content = bytes(game.files[0].size, game.files[0].id);
+            serve_as(game, content);
+        }
         files.files[data + "/reminded.txt"] = {"1", 1, true};
-        put(stone, a_disc(120000));
-        put(river, a_disc(110000));
-        put(brick, a_package({.size = 64000}));
-        put(lost, a_package({.id = "UP9999-BLUS00002_00-MADEUPGAME000002", .size = 65000}));
-        put(cloud, std::string(3000, 'n'));
+        put(stone, a_disc(small ? 640000 : 3840000));
+        put(river, a_disc(small ? 600000 : 3520000));
+        put(brick, a_package({.size = small ? size_t{64000} : size_t{2048000}}));
+        put(lost, a_package({.id = "UP9999-BLUS00002_00-MADEUPGAME000002", .size = small ? size_t{65000} : size_t{2080000}}));
+        put(cloud, std::string(96000, 'n'));
         put("/dev_hdd0/game/BLUS00001/PARAM.SFO", a_sfo("BLUS00001"));
         put("/dev_hdd0/game/BLUS00001/USRDIR/EBOOT.BIN", "program");
         Ps3::start();  // so that its own files are there
-        files.space = rb::spareBytes + 50000;
+        files.space = rb::spareBytes + (small ? 50000 : 1600000);
     }
     Crowded& start() { return Ps3::start(), *this; }
     Crowded& settle() { return Ps3::settle(), *this; }
@@ -5351,8 +5359,8 @@ struct Crowded : Ps3 {
             if (row.tick == rb::Tick::On) names.push_back(row.text);
         return names;
     }
-    // What downloads of so many bytes need besides what is free, with 32 KB for what the app writes itself.
-    std::string more(uint64_t bytes) const { return rb::size_text(rb::spareBytes + 32768 + bytes - files.space); }
+    // What downloads of so many bytes need besides what is free, with some for what the app writes itself.
+    std::string more(uint64_t bytes) const { return rb::size_text(rb::spareBytes + rb::ownFileBytes + bytes - files.space); }
     // Yes to the open question.
     Crowded& agree() {
         go_to("Delete and download").press(Key::Ok);
@@ -5373,16 +5381,16 @@ std::string kb(uint64_t bytes) { return rb::size_text(bytes); }
 TEST(offered_when_it_doesnt_fit) {
     Crowded ps3;
     const View view = ps3.to_room().view();
-    CHECK(view.title == "Make room" && view.detail == "Iron Tide needs " + ps3.more(200000) + " more" && !view.waiting);
+    CHECK(view.title == "Make room" && view.detail == "Iron Tide needs " + ps3.more(6400000) + " more" && !view.waiting);
     CHECK(view.message == "Tick what may be deleted. It goes only when a download needs the space.");
-    CHECK(view.rows.size() == 5 && view.rows.at(0).text == "Stone Valley.iso" && view.rows.at(0).detail == kb(120000));
+    CHECK(view.rows.size() == 5 && view.rows.at(0).text == "Stone Valley.iso" && view.rows.at(0).detail == kb(3840000));
     CHECK(label(view, Key::Ok) == "Tick" && label(view, Key::Select) == "Continue" && label(view, Key::Back) == "Back" && view.keys.size() == 3);
     CHECK(view.bar == "1 GB free" && view.menu.size() == 3 && view.menu.at(static_cast<size_t>(view.place)).text == "Downloads");
     CHECK(ps3.downloads.fetches.empty() && !ps3.holds(queueFile));
     ps3.press(Key::Back);
     CHECK(ps3.view().title == "Iron Tide" && ps3.view().kind == Kind::Game && !ps3.holds(queueFile));
     // And not when it fits.
-    ps3.files.space += 150000;
+    ps3.files.space += 4800000;
     ps3.press(Key::Ok);
     CHECK(ps3.view().kind == Kind::Downloads && ps3.view().rows.size() == 1);
 }
@@ -5392,7 +5400,7 @@ TEST(nothing_ticked_at_first) {
     ps3.to_room();
     for (const Row& row : ps3.view().rows) CHECK(row.tick == rb::Tick::Off);
     CHECK(ps3.view().space && ps3.view().space->percent == 0 && !ps3.view().space->enough);
-    CHECK(ps3.view().space && ps3.view().space->ticked == "0 B ticked" && ps3.view().space->state == ps3.more(200000) + " more needed");
+    CHECK(ps3.view().space && ps3.view().space->ticked == "0 B ticked" && ps3.view().space->state == ps3.more(6400000) + " more needed");
     // Neither when it is opened again.
     ps3.tick({stone}).press({Key::Back, Key::Ok});
     CHECK(ps3.view().kind == Kind::Room && ps3.ticked().empty());
@@ -5400,7 +5408,7 @@ TEST(nothing_ticked_at_first) {
 
 TEST(words) {
     Crowded ps3;
-    ps3.put("/dev_hdd0/PSXISO/Old Fort.iso", a_disc(70000));
+    ps3.put("/dev_hdd0/PSXISO/Old Fort.iso", a_disc(2240000));
     ps3.to_room();
     CHECK(ps3.text(brick) == "Package of an installed game. The game stays. The package isn't in RomM.");
     CHECK(ps3.text(lost) == "Package, not installed. " + again);
@@ -5409,7 +5417,7 @@ TEST(words) {
     CHECK(ps3.text("Old Fort.iso") == "PlayStation disc image. " + goneForGood);
     CHECK(ps3.text(cloud) == "Nintendo DS game. " + again);
     CHECK(row(ps3.view(), "River").tone == rb::Tone::Warning && row(ps3.view(), "Stone").tone == rb::Tone::Plain);
-    ps3.site.games.push_back({7, "Brick Harbor", "ps3", {{70, "Brick Harbor.pkg", 64000}}});
+    ps3.site.games.push_back({7, "Brick Harbor", "ps3", {{70, "Brick Harbor.pkg", 2048000}}});
     ps3.start().to_room();
     CHECK(ps3.text(brick) == "Package of an installed game. The game stays." && row(ps3.view(), "Brick").tone == rb::Tone::Plain);
 }
@@ -5417,11 +5425,11 @@ TEST(words) {
 TEST(continue_needs_enough) {
     Crowded ps3;
     ps3.to_room().press(Key::Select);
-    CHECK(ps3.view().kind == Kind::Room && has(ps3.view().message, "Tick " + ps3.more(200000) + " more to continue."));
+    CHECK(ps3.view().kind == Kind::Room && has(ps3.view().message, "Tick " + ps3.more(6400000) + " more to continue."));
     ps3.tick({stone});
-    CHECK(!has(ps3.view().message, "to continue") && ps3.view().space->ticked == kb(120000) + " ticked" && ps3.view().space->percent == 65);
+    CHECK(!has(ps3.view().message, "to continue") && ps3.view().space->ticked == kb(3840000) + " ticked" && ps3.view().space->percent == 65);
     ps3.press(Key::Select);
-    CHECK(ps3.view().kind == Kind::Room && has(ps3.view().message, "Tick " + ps3.more(80000) + " more to continue."));
+    CHECK(ps3.view().kind == Kind::Room && has(ps3.view().message, "Tick " + ps3.more(2560000) + " more to continue."));
     CHECK(!ps3.holds(queueFile) && ps3.all_there());
     ps3.tick({river});
     CHECK(ps3.view().space->enough && ps3.view().space->state == "Enough space" && ps3.view().space->percent == 100);
@@ -5433,7 +5441,7 @@ TEST(question_names_number_size_and_what_is_gone_for_good) {
     Crowded ps3;
     ps3.to_room().tick({stone, river, lost}).press(Key::Select);
     const View view = ps3.view();
-    CHECK(view.title == "Delete 3 files?" && has(view.message, "3 files, " + kb(295000)) && has(view.message, "can't be undone"));
+    CHECK(view.title == "Delete 3 files?" && has(view.message, "3 files, " + kb(9440000)) && has(view.message, "can't be undone"));
     const std::string text = all_text(view);
     CHECK(has(text, "gone for good") && has(text, "River Kings.iso") && !has(text, "Stone Valley") && !has(text, "Lost Lake") && !has(text, "known"));
     CHECK(ps3.chosen() == "Go back" && view.rows.back().text == "Delete and download");
@@ -5441,15 +5449,110 @@ TEST(question_names_number_size_and_what_is_gone_for_good) {
     ps3.press(Key::Ok).tick({river, lost, brick}).press(Key::Select);
     CHECK(ps3.view().title == "Delete 2 files?" && has(all_text(ps3.view()), "Brick Harbor.pkg"));
     Crowded other;
-    other.files.space += 80000;
+    other.files.space += 2560000;
     other.to_room().tick({stone}).press(Key::Select);
-    CHECK(other.view().title == "Delete Stone Valley.iso?" && has(other.view().message, "1 file, " + kb(120000)));
+    CHECK(other.view().title == "Delete Stone Valley.iso?" && has(other.view().message, "1 file, " + kb(3840000)));
     CHECK(!has(all_text(other.view()), "gone for good") && other.view().rows.size() == 2);
+}
+
+TEST(the_first_view_of_a_question_warns) {
+    // More files than fit below each other: the message says it, and both answers are there.
+    for (const bool away : {false, true}) {
+        Crowded ps3;
+        for (int i = 10; i < 22; ++i) ps3.put("/dev_hdd0/PSPISO/Game " + std::to_string(i) + ".iso", a_disc(1600000));
+        ps3.start().to_page();
+        if (away) ps3.site.nets["https://"] = rb::Net::Offline;
+        ps3.press(Key::Ok);
+        for (int i = 10; i < 22; ++i) ps3.tick({"Game " + std::to_string(i)});
+        const View view = ps3.press(Key::Select).view();
+        CHECK(view.title == "Delete 12 files?");
+        CHECK(has(view.message, away ? "12 aren't known to be in RomM and may be gone for good." : "12 aren't in RomM and would be gone for good."));
+        CHECK(!has(view.message, away ? "would be gone" : "may be gone"));
+        CHECK(ps3.chosen() == "Go back" && view.rows.back().text == "Delete and download");
+    }
+    const auto message = [](std::initializer_list<std::string> ticks) {
+        Crowded ps3;
+        ps3.files.space += 4480000;
+        return ps3.to_room().tick(ticks).press(Key::Select).view().message;
+    };
+    CHECK(has(message({river}), " It isn't in RomM and would be gone for good."));
+    CHECK(has(message({river, stone}), " 1 isn't in RomM and would be gone for good."));
+    CHECK(!has(message({stone, lost}), "gone for good"));
+    Crowded ps3;
+    ps3.files.space += 4480000;
+    ps3.start().to_page();
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    ps3.press(Key::Ok).tick({river}).press(Key::Select);
+    CHECK(has(ps3.view().message, " It isn't known to be in RomM and may be gone for good."));
+}
+
+TEST(what_comes_while_the_question_is_open_changes_nothing) {
+    const std::string other = "/dev_hdd0/PSPISO/New.iso";
+    for (const auto& [server, looks] : {std::pair{true, false}, {true, true}, {false, false}, {false, true}}) {
+        Crowded ps3;
+        if (!server) {  // a download that ends meanwhile, so the drive is looked at again
+            ps3.files.space += 3200000;
+            ps3.start().to_page("Super Nintendo", "Amber Road").press(Key::Ok);
+            CHECK(ps3.view().kind == Kind::Downloads);
+            ps3.press({Key::Back, Key::Back, Key::Back}).to_page();
+        } else {
+            ps3.start().to_page();
+        }
+        if (server) ps3.site.nets["https://"] = rb::Net::Offline;
+        ps3.press(Key::Ok).tick({stone, river}).press(Key::Select);
+        const View asked = ps3.view();
+        CHECK(asked.title == "Delete 2 files?");
+        ps3.put(other, a_disc(1600000));
+        ps3.site.nets.clear();
+        if (server) ps3.pass(12);
+        else ps3.download().pass(3);
+        CHECK(ps3.view().title == asked.title && ps3.view().message == asked.message && ps3.view().rows == asked.rows && ps3.chosen() == "Go back");
+        if (looks) {  // the page below has changed
+            ps3.press(Key::Back);
+            CHECK(ps3.view().kind == Kind::Room && has(all_text(ps3.view()), server ? again : "New.iso"));
+            ps3.press(Key::Select);
+        }
+        ps3.agree().press(Key::Select).download();  // all paused, so that the ticks are only saved
+        for (const std::string& path : {stone, river, brick, lost, cloud, other}) CHECK(ps3.in_queue(path) == (path == stone || path == river));
+        CHECK(ps3.all_there());
+    }
+    // It comes, and yes follows without another look at the page. What was agreed to before stays agreed to.
+    Crowded ps3;
+    ps3.to_room().tick({stone, lost}).press(Key::Select).agree();
+    ps3.press({Key::Downloads, Key::Back, Key::Back}).to_page("Super Nintendo", "Amber Road");
+    ps3.clock += 4000;
+    ps3.app->tick();
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    ps3.press(Key::Ok).tick({river, brick}).press(Key::Select);
+    ps3.put(other, a_disc(1600000));
+    ps3.site.nets.clear();
+    ps3.pass(12);
+    CHECK(ps3.view().title == "Delete 3 files?");
+    ps3.agree().press(Key::Select).download();
+    for (const std::string& path : {stone, river, brick, lost, cloud, other}) CHECK(ps3.in_queue(path) == (path != cloud && path != other));
+}
+
+TEST(enough_space_counts_the_queues_own_list) {
+    // Hundreds of files, and just enough ticked.
+    Crowded ps3;
+    Game& game = ps3.site.games.at(0);
+    game.files.clear();
+    uint64_t bytes = 0;
+    for (int i = 0; i < 500; ++i) {
+        game.files.push_back({1000 + i, "Iron Tide, a part with a rather long name of its own, as sets of packages have, " + std::to_string(i) + ".pkg", 20000});
+        bytes += 20000;
+    }
+    ps3.serve();
+    ps3.files.space = rb::spareBytes + rb::ownFileBytes + bytes - 3840000 - 3520000;
+    ps3.start().to_room().tick({stone, river});
+    CHECK(ps3.view().space->enough);
+    ps3.press(Key::Select).agree().download();
+    CHECK(!ps3.holds(stone) && !ps3.holds(river) && !has(all_text(ps3.view()), "Not enough space"));
 }
 
 TEST(all_that_is_gone_for_good_can_be_read) {
     Crowded ps3;
-    for (int i = 10; i < 40; ++i) ps3.put("/dev_hdd0/PSPISO/Game " + std::to_string(i) + ".iso", a_disc(50000));
+    for (int i = 10; i < 40; ++i) ps3.put("/dev_hdd0/PSPISO/Game " + std::to_string(i) + ".iso", a_disc(1600000));
     ps3.to_room();
     for (int i = 10; i < 40; ++i) ps3.tick({"Game " + std::to_string(i)});
     ps3.press(Key::Select);
@@ -5498,7 +5601,7 @@ TEST(these_fit_still_works) {
         Crowded ps3;
         ps3.files.files.erase(stone);
         ps3.files.files.erase(lost);
-        ps3.files.space += 140000;
+        ps3.files.space += 4480000;
         chosen(ps3);
         const std::string text = all_text(ps3.view());
         CHECK(text.find("Iron Tide", text.find("Not enough space")) < text.find("These fit"));
@@ -5512,14 +5615,14 @@ TEST(these_fit_still_works) {
     Crowded ps3;
     ps3.files.files.erase(stone);
     ps3.files.files.erase(lost);
-    ps3.files.space += 140000;
+    ps3.files.space += 4480000;
     chosen(ps3);
     ps3.go_to("Make room").press(Key::Ok);
-    CHECK(ps3.view().kind == Kind::Room && ps3.view().detail == "3 games need " + ps3.more(385000) + " more");
+    CHECK(ps3.view().kind == Kind::Room && ps3.view().detail == "3 games need " + ps3.more(12320000) + " more");
     ps3.press(Key::Back);
     CHECK(ps3.view().title == "Ready to download");
     ps3.go_to("Make room").press(Key::Ok);
-    ps3.put("/dev_hdd0/PSPISO/Big.iso", a_disc(150000));
+    ps3.put("/dev_hdd0/PSPISO/Big.iso", a_disc(4800000));
     ps3.press({Key::Back, Key::Ok}).tick({"Big.iso", river}).press(Key::Select).agree();
     CHECK(ps3.view().kind == Kind::Downloads && ps3.view().rows.size() == 3);
     ps3.download().download();
@@ -5569,21 +5672,21 @@ TEST(what_is_ticked_goes_after_yes_only) {
 TEST(a_file_that_was_replaced_meanwhile_stays) {
     Crowded ps3;
     ps3.to_room().tick({stone, river}).press(Key::Select);
-    ps3.put(stone, a_disc(120001));
+    ps3.put(stone, a_disc(3840001));
     ps3.agree().download();
     CHECK(ps3.all_there() && !ps3.holds(ironTide) && has(all_text(ps3.view()), "Not enough space"));
 }
 
 TEST(a_package_goes_and_its_game_stays) {
     Crowded ps3;
-    ps3.files.space += 130000;
+    ps3.files.space += 4160000;
     ps3.to_room().tick({brick}).press(Key::Select).agree().download();
     CHECK(ps3.holds(ironTide) && !ps3.holds(brick) && ps3.holds("/dev_hdd0/game/BLUS00001/USRDIR/EBOOT.BIN"));
 }
 
 TEST(the_page_is_there_at_once_and_leaving_it_stops_the_look) {
     Crowded ps3;
-    for (int i = 10; i < 60; ++i) ps3.put("/dev_hdd0/PSPISO/Game " + std::to_string(i) + ".iso", a_disc(40000));
+    for (int i = 10; i < 60; ++i) ps3.put("/dev_hdd0/PSPISO/Game " + std::to_string(i) + ".iso", a_disc(1280000));
     ps3.start().to_page();
     int looks = 0;
     ps3.files.before = [&](std::string_view call, const std::string& path) {
@@ -5655,10 +5758,10 @@ TEST(earlier_ticks_are_shown_and_counted_once) {
     Crowded ps3;
     ps3.to_room().tick({stone, lost}).press(Key::Select).agree();
     ps3.press({Key::Downloads, Key::Back, Key::Back}).to_page("Super Nintendo", "Amber Road").press(Key::Ok);
-    // Both downloads: 300000, and 50000 are free.
-    CHECK(ps3.view().kind == Kind::Room && ps3.view().detail == "Your downloads need " + ps3.more(300000) + " more");
+    // Both downloads: 9600000, and 1600000 are free.
+    CHECK(ps3.view().kind == Kind::Room && ps3.view().detail == "Your downloads need " + ps3.more(9600000) + " more");
     CHECK((ps3.ticked() == std::vector<std::string>{"Stone Valley.iso", "Lost Lake.pkg"}));
-    CHECK(ps3.view().space->ticked == kb(185000) + " ticked" && !ps3.view().space->enough);
+    CHECK(ps3.view().space->ticked == kb(5920000) + " ticked" && !ps3.view().space->enough);
     ps3.tick({river}).press(Key::Select).agree().download().download();
     CHECK(ps3.view().detail == "2 ready" && !ps3.holds(stone) && !ps3.holds(lost) && !ps3.holds(river) && ps3.holds(brick));
 }
@@ -5700,14 +5803,14 @@ TEST(a_download_deletes_while_the_page_is_open) {
     CHECK(ps3.ticked().size() == 2);
     ps3.download().pass(3);
     CHECK(ps3.view().kind == Kind::Room && !has(all_text(ps3.view()), "Stone Valley") && ps3.ticked().empty());
-    CHECK(ps3.view().detail == "Amber Road needs " + ps3.more(100000) + " more");
+    CHECK(ps3.view().detail == "Amber Road needs " + ps3.more(3200000) + " more");
 }
 
 // What the server had when it was ticked can be gone from there by now, so that tick ends with the app.
 TEST(back_to_the_page_after_a_restart) {
     for (const bool card : {false, true}) {
         Crowded ps3;
-        ps3.files.space += 130000;
+        ps3.files.space += 4160000;
         ps3.to_room().tick({lost}).press(Key::Select).agree();
         ps3.press(Key::Ok).download();  // paused, and saved
         CHECK(ps3.in_queue(lost));
@@ -5716,7 +5819,7 @@ TEST(back_to_the_page_after_a_restart) {
         CHECK(ps3.view().kind == Kind::Downloads && has(all_text(ps3.view()), "Not enough space"));
         if (card) ps3.press(Key::Search).go_to("Try again").press(Key::Ok);
         else ps3.press(Key::Ok);
-        CHECK(ps3.view().kind == Kind::Room && ps3.view().detail == "Iron Tide needs " + ps3.more(200000) + " more" && ps3.ticked().empty());
+        CHECK(ps3.view().kind == Kind::Room && ps3.view().detail == "Iron Tide needs " + ps3.more(6400000) + " more" && ps3.ticked().empty());
         ps3.tick({lost}).press(Key::Select).agree();
         CHECK(ps3.view().kind == Kind::Downloads && ps3.view().rows.size() == 1);
         ps3.download();
@@ -5726,7 +5829,7 @@ TEST(back_to_the_page_after_a_restart) {
 
 TEST(what_is_in_a_zip_counts) {
     Crowded ps3;
-    const std::string zip = zip_of({{"Amber Road.sfc", std::string(200000, 'g'), 8}});
+    const std::string zip = zip_of({{"Amber Road.sfc", std::string(6400000, 'g'), 8}});
     ps3.site.games.at(5).files = {{60, "Amber Road.zip", zip.size()}};
     ps3.serve_as(ps3.site.games.at(5), zip);
     ps3.files.space = rb::spareBytes + zip.size() - 1;
@@ -5735,15 +5838,25 @@ TEST(what_is_in_a_zip_counts) {
     CHECK(ps3.view().kind == Kind::Room && has(ps3.view().message, "estimated"));
     CHECK(ps3.view().detail == "Amber Road needs " + ps3.more(3 * zip.size()) + " more");
     ps3.press(Key::Back);
+    // So it is never sure that a tick is enough, and the question says so too.
+    ps3.press(Key::Ok);
+    ps3.tick({stone});
+    CHECK(ps3.view().space->state == "Probably enough space" && !ps3.view().space->enough && !has(all_text(ps3.view()), "Enough space"));
+    ps3.press(Key::Select);
+    CHECK(ps3.view().title == "Delete Stone Valley.iso?" && has(ps3.view().message, "only an estimate") && has(ps3.view().message, "tick more later"));
+    ps3.press({Key::Back, Key::Back});
     // Once it is here its list says how much.
-    ps3.files.space = rb::spareBytes + 50000 + zip.size();
+    ps3.files.space = rb::spareBytes + 1600000 + zip.size();
     ps3.press(Key::Ok).download();
     CHECK(has(all_text(ps3.view()), "Not enough space"));
     ps3.press(Key::Ok);
-    CHECK(ps3.view().kind == Kind::Room && ps3.view().detail == "Amber Road needs " + ps3.more(200000) + " more" && !has(ps3.view().message, "estimated"));
+    CHECK(ps3.view().kind == Kind::Room && ps3.view().detail == "Amber Road needs " + ps3.more(6400000) + " more" && !has(ps3.view().message, "estimated"));
     ps3.tick({stone}).press(Key::Select);
     CHECK(ps3.view().kind == Kind::Room);
-    ps3.tick({river}).press(Key::Select).agree().download();
+    ps3.tick({river});
+    CHECK(ps3.view().space->state == "Enough space" && ps3.view().space->enough);
+    CHECK(!has(ps3.press(Key::Select).view().message, "estimate"));
+    ps3.agree().download();
     CHECK(ps3.view().detail == "1 ready" && ps3.holds("/dev_hdd0/ROMS/snes/Amber Road.sfc") && !ps3.holds(stone) && !ps3.holds(river));
 }
 
@@ -5762,7 +5875,7 @@ TEST(short_memory_while_making_room) {
         bool done = false;
         int failures = 0;
         for (int good = 0; good < 6000 && !done; good += good < 300 ? 1 : 7) {
-            Crowded ps3;
+            Crowded ps3(true);
             ps3.start().to_page();
             if (step > 0) ps3.press(Key::Ok);
             if (step > 1) ps3.tick({stone, river});
@@ -5784,16 +5897,16 @@ TEST(short_memory_while_making_room) {
             if (step == 1 && ps3.view().kind == Kind::Room) {
                 // What is ticked is what the player sees.
                 const bool ticked = !ps3.ticked().empty();
-                CHECK(ps3.view().space->ticked == kb(ticked ? 120000 : 0) + " ticked");
+                CHECK(ps3.view().space->ticked == kb(ticked ? 640000 : 0) + " ticked");
             }
             if (step < 3) {
                 ps3.download();
                 CHECK(ps3.all_there() && !ps3.holds(ironTide) && !ps3.in_queue(stone));
                 if (step == 0 && ps3.view().kind == Kind::Room) ps3.press(Key::Back);
             } else {
-                // The game and the ticks came to the queue together, or not at all.
+                // One disc is enough for the queue. The game and the ticks came to the queue together, or not at all.
                 ps3.download();
-                CHECK(ps3.holds(ironTide) ? !ps3.holds(stone) && !ps3.holds(river) && ps3.holds(brick) : ps3.all_there());
+                CHECK(ps3.holds(ironTide) ? !ps3.holds(stone) && ps3.holds(river) && ps3.holds(brick) : ps3.all_there());
                 CHECK(ps3.holds(ironTide) || !ps3.in_queue(stone));
             }
             if (check::failed) {

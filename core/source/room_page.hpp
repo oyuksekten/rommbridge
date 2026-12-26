@@ -55,7 +55,11 @@ struct DeleteQuestion {
     // that the player can look through them.
     std::vector<Row> rows;
 };
+#ifdef RB_PSP
 DeleteQuestion question_about(const RoomPlan&);
+#else
+DeleteQuestion question_about(const RoomPlan&, bool guessed);  // guessed: as in RoomNow
+#endif
 
 class RoomPage final : public OwnPage {
 public:
@@ -91,6 +95,7 @@ private:
     void list();
 #else
     static std::string note_for(const RoomNow&);
+    bool guessed_ = false;  // as in RoomNow
 #endif
 
     RoomWish wish_;

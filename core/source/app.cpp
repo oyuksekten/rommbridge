@@ -56,9 +56,6 @@ constexpr uint64_t checkSeconds = 3;    // so long the speed of a check says too
 constexpr int stallSeconds = 10;        // without a byte
 constexpr uint64_t shortGap = 3;      // seconds. Bytes that come further apart mean that the network stalled
 constexpr uint64_t sureSeconds = 3;     // so long a download takes at least until its speed says something about the next ones
-#ifndef RB_PSP
-constexpr uint64_t ownFileBytes = 32 << 10;  // what the queue's list can take before the download needs the space
-#endif
 constexpr uint64_t serverSeconds = 10;  // between two tries to get the server's games for making room
 
 static_assert(gamesShown == coverShape.shown && listShape.shown <= gamesShown);
@@ -1259,7 +1256,10 @@ private:
     void ask(std::string title, std::string message, Answers answers, std::string detail = "", std::vector<Row> facts = {}) {
         Page fresh{std::move(title), std::move(message), {}};
         if (!sideMenu && std::ranges::any_of(facts, takes_cursor)) fresh.shown = namesShown;
-        if (sideMenu) fresh.cursor = facts.size();  // on the first answer, also below rows that take the cursor
+        if (sideMenu) {
+            fresh.cursor = facts.size();  // on the first answer, also below rows that take the cursor
+            fresh.answers = answers.size();
+        }
         for (const auto& [text, action] : answers) facts.push_back({.text = text, .kind = sideMenu ? RowKind::Plain : RowKind::Button});
         set_rows(fresh, std::move(facts));
         fresh.detail = std::move(detail);
@@ -2741,7 +2741,18 @@ private:
     void open_room(const Offer& offer, bool) {
         const RoomWish& wish = *offer.wish();
         auto shown = std::make_unique<RoomPage>(
-            wish, RoomNow{}, [this](DeleteQuestion question, std::function<void()> yes) { ask_to_delete(std::move(question), std::move(yes)); },
+            wish, RoomNow{}, [this](DeleteQuestion question, std::function<void()> yes) {
+                // Yes is for what the page showed when it asked, also when the server has answered since.
+                ask_to_delete(std::move(question), [this, known = roomKnown_, yes = std::move(yes)] {
+                    const bool now = std::exchange(roomKnown_, known);
+                    try {
+                        yes();
+                    } catch (...) {
+                        roomKnown_ = now;
+                        throw;
+                    }
+                });
+            },
             [this, origin = offer.origin, goesOn = wish.goesOn, at = wish.drive, from = offer.from, remind = offer.remind](
                 std::vector<Item> items, std::vector<Deletion> ticked) {
                 // These the page couldn't show without the server's answer. The player agreed to them before.
@@ -3431,6 +3442,7 @@ private:
             view.rows.assign(page.rows.begin() + static_cast<std::ptrdiff_t>(page.first),
                              page.rows.begin() + static_cast<std::ptrdiff_t>(end));
             view.first = static_cast<int>(page.first);
+            view.answers = static_cast<int>(page.answers);
             if (takes_cursor(page.rows[page.cursor])) view.cursor = static_cast<int>(page.cursor - page.first);
         }
         if (screen == Screen::Downloads && !page.rows.empty()) {

@@ -57,6 +57,9 @@ TEST(list_follows_the_cursor) {
     CHECK(first_row(list, heights, 4, 0, 200) == 1 && first_row(list, heights, 11, 1, 200) == 8);
     CHECK(first_row(list, heights, 9, 8, 200) == 8 && first_row(list, heights, 7, 8, 200) == 7);
     CHECK(first_row(list, heights, 5, 99, 1000) == 0 && first_row(list, heights, -1, 3, 200) == 0);
+    // Both answers of a question.
+    CHECK(first_row(list, heights, 10, 0, 200, 2) == 8 && first_row(list, heights, 9, 0, 200, 2) == 6);
+    CHECK(first_row(list, heights, 10, 0, 1000, 2) == 0 && first_row(list, heights, 11, 8, 200, 2) == 8);
     CHECK(rows_that_fit(heights, 8, 200) == 4 && rows_that_fit(heights, 10, 200) == 2);
     list[0].kind = rb::RowKind::Heading;  // the cursor can't get there, so it comes along
     CHECK(first_row(list, heights, 1, 5, 200) == 0);
@@ -304,7 +307,20 @@ TEST(files_that_may_go) {
     rb::Row row{.text = std::string(300, 'w'), .detail = "1,023 MB", .note = "Package, not installed. Can be downloaded again.", .tick = rb::Tick::Off};
     const layout::RoomText text = layout::lay_out_room(half, row);
     CHECK(place.text + half(layout::downloadNameSize, text.name) + 20 <= place.sizeEnd - half(layout::smallSize, row.detail));
-    CHECK(text.name.ends_with("\u2026") && text.note.size() == 1 && text.height >= 72);
+    CHECK(text.name.find("\u2026") != text.name.npos && text.note.size() == 1 && text.height >= 72);
+    // Names that differ only at the end still do when they are cut, and no character is cut in two.
+    for (const std::string& filler : {std::string("Paper Boat "), std::string("Cr\u00e8me \u6e2f "), std::string("\u6e2f\u6e2f\u6e2f")})
+        for (int shift = 0; shift < 4; ++shift) {
+            std::string name(static_cast<size_t>(shift), 'x');
+            while (name.size() < 150) name += filler;
+            const std::string one = layout::lay_out_room(half, {.text = name + " (Europe) (Disc 1).iso", .detail = "1,023 MB"}).name;
+            const std::string two = layout::lay_out_room(half, {.text = name + " (Europe) (Disc 2).iso", .detail = "1,023 MB"}).name;
+            CHECK(one != two && one.starts_with(name.substr(0, 10)) && one.ends_with("(Disc 1).iso") && two.ends_with("(Disc 2).iso"));
+            const size_t cut = one.find("\u2026");
+            CHECK(cut != one.npos && name.starts_with(one.substr(0, cut)) && (one[cut + 3] & 0xC0) != 0x80 && (name[cut] & 0xC0) != 0x80);
+            CHECK(place.text + half(layout::downloadNameSize, one) + 20 <= place.sizeEnd - half(layout::smallSize, "1,023 MB"));
+        }
+    CHECK(layout::lay_out_room(half, {.text = "Short.iso", .detail = "1 MB"}).name == "Short.iso");
     row.note += " " + std::string(40, 'a') + " " + std::string(40, 'b');
     const layout::RoomText two = layout::lay_out_room(half, row);
     CHECK(two.note.size() == 2 && two.height == text.height + layout::smallLine);

@@ -551,7 +551,7 @@ void Shell::draw_list(int x, int y, int width) {
             keep(layout::lay_out(measure, row, width));
         }
     }
-    firstRow_ = layout::first_row(view_.rows, heights, view_.cursor, firstRow_, area);
+    firstRow_ = layout::first_row(view_.rows, heights, view_.cursor, firstRow_, area, view_.answers);
     const int shown = layout::rows_that_fit(heights, firstRow_, area);
     draw_scroll_bar(layout::right + (downloads ? 8 : 26), y, area, view_.first + firstRow_, shown, view_.total);
     for (int i = firstRow_; i < firstRow_ + shown; ++i) {
@@ -621,7 +621,8 @@ void Shell::draw_room() {
     line(layout::mainLeft, text_y(layout::spaceText, layout::textLine, layout::textSize), layout::textSize, theme::TEXT, space.ticked);
     line(layout::right - measure(layout::smallSize, space.state), text_y(layout::spaceText, layout::textLine, layout::smallSize),
          layout::smallSize, space.enough ? look::accent : theme::QUIET, space.state);
-    draw_progress(layout::spaceBar, space.percent, look::accent);
+    const bool estimated = space.percent == 100 && !space.enough;
+    draw_progress(layout::spaceBar, space.percent, estimated ? theme::QUIET : look::accent);
 }
 
 void Shell::draw_card() {

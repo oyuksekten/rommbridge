@@ -19,7 +19,8 @@ void scroll(Page& page) {
     size_t top = page.cursor;
     while (top > 0 && !takes_cursor(page.rows[top - 1])) --top;
     page.first = std::min(page.first, top);
-    if (page.cursor >= page.first + page.shown) page.first = page.cursor + 1 - page.shown;
+    const size_t last = page.cursor + page.answers >= page.rows.size() ? std::max(page.rows.size(), size_t{1}) - 1 : page.cursor;
+    if (last >= page.first + page.shown) page.first = last + 1 - page.shown;
     page.first = std::min(page.first, page.rows.size() - std::min(page.rows.size(), page.shown));
 }
 

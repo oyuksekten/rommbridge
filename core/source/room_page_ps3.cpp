@@ -118,6 +118,12 @@ std::optional<uint64_t> size_inside(Files& files, const std::string& slug, const
     return bytes;
 }
 
+// For the question's message, which is always in sight, unlike the names below it. total: of the ticked files.
+std::string warning(size_t count, size_t total, const std::string& what) {
+    if (count == 0) return {};
+    return total == 1 ? " It isn't " + what : " " + std::to_string(count) + (count == 1 ? " isn't " : " aren't ") + what;
+}
+
 }  // namespace
 
 bool add_unpacked(Files& files, std::vector<Item>& items) {
@@ -136,12 +142,18 @@ bool add_unpacked(Files& files, std::vector<Item>& items) {
     return guessed;
 }
 
-DeleteQuestion question_about(const RoomPlan& plan) {
+DeleteQuestion question_about(const RoomPlan& plan, bool guessed) {
     const size_t count = plan.order.size();
+    const auto ticked = [&](OnServer server) {
+        return static_cast<size_t>(std::ranges::count_if(plan.order, [&](size_t at) { return plan.rows[at].server == server; }));
+    };
     DeleteQuestion question;
     question.title = "Delete " + (count == 1 ? file_name(plan.rows[plan.order[0]].game) : std::to_string(count) + " files") + "?";
-    question.message = (count == 1 ? "1 file, " : std::to_string(count) + " files, ") + size_text(plan.chosen()) +
-                       (count == 1 ? ". It goes" : ". Each one goes") +
+    question.message = (count == 1 ? "1 file, " : std::to_string(count) + " files, ") + size_text(plan.chosen()) + "." +
+                       warning(ticked(OnServer::No), count, "in RomM and would be gone for good.") +
+                       warning(ticked(OnServer::Unknown), count, "known to be in RomM and may be gone for good.") +
+                       (guessed ? " The space needed is only an estimate, so you may have to tick more later." : "") +
+                       (count == 1 ? " It goes" : " Each one goes") +
                        " only when a download needs the space. This can't be undone. Your saves stay.";
     for (const auto& [server, text] : {std::pair{OnServer::No, "Not in RomM, so gone for good:"},
                                        std::pair{OnServer::Unknown, "It isn't known whether RomM has these. They may be gone for good:"}}) {
@@ -163,7 +175,7 @@ RoomPage::RoomPage(RoomWish wish, RoomNow now, Ask ask, Go go)
 
 // What stands over the files, or in their place.
 std::string RoomPage::note_for(const RoomNow& now) {
-    if (now.plan.rows.empty() && now.plan.enough()) return "There is enough space now.";
+    if (now.plan.rows.empty() && now.plan.enough()) return now.guessed ? "There is probably enough space now." : "There is enough space now.";
     if (now.plan.rows.empty())
         return "Nothing on this PS3 can go to make room. Only packages, disc images and emulators' games are offered, and only when "
                "it is certain what they are." +
@@ -202,6 +214,7 @@ void RoomPage::update(RoomNow now) {
     plan_ = std::move(now.plan);
     note_ = std::move(note);
     taken_ = now.taken;
+    guessed_ = now.guessed;
     outdated_ = waiting_ = false;
 }
 
@@ -209,9 +222,11 @@ std::optional<SpaceBar> RoomPage::space() const {
     if (outdated_ || plan_.rows.empty()) return {};
     const uint64_t left = missing(plan_), more = plan_.needed > plan_.free ? plan_.needed - plan_.free : 0;
     return SpaceBar{.ticked = size_text(plan_.chosen()) + " ticked",
-                    .state = left == 0 ? "Enough space" : size_text(left) + " more needed",
+                    .state = left > 0   ? size_text(left) + " more needed"
+                             : guessed_ ? "Probably enough space"
+                                        : "Enough space",
                     .percent = left == 0 ? 100 : std::min(percent(more - left, more), 99),
-                    .enough = left == 0};
+                    .enough = left == 0 && !guessed_};
 }
 
 OwnPage::Keys RoomPage::keys() const {
@@ -244,7 +259,7 @@ OwnPage::Action RoomPage::press(Key key) {
     const bool deletes = !ticked.empty();
     std::function<void()> start = [go = go_, items = wish_.items, ticked = std::move(ticked)] { go(items, ticked); };
     if (!deletes) return start;
-    return [ask = ask_, question = question_about(plan_), start = std::move(start)] { ask(question, start); };
+    return [ask = ask_, question = question_about(plan_, guessed_), start = std::move(start)] { ask(question, start); };
 }
 
 }  // namespace rb

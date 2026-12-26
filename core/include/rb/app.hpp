@@ -88,7 +88,8 @@ struct Keyboard {
 // How the page is laid out. Card: a panel over the page in View::under, with a title, rows and keys. Room: the games or files
 // that may be deleted to make room.
 enum class Kind { Rows, Pairing, Home, Library, Game, Downloads, Card, Room };
-// How much is ticked of what a download still needs, such as "6.1 GB ticked" and "Enough space".
+// How much is ticked of what a download still needs, such as "6.1 GB ticked" and "Enough space". enough: that is certain. With
+// 100 percent and without enough, the sizes are only estimated.
 struct SpaceBar {
     std::string ticked, state;
     int percent = 0;
@@ -118,6 +119,7 @@ struct View {
     bool waiting = false;      // the message says what this screen is waiting for, so show that it goes on
     std::string bar;           // the line at the bottom
     std::string qr;            // the text for a QR code; empty without one
+    int answers = 0;           // so many of the last rows are a question's answers, to be shown together; only on the PS3
     std::optional<SpaceBar> space;  // below the rows of the page Room, only on the PS3
     // What they do now, except the arrows. Next and NextLetter stand for the way back too.
     std::vector<std::pair<Key, std::string>> keys;
