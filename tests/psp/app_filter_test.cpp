@@ -436,6 +436,42 @@ TEST(short_of_memory_with_nothing_found) {
     CHECK(has(psp.view().message, noMatch));
 }
 
+// The look after a download comes at a bad moment.
+TEST(short_of_memory_when_a_download_ends) {
+    Shelf psp;
+    psp.begin().filter().set("On this PSP").set("On this PSP").show();
+    psp.to_game("A003").press({Key::Ok, Key::Ok}).press({Key::Back, Key::Back});
+    CHECK(psp.view().total == 60);
+    psp.app->work(Worker::Downloads);
+    CHECK(psp.holds("ms0:/ISO/A003.iso"));
+    psp.files.before = [](std::string_view name, const std::string&) {
+        if (name == "free_bytes") throw std::bad_alloc();
+    };
+    psp.pass(2);
+    psp.files.before = nullptr;
+    psp.pass(15);
+    CHECK(psp.view().detail == "Not on this PSP: 59 games");
+}
+
+// The player leaves the console and opens it again while the PSP looks for the game that has just come.
+TEST(opened_again_during_the_look_after_a_download) {
+    for (int when = 1; when <= 6; ++when) {
+        Shelf psp;
+        psp.begin().filter().set("On this PSP").set("On this PSP").show();
+        psp.to_game("A003").press({Key::Ok, Key::Ok}).press({Key::Back, Key::Back});
+        psp.app->work(Worker::Downloads);
+        int looks = 0;
+        psp.files.before = [&](std::string_view name, const std::string&) {
+            if (name != "free_bytes" || ++looks != when) return;
+            psp.app->key(Key::Back);
+            psp.app->key(Key::Ok);
+            CHECK(psp.view().kind == Kind::Library);
+        };
+        psp.pass(15);
+        CHECK(looks >= when && psp.view().detail == "Not on this PSP: 59 games");
+    }
+}
+
 TEST(offline_with_the_saved_list) {
     Shelf psp(100);
     psp.put_on_stick({2, 40, 80});

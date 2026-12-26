@@ -1440,13 +1440,20 @@ private:
     // A download ended or a game was deleted: only those that are here or can be are looked at again. Locks, for jobs.
     void look_at_found_games_again() {
         std::vector<Rom> roms;
+        size_t fresh = 0;
+        int visit = 0;
         int console = 0;
         {
             const std::lock_guard<Lock> guard(lock_);
-            roms = std::move(looks_.newHere);
-            looks_.newHere.clear();
+            roms = looks_.newHere;
+            fresh = roms.size();
+            visit = listVisit_;
             console = local_.console();
-            if (console == 0 || !local_.used()) return;
+            if (console == 0 || !local_.used()) {
+                looks_.newHere.clear();
+                looks_.missed = false;
+                return;
+            }
             looks_.stuck = false;
             for (Rom& rom : local_.games_here())
                 if (!std::ranges::contains(roms, rom.id, &Rom::id)) roms.push_back(std::move(rom));
@@ -1462,6 +1469,10 @@ private:
             if (!learn(looked)) return;
             show_matching();
         }
+        const std::lock_guard<Lock> guard(lock_);
+        if (stop_ || visit != listVisit_) return;  // again then
+        looks_.newHere.erase(looks_.newHere.begin(), looks_.newHere.begin() + static_cast<std::ptrdiff_t>(fresh));
+        looks_.missed = false;
     }
 
     enum class Walking { No, Goes, Waits };  // Waits: until the server answers
@@ -1580,14 +1591,16 @@ private:
         int visit = 0, console = 0;
         bool ask = false, whole = false;
         const uint64_t now = seconds_();
-        bool away = false;
+        bool away = false, missed = false;
         {
             const std::lock_guard<Lock> guard(lock_);
             if (!list_open() || place_ != MenuPlace::Home || !held_.empty() || !filter_.local() || !games_.ordered()) return false;
             away = looks_.away;
-            if (away && now < looks_.again) return false;
+            missed = looks_.missed;
+            if ((away || missed) && now < looks_.again) return false;
         }
         if (away) return drive_came_back();
+        if (missed) return look_at_found_games_again(), true;
         {
             const std::lock_guard<Lock> guard(lock_);
             if (!list_open() || !filter_.local() || !games_.ordered() || local_.done()) return false;
@@ -5038,6 +5051,7 @@ private:
         {
             const std::lock_guard<Lock> guard(lock_);
             console = local_.used() ? local_.console() : 0;
+            looks_.missed = looks_.missed || (changed && console != 0);
             games_.each([&](const Game& game) { roms.push_back(game.rom); });
             if (screen_ == Screen::Game) roms.push_back(library_.game.rom);
             if (queueGame_) visit = queueGame_->visit;
@@ -5836,7 +5850,8 @@ private:
         uint64_t spaceAgain = 0;  // the same for the free space while the filter needs it
         bool spaceRead = true;    // that worked
         std::vector<std::string> queue = {};  // the ids in it when that was last wanted
-        std::vector<Rom> newHere = {};  // the games of the downloads that have finished
+        std::vector<Rom> newHere = {};  // the games of the downloads that have finished, until they were looked for
+        bool missed = false;            // something on the drive has changed, and the games that are here weren't all looked for since
     } looks_;
     struct {
         int console = 0;
