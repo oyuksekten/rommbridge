@@ -287,6 +287,11 @@ private:
     SDL_Renderer* renderer_ = nullptr;
 };
 
+// As if the PS3 had finished a download before.
+void with_speeds(Ps3& ps3) {
+    const std::string speeds = "download 8283750\ncheck 62914560\nunpack 20971520\n";
+    ps3.files.files[data + "/speeds.txt"] = {speeds, speeds.size(), true};
+}
 void set_up(Ps3& ps3) {
     ps3.site.games = made_up_games();
     ps3.site.picture = [](const std::string& url) { return cover(std::atoi(url.c_str() + url.rfind('/') + 1)); };
@@ -513,6 +518,7 @@ const std::string mainPackage = "UP0001-ABCD12345_00-MAINPACKAGEMNOPQ.pkg", extr
 void set_up_ps3(Ps3& ps3) {
     set_up(ps3);
     ps3.files.files[data + "/reminded.txt"] = {"1", 1, true};
+    with_speeds(ps3);
     ps3.files.files["/dev_hdd0/packages/Lantern Bay.pkg"] = {"old", 3, true};
     ps3.site.games = {{1, "Amber Road", "ps3", {{11, "Amber Road.iso", 18 * MB}}},
                       {2, "Brick Harbor", "ps3", {{21, "Brick Harbor.pkg", 640 * MB}}},
@@ -615,6 +621,7 @@ void zips(Preview& preview) {
     Ps3 ps3;
     set_up(ps3);
     ps3.files.files[data + "/reminded.txt"] = {"1", 1, true};
+    with_speeds(ps3);
     ps3.site.platforms = R"([{"id":4,"slug":"gb","name":"Game Boy","rom_count":4}])";
     const std::string game = bytes(32 * MB, 1), several = zip_of({{"One.gb", "one", 0}, {"Two.gb", "two", 0}}),
                       one = zip_of({{"One.gb", game, 0}}), small = zip_of({{"One.gb", bytes(131072, 2), 0}});
@@ -637,12 +644,13 @@ void zips(Preview& preview) {
     CHECK(ps3.view().title == "Iron Tide");
     ps3.press(Key::Downloads).go_to("Iron Tide");
     bool drawn = false;
+    int reads = 0;
     ps3.files.before = [&](std::string_view call, const std::string& path) {
-        if (drawn || call != "read" || !has(path, "Iron Tide")) return;
+        if (drawn || call != "read" || !has(path, "Iron Tide") || ++reads % 32 != 0) return;
         ++ps3.clock;
         ps3.app->tick();
         const Row now = row(ps3.view(), "Iron Tide");
-        if (!has(now.detail, "Unpacking") || now.percent < 45) return;
+        if (now.step.text != "Unpacking" || now.step.percent < 45) return;
         drawn = true;
         preview.draw("downloads-unpacking", ps3);
         ps3.app->key(Key::Downloads);
@@ -655,6 +663,40 @@ void zips(Preview& preview) {
     CHECK(drawn);
     ps3.files.before = nullptr;
     preview.draw("downloads-unpacked", ps3.go_to("Hollow Peak"));
+}
+
+// Each step with the longest names, first on a PS3 that has never finished a download.
+void long_steps(Preview& preview) {
+    for (const bool measured : {false, true}) {
+        Ps3 ps3;
+        set_up(ps3);
+        ps3.files.files[data + "/reminded.txt"] = {"1", 1, true};
+        if (measured) with_speeds(ps3);
+        ps3.site.platforms = R"([{"id":4,"slug":"gb","name":"Game Boy","rom_count":2}])";
+        const std::string zip = zip_of({{"One.gb", bytes(32 * MB, 1), 0}}), file = "The Extraordinarily Long Voyage of the Little Paper Boat - Complete Harbour Edition";
+        ps3.site.games = {{1, longName, "gb", {{11, file + " (Europe) (En,Fr,De,Es,It).zip", zip.size()}, {12, file + ".gb", MB}}},
+                          {2, "Winter Signal", "gb", {{21, "Winter Signal.gb", 900 * MB}}}};
+        ps3.serve_as(ps3.site.games[0], zip);
+        ps3.downloads.served[rb::file_address(origin, 1, 12, file + ".gb")] = {bytes(MB, 2)};
+        ps3.downloads.chunk = MB;
+        ps3.start().open_platform("Game Boy").select_games(2).press({Key::Downloads, Key::Ok});
+        const std::string end = measured ? "" : "-first-time";
+        std::set<std::string> drawn;
+        const auto look = [&] {
+            ++ps3.clock;
+            ps3.app->tick();
+            const Row now = ps3.view().rows.at(0);
+            if (now.step.percent < 30 || now.step.percent > 95 || !drawn.insert(now.step.text).second) return;
+            preview.draw("long-" + rb::lower(now.step.text.substr(0, now.step.text.find(','))) + end, ps3);
+        };
+        int calls = 0;
+        ps3.downloads.beforeSink = [&](size_t) { look(); };
+        ps3.files.before = [&](std::string_view call, const std::string& path) {
+            if (call == "read" && has(path, file) && ++calls % 32 == 0) look();
+        };
+        ps3.app->work(Worker::Downloads);
+        CHECK(drawn.contains("Checking") && drawn.contains("Unpacking") && drawn.contains("Downloading, file 1 of 2"));
+    }
 }
 
 void many_downloads(Preview& preview) {
@@ -750,6 +792,7 @@ int main(int count, char** arguments) {
         game_pages(preview);
         downloads(preview);
         zips(preview);
+        long_steps(preview);
     } catch (const std::exception& error) {
         std::printf("threw: %s\n", error.what());
         return 1;

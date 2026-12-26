@@ -3,6 +3,7 @@
 #include "app_text.hpp"
 #include "folder_page.hpp"
 #include "game_page.hpp"
+#include "job_time.hpp"
 #include "library.hpp"
 #include "lock.hpp"
 #include "making_room.hpp"
@@ -261,6 +262,9 @@ public:
             if (!read(keepZips_, &Work::keep_zips)) keep_zips_for_now();
         });
         if (!sideMenu) later([this] { read(stayOn_, &Work::stay_on); });
+#ifndef RB_PSP
+        later([this] { load_speeds(); });
+#endif
         if (stored) {
             set_account(*stored);
             show_home("");
@@ -1812,14 +1816,10 @@ private:
         std::vector<GameRow> gameRows;
         std::string note;
         bool howIsSaid = false;
+        std::optional<JobSeconds> time;  // of the button Download
         if (queued) {
-            const Row state = item_row(*queued, speed_, stalled_);
-            rows.push_back({.text = "In your downloads",
-                            .detail = state.detail,
-                            .before = state.before,
-                            .steady = state.steady,
-                            .note = state.note,
-                            .percent = state.percent});
+            rows.push_back(timed_row(*queued, whole_, speeds_, speed_, stalled_));
+            rows.back().text = "In your downloads";
             gameRows.push_back({GameRow::Queued});
         } else if (game_.downloadable) {
             const bool onlyLicence = only_licences(wanted);
@@ -1829,6 +1829,7 @@ private:
                 gameRows.push_back({GameRow::Licence});
             }
             if (!onlyLicence) {
+                time = expected(wanted, speeds_);
                 rows.push_back({.text = game_.onThisPs3 ? "Download again" : "Download",
                                 .detail = size_text(game_.bytes),
                                 .kind = RowKind::Button});
@@ -1849,6 +1850,7 @@ private:
             gameRows.push_back({GameRow::Fact});
         };
         add_fact("Console", game_.rom.console.empty() ? platform_.name : game_.rom.console, "");
+        if (time) add_fact("Time", expected_text(*time), "");
         const auto main = std::ranges::find_if(placed.files, [](const auto& file) { return !is_licence(file.second); });
         if (main != placed.files.end()) {
             const Place& place = main->second;
@@ -2150,8 +2152,10 @@ private:
 #ifdef RB_PSP
         rows = download_rows(items, progress());
 #else
+        if (stepTimer_.look(items, lastSecond_, speeds_)) later([this] { save_speeds(); });
+        whole_.keep_only(items);
         for (const Item& item : items) {
-            rows.push_back(item_row(item, speed_, stalled_));
+            rows.push_back(timed_row(item, whole_, speeds_, speed_, stalled_));
             rows.back().cover = cover_of(item);
         }
 #endif
@@ -2205,6 +2209,29 @@ private:
         const Account account = account_now();
         return has_menu() && !account.token.empty() && item.origin == account.origin ? item.rom.cover : "";
     }
+
+#ifndef RB_PSP
+    // These two are for the Jobs thread.
+    void load_speeds() {
+        char text[128] = {};
+        size_t got = 0;
+        if (files_.read(speedsPath_, 0, text, sizeof text, got) != FileResult::Ok) return;
+        const Speeds saved = read_speeds({text, got});
+        const std::lock_guard<Lock> guard(lock_);
+        // Those that were measured meanwhile are newer.
+        for (uint64_t Speeds::* speed : {&Speeds::download, &Speeds::check, &Speeds::unpack})
+            if (speeds_.*speed == 0) speeds_.*speed = saved.*speed;
+    }
+    // After a failure the next step that is finished tries it again.
+    void save_speeds() {
+        Speeds now;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            now = speeds_;
+        }
+        files_.write_atomic(speedsPath_, speeds_text(now));
+    }
+#endif
 
     // Sets speed_ and stalled_, for the item that is downloaded or checked.
     void measure_speed(const std::vector<Item>& items) {
@@ -3006,7 +3033,8 @@ private:
         }
         if (screen == Screen::Downloads && !page.rows.empty()) {
             for (Row& row : view.rows) row.coverReady = cover_ready(row.cover);
-            view.rows[page.cursor - page.first].files = file_lines(items_[page.cursor]);
+            Row& chosen = view.rows[page.cursor - page.first];
+            if (chosen.step.text.empty()) chosen.files = file_lines(items_[page.cursor]);  // a step names its file
         }
         if (screen == Screen::Home) add_tiles(view);
         if (screen == Screen::Downloads) view.detail = queue_text(items_);
@@ -3324,6 +3352,12 @@ private:
     std::string speedOf_;                         // what samples_ belong to
     uint64_t speedSince_ = 0;                     // the second when they began
     std::deque<std::pair<uint64_t, uint64_t>> samples_;  // second, bytes
+#ifndef RB_PSP
+    const std::string speedsPath_ = std::string(data_folder()) + "/speeds.txt";
+    Speeds speeds_;  // of the last steps that were finished
+    StepTimer stepTimer_;
+    WholeJob whole_;
+#endif
 };
 
 App::App(Outside outside) : work_(std::make_unique<Work>(std::move(outside))) {}

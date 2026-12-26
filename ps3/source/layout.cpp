@@ -206,6 +206,18 @@ DownloadRow download_row(int y, int height) {
 DownloadText lay_out_download(const Measure& measure, const rb::Row& row, int width) {
     constexpr int padding = 10, bar = 15;
     DownloadText text;
+    if (!row.step.text.empty()) {
+        constexpr int gap = 24;
+        // The time beside the name changes all the time, and mustn't move the end of a long name.
+        const int time = std::max({measure(smallSize, row.detail), measure(smallSize, "less than a minute left"),
+                                   measure(smallSize, "about 23 h 59 min left")});
+        text.name = fit(measure, downloadNameSize, width - gap - time, row.text);
+        text.step = fit(measure, smallSize, width - gap - measure(smallSize, row.step.detail), row.step.text);
+        text.file = fit(measure, smallSize, width, row.step.file);
+        text.then = fit(measure, thenSize, width, row.step.then);
+        text.height = 2 * padding + textLine + smallLine + wholeBarArea + smallLine + stepBarArea + fileLine + thenLine;
+        return text;
+    }
     text.name = fit(measure, downloadNameSize, width, row.text);
     if (!row.before.empty()) {
         const std::string end = ": " + row.detail, name = fit(measure, smallSize, width - measure(smallSize, end), row.before);

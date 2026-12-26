@@ -1490,7 +1490,7 @@ TEST(the_page_of_a_download_follows_it) {
     };
     ps3.download();
     CHECK(seen.size() == 25);
-    CHECK(seen.at(10).detail == "400 of 1000 B, 40%, 40 B/s, less than a minute left" && seen.at(10).percent == 40);
+    CHECK(seen.at(10).step.detail == "400 of 1000 B, 40 B/s" && seen.at(10).step.percent == 40 && seen.at(10).percent == 20);
 
     // Finished while the page is open.
     CHECK(ps3.view().message == onPs3);
@@ -2082,8 +2082,8 @@ TEST(progress) {
     };
     ps3.download();
     CHECK(rows.size() == 25);
-    CHECK(rows.at(10).percent == 40);
-    CHECK(rows.at(10).detail == "400 of 1000 B, 40%, 40 B/s, less than a minute left");
+    CHECK(rows.at(10).step.percent == 40 && rows.at(10).percent == 20);  // of the download, and with the check
+    CHECK(rows.at(10).step.detail == "400 of 1000 B, 40 B/s" && rows.at(10).detail.empty());
     CHECK(ps3.view().rows.at(0).percent == -1);
 }
 
@@ -2100,6 +2100,195 @@ rb::Item pack(std::vector<std::pair<std::string, uint64_t>> files) {
 }
 using Lines = std::vector<rb::FileLine>;
 }  // namespace
+
+// ---- The expected time, and the two bars of the running game
+
+namespace {
+const std::string speedsFile = data + "/speeds.txt";
+constexpr uint64_t MB = 1 << 20;
+// 7.9 MB/s, 60 MB/s and 20 MB/s.
+const std::string ps3Speeds = rb::speeds_text({79 * MB / 10, 60 * MB, 20 * MB});
+Ps3& with_iron_tide(Ps3& ps3, uint64_t size = 74 * GB / 10) {
+    ps3.files.files[data + "/reminded.txt"] = {"1", 1, true};
+    ps3.site.games = {{51, "Iron Tide", "ps3", {{511, "Iron Tide.iso", size}}}};
+    return ps3;
+}
+bool has_time(const View& view) { return std::ranges::contains(view.rows, "Time", &Row::text); }
+}  // namespace
+
+TEST(time_on_the_game_page) {
+    Ps3 ps3;
+    with_iron_tide(ps3).start().open_platform("PlayStation 3").press(Key::Ok);
+    CHECK(ps3.view().title == "Iron Tide" && !has_time(ps3.view()));
+    for (const std::string& unread : {std::string("what is this"), rb::speeds_text({79 * MB / 10, 0, 0})}) {
+        ps3.files.files[speedsFile] = {unread, unread.size(), true};
+        CHECK(!has_time(ps3.start().open_platform("PlayStation 3").press(Key::Ok).view()));
+    }
+
+    ps3.files.files[speedsFile] = {ps3Speeds, ps3Speeds.size(), true};
+    ps3.start().open_platform("PlayStation 3").press(Key::Ok);
+    const std::vector<Row> rows = ps3.view().rows;
+    CHECK(rows.at(0).kind == RowKind::Button && rows.at(1).text == "Console" && rows.at(3).text == "Goes to");
+    CHECK(rows.at(2) == Row{.text = "Time", .detail = "About 18 min: 16 to download, 2 to check", .kind = RowKind::Fact});
+    // In the list its row has it.
+    ps3.press({Key::Ok, Key::Downloads});
+    CHECK(ps3.view().title == "Iron Tide" && !has_time(ps3.view()) && ps3.view().rows.at(0).detail == "Waiting, 7.4 GB, about 18 min");
+
+    Ps3 small;
+    small.files.files[speedsFile] = {ps3Speeds, ps3Speeds.size(), true};
+    with_iron_tide(small, 100 * MB).start().open_platform("PlayStation 3").press(Key::Ok);
+    CHECK(row(small.view(), "Time").detail == "Less than a minute");
+
+    // Without the files that the player leaves out, and nothing for a game that can't be downloaded.
+    small.site.games = {{31, "Pack", "ps3", {{311, "base.pkg", 3 * GB}, {312, "extra.pkg", 3 * GB, "2026", "dlc"}}},
+                        {32, "Papers", "ps3", {{321, "guide.txt", GB}}}};
+    small.start().open_platform("PlayStation 3").press(Key::Ok);
+    CHECK(row(small.view(), "Time").detail == "About 15 min: 13 to download, 2 to check");
+    small.go_to("extra.pkg").press(Key::Select);
+    CHECK(row(small.view(), "Time").detail == "About 7 min: 6 to download, 1 to check");
+    small.press({Key::Back, Key::Right, Key::Ok});
+    CHECK(small.view().title == "Papers" && !has_time(small.view()));
+}
+
+TEST(waiting_game_has_its_time) {
+    Ps3 ps3;
+    ps3.files.files[speedsFile] = {ps3Speeds, ps3Speeds.size(), true};
+    with_iron_tide(ps3).start().open_platform("PlayStation 3").press({Key::Ok, Key::Ok});
+    CHECK(ps3.view().title == "Downloads" && ps3.view().rows.at(0).detail == "Waiting, 7.4 GB, about 18 min");
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().rows.at(0).detail == "Paused, 7.4 GB");
+
+    rb::WholeJob whole;
+    rb::Item item = pack({{"a.iso", 74 * GB / 10}});
+    const rb::Speeds speeds = rb::read_speeds(ps3Speeds);
+    CHECK(rb::timed_row(item, whole, {}, 0, false).detail == "Waiting, 7.4 GB");
+    item.fileDone = {item.done = 37 * GB / 10};
+    CHECK(rb::timed_row(item, whole, speeds, 0, false).detail == "Waiting, 3.7 of 7.4 GB, about 10 min");
+    item.reason = "The server is busy";
+    CHECK(rb::timed_row(item, whole, speeds, 0, false).detail == "The server is busy, 3.7 of 7.4 GB");
+}
+
+TEST(step_has_its_name) {
+    using rb::State;
+    using Step = rb::JobStep;
+    const rb::Speeds speeds = rb::read_speeds(ps3Speeds);
+    rb::WholeJob whole;
+    rb::Item item = pack({{"MAIN-PACKAGE.pkg", 7 * GB}, {"Extra.pkg", GB}});
+    const auto now = [&](State state, int file, std::vector<uint64_t> have, uint64_t checked = 0, uint64_t speed = 0, bool stalled = false) {
+        item.state = state;
+        item.file = file;
+        item.fileDone = std::move(have);
+        item.done = std::accumulate(item.fileDone.begin(), item.fileDone.end(), uint64_t{0});
+        item.checked = checked;
+        const Row row = rb::timed_row(item, whole, speeds, speed, stalled);
+        CHECK(row.steady && row.before.empty() && row.note.empty() && row.percent >= 0);
+        return row;
+    };
+    const uint64_t part = 29 * GB / 10;
+    Row row = now(State::Downloading, 0, {part, 0}, 0, 79 * MB / 10);
+    CHECK(row.detail == "about 13 min left" && row.percent == 32);
+    CHECK(row.step == Step{"Downloading, file 1 of 2", "2.9 of 7 GB, 7.9 MB/s", 41, "MAIN-PACKAGE.pkg", "Then: 1 more file, check"});
+    row = now(State::Downloading, 0, {part, 0}, 0, 0, true);
+    CHECK(row.detail.empty() && row.step.detail == "2.9 of 7 GB, Waiting for the server");
+    row = now(State::Checking, 0, {7 * GB, 0}, 35 * GB / 10, 60 * MB);
+    CHECK(row.step == Step{"Checking", "3.5 of 7 GB, 60 MB/s", 50, "MAIN-PACKAGE.pkg", "Then: 1 more file, check"});
+    row = now(State::Downloading, 1, {7 * GB, GB / 2});
+    CHECK(row.step == Step{"Downloading, file 2 of 2", "0.5 of 1 GB", 50, "Extra.pkg", "Then: check"});
+    row = now(State::Checking, 1, {7 * GB, GB}, GB / 4, 60 * MB);
+    CHECK(row.step.then.empty() && row.detail == "less than a minute left");
+    // Between two files.
+    row = now(State::Downloading, -1, {7 * GB, GB});
+    CHECK(row.step.text == "Downloading" && row.step.file.empty() && row.step.then.empty());
+
+    item = pack({{"One.zip", GB}});
+    item.place.files[0].second.gameFolder = "/dev_hdd0/ROMS/gb";
+    CHECK(now(State::Downloading, 0, {GB / 2}).step == Step{"Downloading", "0.5 of 1 GB", 50, "One.zip", "Then: check, unpack"});
+    CHECK(now(State::Checking, 0, {GB}).step == Step{"Checking", "0 of 1 GB", 0, "One.zip", "Then: unpack"});
+    item.unpackWork = 4 * GB;
+    CHECK(now(State::Unpacking, 0, {GB}, GB).step == Step{"Unpacking", "25%", 25, "One.zip", ""});
+    // Nothing is guessed before the first download.
+    CHECK(rb::timed_row(item, whole, {}, 0, false).detail.empty());
+    item.place.files[0].first.size = item.total = 0;
+    row = now(State::Downloading, 0, {0}, 0, MB);
+    CHECK(row.detail.empty() && row.step.detail == "1 MB/s" && row.step.percent == 0);
+}
+
+TEST(two_bars_only_for_the_running_one) {
+    Ps3 ps3;
+    ps3.site.games = {{11, "Alpha", "snes", {{111, "a.sfc", 1000}, {112, "b.sfc", 500}}}, {12, "Beta", "snes", {{121, "c.sfc", 1000}, {122, "d.sfc", 500}}}};
+    ps3.serve();
+    start_all(ps3).press(Key::Downloads);
+    if (ps3.view().cursor > 0) ps3.press(Key::Left);
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().title == "Alpha");
+    ps3.press(Key::Downloads);  // over its page
+    CHECK(std::ranges::all_of(ps3.view().rows, [](const Row& row) { return row.step == rb::JobStep{} && row.percent == -1; }));
+    std::vector<int> whole;
+    std::set<std::string> steps;
+    ps3.downloads.beforeSink = [&](size_t) {
+        ++ps3.clock;
+        ps3.app->tick();
+        const View view = ps3.view();
+        CHECK(std::ranges::count_if(view.rows, [](const Row& row) { return !row.step.text.empty(); }) == 1);
+        const Row running = *std::ranges::find_if(view.rows, [](const Row& row) { return !row.step.text.empty(); });
+        CHECK(running.files.empty());  // the step names the file
+        if (running.text != "Alpha") return;
+        whole.push_back(running.percent);
+        steps.insert(running.step.text + ", " + running.step.file);
+        // The game's own page has the same.
+        ps3.app->key(Key::Downloads);
+        CHECK(ps3.view().title == "Alpha");
+        const Row there = ps3.view().rows.at(0);
+        CHECK(there.text == "In your downloads" && there.step == running.step && there.percent == running.percent);
+        ps3.app->key(Key::Downloads);
+    };
+    ps3.download();
+    CHECK(whole.size() == 38 && std::ranges::is_sorted(whole) && whole.front() < 5 && whole.back() > 80 && whole.back() < 100);
+    CHECK((steps == std::set<std::string>{"Downloading, file 1 of 2, a.sfc", "Downloading, file 2 of 2, b.sfc"}));
+    CHECK(std::ranges::all_of(ps3.view().rows, [](const Row& row) { return row.step == rb::JobStep{} && row.percent == -1; }));
+}
+
+TEST(speeds_are_remembered) {
+    Ps3 ps3;
+    ps3.site.games = {{11, "Alpha", "snes", {{111, "alpha.sfc", 1000000}}}, {12, "Beta", "snes", {{121, "beta.sfc", 5000}}}};
+    ps3.serve();
+    ps3.downloads.chunk = 40000;
+    start_all(ps3);
+    int writes = 0;
+    const auto second = [&] {
+        ++ps3.clock;
+        ps3.app->tick();
+        while (ps3.app->work(Worker::Jobs)) {}
+    };
+    ps3.downloads.beforeSink = [&](size_t) { second(); };
+    ps3.files.before = [&](std::string_view call, const std::string& path) {
+        writes += call == "write_atomic" && path == speedsFile;
+        if (call == "read" && path.ends_with(".part")) second();
+    };
+    ps3.download();
+    CHECK(ps3.view().detail == "2 ready" && writes == 2);  // Beta's steps were too short
+    const rb::Speeds speeds = rb::read_speeds(ps3.files.files[speedsFile].data);
+    CHECK(speeds.download == 40000 && speeds.check > 60000 && speeds.check < 70000 && speeds.unpack == 0);
+
+    // At the next start, also when they can't be written any more.
+    ps3.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "write_atomic" && path == speedsFile) ps3.files.failAt = ps3.files.calls + 1;
+    };
+    ps3.site.games = {{13, "Gamma", "snes", {{131, "gamma.sfc", 40000 * 600}}}};
+    ps3.start().open_platform("Super Nintendo").press(Key::Ok);
+    CHECK(row(ps3.view(), "Time").detail == "About 16 min: 10 to download, 6 to check");
+    CHECK(rb::read_speeds(ps3.files.files[speedsFile].data) == speeds);
+}
+
+TEST(idle_writes_nothing) {
+    Ps3 ps3;
+    ps3.files.files[speedsFile] = {ps3Speeds, ps3Speeds.size(), true};
+    start_all(ps3).press(Key::Select);  // all paused
+    ps3.download().download();
+    const int calls = ps3.files.calls;
+    for (int second = 0; second < 100; ++second) ps3.download();
+    CHECK(ps3.files.calls == calls && ps3.files.files[speedsFile].data == ps3Speeds);
+}
 
 TEST(files_of_the_chosen_download) {
     using rb::State;
@@ -2171,15 +2360,18 @@ TEST(files_of_the_chosen_download) {
     ps3.press(Key::Down);
     CHECK(ps3.view().rows.at(0).files.empty() && ps3.view().rows.at(1).files.at(0).name == "c.sfc");
     ps3.press(Key::Up);
-    std::set<std::string> seen;
-    ps3.downloads.beforeSink = [&](size_t) {
+    // The running one has its step instead. Paused, it has them again.
+    ps3.downloads.beforeSink = [&](size_t sent) {
+        if (ps3.downloads.fetches.size() > 1) return;
         ++ps3.clock;
         ps3.app->tick();
-        const Row running = ps3.view().rows.at(0);
-        for (const rb::FileLine& file : running.files) seen.insert(file.name + ": " + file.detail);
+        CHECK(ps3.view().rows.at(0).files.empty() && !ps3.view().rows.at(0).step.file.empty());
+        if (sent == 400) ps3.app->key(Key::Ok);
     };
     ps3.download();
-    for (const char* text : {"a.sfc: 400 of 1000 B", "b.sfc: 500 B, next", "a.sfc: 1000 B, downloaded", "b.sfc: 40 of 500 B"}) CHECK(seen.contains(text));
+    CHECK(has(ps3.view().rows.at(0).files.at(0).detail, " of 1000 B") && ps3.view().rows.at(0).files.at(1).detail == "500 B, next");
+    ps3.downloads.beforeSink = nullptr;
+    ps3.press(Key::Ok).download();
     CHECK(ps3.view().rows.at(0).files.empty());
 }
 
@@ -2216,9 +2408,10 @@ TEST(checking_shows_progress) {
     };
     ps3.download();
     CHECK(rows.size() == 16);
-    CHECK(rows.at(0).detail == "Checking, 0%" && rows.at(1).detail == "Checking, 6%" && rows.at(2).detail == "Checking, 13%");
-    for (size_t i = 0; i < 3; ++i) CHECK(!has(rows.at(i).detail, "left"));
-    CHECK(rows.at(5).detail == "Checking, 32%, less than a minute left" && rows.at(5).percent == 32);
+    CHECK(std::ranges::all_of(rows, [](const Row& row) { return row.step.text == "Checking"; }));
+    CHECK(rows.at(0).step.percent == 0 && rows.at(1).step.percent == 6 && rows.at(2).step.percent == 13);
+    CHECK(rows.at(2).step.detail == "128 of 977 KB");  // the speed comes later
+    CHECK(rows.at(5).step.detail == "320 of 977 KB, 64 KB/s" && rows.at(5).step.percent == 32);
 }
 
 TEST(waiting_for_the_server) {
@@ -2231,18 +2424,18 @@ TEST(waiting_for_the_server) {
             ps3.downloads.idle();
             ps3.app->tick();
         }
-        return ps3.view().rows.at(0).detail;
+        return ps3.view().rows.at(0).step.detail;
     };
     int stage = 0;
     ps3.downloads.onChunk = [&](size_t sent) {
         if (sent == 0) {
             CHECK(!has(later(9), "Waiting"));
-            CHECK(later(1) == "0 of 1000 B, 0%, Waiting for the server");
+            CHECK(later(1) == "0 of 1000 B, Waiting for the server");
             ++stage;
         } else if (sent == 400) {
             CHECK(has(later(1), "/s"));
             CHECK(has(later(8), "/s"));
-            CHECK(later(1) == "400 of 1000 B, 40%, Waiting for the server");
+            CHECK(later(1) == "400 of 1000 B, Waiting for the server");
             CHECK(ps3.view().message.empty());
             ++stage;
         } else if (sent == 440) {
@@ -2263,7 +2456,7 @@ TEST(waiting_for_the_server) {
         for (int i = 0; i < 30; ++i) {
             ++ps3.clock;
             ps3.app->tick();
-            CHECK(!has(ps3.view().rows.at(0).detail, "Waiting"));
+            CHECK(!has(ps3.view().rows.at(0).step.detail, "Waiting"));
         }
         slow = false;
     };
@@ -2638,7 +2831,7 @@ TEST(clear_finished_during_the_next_download) {
         ps3.app->tick();
         if (!std::exchange(pressed, true)) ps3.app->key(Key::ChangeView);
         CHECK(ps3.view().rows.size() == 1 && ps3.view().detail == "1 to go" && on_row(ps3.view()).text == "Beta");
-        CHECK(ps3.view().rows.at(0).percent >= 40);
+        CHECK(ps3.view().rows.at(0).step.percent >= 40);
     };
     ps3.download();
     CHECK(pressed && ps3.downloads.fetches.size() == 2 && ps3.view().detail == "1 ready");
@@ -3704,10 +3897,10 @@ TEST(unpacking_shows_progress) {
         ++ps3.clock;
         ps3.app->tick();
         const Row now = ps3.view().rows.at(0);
-        if (!has(now.detail, "Unpacking")) return;
+        if (now.step.text != "Unpacking") return;
         rows.push_back(now);
         CHECK(now.steady && now.before.empty() && now.note.empty() && now.percent >= 0 && now.files.empty());
-        CHECK(!has(now.detail, "Waiting") && ps3.view().message.empty());
+        CHECK(!has(now.step.detail, "Waiting") && ps3.view().message.empty());
         ps3.app->key(Key::Downloads);
         CHECK(ps3.view().title == "Tetra");
         onPage.push_back(ps3.view().rows.at(0));
@@ -3715,11 +3908,11 @@ TEST(unpacking_shows_progress) {
     };
     ps3.download();
     ps3.files.before = nullptr;
-    CHECK(rows.size() > 10 && rows.front().detail == "Unpacking, 0%" && rows.back().percent > 80);
+    CHECK(rows.size() > 10 && rows.front().step.detail == "0%" && rows.back().step.percent > 80 && rows.back().percent > 90);
     CHECK(std::ranges::is_sorted(rows, {}, &Row::percent));
-    CHECK(has(rows.back().detail, "%, less than a minute left"));
+    CHECK(rows.back().detail == "less than a minute left");
     for (size_t i = 0; i < onPage.size(); ++i)
-        CHECK(onPage[i].text == "In your downloads" && onPage[i].detail == rows[i].detail && onPage[i].percent == rows[i].percent);
+        CHECK(onPage[i].text == "In your downloads" && onPage[i].step == rows[i].step && onPage[i].percent == rows[i].percent);
     const Row ready = ps3.view().rows.at(0);
     CHECK(ready.detail == "Ready, 195 KB" && ready.note == "Open it from your emulator." && ready.percent == -1);
     CHECK(ps3.files.files.at(gbGame).data == ps3.game && !ps3.files.files.contains(gbZip));

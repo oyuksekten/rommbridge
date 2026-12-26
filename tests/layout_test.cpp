@@ -172,6 +172,33 @@ TEST(texts_of_downloads) {
     CHECK(files.height >= 90 + 2 * fileLine && more.height == files.height + fileLine);
 }
 
+TEST(two_bars_of_a_running_download) {
+    const std::string package = "UP0001-ABCD12345_00-ABCDEFGHIJKLMNOP-A0100-V0100.pkg", name(200, 'n');
+    const Row first{.text = name, .detail = "about 14 min left", .steady = true, .percent = 30,
+                    .step = {"Downloading, file 1 of 2", "2.9 of 7 GB, 7.9 MB/s", 41, package, "Then: 1 more file, check"}};
+    const std::vector<rb::JobStep> steps = {first.step,
+                                         {"Downloading, file 10 of 12", "1023.9 of 1023.9 GB, Waiting for the server", 41, name, "Then: 1 more file, check, unpack"},
+                                         {"Checking", "3.5 of 7 GB, 60 MB/s", 50, package, ""},
+                                         {"Unpacking", "0%", 0, "", ""}};
+    for (const int width : {downloadWidth, gameTextWidth}) {
+        const DownloadText text = lay_out_download(half, first, width);
+        CHECK(text.height == 195 && text.status.empty() && text.note.empty());
+        for (const rb::JobStep& step : steps)
+            for (const std::string time : {"", "less than a minute left", "about 23 h 59 min left"}) {
+                Row row = first;
+                row.step = step;
+                row.detail = time;
+                const DownloadText now = lay_out_download(half, row, width);
+                CHECK(now.height == text.height && now.name == text.name);  // the list doesn't jump
+                CHECK(half(downloadNameSize, now.name) + half(smallSize, time) < width);
+                CHECK(!now.step.empty() && half(smallSize, now.step) + half(smallSize, step.detail) < width);
+                CHECK(half(smallSize, now.file) <= width && half(thenSize, now.then) <= width);
+            }
+    }
+    // Three others beside it.
+    CHECK(contentTop + 195 + downloadGap + 3 * (92 + downloadGap) - downloadGap < contentBottom);
+}
+
 TEST(a_changing_number_never_changes_a_row) {
     const std::string package = "UP0001-ABCD12345_00-ABCDEFGHIJKLMNOP.pkg";
     for (const int width : {downloadWidth, gameTextWidth}) {

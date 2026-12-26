@@ -30,6 +30,13 @@ struct FileLine {
     std::string name, detail;
     bool operator==(const FileLine&) const = default;
 };
+// What a download is doing now, such as "Downloading, file 1 of 2" and "2.9 of 7.0 GB, 7.9 MB/s".
+struct JobStep {
+    std::string text = {}, detail = {};
+    int percent = -1;
+    std::string file = {}, then = {};  // then: such as "Then: 1 more file, check"; empty in the last step
+    bool operator==(const JobStep&) const = default;
+};
 struct Row {
     std::string text, detail = {};  // detail: such as a size, or "43%, 7.5 MB/s, 12 min left"
     std::string before = {};        // goes in front of the detail; only this is shortened when they don't fit on one line
@@ -42,6 +49,9 @@ struct Row {
     bool coverReady = false;
     std::vector<FileLine> files = {};  // only of the chosen download, when it has several
     Tone tone = Tone::Plain;           // only on a PSP
+    // Only of a download on its way, and only on the PS3: percent is then of all of it, with its bar above the step's, and
+    // detail is the time that is left, or empty. Its text is empty for all others, which have at most one bar.
+    JobStep step = {};
     bool operator==(const Row&) const = default;
 };
 inline bool takes_cursor(const Row& row) { return row.kind == RowKind::Plain || row.kind == RowKind::Button; }
