@@ -470,8 +470,12 @@ void Browser::show(const Panel& data) {
     if (action == Action::List) {
         panel_ = data;
         query_ = request_.query;
-        if (panel_.title.empty()) panel_.title = home_.tiles[home_.cursor].name.c_str();
-        order_ = query_.order;
+        const bool recent = home_.homeRow == Panel::HomeRow::Recent;
+        if (panel_.title.empty()) {
+            if (recent) panel_.title = query_.order == newestOrder ? "Recently added" : "All games";
+            else panel_.title = home_.tiles[home_.cursor].name.c_str();
+        }
+        if (!recent) order_ = query_.order;
         if (!panel_.cells.empty()) panel_.cursor = std::min(query_.focus, panel_.cells.size() - 1);
         query_.focus = 0;
         hints();
@@ -555,7 +559,7 @@ void Browser::press(Button button) {
                 if (!*draft_) return;
                 for (const auto& tile : home_.tiles) (tile.ps5 ? q.ps5 : q.ps4) = tile.id;
             }
-            if (!*draft_ && q.ps4 && q.ps5) return home();
+            if (!*draft_ && q.ps4 && q.ps5 && home_.homeRow != Panel::HomeRow::Recent) return home();
             q.offset = 0;
             std::memcpy(q.search, draft_, sizeof draft_);
             browse(q);
@@ -595,6 +599,22 @@ void Browser::press(Button button) {
     if (panel_.kind == Kind::Home) {
         if (button == Button::View && pages_) return settings(0);
         if (button == Button::Square) return submit({Action::Shelves});
+        using Row = Panel::HomeRow;
+        auto& row = panel_.homeRow;
+        if (button == Button::Down) row = row == Row::Consoles ? Row::Recent : Row::Selection;
+        if (button == Button::Up) row = row == Row::Selection ? Row::Recent : Row::Consoles;
+        home_.homeRow = row;
+        if (row == Row::Selection && button == Button::Cross) {
+            beforeConfirm_ = panel_;
+            return review(0);
+        }
+        if (row == Row::Recent && button == Button::Cross) {
+            Query q;
+            for (const auto& tile : home_.tiles) (tile.ps5 ? q.ps5 : q.ps4) = tile.id;
+            q.order = newestOrder;
+            return browse(q);
+        }
+        if (row != Row::Consoles) return;
         if (button == Button::Left && cursor > 0) --cursor;
         if (button == Button::Right && cursor + 1 < panel_.tiles.size()) ++cursor;
         home_.cursor = cursor;

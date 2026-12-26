@@ -77,6 +77,7 @@ struct Entry {
 struct FileRow { Label<192> text; Label<160> detail; Package pkg{}; bool chosen = false; };
 struct KeyboardTitle { Label<40> title; };
 struct Ordering { const char* label; const char* field; };
+inline constexpr int newestOrder = 2;
 inline constexpr Ordering orders[] = {
     {"Name A-Z", "name"}, {"Name Z-A", "name"}, {"Newest added", "created_at"},
     {"Largest first", "fs_size_bytes"}, {"Release date", "first_release_date"}, {"Best rated", "average_rating"}
@@ -85,12 +86,17 @@ struct Panel {
     const char* sortName(int index) const { return orders[index].label; }
     bool grid = false;
     int selected = 0;
+    enum class HomeRow { Consoles, Recent, Selection };
+    HomeRow homeRow = HomeRow::Consoles;
     int sorting = -1, order = 0;
     Lines<int, 64> starts;
     Kind kind = Kind::Rows;
     Label<192> title, message;
     Label<72> detail, bar;
     Label<100> who;
+    int gameId = 0, artPlatform = 0;
+    Label<8> console;
+    Label<512> summary;
     Label<200> qr;
     int cursor = -1, first = 0, total = 0;
     Lines<Shelf, 2> tiles;

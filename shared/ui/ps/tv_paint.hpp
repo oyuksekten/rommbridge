@@ -100,7 +100,9 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
         canvas.logo(64, 39);
         ui.text(147, 49, "RomMBridge", Font::Brand, white, side);
         ui.round(0, 126, 396, 63, 9, ui.raised);
-        ui.text(72, 136, "Home", ui.normal, white, ui.raised);
+        const char* section = view.kind == Kind::Game ? "Game details" : view.kind == Kind::Library ? "Library" :
+                              view.kind == Kind::Downloads ? "Selection" : view.kind == Kind::Card ? "Settings" : "Home";
+        ui.text(72, 136, section, ui.normal, white, ui.raised);
         line(72, 892, 315, view.who, ui.small, quiet, side);
         if constexpr (requires { view.selected; }) {
             if (view.kind == Kind::Home || view.kind == Kind::Game || view.kind == Kind::Library)
@@ -112,17 +114,33 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
         else wrap(ui.left, 20, heading, view.title, ui.bold, 2, 44, ground);
         ui.end(ui.right, 66, view.detail.c_str());
         if (view.kind == Kind::Home) {
+            bool consoles = true;
+            if constexpr (requires { view.homeRow; }) {
+                using Row = decltype(view.homeRow);
+                consoles = view.homeRow == Row::Consoles;
+                if (!view.tiles.empty()) {
+                    const auto shortcut = [&](int y, Row row, const char* name, const char* detail) {
+                        const auto bg = ui.focus(ui.left, y, ui.width, 114, view.homeRow == row);
+                        ui.text(ui.left + 38, y + 33, name, ui.bold, white, bg);
+                        ui.end(ui.right - 44, y + 38, detail, ui.small, mint, bg);
+                    };
+                    shortcut(526, Row::Recent, "Recently added", view.tiles.size() == 2 ? "PS4 and PS5" : "Newest first");
+                    shortcut(668, Row::Selection, "Selected packages", ui.format("%d selected", view.selected));
+                }
+            }
+            const int w = view.tiles.size() == 1 ? ui.width : (ui.width - 34) / 2;
             for (int i = 0; i < static_cast<int>(view.tiles.size()); ++i) {
                 const auto& tile = view.tiles[i];
-                const int x = ui.left + i * 350;
-                const auto bg = i == view.cursor ? 0x51627Au : 0x3A4555u;
-                if (i == view.cursor) ui.round(x - 6, 132, 338, 264, 17, mint);
-                ui.round(x, 138, 326, 252, 11, bg);
-                ui.pad(x + 100, 196, tile.icon == "ps5");
-                if (canvas.measure(ui.normal, tile.name) <= 300)
-                    ui.center(x + 163, 296, tile.name.c_str(), ui.normal, white, bg);
-                else line(x + 15, 296, 296, tile.name, ui.normal, white, bg);
-                ui.center(x + 163, 338, tile.detail.c_str(), ui.small, white, bg);
+                const int x = ui.left + i * (w + 34);
+                const bool on = consoles && i == view.cursor;
+                const bool ps5 = tile.icon == "ps5";
+                const auto bg = ps5 ? 0x26335Bu : 0x174446u;
+                if (on) ui.round(x - 6, 148, w + 12, 326, 22, mint);
+                ui.round(x, 154, w, 314, 16, bg);
+                ui.pad(x + w - 176, 205, ps5);
+                ui.text(x + 38, 206, ps5 ? "PS5" : "PS4", Font::Brand, mint, bg);
+                line(x + 38, 308, w - 76, tile.name, ui.bold, white, bg);
+                line(x + 38, 377, w - 76, tile.detail, ui.small, white, bg);
             }
         } else if (view.kind == Kind::Card) {
             for (int i = 0; i < int(view.rows.size()); ++i) {
@@ -135,6 +153,31 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
         } else if (view.kind == Kind::Library || view.kind == Kind::Game || view.kind == Kind::Downloads) {
             const bool files = view.kind != Kind::Library;
             const int rows = static_cast<int>(files ? view.rows.size() : view.cells.size());
+            int top = 138;
+            bool gameInfo = false;
+            if constexpr (requires { view.gameId; }) {
+                if (view.kind == Kind::Game && view.gameId) {
+                    gameInfo = true;
+                    bool painted = false;
+                    if constexpr (requires { canvas.frame.artwork(0, 0, 0, 0, 0, false); })
+                        painted = canvas.frame.artwork(view.gameId, 48, 290, 312, 300, canvas.dimmed);
+                    if (!painted) {
+                        ui.round(48, 290, 312, 300, 16, ui.raised);
+                        ui.pad(141, 383, std::string_view(view.console) == "PS5");
+                        ui.center(204, 476, view.console.c_str(), Font::Brand, white, ui.raised);
+                    }
+                    ui.text(48, 632, view.console.c_str(), ui.small, mint, side);
+                    wrap(48, 684, 312, view.title, ui.small, 5, 39, side);
+                    if (view.total <= 5) {
+                        if (!view.summary.empty()) {
+                            wrap(ui.left, 150, ui.width, view.summary, ui.small, 4, 40, ground);
+                            top = 333;
+                        }
+                        ui.text(ui.left, top, ui.format("Files in RomM   /   %d", view.total), ui.bold, white);
+                        top += 70;
+                    }
+                }
+            }
             for (int i = 0; i < rows; ++i) {
                 if constexpr (requires { view.grid; }) {
                     if (!files && view.grid) {
@@ -155,21 +198,23 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
                         continue;
                     }
                 }
-                const int y = 138 + i * 93;
+                const int y = top + i * 93;
                 const auto bg = ui.focus(ui.left, y, ui.width, 84, i == view.cursor);
+                bool checked = false;
                 if constexpr (requires { view.selected; }) {
-                    if (files ? view.rows[i].chosen : view.cells[i].chosen != 0)
-                        ui.tick(ui.left + 7, y + 21, true, bg);
+                    checked = files ? view.rows[i].chosen : view.cells[i].chosen != 0;
+                    if (checked) ui.tick(ui.left + 14, y + 21, true, bg);
                 }
                 const auto& title = files ? view.rows[i].text : view.cells[i].name;
                 const char* detail = files ? view.rows[i].detail.c_str() : view.cells[i].size.c_str();
-                if (!files) ui.text(484, y + 23, view.cells[i].console.c_str(), ui.small, mint, bg);
-                const int x = files ? 484 : 590;
+                const int start = checked ? 530 : 484;
+                if (!files) ui.text(start, y + 23, view.cells[i].console.c_str(), ui.small, mint, bg);
+                const int x = files ? start : start + 106;
                 const int space = 1800 - x - 40 - canvas.measure(ui.small, detail);
                 if (canvas.measure(ui.bold, title) <= space)
                     line(x, y + 19, space, title, ui.bold, white, bg);
                 else wrap(x, y + 4, space, title, ui.small, 2, 36, bg);
-                if (i == view.cursor) {
+                if (!gameInfo && i == view.cursor) {
                     ui.text(48, 265, view.kind == Kind::Downloads ? "Selected package" : files ? "Selected file" : "Selected game", ui.small, mint, side);
                     wrap(48, 318, 312, title, ui.small, 14, 39, side);
                 }
@@ -180,7 +225,7 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
         if (view.kind == Kind::Card && !view.message.empty())
             wrap(ui.left, 655, ui.width, view.message, ui.small, 3, 44, ground);
         else if (!view.message.empty())
-            line(ui.left, view.cells.empty() && view.rows.empty() ? 448 : 896, 1080, view.message, ui.small, quiet, ground);
+            line(ui.left, view.kind == Kind::Home ? 847 : view.kind != Kind::Game && view.cells.empty() && view.rows.empty() ? 448 : 896, 1080, view.message, ui.small, quiet, ground);
         if constexpr (requires { view.order; }) {
             if (view.kind == Kind::Library) ui.text(72, 989, view.sortName(view.order), ui.small, mint);
             else ui.text(72, 989, view.bar.c_str(), ui.small, mint);

@@ -379,12 +379,17 @@ class ScreenPainter : private TvControls<Canvas> {
             note = s.can_pair() ? "RomM is compatible. Press Triangle to pair." : "RomM version check passed.";
         text(left, 213, note, small, color);
         if (status.connectOnly) {
-            c.fill(left, 315, width, 2, line);
-            text(left, 368, "Pair with your phone", bold);
-            text(left, 432, "Enter your HTTPS address, then press Triangle to show the QR code.", small, quiet);
-            text(left, 480, "Approve access on your phone to browse your library.", small, quiet);
-            if (status.storage) text(left, 670, status.storage, small, quiet);
-            text(left, 805, "Disconnect from Home before closing to revoke access.", small, quiet);
+            const bool ready = s.can_pair();
+            round(left, 308, width, 250, 18, panel);
+            text(left + 40, 343, ready ? "Pair your device" : "Check your server", Font::Brand, white, panel);
+            text(left + 40, 421, ready ? "Press Triangle to show the QR code. Scan it with your phone."
+                : n ? "Press Cross to review the address, then confirm it to connect."
+                    : "Press Cross and enter your full RomM address, including https://.", small, quiet, panel);
+            text(left + 40, 474, ready ? "Choose Approve in RomM. Your library will open automatically."
+                : "Once connected, you can pair with your phone.", small, quiet, panel);
+            text(left, 645, "On this console", bold);
+            if (status.storage) text(left, 712, status.storage, small, quiet);
+            text(left, 770, "To revoke access, disconnect from Home before closing the app.", small, quiet);
             return;
         }
         row(302, "Download method", method_name(s.method()), 1);
@@ -516,6 +521,16 @@ public:
             c.fill(0, 0, 408, 960, side);
             c.logo(64, 39);
             text(147, 49, "RomMBridge", Font::Brand, white, side);
+            const bool ready = s.can_pair();
+            const auto step = [&](int y, const char* number, const char* name, bool active) {
+                const auto bg = active ? raised : side;
+                if (active) round(34, y, 340, 78, 12, bg);
+                text(60, y + 20, number, small, active ? mint : quiet, bg);
+                text(123, y + 17, name, normal, active ? white : quiet, bg);
+            };
+            step(166, "01", "Server", !ready);
+            step(260, "02", "Pair device", ready);
+            step(354, "03", "Library", false);
             text(72, 892, status.version, small, quiet, side);
         } else sidebar();
         if (s.details() >= 0) details();

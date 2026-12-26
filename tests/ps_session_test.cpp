@@ -45,6 +45,37 @@ TEST(native_tv_pair_browse_and_disconnect) {
     t.disconnect();
 }
 
+TEST(native_tv_home_shortcuts) {
+    for (bool ps5 : {false, true}) {
+        Trip t(ps5);
+        t.pair();
+        t.press(Button::Down);
+        t.press(Button::Cross);
+        t.step(Action::List);
+        CHECK(t.v.total == 10 + ps5 && t.v.order == rb::tv::newestOrder);
+        CHECK(std::string_view(t.v.title) == "Recently added");
+        t.press(Button::R1);
+        t.step(Action::List);
+        CHECK(t.v.first == 8 && t.v.cells.size() == 2 + ps5);
+        t.press(Button::Square);
+        CHECK(t.v.selected == 1);
+        t.press(Button::Circle);
+        t.press(Button::Down);
+        t.press(Button::Cross);
+        CHECK(t.v.kind == Kind::Downloads && t.v.total == 1);
+        t.press(Button::Square);
+        t.press(Button::Circle);
+        CHECK(t.v.kind == Kind::Home && !t.v.selected);
+        t.press(Button::Up);
+        t.press(Button::Up);
+        t.press(Button::Cross);
+        t.step(Action::List);
+        CHECK(t.v.order == 0 && std::string_view(t.v.title) == "PS4 shelf");
+        t.press(Button::Circle);
+        t.disconnect();
+    }
+}
+
 TEST(native_tv_paging_and_search) {
     for (bool ps5 : {false, true}) {
         Trip t(ps5);

@@ -69,6 +69,14 @@ struct Cache {
         return nullptr;
     }
     bool next(const tv::Panel& view) {
+        if (view.kind == Kind::Game) {
+            if (!view.artPlatform || !view.gameId || find(view.gameId)) return false;
+            game = view.gameId;
+            platform = view.artPlatform;
+            slot = (slot + 1) % 16;
+            slots[slot].id = 0;
+            return true;
+        }
         if (view.kind != Kind::Library || !view.grid || view.keyboard || view.sorting >= 0) return false;
         for (const auto& entry : view.cells) {
             if (!entry.artPlatform || find(entry.id)) continue;

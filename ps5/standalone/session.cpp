@@ -165,6 +165,7 @@ bool game(json_object* item, const Query& query, Entry& entry, Panel* files = nu
         if (package && !unavailable && bytes) {
             const int id = number(file, "id");
             if (id > 0) pkg = {entry.id, id, bytes};
+            if (id < 1) description = "Missing file ID";
             if (id < 1 || entry.packages.size() == 8) entry.individual = true;
             else {
                 for (const auto& other : entry.packages) if (other.file == id) return false;
@@ -401,6 +402,12 @@ Result Session::load(const Request& request, Answer& answer) {
 
             return Result::Ok;
         }
+        panel.gameId = entry.id;
+        panel.artPlatform = entry.artPlatform;
+        panel.console = entry.console;
+        auto summary = text(response.root, "summary");
+        if (summary.empty()) summary = text(response.root, "description");
+        if (!summary.empty()) panel.summary = summary.data();
         panel.title = entry.name.c_str();
         panel.detail = entry.size.c_str();
         if (!panel.total) panel.message = "RomM listed no files for this game.";

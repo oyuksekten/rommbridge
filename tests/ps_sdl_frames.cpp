@@ -327,9 +327,27 @@ int main() {
     drain(20);
     assert(v.kind == rb::Kind::Home && v.tiles.size() == 2 && fixture.url.ends_with("/platforms"));
     save("library-shelves.rgba");
+    const auto beforeHome = fixture.sends;
+    press(SDL_CONTROLLER_BUTTON_DPAD_DOWN);
+    press(SDL_CONTROLLER_BUTTON_DPAD_DOWN);
+    press(cross);
+    assert(v.kind == rb::Kind::Downloads && !v.total);
+    press(circle);
+    press(SDL_CONTROLLER_BUTTON_DPAD_UP);
+    assert(v.kind == rb::Kind::Home && fixture.sends == beforeHome);
+    save("library-recent-focus.rgba");
+    press(cross);
+    drain(20);
+    assert(v.kind == rb::Kind::Library && std::string_view(v.title) == "Recently added");
+    assert(fixture.url.find("order_by=created_at&order_dir=desc") != std::string::npos);
+    assert(fixture.url.find("platform_ids=") != fixture.url.rfind("platform_ids="));
+    save("library-recent.rgba");
+    press(circle);
+    assert(v.kind == rb::Kind::Home && v.homeRow == rb::tv::Panel::HomeRow::Recent);
+    press(SDL_CONTROLLER_BUTTON_DPAD_UP);
     press(SDL_CONTROLLER_BUTTON_A);
     drain(21);
-    assert(v.kind == rb::Kind::Library && v.total == 10);
+    assert(v.kind == rb::Kind::Library && v.total == 10 && v.order == 0);
     save("library-games.rgba");
     SDL_Event stick{};
     stick.type = SDL_CONTROLLERAXISMOTION;
@@ -409,10 +427,14 @@ int main() {
     press(cross);
     fixture.substitute(200, R"({"id":400,"platform_id":44,"platform_slug":"ps4","missing_from_fs":false,
         "name":"Alpine Lake and the Lost Expedition - The Complete Collection Volume Two - Winter Edition",
+        "summary":"Follow the old mountain railway to a frozen lake. Repair the weather stations and bring the expedition home before the pass closes for winter.",
         "files":[{"file_name":"Alpine_Lake_and_the_Lost_Expedition_Complete_Collection_Volume_Two_Winter_Edition_Extra_Long_File_Name.pkg",
                   "missing_from_fs":false,"file_size_bytes":1048576}]})");
     drain(24);
     assert(v.kind == rb::Kind::Game);
+    assert(v.gameId == 400 && std::string_view(v.console) == "PS4");
+    assert(std::string_view(v.summary).starts_with("Follow the old mountain railway"));
+    assert(std::string_view(v.rows[0].detail) == "Missing file ID");
     save("library-long-files.rgba");
     press(circle);
     press(circle);
