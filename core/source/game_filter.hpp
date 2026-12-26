@@ -22,6 +22,9 @@ struct GameFilter {
 
     bool local() const { return here != Here::Any || fits; }
     bool any() const { return local() || server.any(); }
+    int count() const {
+        return (here != Here::Any) + fits + !server.genre.empty() + !server.players.empty() + !server.region.empty() + server.favourites;
+    }
     bool operator==(const GameFilter&) const = default;
 };
 // What is on, such as "Not on this PSP, Puzzle". Empty without a filter.

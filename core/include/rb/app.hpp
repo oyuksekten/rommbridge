@@ -142,6 +142,8 @@ struct Outside {
     // From that form to the one that App::cover gives. Called by the Covers and the Jobs thread. Empty when it is no such cover.
     // later: as above. Without it both forms are the same.
     std::function<std::string(const std::string& saved, bool& later)> unpackCover = {};
+    // Only on a PSP and for the log: the free bytes. Called by any thread.
+    std::function<uint64_t()> freeMemory = {};
 };
 
 // Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures, and saves those

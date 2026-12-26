@@ -322,6 +322,7 @@ struct Ps3 {
     std::function<void(const char*, long long)> log;
     rb::CoverCounts* covers = nullptr;
     std::function<std::string(const std::string&, bool&)> packCover, unpackCover;
+    std::function<uint64_t()> freeMemory;
     std::unique_ptr<App> app;
 
     explicit Ps3(bool paired = true) {
@@ -355,7 +356,7 @@ struct Ps3 {
                                                     app->tick();
                                                     if (onWait) onWait();
                                                 },
-                                                {1, 2, 3}, log, smallCover, {}, {}, covers, packCover, unpackCover});
+                                                {1, 2, 3}, log, smallCover, {}, {}, covers, packCover, unpackCover, freeMemory});
     }
     Ps3& start() {
         make();

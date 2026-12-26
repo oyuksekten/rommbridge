@@ -6,6 +6,7 @@
 #include "consoles_page.hpp"
 #include "covers_page.hpp"
 #include "disc_ids.hpp"
+#include "filter_log.hpp"
 #include "filter_page.hpp"
 #include "folder_page.hpp"
 #include "game_filter.hpp"
@@ -324,7 +325,7 @@ public:
         : files_(outside.files), seconds_(std::move(outside.seconds)), jobsHttp_(outside.http()),
           coversHttp_(outside.http()), queueHttp_(outside.http()),
 #ifdef RB_PSP
-          log_(outside.log),
+          log_(outside.log), filterLog_(outside.log, std::move(outside.freeMemory)),
 #endif
           installId_(install_id(files_, outside.random)),  // before the queue, which knows its drive by it
           lease_(files_, "app", seconds_),
@@ -511,6 +512,10 @@ public:
     void stop() {
         stop_ = true;  // first, because hold looks at it after it has let the queue go on
         queueStop_ = true;
+#ifdef RB_PSP
+        const std::lock_guard<Lock> guard(lock_);
+        filterLog_.close(looks_.away);
+#endif
     }
 
     void hold(std::string why) {
@@ -1367,6 +1372,7 @@ private:
             note_answer();
             if (visit != listVisit_) return;
             take_order(std::move(*order));
+            note_filtered();
             refresh();
         }
         while (!stop_ && lists_.read_on(account.origin, console)) {}
@@ -1483,6 +1489,7 @@ private:
     void fail_walk(Api api) {
         looks_.why = api == Api::NoMemory ? Looks::Memory : Looks::Server;
         looks_.again = seconds_() + walkSeconds;
+        filterLog_.again();
     }
     std::string walk_text() const {
         if (walking() == Walking::No) return "";
@@ -1566,6 +1573,7 @@ private:
             looks_.again = seconds_() + walkSeconds;
             looks_.stuck = true;  // until then
             looks_.why = Looks::Memory;
+            filterLog_.again();
             return false;
         }
     }
@@ -1579,7 +1587,16 @@ private:
         looks_.away = looks_.stuck = false;
         stickScanned_ = stickTried_ = false;
         local_.look_again_at_all();
+        filterLog_.look(milliseconds());
+        filterLog_.again();
         return true;
+    }
+    // Tells the log once the filter knows all games of its list.
+    void note_filtered() {
+        if (!filter_.any() || !games_.ordered() || (filter_.local() && !local_.done())) return;
+        const int64_t now = milliseconds();
+        filterLog_.done(now);
+        filterLog_.made(static_cast<size_t>(games_.total()), now);
     }
     bool drive_is_there() {
         uint64_t bytes = 0;
@@ -1603,8 +1620,10 @@ private:
         if (missed) return look_at_found_games_again(), true;
         {
             const std::lock_guard<Lock> guard(lock_);
-            if (!list_open() || place_ != MenuPlace::Home || !held_.empty() || !filter_.local() || !games_.ordered() || local_.done()) return false;
+            if (!list_open() || place_ != MenuPlace::Home || !held_.empty() || !filter_.local() || !games_.ordered()) return false;
+            if (local_.done()) return note_filtered(), false;
             if (copy_.stage != Copy::Here && copy_.stage != Copy::Failed) return false;
+            filterLog_.look(milliseconds());
             const bool rested = now >= looks_.again;
             if (copy_.stage == Copy::Failed && silent_ && rested) {  // next_from_server begins again
                 looks_.again = now + walkSeconds;
@@ -1663,6 +1682,7 @@ private:
         const std::lock_guard<Lock> guard(lock_);
         if (visit != listVisit_) return true;
         if (!learn(looked)) return true;
+        filterLog_.looked(looked.games.size());
         if (ask) looks_.stuck = false;
         if (looked.free) freeBytes_ = *looked.free;
         std::vector<Game> more;
@@ -1671,6 +1691,7 @@ private:
             more.push_back(std::move(game));
         }
         show_matching(std::move(more), ask);
+        note_filtered();
         return true;
     }
 
@@ -3704,6 +3725,7 @@ private:
         ++listVisit_;
 #ifdef RB_PSP
         listOpened_ = 0;
+        filterLog_.close(looks_.away);
 #endif
         games_ = GameList();
         listProblem_.clear();
@@ -3743,6 +3765,7 @@ private:
         filter_ = std::move(filter);
         local_.open(platform_.id);
         local_.choose(filter_.here, filter_.fits);
+        filterLog_.open(filter_.count(), milliseconds());
         looks_.spaceAgain = looks_.again = 0;
         spaceWanted_ = spaceWanted_ || filter_.fits;  // before the games are looked at
         if (platform_.id != 0 && !noOrders_) {
@@ -5700,6 +5723,7 @@ private:
     std::string stickDrive_;     // the drive of the last scan
     ServerCheck serverCheck_;
     const std::function<void(const char*, long long)> log_;
+    FilterLog filterLog_;  // needs lock_ held
 #endif
     std::atomic<bool> stop_ = false;
     std::atomic<bool> queueStop_ = false;  // also while hold wants it

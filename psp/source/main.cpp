@@ -304,7 +304,8 @@ private:
             },
             .unpackCover = [this](const std::string& saved, bool& later) {
                 return cover_to_show(saved, later, [this] { return heap_.free(); });
-            }});
+            },
+            .freeMemory = [this] { return uint64_t{heap_.free()}; }});
         app_->rejoin_with([this] {
             log_.add("Wi-Fi: leaving and joining again");
             pilot_.wifi().rejoin([] { sceKernelDelayThread(100'000); });
