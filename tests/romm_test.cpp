@@ -472,8 +472,12 @@ TEST(one_rom) {
     CHECK(rom.id == 12 && rom.name == "Folder Game" && rom.files.size() == 6);
     CHECK(romm.rom(99, rom) == Api::BadReply);
     CHECK(rom.id == 0 && rom.files.empty());
+    bool gone = false;
+    CHECK(romm.rom(99, rom, &gone) == Api::BadReply && gone);
+    CHECK(romm.rom(12, rom, &gone) == Api::Ok && !gone);
     Canned other(pageReply);
-    CHECK(rb::Romm(other, paired(publicOrigin)).rom(7, rom) == Api::BadReply);  // not a game
+    gone = true;
+    CHECK(rb::Romm(other, paired(publicOrigin)).rom(7, rom, &gone) == Api::BadReply && !gone);  // not a game
 }
 
 TEST(rom_paging_and_search) {

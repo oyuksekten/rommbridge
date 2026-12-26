@@ -299,7 +299,7 @@ TEST(a_missing_cover_reserves_no_name) {
 TEST(removing_a_download_keeps_its_cover) {
     Gba ps3;
     ps3.offer("gb", "Tetra.zip", "inside.gb");
-    ps3.get("Game Boy").press(Key::Search).download();
+    ps3.get("Game Boy").remove().download();
     CHECK(ps3.view().rows.empty() && ps3.only("Tetra.gb.png"));
     CHECK(ps3.start().view().message.empty() && ps3.only("Tetra.gb.png"));
 }

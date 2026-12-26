@@ -98,8 +98,8 @@ public:
     // ask for fewer games.
     // The letters stay empty when RomM gives none, or none that make sense: that is still Ok.
     Api roms(const RomQuery&, int offset, int limit, RomPage&);
-    // One game with fresh details. BadReply also when it is no longer on the server.
-    Api rom(int id, Rom&);
+    // One game with fresh details. BadReply also when it is no longer on the server; gone says whether it is that.
+    Api rom(int id, Rom&, bool* gone = nullptr);
     // The picture file as it is, at most 1 MB. RomM names it .png, but it can also be a WebP.
     Api cover(const Rom&, std::string& png);
     // The console's picture as a PNG, at most 1 MB. Asked for without the token.

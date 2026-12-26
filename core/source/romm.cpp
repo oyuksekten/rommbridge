@@ -377,12 +377,14 @@ Api Romm::roms(const RomQuery& query, int offset, int limit, RomPage& page) {
     });
 }
 
-Api Romm::rom(int id, Rom& rom) {
+Api Romm::rom(int id, Rom& rom, bool* gone) {
     rom = {};
+    if (gone) *gone = false;
     return guarded(Api::BadReply, [&] {
         Reply reply;
         const std::string url = account_.origin + "/api/roms/" + std::to_string(id);
         const Api api = send({"GET", url, "", account_.token, maxRomsBytes}, reply);
+        if (gone) *gone = reply.status == 404 && !is_html(reply.body);  // a page is from something before RomM
         if (api != Api::Ok) return api;
         Rom read{};
         if (!read_rom(parse(reply.body).get(), read)) return Api::BadReply;

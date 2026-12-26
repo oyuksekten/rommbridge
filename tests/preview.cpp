@@ -699,6 +699,43 @@ void long_steps(Preview& preview) {
     }
 }
 
+// The card in each state of a game, and the game's page that it opens.
+void options_card(Preview& preview) {
+    Ps3 ps3;
+    set_up_ps3(ps3);
+    ps3.site.games[3].name = longName;
+    const std::string extra = rb::file_address(origin, 4, 42, extraPackage);
+    ps3.downloads.refuses[extra] = FetchEnd::Missing;
+    ps3.start().open_platform("PlayStation 3").select_games(5).press(Key::Downloads).go_to("Download").press(Key::Ok);
+    CHECK(ps3.view().rows.size() == 5);
+    preview.draw("options-waiting", ps3.go_to(longName).press(Key::Search));
+    ps3.press({Key::Back, Key::Select, Key::Ok, Key::Search});  // all paused, and only this one goes on
+    ps3.downloads.beforeSink = [&](size_t sent) {
+        if (sent % (8 * MB) != 0) return;
+        ++ps3.clock;
+        ps3.app->tick();
+        if (sent != 40 * MB) return;
+        preview.draw("options-running", ps3);
+        ps3.app->key(Key::Ok);
+    };
+    ps3.download();
+    preview.draw("options-paused", ps3.press({Key::Search, Key::Down, Key::Down}));
+    preview.draw("options-remove", ps3.press(Key::Ok));
+    ps3.downloads.beforeSink = nullptr;
+    ps3.press({Key::Ok, Key::Search, Key::Ok}).download();
+    preview.draw("options-needs-attention", ps3.press(Key::Search));
+    ps3.press(Key::Down).app->key(Key::Ok);
+    preview.draw("options-page-loading", ps3);
+    preview.draw("options-page", ps3.settle());
+    const std::vector<Game> games = std::exchange(ps3.site.games, {});
+    preview.draw("options-page-gone", ps3.press({Key::Back, Key::Search, Key::Down, Key::Ok}));
+    ps3.site.games = games;
+    ps3.downloads.refuses.clear();
+    ps3.press({Key::Back, Key::Search, Key::Ok}).download();
+    preview.draw("options-finished", ps3.press(Key::Search));
+    CHECK(ps3.view().title == longName && ps3.view().rows.size() == 2);
+}
+
 void many_downloads(Preview& preview) {
     Ps3 ps3;
     set_up(ps3);
@@ -791,6 +828,7 @@ int main(int count, char** arguments) {
         many_downloads(preview);
         game_pages(preview);
         downloads(preview);
+        options_card(preview);
         zips(preview);
         long_steps(preview);
     } catch (const std::exception& error) {
