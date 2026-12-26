@@ -126,17 +126,31 @@ This measures how long Circle can hang. The PS3's name lookup can't be interrupt
 
 This shows whether an app may turn off the console. It needs no PC, network or `probe.json`, and it never starts by itself.
 
-1. Nothing may be downloading, copying or installing. Close any FTP connection to the PS3, take out USB drives and mount no game.
-2. Start the app, choose `Turn off the PS3` (Up from the first line) and press Cross. Let go of it.
-3. Hold Cross for 3 seconds. The screen counts down, and letting go starts over. Circle goes back.
-4. The PS3 should turn off by itself: the light on its front turns red and stays red. Wait a minute before turning it on again.
-5. If it stays on, the screen shows why, with the number that the call returned. Circle leaves the app. Turn off the PS3 from its own
-   menu, not with the switch at the back: the app has already removed the system's sign that the PS3 is on.
-6. If the picture stands still for two minutes, press the PS button and look for Turn Off System. If nothing comes, press the power
-   button on the console once, briefly, and wait a minute. Only then hold that button until the PS3 is off.
-7. Turn it on again. Write down whether it says that it was not turned off properly or wants to check its drive.
-8. Read `probe.log`. Its last line from that try has to be `the call that turns off the PS3 comes now`, and the lines before it have
-   to be whole.
+1. Nothing may be downloading, copying or installing.
+2. If the data folder still has a `probe.json` with `"auto"`, delete it by FTP: the app would start its runs by itself.
+3. Close any FTP connection to the PS3, take out USB drives and mount no game.
+4. Turn HEN on and install `RomMBridgeProbe.pkg`. It takes the place of RomMBridge, which has the same id `RMBR00001`.
+5. Start "RomMBridge Probe" and choose `Turn off the PS3`: press Up on the first line. Without `probe.json` it is already chosen, and
+   the red line about that file is fine. Press Cross and let go of it.
+6. Hold Cross for 3 seconds. The screen counts down, and letting go starts over. Circle goes back.
+7. The screen says that the PS3 turns off in about 2 seconds. Then it should turn off by itself: the light on its front turns red and
+   stays red. Wait a minute before turning it on again.
+8. If it stays on, press nothing for 15 s. Then the screen shows why, with the number that the call returned. Write it down. Circle
+   leaves the app. Turn off the PS3 from its own menu, not with the switch at the back: the app has already removed the system's sign
+   that the PS3 is on.
+9. If the picture stands still for two minutes, press the PS button and look for Turn Off System. If nothing comes, press the power
+   button on the console once, briefly, and wait a minute. Only then hold that button until the PS3 is off. After that, start the PS3 in
+   Safe Mode and run Restore File System: the sign is gone, so the PS3 won't offer to check its drive by itself.
+10. Turn the PS3 on again. Write down whether it starts as usual, and whether it says that it was not turned off properly or wants to
+    check its drive. No such message doesn't prove that the drive was closed well, because the app removes the sign that leads to it.
+    The whole log and a normal start count too.
+11. Turn HEN on again and read `probe.log` by FTP. The lines have to be whole. The last one of that try tells what happened:
+    - `the call that turns off the PS3 comes now`: nothing was written after it. This is right when the PS3 turned off. It
+      also ends like this when you quit the app within the 15 s.
+    - `the call returned 0x00000000, still on after 15 s`: the system said yes. The PS3 may have turned off later, so what you saw
+      decides.
+    - `FAIL the PS3 stays on`, with the reason: it was not turned off.
+12. Install RomMBridge again.
 
 ## Afterwards
 

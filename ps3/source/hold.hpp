@@ -1,5 +1,8 @@
 // A button that has to be held for a while, so that nothing happens by accident. Also runs on a PC (tests/hold_test.cpp).
 #pragma once
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace probe {
@@ -34,6 +37,31 @@ private:
     // The button may still be down from whatever came before.
     Phase phase_ = Phase::LetGoFirst;
     int64_t since_ = 0, last_ = 0;
+};
+
+// Whether a button is down on any controller. A controller reports only changes, so what it said last is kept, and a press
+// counts only after a report that the button was let go.
+class HeldButton {
+public:
+    static constexpr size_t ports = 7;
+
+    void report(size_t port, bool down) {
+        if (port >= ports) return;
+        if (!down)
+            states_[port] = State::Up;
+        else if (states_[port] == State::Up)
+            states_[port] = State::Down;
+    }
+    // For a controller that is gone, and for all of them while something else gets the buttons.
+    void forget(size_t port) {
+        if (port < ports) states_[port] = State::Unknown;
+    }
+    void forget_all() { states_.fill(State::Unknown); }
+    bool down() const { return std::ranges::find(states_, State::Down) != states_.end(); }
+
+private:
+    enum class State { Unknown, Up, Down };
+    std::array<State, ports> states_{};
 };
 
 }  // namespace probe

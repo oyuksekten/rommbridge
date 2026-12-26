@@ -3,6 +3,7 @@
 
 #include <vector>
 
+using probe::HeldButton;
 using probe::Hold;
 
 namespace {
@@ -84,6 +85,78 @@ TEST(the_count_goes_down) {
     CHECK(hold.left() == 2000000);
     keep(hold, true, 12 * tenth, 30 * tenth);
     CHECK(hold.left() == tenth);
+}
+
+TEST(a_press_counts_after_a_report_of_letting_go) {
+    HeldButton button;
+    CHECK(!button.down());
+    button.report(0, true);  // down since before the app looked
+    CHECK(!button.down());
+    button.report(0, false);
+    CHECK(!button.down());
+    button.report(0, true);
+    CHECK(button.down());
+    button.report(0, true);
+    CHECK(button.down());
+    button.report(0, false);
+    CHECK(!button.down());
+}
+
+TEST(a_press_from_before_the_menu_is_forgotten) {
+    HeldButton button;
+    button.report(0, false);
+    button.report(0, true);
+    button.forget_all();
+    CHECK(!button.down());
+    button.report(0, true);
+    CHECK(!button.down());
+    button.report(0, false);
+    button.report(0, true);
+    CHECK(button.down());
+}
+
+TEST(a_controller_that_went_away_is_forgotten) {
+    HeldButton button;
+    button.report(0, false);
+    button.report(0, true);
+    button.forget(0);
+    CHECK(!button.down());
+    button.report(0, true);
+    CHECK(!button.down());
+}
+
+TEST(controllers_are_apart) {
+    HeldButton button;
+    button.report(1, false);
+    button.report(1, true);
+    button.report(0, false);
+    CHECK(button.down());
+    button.forget(0);
+    CHECK(button.down());
+    button.report(0, true);  // never let go
+    button.report(1, false);
+    CHECK(!button.down());
+    button.forget(HeldButton::ports);  // no such controller
+    button.report(HeldButton::ports, false);
+    button.report(HeldButton::ports, true);
+    CHECK(!button.down());
+}
+
+// A controller reports only changes, so Cross stays down here without one.
+TEST(the_menu_starts_the_hold_over) {
+    Hold hold;
+    HeldButton button;
+    button.report(0, false);
+    hold.update(button.down(), 0);
+    button.report(0, true);
+    CHECK(keep(hold, button.down(), tenth, 25 * tenth).empty());
+    button.forget_all();  // the menu opens, and Cross is let go in there without a report
+    CHECK(keep(hold, button.down(), 26 * tenth, 100 * tenth).empty());
+    CHECK(hold.phase() == Hold::Phase::Ready);
+    button.report(0, false);
+    button.report(0, true);
+    CHECK(keep(hold, button.down(), 101 * tenth, 130 * tenth).empty());
+    CHECK(hold.update(button.down(), 131 * tenth));
 }
 
 TEST_MAIN

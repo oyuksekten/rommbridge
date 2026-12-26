@@ -47,6 +47,7 @@ SYS_PROCESS_PARAM(1001, 0x100000);
 
 namespace {
 
+using probe::HeldButton;
 using probe::Hold;
 using probe::Kind;
 using probe::Position;
@@ -677,43 +678,42 @@ void job_thread(void* argument) {
 }
 
 bool exitAsked = false, menuOpen = false;
+HeldButton heldCross;
+static_assert(HeldButton::ports == MAX_PORT_NUM);
 void system_event(u64 status, u64, void*) {
     if (status == SYSUTIL_EXIT_GAME) exitAsked = true;
-    if (status == SYSUTIL_MENU_OPEN) menuOpen = true;
+    if (status == SYSUTIL_MENU_OPEN) {
+        menuOpen = true;
+        heldCross.forget_all();
+    }
     if (status == SYSUTIL_MENU_CLOSE) menuOpen = false;
 }
 
 struct Buttons {
     bool up = false, down = false, cross = false, circle = false, square = false, triangle = false;
 };
-// Cross is down on a controller that is still there. While the PS menu is open, it gets the buttons.
-bool crossDown = false;
 // The buttons that went down since the last call.
 Buttons new_presses() {
     static Buttons held[MAX_PORT_NUM];
-    crossDown = false;
     Buttons fresh;
     padInfo2 info = {};
     ioPadGetInfo2(&info);
     for (int port = 0; port < MAX_PORT_NUM; ++port) {
         padData data = {};
         if (!(info.port_status[port] & 1) || ioPadGetData(static_cast<u32>(port), &data) != 0) {
-            held[port] = {};
+            heldCross.forget(static_cast<size_t>(port));
             continue;
         }
-        if (data.len == 0) {  // nothing changed
-            crossDown |= held[port].cross;
-            continue;
-        }
+        if (data.len == 0) continue;  // nothing changed
         const Buttons down = {data.BTN_UP != 0,     data.BTN_DOWN != 0,   data.BTN_CROSS != 0,
                               data.BTN_CIRCLE != 0, data.BTN_SQUARE != 0, data.BTN_TRIANGLE != 0};
         for (const auto button : {&Buttons::up, &Buttons::down, &Buttons::cross, &Buttons::circle, &Buttons::square,
                                   &Buttons::triangle})
             fresh.*button |= down.*button && !(held[port].*button);
         held[port] = down;
-        crossDown |= down.cross;
+        heldCross.report(static_cast<size_t>(port), down.cross);
     }
-    if (menuOpen) crossDown = false;
+    if (menuOpen) heldCross.forget_all();  // the menu gets the buttons
     return fresh;
 }
 
@@ -729,7 +729,7 @@ public:
             if (exitAsked && !job_) break;
             if (exitAsked) stop_job("leaving the app");
             press(new_presses());
-            if (off_ == Off::Asking && hold_.update(crossDown, now())) turn_off_now();
+            if (off_ == Off::Asking && hold_.update(heldCross.down(), now())) turn_off_now();
             if (off_ == Off::Called && now() >= noteResultAt_) note_result();
             if (automatic_) start_next();
             log_progress();
@@ -740,12 +740,12 @@ public:
             }
             usleep(10000);
         }
-        if (off_ == Off::Called) note_result();
     }
 
 private:
-    // Called: the call came back, but the PS3 may still turn off. Failed: it stays on.
-    enum class Off { No, Asking, Turning, Called, Failed };
+    // Called: the call said yes, but the PS3 is still on. It may be closing its drive, so nothing is written, also when the player
+    // leaves then: the log is closed. StaysOn: the log says why.
+    enum class Off { No, Asking, Turning, Called, StaysOn };
 
     // No run is going on, because the test only opens without one. So what is left is the network and the log.
     void turn_off_now() {
@@ -764,17 +764,22 @@ private:
         if (!logFile.add("the call that turns off the PS3 comes now: 379, 0x1100, 0, 0, 0"))
             return stay_on("the log can't be written");
         logFile.close();
+        draw();
+        finish_rsx(100);
+        // A margin for the drive to take in that the file is gone.
+        for (int i = 0; i < 20; ++i) usleep(100000);
         result_ = turn_off();
         off_ = Off::Called;
-        // After a yes the PS3 may be closing its drive, so the log has to wait.
         noteResultAt_ = now() + (result_ == 0 ? 15000000 : 0);
     }
     void note_result() {
         logFile.open();
-        stay_on(result_text());
+        if (result_ != 0) return stay_on(result_text());
+        off_ = Off::StaysOn;
+        note(result_text() + ", still on after 15 s");
     }
     void stay_on(const std::string& reason) {
-        off_ = Off::Failed;
+        off_ = Off::StaysOn;
         note("FAIL the PS3 stays on: " + reason);
     }
     std::string result_text() const { return format("the call returned 0x%08x", static_cast<unsigned>(result_)); }
@@ -782,10 +787,8 @@ private:
     void press_off(const Buttons& pressed) {
         if (!pressed.circle) return;
         // The network is gone after a try, so there is no way back to the runs.
-        if (off_ == Off::Asking)
-            off_ = Off::No;
-        else
-            exitAsked = true;
+        if (off_ == Off::Asking) off_ = Off::No;
+        if (off_ == Off::StaysOn) exitAsked = true;
     }
 
     void draw_off() {
@@ -798,19 +801,21 @@ private:
             ++row;
             switch (hold_.phase()) {
                 case Hold::Phase::LetGoFirst: text(row++, "Let go of Cross first", yellow); break;
-                case Hold::Phase::Ready: text(row++, "Hold Cross for 3 seconds to turn off the PS3", yellow); break;
+                case Hold::Phase::Ready:
+                    text(row++, "Hold Cross for 3 seconds to turn off the PS3. If it is down already, let go first", yellow);
+                    break;
                 case Hold::Phase::Holding:
                     text(row++, format("Keep holding Cross: %.1f s", static_cast<double>(hold_.left()) / 1e6), yellow);
                     break;
             }
             text(row++, "Circle: back, the PS3 stays on", white);
         } else if (off_ == Off::Called) {
-            text(row++, "Wait 15 s, the PS3 should turn off: " + result_text(), yellow);
-        } else if (off_ == Off::Failed) {
+            text(row++, "The PS3 should turn off within 15 s. Press nothing: " + result_text(), yellow);
+        } else if (off_ == Off::StaysOn) {
             text(row++, "The PS3 stays on. The last line below says why", red);
             text(row++, "Circle: leave the app. Then turn off the PS3 from its own menu", white);
         } else {
-            text(row++, "Turning off", yellow);
+            text(row++, "The PS3 turns off in about 2 seconds", yellow);
         }
         draw_log(row + 1);
     }
