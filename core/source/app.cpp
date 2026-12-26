@@ -1213,13 +1213,21 @@ private:
     }
     // Where the copy of this console's games stands.
     Changes changes_of(const std::string& origin, int console) {
-        const uint64_t now = seconds_(), saved = sinceSaved_;
+        const uint64_t now = seconds_();
+        uint64_t saved = 0;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            saved = sinceSaved_;
+        }
         return Changes(lists_.since(origin, console), saved == 0 || (now > saved && now - saved >= restSeconds));
     }
     Parts::Saved save_changes(const std::string& origin, int console, const std::vector<Rom>& roms, const std::string& since,
                               const std::vector<int>& unread = {}) {
         while (!stop_ && lists_.read_on(origin, console)) {}  // another program can have changed the files
-        sinceSaved_ = std::max<uint64_t>(seconds_(), 1);
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            sinceSaved_ = std::max<uint64_t>(seconds_(), 1);
+        }
         return lists_.save_games(origin, console, roms, since, unread);
     }
     // For the Jobs thread, after all that the player waits for: one more page of what was changed in the open list. Not while games
@@ -4769,7 +4777,7 @@ private:
     bool consolesAsked_ = false;     // it is asked for them just now
     bool noOrders_ = false;          // this RomM doesn't give the order of a whole console
     mutable bool homeChanged_ = false;  // another console is under Home's cursor than the player has seen
-    std::atomic<uint64_t> sinceSaved_ = 0;  // the second when the server last said until when a copy has all changes
+    uint64_t sinceSaved_ = 0;  // the second when the server last said until when a copy has all changes
     // The console that "Download all game lists" is at, and what comes next for it.
     struct Walk {
         int run = 0, platform = 0;
