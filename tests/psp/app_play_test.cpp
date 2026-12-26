@@ -9,6 +9,7 @@ namespace {
 
 const std::string stopped = "Downloads stop while you play. They go on when you open RomMBridge again.";
 const std::string away = "The memory stick can't be read now.";
+const std::string playFile = data + "/play-with.txt";
 
 struct Player : Psp {
     bool memoryIsOff = false;
@@ -43,6 +44,29 @@ struct Player : Psp {
     void open_retro_page() { open_library("Super Nintendo").to_game("Retro").press(Key::Ok); }
     void home() {
         for (int i = 0; i < 5 && view().kind != Kind::Home; ++i) press(Key::Back);
+    }
+    void put_core(const std::string& core, const std::string& name, const std::string& endings) {
+        const std::string folder = "ms0:/PSP/GAME/RETROARCH";
+        put(folder + "/cores/" + core + "_libretro.PBP", "core");
+        put(folder + "/info/" + core + "_libretro.info", "corename = \"" + name + "\"\nsupported_extensions = \"" + endings + "\"\ndatabase = \"x\"\n");
+    }
+    // A Game Boy Advance game with three programs for it, on its page.
+    Player& open_pocket(const std::string& ending = ".gba") {
+        site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":3},{"id":7,"slug":"gba","name":"Game Boy Advance","rom_count":1}])";
+        add("Pocket", 1000, "gba", ending);
+        put("ms0:/ROMs/gba/Pocket" + ending, "game");
+        put("ms0:/PSP/GAME/GBAdhoc/EBOOT.PBP", "program");
+        put_core("gpsp", "gpSP", "gba|bin");
+        put_core("mgba", "mGBA", "gb|gbc|gba");
+        start();
+        open_library("Game Boy Advance").to_game("Pocket").press(Key::Ok);
+        CHECK(view().title == "Pocket" && chosen());
+        return *this;
+    }
+    bool asks_which() const { return view().title == "Pocket" && view().detail == "Play with"; }
+    std::string setting() const {
+        const auto found = files.files.find(playFile);
+        return found == files.files.end() ? "" : found->second.data;
     }
     void put_retroarch() { put("ms0:/PSP/GAME/RETROARCH/cores/snes9x2005_libretro.PBP", "core"); }
     // One more game that waits, and back to the page of Alpha.
@@ -115,16 +139,127 @@ TEST(no_play_while_a_zip_is_unpacked) {
     CHECK(psp.view().title == "Retro" && !holds_row(psp.view(), "Play"));
 }
 
-TEST(no_play_for_other_consoles) {
-    rb::unprovenForTest = true;
+TEST(which_program) {
     Player psp;
-    psp.site.platforms = R"([{"id":8,"slug":"n64","name":"Nintendo 64","rom_count":1}])";
-    psp.add("Cube", 1000, "n64", ".z64");
-    psp.put("ms0:/ROMs/n64/Cube.z64", "game");
-    psp.start();
-    psp.open_library("Nintendo 64").to_game("Cube").press(Key::Ok);
-    CHECK(holds_row(psp.view(), "On this PSP") && !holds_row(psp.view(), "Play"));
-    rb::unprovenForTest = false;
+    psp.open_pocket();
+    CHECK(holds_row(psp.view(), "Play opens it in GBAdhoc or RetroArch"));
+    psp.press(Key::Ok);
+    CHECK(psp.asks_which() && !psp.wanted() && (psp.row_texts() == Strings{"GBAdhoc", "RetroArch: gpSP", "RetroArch: mGBA"}));
+    CHECK(psp.row_at_cursor() == "GBAdhoc" && label(psp.view(), Key::Ok) == "Play" && label(psp.view(), Key::Select) == "Always use this one");
+    CHECK(row(psp.view(), "RetroArch: mGBA").detail == "Can turn the PSP off" && row(psp.view(), "RetroArch: gpSP").detail.empty());
+    psp.press(Key::Back);
+    CHECK(psp.chosen() && !psp.wanted() && psp.setting().empty());
+    psp.press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Ok);
+    auto start = psp.wanted();
+    CHECK(start && start->kind == StartKind::RetroArch && start->file == "ms0:/PSP/GAME/RETROARCH/cores/gpsp_libretro.PBP" && psp.setting().empty());
+    // Only for that time.
+    psp.press(Key::Ok);
+    CHECK(psp.asks_which());
+    psp.go_to("RetroArch: mGBA").press(Key::Ok);
+    start = psp.wanted();
+    CHECK(start && start->file.ends_with("mgba_libretro.PBP"));
+}
+
+TEST(always_this_program) {
+    Player psp;
+    psp.open_pocket().press(Key::Ok);
+    psp.go_to("RetroArch: gpSP").press(Key::Select);
+    CHECK(psp.wanted()->file.ends_with("gpsp_libretro.PBP") && psp.setting() == "play with 1\ngba\tcore gpsp\n");
+    psp.press(Key::Ok);
+    CHECK(!psp.asks_which() && psp.wanted()->file.ends_with("gpsp_libretro.PBP"));
+    // Also after the app was closed.
+    Player later;
+    later.put(playFile, psp.setting());
+    later.open_pocket().press(Key::Ok);
+    CHECK(later.wanted()->file.ends_with("gpsp_libretro.PBP"));
+}
+
+// Which program comes before the extra memory, and that before the downloads. GBAdhoc needs none of it.
+TEST(the_order_of_the_questions) {
+    Player psp;
+    psp.open_pocket();
+    psp.memoryIsOff = true;
+    psp.press(Key::Ok).press(Key::Ok);
+    CHECK(psp.wanted()->kind == StartKind::GbAdhoc);
+    psp.home();
+    psp.download_one("Alpha").download();
+    psp.home();
+    psp.download_one("Beta");
+    psp.home();
+    psp.open_library("Game Boy Advance").to_game("Pocket").press({Key::Ok, Key::Ok});
+    const std::string queue = psp.files.files.at(queueFile).data;
+    CHECK(psp.asks_which());
+    psp.go_to("RetroArch: gpSP").press(Key::Ok);
+    CHECK(psp.view().asks && has(psp.message(), "\"Use Extra Memory\"") && !psp.wanted());
+    psp.press(Key::Back);
+    CHECK(psp.chosen() && psp.message().empty() && !psp.wanted());
+    psp.press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Ok).go_to("Play anyway").press(Key::Ok);
+    CHECK(psp.view().asks && psp.message() == stopped && !psp.wanted());
+    psp.press(Key::Back);
+    CHECK(psp.chosen() && !psp.wanted() && psp.setting().empty() && psp.files.files.at(queueFile).data == queue);
+}
+
+TEST(only_a_program_that_can_turn_the_psp_off) {
+    Player psp;
+    psp.open_pocket();
+    psp.files.files.erase("ms0:/PSP/GAME/GBAdhoc/EBOOT.PBP");
+    psp.files.files.erase("ms0:/PSP/GAME/RETROARCH/cores/gpsp_libretro.PBP");
+    psp.press(Key::Ok);
+    CHECK(psp.asks_which() && (psp.row_texts() == Strings{"RetroArch: mGBA"}) && !psp.wanted());
+    // The player's own choice is used without more questions.
+    psp.press(Key::Select);
+    CHECK(psp.wanted().has_value());
+    psp.press(Key::Ok);
+    CHECK(psp.wanted().has_value());
+}
+
+TEST(the_program_that_was_set_is_gone) {
+    Player psp;
+    psp.put(playFile, "play with 1\ngba\tcore gpsp\n");
+    psp.open_pocket();
+    const std::string core = "ms0:/PSP/GAME/RETROARCH/cores/gpsp_libretro.PBP", other = "ms0:/PSP/GAME/RETROARCH/cores/mgba_libretro.PBP";
+    psp.files.files.erase(core);
+    psp.files.files.erase(other);
+    // Never another one without asking, also when it is the only one.
+    psp.press(Key::Ok);
+    CHECK(psp.asks_which() && psp.message() == "RetroArch: gpsp isn't there now." && (psp.row_texts() == Strings{"GBAdhoc"}));
+    psp.press(Key::Ok);
+    CHECK(psp.wanted()->kind == StartKind::GbAdhoc && psp.setting() == "play with 1\ngba\tcore gpsp\n");
+    psp.put(core, "core");
+    psp.press(Key::Ok);
+    CHECK(psp.wanted()->file == core);
+    psp.files.files.erase(core);
+    psp.files.files.erase("ms0:/PSP/GAME/GBAdhoc/EBOOT.PBP");
+    psp.press(Key::Ok);
+    CHECK(!psp.asks_which() && !psp.wanted());
+    CHECK(psp.message() == "Neither GBAdhoc nor RetroArch is on this memory stick. This game needs one of them in PSP/GAME.");
+}
+
+// No installed program has such a name, so nothing is started with it.
+TEST(a_setting_that_is_no_program) {
+    for (const std::string id : {"core ../../evil", "core picodrive", "ms0:/PSP/GAME/X/EBOOT.PBP", ""}) {
+        Player psp;
+        psp.put(playFile, "play with 1\ngba\t" + id + "\n");
+        psp.open_pocket().press(Key::Ok);
+        CHECK(psp.asks_which() && !psp.wanted());
+    }
+}
+
+TEST(the_setting_cannot_be_written) {
+    Player psp;
+    psp.open_pocket().press(Key::Ok);
+    psp.files.before = [&](std::string_view name, const std::string& path) {
+        if (name == "write_atomic" && path == playFile) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.press(Key::Select);
+    CHECK(psp.wanted().has_value() && psp.setting().empty());
+    psp.files.before = nullptr;
+    psp.press(Key::Ok);
+    CHECK(!psp.asks_which() && psp.wanted().has_value());
+    // The app ends for the game.
+    psp.app->stop();
+    psp.app->work(Worker::Jobs);
+    CHECK(psp.setting() == "play with 1\ngba\tgbadhoc\n");
 }
 
 // Play comes when the look at the stick ends: it isn't put under the finger of a player who is already on another row.
@@ -207,15 +342,15 @@ TEST(downloads_wait_and_the_extra_memory_is_off) {
         return !psp.view().asks && psp.chosen() && psp.message().empty() && !psp.wanted() && psp.files.files.at(queueFile).data == queue;
     };
     psp.press(Key::Ok);
-    CHECK(psp.view().asks && psp.message() == stopped);
+    CHECK(psp.view().asks && has(psp.message(), "\"Use Extra Memory\""));
     psp.press(Key::Back);
     CHECK(nothing_changed());
-    psp.press(Key::Ok).go_to("Play").press(Key::Ok);
-    CHECK(psp.view().asks && has(psp.message(), "\"Use Extra Memory\"") && psp.row_at_cursor() == "Back" && !psp.wanted());
+    psp.press(Key::Ok).go_to("Play anyway").press(Key::Ok);
+    CHECK(psp.view().asks && psp.message() == stopped && psp.row_at_cursor() == "Back" && !psp.wanted());
     psp.press(Key::Back);
     CHECK(nothing_changed());
-    psp.press(Key::Ok).go_to("Play").press(Key::Ok);
-    psp.go_to("Play anyway").press(Key::Ok);
+    psp.press(Key::Ok).go_to("Play anyway").press(Key::Ok);
+    psp.go_to("Play").press(Key::Ok);
     CHECK(psp.wanted().has_value() && psp.files.files.at(queueFile).data == queue);
 }
 
@@ -246,14 +381,18 @@ TEST(only_a_zip_is_there) {
     CHECK(psp.message() == "This game isn't on the memory stick any more." && !psp.wanted());
 }
 
-TEST(a_zip_for_gbadhoc) {
+TEST(a_zip_that_gbadhoc_cannot_open) {
     Player psp;
-    psp.site.platforms = R"([{"id":7,"slug":"gba","name":"Game Boy Advance","rom_count":1}])";
-    psp.add("Pocket", 1000, "gba", ".zip");
-    psp.put("ms0:/ROMs/gba/Pocket.zip", "zip");
-    psp.start();
-    psp.open_library("Game Boy Advance").to_game("Pocket").press(Key::Ok);
-    CHECK(psp.view().title == "Pocket" && holds_row(psp.view(), "Download") && !holds_row(psp.view(), "Play"));
+    psp.open_pocket(".zip");
+    CHECK(holds_row(psp.view(), "Play opens it in RetroArch") && holds_row(psp.view(), "Download"));
+    psp.press(Key::Ok);
+    CHECK(psp.asks_which() && (psp.row_texts() == Strings{"RetroArch: gpSP", "RetroArch: mGBA"}));
+    psp.press(Key::Back);
+    psp.put(playFile, "play with 1\ngba\tgbadhoc\n");
+    Player other;
+    other.put(playFile, "play with 1\ngba\tgbadhoc\n");
+    other.open_pocket(".zip").press(Key::Ok);
+    CHECK(other.asks_which() && other.message() == "GBAdhoc can't open this file.");
 }
 
 TEST(which_disc) {

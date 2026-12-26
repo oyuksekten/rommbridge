@@ -5,6 +5,7 @@
 #include "sfo.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <optional>
 #include <utility>
 
@@ -13,25 +14,37 @@ namespace {
 
 constexpr size_t longestPath = 255;  // the firmware and ARK have room for 256 with the zero
 constexpr std::string_view bootFile = "disc0:/PSP_GAME/SYSDIR/EBOOT.BIN";
-constexpr std::string_view adhoc = "GBAdhoc", retro = "RetroArch";
 
-// core: RetroArch's, else GBAdhoc starts it. Never gambatte, tgbdual, gearboy, mgba, quicknes or nestopia: they turn the PSP off.
-struct Player {
-    std::string_view slugs, endings, core = {};
-    std::string_view program() const { return core.empty() ? adhoc : retro; }
-    // RetroArch 1.22.2 looks into a zip itself and takes the first file with an ending of its core. GBAdhoc takes none.
-    bool zips() const { return !core.empty(); }
+// A program that isn't RetroArch.
+struct Own {
+    std::string_view id, name, slugs, endings;
+    StartKind kind;
+    bool zips;
 };
-constexpr Player players[] = {
-    {"gb gbc gba", "gb gbc gba"},
-    {"snes sfam", "sfc smc fig", "snes9x2005"},
-    {"nes famicom", "nes unf unif", "fceumm"},
-    {"genesis", "md gen smd bin", "picodrive"},
+constexpr Own ownPrograms[] = {
+    {"gbadhoc", "GBAdhoc", "gb gbc gba", "gb gbc gba", StartKind::GbAdhoc, false},
+    {"picodrive", "PicoDrive", "genesis", "md gen smd bin", StartKind::PicoDrive, true},
 };
-const Player* player_for(std::string_view slug) {
-    const auto found = std::ranges::find_if(players, [&](const Player& player) { return has_word(player.slugs, slug); });
-    return found == std::end(players) ? nullptr : &*found;
-}
+constexpr std::string_view retro = "RetroArch", coreId = "core ";
+
+// For cores without an info file.
+struct KnownCore {
+    std::string_view core, name, endings, databases;
+};
+constexpr KnownCore knownCores[] = {
+    {"snes9x2005", "Snes9x 2005", "sfc smc fig", ""},
+    {"fceumm", "FCEUmm", "nes unf unif", ""},
+    {"picodrive", "PicoDrive", "md gen smd bin", "Sega - Mega Drive - Genesis"},
+};
+// These have worked on a PSP, or are the likeliest to. They come first, in this order.
+constexpr std::string_view firstPrograms[] = {"gbadhoc", "core snes9x2005", "core fceumm", "core picodrive"};
+// These turned a PSP off, or their C++ objects are never set up there.
+constexpr std::string_view riskyCores = "gambatte tgbdual gearboy doublecherrygb mgba quicknes nestopia";
+
+// Files of many systems have these. Then a core's info has to name the console too, as here.
+constexpr std::string_view sharedEndings = "bin";
+constexpr std::pair<std::string_view, std::string_view> databases[] = {
+    {"genesis", "Sega - Mega Drive - Genesis"}, {"atari2600", "Atari - 2600"}, {"atari5200", "Atari - 5200"}};
 
 std::string name_of(const std::string& path) { return path.substr(path.rfind('/') + 1); }
 std::string folder_of(const std::string& path) { return path.substr(0, path.rfind('/')); }
@@ -63,12 +76,10 @@ std::string gone_text(std::string_view path) {
     return on_go(path) ? "This game isn't in System Storage any more." : "This game isn't on the memory stick any more.";
 }
 // How the player can start it without the app.
-std::string other_way(const Player* player) {
-    return player ? "Open it in " + std::string(player->program()) + "." : "Start it from the PSP's menu.";
-}
-std::string refused_path(const std::string& path, const Player* player) {
-    if (path.find('%') != path.npos) return "The PSP can't start a file with % in its path from here. " + other_way(player);
-    if (path.size() > longestPath) return "The path of this game is too long to start it from here. " + other_way(player);
+constexpr char fromMenu[] = "Start it from the PSP's menu.";
+std::string refused_path(const std::string& path, const std::string& otherWay) {
+    if (path.find('%') != path.npos) return "The PSP can't start a file with % in its path from here. " + otherWay;
+    if (path.size() > longestPath) return "The path of this game is too long to start it from here. " + otherWay;
     return {};
 }
 
@@ -87,49 +98,145 @@ std::vector<std::string> program_folders(Files& files, std::string_view game) {
         }
     return folders;
 }
-// Each folder of the program, until use says that this is the one. False without one.
-template <typename Use>
-bool find_program(Files& files, std::string_view game, std::string_view program, const Use& use) {
-    const std::string start = lower(program);
-    for (const std::string& root : program_folders(files, game))
-        for (const std::string& name : names_in(files, root))
-            if (lower(name).starts_with(start) && use(root + "/" + name)) return true;
+
+// What a program takes. slugs: of an own program; a core says it with databases.
+struct Takes {
+    std::string_view slugs = {}, endings = {}, databases = {};
+    bool zips = true;  // RetroArch 1.22.2 looks into a zip itself and takes the first file with an ending of its core
+};
+// A file of a console. For a zip the endings are those that the game in it can have.
+struct Wanted {
+    std::string_view slug;
+    std::string endings;
+    bool zip = false;
+};
+
+bool any_word(std::string_view words, const auto& is) {
+    for (std::optional<std::string_view> rest = words; rest;) {
+        const auto [word, others] = split(*rest, ' ');
+        if (!word.empty() && is(word)) return true;
+        rest = others;
+    }
     return false;
 }
-
-std::expected<GameStart, std::string> start_in(Files& files, const Player& player, const GameFile& game) {
-    GameStart start{.kind = player.core.empty() ? StartKind::GbAdhoc : StartKind::RetroArch, .key = "game"};
-    bool seen = false;
-    const bool found = find_program(files, game.path, player.program(), [&](const std::string& folder) {
-        const std::string own = folder + "/EBOOT.PBP";
-        if (player.core.empty()) {
-            if (!bytes_of(files, own)) return false;
-            start.file = own;
-            start.arguments = own + '\0' + "launch" + '\0' + game.path;
-            return true;
-        }
-        const std::string cores = folder + "/cores", wanted = std::string(player.core) + "_libretro";
-        const std::vector<std::string> names = names_in(files, cores);
-        seen = seen || !names.empty();
-        for (const std::string& name : names) {
-            // RetroArch's own packages have the first name, single downloads the others.
-            const std::string small = lower(name);
-            if (small != wanted + ".pbp" && small != wanted + "_psp.pbp" && small != wanted + "_psp1.pbp") continue;
-            if (!bytes_of(files, cores + "/" + name)) continue;
-            start.file = cores + "/" + name;
-            start.arguments = own + '\0' + game.path;  // it finds its folders beside the first one
-            return true;
-        }
-        return false;
+bool has_database(std::string_view all, std::string_view slug) {
+    const auto name = std::ranges::find(databases, slug, [](const auto& one) { return one.first; });
+    for (std::optional<std::string_view> rest = all; rest && name != std::end(databases);) {
+        const auto [one, others] = split(*rest, '|');
+        if (one == name->second) return true;
+        rest = others;
+    }
+    return false;
+}
+bool takes(const Takes& program, const Wanted& file) {
+    if (file.zip && !program.zips) return false;
+    if (!program.slugs.empty() && !has_word(program.slugs, file.slug)) return false;
+    return any_word(file.endings, [&](std::string_view ending) {
+        return has_word(program.endings, ending) &&
+               (!program.slugs.empty() || !has_word(sharedEndings, ending) || has_database(program.databases, file.slug));
     });
-    if (!found && seen)
-        return std::unexpected("RetroArch is there, but not what it needs for this game: " + std::string(player.core) + "_libretro.PBP in its folder cores.");
-    if (!found)
-        return std::unexpected(std::string(player.program()) + (on_go(game.path) ? " isn't in System Storage." : " isn't on this memory stick.") +
-                               " This game needs it in PSP/GAME.");
-    if (std::string why = refused_path(start.file, &player); !why.empty()) return std::unexpected(std::move(why));
-    start.apitype = on_go(start.file) ? 0x152 : 0x141;
-    return start;
+}
+Wanted any_game_of(std::string_view slug) { return {slug, std::string(zip_endings(slug))}; }
+Wanted wanted_for(const Rom& rom, const std::string& path) {
+    Wanted wanted = any_game_of(rom.platformSlug);
+    const std::string ending = lower(ending_of(path));
+    wanted.zip = ending == "zip";
+    std::string named = wanted.zip ? "" : ending;
+    if (wanted.zip)
+        for (const RomFile& file : rom.files)
+            if (const std::string one = lower(ending_of(file.name)); has_word(wanted.endings, one)) named += one + " ";
+    if (!named.empty()) wanted.endings = std::move(named);
+    return wanted;
+}
+
+// The core of a file in RetroArch's folder cores. RetroArch's own packages have the first name, single downloads the others.
+std::string core_of(const std::string& name) {
+    const std::string small = lower(name);
+    for (const std::string_view end : {"_libretro.pbp", "_libretro_psp.pbp", "_libretro_psp1.pbp"})
+        if (small.ends_with(end)) return name.substr(0, name.size() - end.size());
+    return {};
+}
+
+// The texts belong to the tables above and to CoreInfos.
+struct Installation {
+    Program program;
+    Takes takes;
+};
+struct Installs {
+    std::vector<Installation> programs = {};
+    bool cores = false;  // RetroArch is there with something in its folder cores
+    bool has(std::string_view id) const {
+        return std::ranges::any_of(programs, [&](const Installation& one) { return one.program.id == id; });
+    }
+};
+// The programs that are installed and wanted, each one once: that on the drive of `first` before the other's.
+Installs look_for_programs(Files& files, CoreInfos& infos, std::string_view first, const std::function<bool(const Takes&)>& wanted) {
+    Installs found;
+    const auto add = [&](Program program, const Takes& takes) {
+        if (!found.has(program.id) && wanted(takes) && bytes_of(files, program.file)) found.programs.push_back({std::move(program), takes});
+    };
+    const auto add_cores = [&](const std::string& folder) {
+        for (const std::string& name : names_in(files, folder + "/cores")) {
+            found.cores = true;
+            const std::string core = core_of(name), small = lower(core), id = std::string(coreId) + small;
+            if (core.empty() || found.has(id)) continue;
+            std::string shown;
+            Takes takes;
+            if (const CoreInfo* const info = infos.of(files, folder, core)) {
+                shown = info->name;
+                takes = {.endings = info->endings, .databases = info->databases};
+            } else {
+                const auto known = std::ranges::find(knownCores, small, &KnownCore::core);
+                if (known == std::end(knownCores)) continue;
+                shown = known->name;
+                takes = {.endings = known->endings, .databases = known->databases};
+            }
+            add({id, std::string(retro) + ": " + (shown.empty() ? core : shown), StartKind::RetroArch, folder + "/cores/" + name,
+                 folder + "/EBOOT.PBP", has_word(riskyCores, small)},
+                takes);
+        }
+    };
+    for (const std::string& root : program_folders(files, first))
+        for (const std::string& name : names_in(files, root)) {
+            const std::string small = lower(name), folder = root + "/" + name, eboot = folder + "/EBOOT.PBP";
+            if (small.starts_with(lower(retro))) add_cores(folder);
+            for (const Own& own : ownPrograms)
+                if (small.starts_with(own.id))
+                    add({std::string(own.id), std::string(own.name), own.kind, eboot, eboot}, {own.slugs, own.endings, {}, own.zips});
+        }
+    const auto place = [](const Program& program) { return std::ranges::find(firstPrograms, program.id) - std::begin(firstPrograms); };
+    std::ranges::sort(found.programs, {}, [&](const Installation& one) { return std::pair(place(one.program), lower(one.program.name)); });
+    return found;
+}
+
+// Those that this app can start such a game with, whether or not they are installed: "GBAdhoc or RetroArch".
+std::string programs_text(std::string_view slug, bool zip) {
+    std::string text;
+    for (const Own& own : ownPrograms)
+        if (has_word(own.slugs, slug) && (own.zips || !zip)) text += std::string(own.name) + " or ";
+    return text + std::string(retro);
+}
+std::string missing_text(std::string_view slug, const GameFile& game, bool zip, const Installs& installs) {
+    // What is installed takes other files of the console.
+    for (const auto& [program, takes] : installs.programs)
+        if (zip && !takes.zips) return program.name + " can't open a zip. Unpack it first.";
+    if (!installs.programs.empty()) return "None of the programs on this PSP takes this file.";
+    const std::string needed = programs_text(slug, zip);
+    const size_t two = needed.find(" or ");
+    if (installs.cores)
+        return "RetroArch is there, but none of its cores takes this game" + (two == needed.npos ? "." : ", and " + needed.substr(0, two) + " isn't there.");
+    const std::string where = on_go(game.path) ? " in System Storage." : " on this memory stick.";
+    if (two == needed.npos) return needed + " isn't" + where + " This game needs it in PSP/GAME.";
+    return "Neither " + needed.substr(0, two) + " nor " + needed.substr(two + 4) + " is" + where + " This game needs one of them in PSP/GAME.";
+}
+
+std::expected<GameStart, std::string> start_in(Files& files, const Program& program, const GameFile& game) {
+    if (std::string why = refused_path(program.file, fromMenu); !why.empty()) return std::unexpected(std::move(why));
+    if (!bytes_of(files, program.file)) return std::unexpected(program.name + " isn't there any more.");
+    // RetroArch finds its folders beside the first argument.
+    const std::string launch = program.kind == StartKind::GbAdhoc ? std::string("launch") + '\0' : "";
+    return GameStart{.kind = program.kind, .apitype = on_go(program.file) ? 0x152 : 0x141, .file = program.file, .key = "game",
+                     .arguments = program.own + '\0' + launch + game.path};
 }
 
 // ---- A PSP's own games
@@ -157,7 +264,7 @@ GameStart start_disc(Files& files, const std::string& path) {
 }
 // As its PARAM.SFO says.
 std::expected<GameStart, std::string> start_eboot(Files& files, const std::string& path) {
-    const std::unexpected<std::string> refused("This file can't be started from here. " + other_way(nullptr));
+    const std::unexpected<std::string> refused(std::string("This file can't be started from here. ") + fromMenu);
     const std::string folder = folder_of(path);
     if (const std::string name = name_of(folder); same_text(name, "UPDATE") || program_in(name, true) != name.npos) return refused;
     const std::optional<Sfo> sfo = read_sfo(read_start(files, path, 0, pbpStartBytes));
@@ -192,24 +299,23 @@ private:
     GameFiles all_;
 };
 
-// Every file with the name of one that would be downloaded, and an ending that the program takes. A zip only when there is no other.
-GameFiles retro_files(Files& files, const Player& player, const Placement& placed) {
+// Every file with the name of one that would be downloaded, and an ending of the console. A zip only when there is no other.
+GameFiles retro_files(Files& files, std::string_view slug, const Placement& placed) {
     Found found(files), zips(files);
-    bool zip = false, other = false;
+    bool other = false;
     for (const auto& [file, to] : placed.files) {
         const std::string stem = key_of_name(to.name).stem;
         for (const std::string& name : names_in(files, to.folder)) {
             const std::string ending = lower(ending_of(name));
             if (!game_ending(ending) || key_of_name(name).stem != stem) continue;
-            if (has_word(player.endings, ending)) found.add(to.folder + "/" + name, name);
-            else if (ending == "zip" && player.zips()) zips.add(to.folder + "/" + name, name);
-            else (ending == "zip" ? zip : other) = true;
+            if (has_word(zip_endings(slug), ending)) found.add(to.folder + "/" + name, name);
+            else if (ending == "zip") zips.add(to.folder + "/" + name, name);
+            else other = true;
         }
     }
     return (found.empty() ? zips : found)
-        .take(zip     ? "Unpack it first."
-              : other ? "This file can't be started from here. " + other_way(&player)
-                      : gone_text(placed.files.empty() ? "" : placed.files[0].second.folder));
+        .take(other ? "This file can't be started from here. Open it in " + programs_text(slug, false) + "."
+                    : gone_text(placed.files.empty() ? "" : placed.files[0].second.folder));
 }
 
 GameFiles psp_files(Files& files, const Placement& placed, const Installed* installed) {
@@ -231,27 +337,55 @@ GameFiles psp_files(Files& files, const Placement& placed, const Installed* inst
 
 }  // namespace
 
-bool can_start(std::string_view slug) { return has_word("psp psx", slug) || player_for(slug); }
+bool needs_program(std::string_view slug) { return !zip_endings(slug).empty(); }
+bool can_start(std::string_view slug) { return has_word("psp psx", slug) || needs_program(slug); }
 
-bool starts_zips(std::string_view slug) {
-    const Player* player = player_for(slug);
-    return player && player->zips();
+std::string play_text(std::string_view slug, bool zip) {
+    return needs_program(slug) ? "Play opens it in " + programs_text(slug, zip) + "." : "";
 }
-
-std::string play_text(std::string_view slug) {
-    const Player* player = player_for(slug);
-    return player ? "Play opens it in " + std::string(player->program()) + "." : "";
+std::string program_name(std::string_view id) {
+    for (const Own& own : ownPrograms)
+        if (id == own.id) return std::string(own.name);
+    return std::string(retro) + ": " + std::string(id.substr(std::min(id.size(), coreId.size())));
+}
+bool is_program_id(std::string_view id) {
+    if (std::ranges::contains(ownPrograms, id, &Own::id)) return true;
+    return id.starts_with(coreId) && id.size() > coreId.size() && id.size() <= 100 && safe_in_header(id);
 }
 
 GameFiles find_game_files(Files& files, const Rom& rom, const Placement& placed, const Installed* found) {
-    const Player* player = player_for(rom.platformSlug);
-    return player ? retro_files(files, *player, placed) : psp_files(files, placed, found);
+    return needs_program(rom.platformSlug) ? retro_files(files, rom.platformSlug, placed) : psp_files(files, placed, found);
 }
 
-std::expected<GameStart, std::string> how_to_start(Files& files, const Rom& rom, const GameFile& game) {
-    const Player* player = player_for(rom.platformSlug);
-    if (std::string why = refused_path(game.path, player); !why.empty()) return std::unexpected(std::move(why));
-    std::expected<GameStart, std::string> start = player                ? start_in(files, *player, game)
+Programs find_programs(Files& files, CoreInfos& infos, const Rom& rom, const GameFile& game) {
+    const std::string& slug = rom.platformSlug;
+    const Wanted file = wanted_for(rom, game.path), any = any_game_of(slug);
+    Programs found;
+    found.problem = refused_path(game.path, "Open it in " + programs_text(slug, file.zip) + ".");
+    if (!found.problem.empty()) return found;
+    const Installs all = look_for_programs(files, infos, game.path, [&](const Takes& program) { return takes(program, any); });
+    for (const Installation& one : all.programs)
+        (takes(one.takes, file) ? found.programs : found.others).push_back(one.program);
+    if (found.programs.empty()) found.problem = missing_text(slug, game, file.zip, all);
+    return found;
+}
+
+std::map<std::string, std::vector<Program>> programs_of(Files& files, CoreInfos& infos, const std::vector<std::string>& slugs) {
+    std::map<std::string, std::vector<Program>> found;
+    const auto takes_one_of = [](const Takes& program, const std::string& slug) { return takes(program, any_game_of(slug)); };
+    const Installs all = look_for_programs(files, infos, games_drive(), [&](const Takes& program) {
+        return std::ranges::any_of(slugs, [&](const std::string& slug) { return takes_one_of(program, slug); });
+    });
+    for (const std::string& slug : slugs)
+        for (const Installation& one : all.programs)
+            if (takes_one_of(one.takes, slug)) found[slug].push_back(one.program);
+    return found;
+}
+
+std::expected<GameStart, std::string> how_to_start(Files& files, const Rom& rom, const GameFile& game, const Program* program) {
+    if (std::string why = refused_path(game.path, program ? "Open it in " + program->name + "." : fromMenu); !why.empty())
+        return std::unexpected(std::move(why));
+    std::expected<GameStart, std::string> start = program               ? start_in(files, *program, game)
                                                   : is_disc(game.path) ? start_disc(files, game.path)
                                                                        : start_eboot(files, game.path);
     if (start) {

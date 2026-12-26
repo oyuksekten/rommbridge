@@ -13,6 +13,7 @@ namespace {
 
 struct Psp {
     MemoryFiles files;
+    rb::CoreInfos infos;
     void put(const std::string& path, const std::string& data = "data") { files.files[path] = {data, data.size(), true}; }
     rb::Rom rom(const std::string& slug, std::vector<std::string> names) {
         rb::Rom rom{};
@@ -29,10 +30,22 @@ struct Psp {
         }
         return rom;
     }
-    std::expected<GameStart, std::string> start(const std::string& slug, const std::string& path) {
+    GameFile file(const std::string& path) {
         uint64_t bytes = 0;
         files.size(path, bytes);
-        return rb::how_to_start(files, rom(slug, {"Alpha.bin"}), {path, bytes, "Alpha"});
+        return {path, bytes, "Alpha"};
+    }
+    rb::Programs programs(const std::string& slug, const std::string& path, const std::string& onServer = "Alpha.zip") {
+        return rb::find_programs(files, infos, rom(slug, {onServer}), file(path));
+    }
+    // With the program that is first in the list.
+    std::expected<GameStart, std::string> start(const std::string& slug, const std::string& path) {
+        const rb::Rom game = rom(slug, {"Alpha.zip"});
+        if (!rb::needs_program(slug)) return rb::how_to_start(files, game, file(path), nullptr);
+        const rb::Programs found = programs(slug, path);
+        CHECK(found.programs.empty() == !found.problem.empty());
+        if (found.programs.empty()) return std::unexpected(found.problem);
+        return rb::how_to_start(files, game, file(path), &found.programs[0]);
     }
     rb::GameFiles find(const rb::Rom& rom, const rb::Installed* found = nullptr, const rb::Folders& folders = {}) {
         return rb::find_game_files(files, rom, rb::place(rom, folders), found);
@@ -41,6 +54,14 @@ struct Psp {
         put(folder + "/EBOOT.PBP");
         for (const char* core : cores) put(folder + "/cores/" + core);
     }
+    // A core with its info file, both as they are on a real stick.
+    void core(const std::string& core, const std::string& name, const std::string& endings, const std::string& database = "",
+              const std::string& folder = "ms0:/PSP/GAME/CAT_EMULATORS/retroarch") {
+        put(folder + "/cores/" + core + "_libretro.PBP");
+        put(folder + "/info/" + core + "_libretro.info",
+            "# Software Information\ndisplay_name = \"System (" + name + ")\"\nauthors = \"Somebody\"\nsupported_extensions = \"" + endings +
+                "\"\ncorename = \"" + name + "\"\nsystemid = \"some_system\"\n\n# Libretro Features\ndatabase = \"" + database + "\"\n");
+    }
 };
 
 std::vector<std::string> paths(const rb::GameFiles& found) {
@@ -48,6 +69,12 @@ std::vector<std::string> paths(const rb::GameFiles& found) {
     for (const GameFile& file : found.files) all.push_back(file.path);
     return all;
 }
+std::vector<std::string> names(const std::vector<rb::Program>& programs) {
+    std::vector<std::string> all;
+    for (const rb::Program& program : programs) all.push_back(program.name);
+    return all;
+}
+bool has_info(const std::string& path) { return path.ends_with(".info"); }
 bool is(const std::expected<GameStart, std::string>& start, StartKind kind, int apitype, const std::string& file, const std::string& key,
         const std::string& arguments, int driver, const std::string& disc, int discType) {
     return start && start->kind == kind && start->apitype == apitype && start->file == file && start->key == key &&
@@ -156,17 +183,125 @@ TEST(a_program_on_the_other_drive) {
     CHECK(psp.start("gb", "ef0:/ROMs/gb/Alpha.gb")->apitype == 0x152);
 }
 
-// These turn a PSP off: their C++ objects are never set up there.
-TEST(cores_that_are_never_started) {
+// The player decides. The page has a note for them.
+TEST(cores_that_can_turn_the_psp_off) {
     Psp psp;
-    psp.retroarch("ms0:/PSP/GAME/RETROARCH",
-                  {"gambatte_libretro.PBP", "tgbdual_libretro.PBP", "gearboy_libretro.PBP", "mgba_libretro.PBP", "quicknes_libretro.PBP",
-                   "nestopia_libretro.PBP", "gambatte_libretro_psp.PBP", "quicknes_libretro_psp1.PBP", "snes9x2005_plus_libretro.PBP"});
-    for (const std::string slug : {"gb", "gbc", "gba", "nes", "famicom", "snes", "genesis"}) {
-        const std::string path = "ms0:/ROMs/x/Alpha." + (slug == "genesis" ? "md" : slug == "snes" ? "sfc" : slug == "famicom" ? "nes" : slug);
+    psp.put("ms0:/ROMs/gb/Alpha.gb");
+    psp.put("ms0:/ROMs/nes/Alpha.nes");
+    for (const char* core : {"DoubleCherryGB", "gambatte", "gearboy", "mgba", "tgbdual", "gpsp"}) psp.core(core, core, "gb|gbc|gba");
+    for (const char* core : {"fceumm", "nestopia", "quicknes"}) psp.core(core, core, "nes");
+    std::vector<std::string> safe;
+    for (const auto& programs : {psp.programs("gb", "ms0:/ROMs/gb/Alpha.gb").programs, psp.programs("nes", "ms0:/ROMs/nes/Alpha.nes").programs})
+        for (const rb::Program& program : programs)
+            if (!program.risky) safe.push_back(program.id);
+    CHECK((safe == std::vector<std::string>{"core gpsp", "core fceumm"}));
+    const rb::Programs found = psp.programs("gb", "ms0:/ROMs/gb/Alpha.gb");
+    CHECK(found.programs.size() == 6 && found.programs[0].id == "core doublecherrygb");
+    const auto start = rb::how_to_start(psp.files, psp.rom("gb", {"Alpha.gb"}), psp.file("ms0:/ROMs/gb/Alpha.gb"), &found.programs[0]);
+    CHECK(start && start->file == "ms0:/PSP/GAME/CAT_EMULATORS/retroarch/cores/DoubleCherryGB_libretro.PBP");
+}
+
+// As on the PSP that this was made for.
+TEST(the_programs_for_each_console) {
+    Psp psp;
+    psp.put("ms0:/PSP/GAME/GBAdhoc/EBOOT.PBP");
+    psp.put("ms0:/PSP/GAME/CAT_EMULATORS/PicoDrive/EBOOT.PBP");
+    psp.core("gambatte", "Gambatte", "gb|gbc|dmg", "Nintendo - Game Boy|Nintendo - Game Boy Color");
+    psp.core("gpsp", "gpSP", "gba|bin", "Nintendo - Game Boy Advance");
+    psp.core("mgba", "mGBA", "gb|gbc|gba");
+    psp.core("snes9x2005_plus", "Snes9x 2005 Plus", "smc|fig|sfc|gd3|gd7|dx2|bsx|swc");
+    psp.core("snes9x2005", "Snes9x 2005", "smc|fig|sfc|gd3|gd7|dx2|bsx|swc");
+    psp.core("nestopia", "Nestopia", "nes|fds|unf|unif");
+    psp.core("fceumm", "FCEUmm", "fds|nes|unif|unf");
+    psp.core("picodrive", "PicoDrive", "bin|gen|smd|md|32x|cue|iso|chd|sms|gg|m3u", "Sega - Game Gear|Sega - Mega Drive - Genesis");
+    psp.core("gearsystem", "Gearsystem", "sms|gg|sg|bin|rom", "Sega - Master System - Mark III|Sega - Game Gear");
+    psp.core("prosystem", "ProSystem", "a78|bin|cdf", "Atari - 7800");
+    psp.core("mednafen_pce_fast", "Beetle PCE Fast", "pce|cue|ccd|chd|toc|m3u");
+    const auto of = [&](const std::string& slug, const std::string& ending) {
+        const std::string path = "ms0:/ROMs/x/Alpha." + ending;
         psp.put(path);
-        CHECK(!psp.start(slug, path));
+        return names(psp.programs(slug, path).programs);
+    };
+    using Names = std::vector<std::string>;
+    CHECK((of("gb", "gb") == Names{"GBAdhoc", "RetroArch: Gambatte", "RetroArch: mGBA"}));
+    CHECK((of("gbc", "GBC") == Names{"GBAdhoc", "RetroArch: Gambatte", "RetroArch: mGBA"}));
+    CHECK((of("gba", "gba") == Names{"GBAdhoc", "RetroArch: gpSP", "RetroArch: mGBA"}));
+    CHECK((of("snes", "sfc") == Names{"RetroArch: Snes9x 2005", "RetroArch: Snes9x 2005 Plus"}));
+    CHECK((of("nes", "nes") == Names{"RetroArch: FCEUmm", "RetroArch: Nestopia"}));
+    CHECK((of("fds", "fds") == Names{"RetroArch: FCEUmm", "RetroArch: Nestopia"}));
+    CHECK((of("genesis", "md") == Names{"RetroArch: PicoDrive", "PicoDrive"}));
+    CHECK((of("gamegear", "gg") == Names{"RetroArch: PicoDrive", "RetroArch: Gearsystem"}));
+    CHECK((of("atari7800", "a78") == Names{"RetroArch: ProSystem"}));
+    CHECK((of("tg16", "pce") == Names{"RetroArch: Beetle PCE Fast"}));
+    CHECK(of("lynx", "lnx").empty());
+    // Many systems have this ending: the core has to be for the console too.
+    CHECK((of("genesis", "bin") == Names{"RetroArch: PicoDrive", "PicoDrive"}));
+    // A zip can have any game of the console in it, unless RomM says which.
+    CHECK((of("genesis", "zip") == Names{"RetroArch: PicoDrive", "PicoDrive"}));
+    CHECK((of("gba", "zip") == Names{"RetroArch: gpSP", "RetroArch: mGBA"}));
+    psp.core("other", "Other", "gb");
+    CHECK(names(psp.programs("gbc", "ms0:/ROMs/x/Alpha.zip").programs).back() == "RetroArch: Other");
+    CHECK(names(psp.programs("gbc", "ms0:/ROMs/x/Alpha.zip", "Alpha.gbc").programs).back() == "RetroArch: mGBA");
+
+    const auto all = rb::programs_of(psp.files, psp.infos, {"gba", "genesis", "lynx"});
+    CHECK((names(all.at("gba")) == Names{"GBAdhoc", "RetroArch: gpSP", "RetroArch: mGBA"}));
+    CHECK((names(all.at("genesis")) == Names{"RetroArch: PicoDrive", "PicoDrive"}) && !all.contains("lynx"));
+}
+
+TEST(picodrive_itself) {
+    for (const auto& [drive, apitype] : {std::pair("ms0:"s, 0x141), std::pair("ef0:"s, 0x152)}) {
+        Psp psp;
+        const std::string program = drive + "/PSP/GAME/PicoDrive/EBOOT.PBP", rom = drive + "/ROMs/genesis/Alpha.md";
+        psp.put(program);
+        psp.put(rom);
+        CHECK(is(psp.start("genesis", rom), StartKind::PicoDrive, apitype, program, "game", program + '\0' + rom, 0, "", 0));
+        CHECK(!psp.start("gamegear", drive + "/ROMs/gamegear/Alpha.gg"));
     }
+}
+
+// Without its info file a core is only known when it is one of our own three.
+TEST(cores_without_an_info_file) {
+    Psp psp;
+    psp.retroarch("ms0:/PSP/GAME/RETROARCH", {"gambatte_libretro.PBP", "picodrive_libretro.PBP", "snes9x2005_plus_libretro.PBP", "readme.txt"});
+    for (const char* path : {"ms0:/ROMs/x/Alpha.gb", "ms0:/ROMs/x/Alpha.sfc", "ms0:/ROMs/x/Alpha.bin"}) psp.put(path);
+    CHECK(psp.start("gb", "ms0:/ROMs/x/Alpha.gb").error() == "RetroArch is there, but none of its cores takes this game, and GBAdhoc isn't there.");
+    CHECK(!psp.start("snes", "ms0:/ROMs/x/Alpha.sfc"));
+    CHECK((names(psp.programs("genesis", "ms0:/ROMs/x/Alpha.bin").programs) == std::vector<std::string>{"RetroArch: PicoDrive"}));
+}
+
+// The same core on both drives is one row: the one beside the game.
+TEST(a_core_on_both_drives) {
+    Psp psp;
+    psp.put("ef0:/ROMs/gba/Alpha.gba");
+    psp.core("gpsp", "gpSP", "gba", "", "ms0:/PSP/GAME/RETROARCH");
+    psp.core("gpsp", "gpSP", "gba", "", "ef0:/PSP/GAME/RETROARCH");
+    psp.core("mgba", "mGBA", "gba", "", "ms0:/PSP/GAME/RETROARCH");
+    const auto found = psp.programs("gba", "ef0:/ROMs/gba/Alpha.gba").programs;
+    CHECK(found.size() == 2 && found[0].file.starts_with("ef0:") && found[1].file.starts_with("ms0:"));
+}
+
+TEST(each_info_file_is_read_once) {
+    Psp psp;
+    psp.put("ms0:/ROMs/gba/Alpha.gba");
+    psp.core("gpsp", "gpSP", "gba");
+    psp.core("fceumm", "FCEUmm", "nes");
+    psp.put("ms0:/PSP/GAME/CAT_EMULATORS/retroarch/info/vlc_libretro.info");  // of a core that isn't installed
+    std::map<std::string, int> read;
+    psp.files.before = [&](std::string_view name, const std::string& path) {
+        if (name == "read") ++read[path];
+    };
+    for (int i = 0; i < 3; ++i) CHECK(psp.programs("gba", "ms0:/ROMs/gba/Alpha.gba").programs.size() == 1);
+    CHECK(read.size() == 2 && std::ranges::all_of(read, [](const auto& one) { return one.second == 1 && has_info(one.first); }));
+}
+
+TEST(a_program_that_went_meanwhile) {
+    Psp psp;
+    psp.put("ms0:/ROMs/gba/Alpha.gba");
+    psp.core("gpsp", "gpSP", "gba");
+    const rb::Program program = psp.programs("gba", "ms0:/ROMs/gba/Alpha.gba").programs.at(0);
+    psp.files.files.erase(program.file);
+    const auto start = rb::how_to_start(psp.files, psp.rom("gba", {"Alpha.gba"}), psp.file("ms0:/ROMs/gba/Alpha.gba"), &program);
+    CHECK(!start && start.error() == "RetroArch: gpSP isn't there any more.");
 }
 
 TEST(a_missing_program) {
@@ -177,10 +312,10 @@ TEST(a_missing_program) {
     psp.put("ms0:/PSP/GAME/OTHER/EBOOT.PBP");
     CHECK(psp.start("snes", "ms0:/ROMs/snes/Alpha.sfc").error() == "RetroArch isn't on this memory stick. This game needs it in PSP/GAME.");
     CHECK(psp.start("snes", "ef0:/ROMs/snes/Alpha.sfc").error() == "RetroArch isn't in System Storage. This game needs it in PSP/GAME.");
-    CHECK(psp.start("gb", "ms0:/ROMs/gb/Alpha.gb").error() == "GBAdhoc isn't on this memory stick. This game needs it in PSP/GAME.");
+    CHECK(psp.start("gb", "ms0:/ROMs/gb/Alpha.gb").error() ==
+          "Neither GBAdhoc nor RetroArch is on this memory stick. This game needs one of them in PSP/GAME.");
     psp.retroarch("ms0:/PSP/GAME/RETROARCH", {"fceumm_libretro.PBP"});
-    CHECK(psp.start("snes", "ms0:/ROMs/snes/Alpha.sfc").error() ==
-          "RetroArch is there, but not what it needs for this game: snes9x2005_libretro.PBP in its folder cores.");
+    CHECK(psp.start("snes", "ms0:/ROMs/snes/Alpha.sfc").error() == "RetroArch is there, but none of its cores takes this game.");
 }
 
 // What a copy that was cut off leaves.
@@ -189,11 +324,11 @@ TEST(an_empty_program_is_not_there) {
     psp.put("ms0:/ROMs/snes/Alpha.sfc");
     psp.put("ms0:/ROMs/gb/Alpha.gb");
     psp.put("ms0:/PSP/GAME/GBAdhoc/EBOOT.PBP", "");
-    CHECK(psp.start("gb", "ms0:/ROMs/gb/Alpha.gb").error() == "GBAdhoc isn't on this memory stick. This game needs it in PSP/GAME.");
+    CHECK(psp.start("gb", "ms0:/ROMs/gb/Alpha.gb").error() ==
+          "Neither GBAdhoc nor RetroArch is on this memory stick. This game needs one of them in PSP/GAME.");
     const std::string cores = "ms0:/PSP/GAME/RETROARCH/cores/";
     psp.put(cores + "snes9x2005_libretro.PBP", "");
-    CHECK(psp.start("snes", "ms0:/ROMs/snes/Alpha.sfc").error() ==
-          "RetroArch is there, but not what it needs for this game: snes9x2005_libretro.PBP in its folder cores.");
+    CHECK(psp.start("snes", "ms0:/ROMs/snes/Alpha.sfc").error() == "RetroArch is there, but none of its cores takes this game.");
     // Another copy of it works.
     psp.put(cores + "snes9x2005_libretro_psp.PBP");
     const auto start = psp.start("snes", "ms0:/ROMs/snes/Alpha.sfc");
@@ -221,7 +356,7 @@ TEST(names_that_the_psp_refuses) {
     psp.put(rom);
     psp.put("ms0:/PSP/GAME/GBAdhoc/EBOOT.PBP");
     CHECK(psp.start("psp", percent).error() == "The PSP can't start a file with % in its path from here. Start it from the PSP's menu.");
-    CHECK(psp.start("gb", rom).error() == "The PSP can't start a file with % in its path from here. Open it in GBAdhoc.");
+    CHECK(psp.start("gb", rom).error() == "The PSP can't start a file with % in its path from here. Open it in GBAdhoc or RetroArch.");
     const std::string fits = "ms0:/ISO/" + std::string(255 - 13, 'a') + ".iso", tooLong = "ms0:/ISO/" + std::string(256 - 13, 'a') + ".iso";
     CHECK(fits.size() == 255);
     psp.put(fits);
@@ -231,9 +366,12 @@ TEST(names_that_the_psp_refuses) {
 }
 
 TEST(which_consoles) {
-    for (const char* slug : {"psp", "psx", "gb", "gbc", "gba", "snes", "sfam", "nes", "famicom", "genesis"}) CHECK(rb::can_start(slug));
-    for (const char* slug : {"sms", "gamegear", "n64", "fds", "tg16", "atari2600", "ps3", ""}) CHECK(!rb::can_start(slug));
-    CHECK(rb::play_text("gba") == "Play opens it in GBAdhoc." && rb::play_text("nes") == "Play opens it in RetroArch." && rb::play_text("psp").empty());
+    for (const char* slug : {"psp", "psx", "gb", "gbc", "gba", "snes", "sfam", "nes", "famicom", "genesis", "sms", "gamegear", "fds", "tg16", "lynx"})
+        CHECK(rb::can_start(slug) && rb::needs_program(slug) == !std::string_view(slug).starts_with("ps"));
+    for (const char* slug : {"n64", "atari2600", "ps3", ""}) CHECK(!rb::can_start(slug) && !rb::needs_program(slug));
+    CHECK(rb::play_text("gba", false) == "Play opens it in GBAdhoc or RetroArch." && rb::play_text("gba", true) == "Play opens it in RetroArch.");
+    CHECK(rb::play_text("genesis", true) == "Play opens it in PicoDrive or RetroArch." && rb::play_text("nes", false) == "Play opens it in RetroArch.");
+    CHECK(rb::play_text("psp", false).empty());
 }
 
 TEST(the_files_of_a_disc_game) {
@@ -296,7 +434,6 @@ TEST(zipped_games) {
     const std::pair<std::string, std::string> cores[] = {{"snes", "snes9x2005"}, {"sfam", "snes9x2005"}, {"nes", "fceumm"}, {"famicom", "fceumm"},
                                                          {"genesis", "picodrive"}};
     for (const auto& [slug, core] : cores) {
-        CHECK(rb::starts_zips(slug));
         const rb::Rom rom = psp.rom(slug, {"Alpha #1.zip"});
         const rb::Placement placed = rb::place(rom, {});
         const std::string zip = placed.files.at(0).second.folder + "/Alpha #1.ZIP";
@@ -308,12 +445,13 @@ TEST(zipped_games) {
                  folder + "/EBOOT.PBP\0"s + zip, 0, "", 0));
     }
     for (const std::string slug : {"gb", "gbc", "gba"}) {
-        CHECK(!rb::starts_zips(slug));
         const rb::Rom rom = psp.rom(slug, {"Alpha.zip"});
-        psp.put(rb::place(rom, {}).files.at(0).second.folder + "/Alpha.zip");
-        CHECK(psp.find(rom).files.empty() && psp.find(rom).problem == "Unpack it first.");
+        const std::string zip = rb::place(rom, {}).files.at(0).second.folder + "/Alpha.zip";
+        psp.put(zip);
+        CHECK(psp.find(rom).files.size() == 1);
+        const rb::Programs found = psp.programs(slug, zip);
+        CHECK(found.programs.empty() && found.others.size() == 1 && found.problem == "GBAdhoc can't open a zip. Unpack it first.");
     }
-    CHECK(!rb::starts_zips("psp") && !rb::starts_zips("psx") && !rb::starts_zips("n64"));
     psp.put("ms0:/ROMs/snes/100%.zip");
     CHECK(psp.start("snes", "ms0:/ROMs/snes/100%.zip").error().contains("%"));
     const std::string start = "ms0:/ROMs/snes/", end = ".zip";

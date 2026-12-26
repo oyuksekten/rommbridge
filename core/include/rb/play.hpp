@@ -6,7 +6,7 @@
 namespace rb {
 
 // The log has these numbers.
-enum class StartKind { Disc = 1, DiscUpdate = 2, PsOne = 3, Homebrew = 4, StoreGame = 5, StoreUpdate = 6, GbAdhoc = 7, RetroArch = 8 };
+enum class StartKind { Disc = 1, DiscUpdate = 2, PsOne = 3, Homebrew = 4, StoreGame = 5, StoreUpdate = 6, GbAdhoc = 7, RetroArch = 8, PicoDrive = 9 };
 
 struct GameFile {
     std::string path;

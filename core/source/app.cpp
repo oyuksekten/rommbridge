@@ -19,6 +19,7 @@
 #include "options_page.hpp"
 #include "play.hpp"
 #include "play_page.hpp"
+#include "play_with.hpp"
 #include "own_page.hpp"
 #include "pace.hpp"
 #include "page.hpp"
@@ -494,6 +495,7 @@ public:
                     write_notes(*half);
                 }
                 write_disc_ids();
+                save_play_choices();
 #endif
                 delete_old_covers();  // the last, because it can take all of the time
             }
@@ -5428,10 +5430,9 @@ private:
 
     // ---- Play, see play.hpp. The app only says what it wants to start: the shell ends the app and does it.
 
-    // Only a game that is wholly here, or its zip when the program takes that.
+    // Only a game that is wholly here, or its zip.
     bool can_play(const GamePage& shown, const Item* queued) const {
-        const std::string& slug = shown.game.rom.platformSlug;
-        return startsGames_ && !queued && (shown.game.onThisPs3 ? can_start(slug) : shown.game.hereAsZip && starts_zips(slug));
+        return startsGames_ && !queued && (shown.game.onThisPs3 || shown.game.hereAsZip) && can_start(shown.game.rom.platformSlug);
     }
     // Does `job` on the Jobs thread, and then `done` with what it gave, on the same page. Not when the drive was out or the player has
     // gone on.
@@ -5458,29 +5459,55 @@ private:
             if (found.files.empty()) {
                 page(at).message = found.problem;
             } else if (found.files.size() == 1) {
-                prepare_start(at, rom, found.files[0]);
+                choose_program(at, rom, found.files[0]);
             } else {
                 own_.push_back(std::make_unique<PlayPage>(rom.name, found.files, [this, at, rom](const GameFile& file) {
                     close_own();
-                    if (open_screen() == at) prepare_start(at, rom, file);
+                    if (open_screen() == at) choose_program(at, rom, file);
                 }));
             }
         });
     }
-    void prepare_start(Screen screen, const Rom& rom, const GameFile& file) {
-        look_for_play(screen, [this, rom, file] { return how_to_start(files_, rom, file); },
+    // The one of the setting, or the only one. Else the player says which.
+    void choose_program(Screen screen, const Rom& rom, const GameFile& file) {
+        if (!needs_program(rom.platformSlug)) return prepare_start(screen, rom, file, {});
+        const auto look = [this, rom, file] {
+            load_play_choices();
+            return find_programs(files_, coreInfos_, rom, file);
+        };
+        look_for_play(screen, look, [this, rom, file](Screen at, const Programs& found) {
+            const std::string set = playChoices_.of(rom.platformSlug);
+            const auto chosen = std::ranges::find(found.programs, set, &Program::id);
+            if (found.programs.empty()) {
+                page(at).message = found.problem;
+            } else if (chosen != found.programs.end()) {
+                prepare_start(at, rom, file, *chosen);
+            } else if (set.empty() && found.programs.size() == 1 && !found.programs[0].risky) {
+                prepare_start(at, rom, file, found.programs[0]);
+            } else {
+                own_.push_back(std::make_unique<PlayWithPage>(rom.name, found, set, [this, at, rom, file](const Program& program, bool always) {
+                    close_own();
+                    if (open_screen() != at) return;
+                    if (always) set_program(rom.platformSlug, program.id);
+                    prepare_start(at, rom, file, program);
+                }));
+            }
+        });
+    }
+    void prepare_start(Screen screen, const Rom& rom, const GameFile& file, const std::optional<Program>& program) {
+        look_for_play(screen, [this, rom, file, program] { return how_to_start(files_, rom, file, program ? &*program : nullptr); },
                       [this](Screen at, const std::expected<GameStart, std::string>& start) {
                           if (!start) page(at).message = start.error();
-                          else ask_about_downloads(at, *start);
+                          else ask_about_memory(at, *start);
                       });
     }
-    void ask_about_downloads(Screen screen, const GameStart& start) {
-        if (to_go(items_) == 0 && !any_going()) return ask_about_memory(screen, start);
-        ask("Play " + start.game + "?", stopsDownloads, {{"Back", nullptr}, {"Play", [this, screen, start] { ask_about_memory(screen, start); }}});
-    }
     void ask_about_memory(Screen screen, const GameStart& start) {
-        if (start.kind != StartKind::RetroArch || !extraMemoryOff_ || !extraMemoryOff_()) return end_for(screen, start);
-        ask("Play " + start.game + "?", memoryIsOff, {{"Back", nullptr}, {"Play anyway", [this, screen, start] { end_for(screen, start); }}});
+        if (start.kind != StartKind::RetroArch || !extraMemoryOff_ || !extraMemoryOff_()) return ask_about_downloads(screen, start);
+        ask("Play " + start.game + "?", memoryIsOff, {{"Back", nullptr}, {"Play anyway", [this, screen, start] { ask_about_downloads(screen, start); }}});
+    }
+    void ask_about_downloads(Screen screen, const GameStart& start) {
+        if (to_go(items_) == 0 && !any_going()) return end_for(screen, start);
+        ask("Play " + start.game + "?", stopsDownloads, {{"Back", nullptr}, {"Play", [this, screen, start] { end_for(screen, start); }}});
     }
     // The questions can have taken a while, so the file is looked at once more.
     void end_for(Screen screen, const GameStart& start) {
@@ -5492,6 +5519,42 @@ private:
         });
     }
 
+    // ---- The programs that the player has set, see play_with.hpp
+
+    // These two lock, and are for the Jobs thread.
+    void load_play_choices() {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (playChoices_.known()) return;
+        }
+        const std::optional<std::string> file = read_play_choices(files_);
+        const std::lock_guard<Lock> guard(lock_);
+        if (file) playChoices_.take(*file);
+    }
+    // After a failure it is tried again with the next change, and when the app closes. Doesn't throw.
+    void save_play_choices() {
+        std::optional<std::string> text;
+        try {
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                if (!playChoices_.changed()) return;
+            }
+            load_play_choices();
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                text = playChoices_.to_write();
+            }
+            if (!text || write_play_choices(files_, *text)) return;
+        } catch (const std::exception&) {
+            if (!text) return;
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        playChoices_.not_written();
+    }
+    void set_program(const std::string& slug, const std::string& id) {
+        later([this] { save_play_choices(); });  // does nothing when the next line throws
+        playChoices_.choose(slug, id);
+    }
     // Empty when it isn't known.
     std::string console_of(const Rom& rom) const {
         if (!rom.console.empty()) return rom.console;
@@ -6409,6 +6472,8 @@ private:
     Remembered<bool> stayOn_{.path = std::string(data_folder()) + "/when-done.txt",
                              .lines = {{false, "sleep\n"}, {true, "stay on\n"}}};
 #ifdef RB_PSP
+    PlayChoices playChoices_;    // which program starts the games of a console
+    CoreInfos coreInfos_;        // only for the Jobs thread
     Folders chosenFolders_;      // what folders_ is or will be
     bool foldersKnown_ = false;  // the player has seen the page about them, or can have
     bool foldersUnread_ = false;  // their file couldn't be read, and the player hasn't chosen others since

@@ -31,7 +31,7 @@ void game_page(const Game& game, const Placement& placed, const Item* queued, co
         while (rest && !rest->empty()) {
             const size_t end = rest->find(". ");
             const std::string_view one = rest->substr(0, end);
-            if (plays && one.starts_with("Open")) fact(first_sentence(play_text(game.rom.platformSlug)));
+            if (plays && one.starts_with("Open")) fact(first_sentence(play_text(game.rom.platformSlug, !game.onThisPs3)));
             else if (plays && one.starts_with("Start")) fact("Or s" + first_sentence(one).substr(1));
             else if (one.starts_with("Open") || one.starts_with("Start")) fact(first_sentence(one));
             else fact(std::string(one) + (one.ends_with('.') ? "" : "."), Tone::Warning);
