@@ -125,25 +125,120 @@ TEST(the_choice_from_before_stays_for_the_covers) {
     CHECK(psp.choice("save-covers.txt") == "don't save\n" && psp.choice("all-covers.txt") == "no\n");
 }
 
-TEST(a_switch_that_is_off_loads_nothing) {
+// Off is only about what comes while the player browses.
+TEST(all_of_them_come_with_the_switch_off) {
     for (const bool lists : {true, false}) {
         Shelves psp;
-        psp.restart().open().go_to(lists ? "Save game lists" : "Save covers").press(Key::Ok);
-        const size_t asked = psp.site.asked.size();
-        psp.choose(lists ? allLists : allCovers);
-        CHECK(!psp.view().asks && has(psp.view().message, "is off. Turn it on first.") && psp.site.asked.size() == asked);
+        const std::string all = lists ? allLists : allCovers, save = lists ? "Save game lists" : "Save covers";
+        psp.restart().open().go_to(save).press(Key::Ok);
+        psp.choose(all);
+        CHECK(psp.view().title == all + "?" && !has(psp.view().message, " off"));
+        psp.agree();
+        CHECK(psp.the(all).ends_with("%"));
+        psp.settle();
+        CHECK(psp.the(all) == "Done" && psp.the(save) == "Off" && (lists ? psp.has_lists() : psp.has_covers()));
+        CHECK(psp.choice(lists ? "save-lists.txt" : "save-covers.txt") == "don't save\n");
     }
 }
 
-TEST(switching_off_stops_only_its_own_download) {
+TEST(switching_off_stops_no_download) {
     Shelves psp;
     psp.restart().choose(byBoth).agree();
     psp.until(orders, 2);
-    psp.app->key(Key::Down);
-    psp.app->key(Key::Ok);  // "Save game lists"
-    CHECK(psp.the("Save game lists") == "Off" && psp.the(allLists).empty());
+    for (const Key key : {Key::Down, Key::Ok, Key::Down, Key::Down, Key::Down, Key::Ok}) psp.app->key(key);
+    CHECK(psp.the("Save game lists") == "Off" && psp.the("Save covers") == "Off");
+    CHECK(psp.the(allLists).ends_with("%") && psp.the(allCovers) == "Comes next");
     psp.settle();
-    CHECK(psp.site.count(orders) == 2 && psp.the(allCovers) == "Done" && psp.has_covers());
+    CHECK(psp.the(allLists) == "Done" && psp.the(allCovers) == "Done" && psp.has_lists() && psp.has_covers());
+}
+
+// Off before it was started, or while it loads. The files are as the app has always written them.
+TEST(a_restart_with_the_switches_off) {
+    for (const bool before : {true, false}) {
+        for (const bool inLists : {true, false}) {
+            Shelves psp;
+            const auto off = [&] {
+                for (const char* name : {"/save-lists.txt", "/save-covers.txt"}) psp.files.write_atomic(data + name, "don't save\n");
+            };
+            if (before) off();
+            psp.restart().choose(byBoth).agree();
+            psp.until(inLists ? orders : pictures, 3);
+            while (psp.app->work(Worker::Jobs)) {}
+            if (!before) off();
+            CHECK(psp.choice("all-lists.txt") == (inLists ? "yes\n" : "no\n") && psp.choice("all-covers.txt") == "yes\n");
+            const int pages = psp.site.count(orders);
+            psp.restart();
+            CHECK(psp.choice("all-lists.txt") == "no\n" && psp.choice("all-covers.txt") == "no\n");
+            CHECK(psp.has_lists() && psp.has_covers() && (inLists || psp.site.count(orders) == pages));
+            psp.open();
+            CHECK(psp.the("Save game lists") == "Off" && psp.the("Save covers") == "Off");
+        }
+    }
+}
+
+// What the player looks at isn't saved, also while all of the others load.
+TEST(browsing_with_the_switches_off_saves_nothing_new) {
+    for (const bool lists : {true, false}) {
+        Shelves psp;
+        for (const char* name : {"/save-lists.txt", "/save-covers.txt"}) psp.files.write_atomic(data + name, "don't save\n");
+        psp.restart().open_library();
+        CHECK(psp.lists().empty() && psp.covers().empty());
+        psp.choose(lists ? allLists : allCovers).agree();
+        psp.until(lists ? orders : pictures, 2);
+        for (const Key key : {Key::Back, Key::Back}) psp.app->key(key);
+        psp.settle().pass(3);
+        psp.restart().open_library();
+        CHECK((lists ? psp.covers() : psp.lists()).empty() && !(lists ? psp.lists() : psp.covers()).empty());
+    }
+}
+
+// The player sees the server's newest state. The copy gets it with the next "Download all", or when the switch is on again.
+TEST(saved_lists_follow_the_server_with_the_switch_off) {
+    Shelves psp;
+    psp.files.write_atomic(data + "/save-lists.txt", "don't save\n");
+    psp.restart().choose(allLists).agree();
+    psp.settle();
+    const auto before = psp.lists();
+    for (Game& game : psp.site.games)
+        if (game.name == "Game 1000") game.name = "Game 1000b", game.changed = "2027-01-01T00:00:00+00:00";
+    const auto name = [&] { return psp.view().cells.at(0).name; };
+    psp.restart().open_library();
+    CHECK(name() == "Game 1000b" && psp.lists() == before);
+    psp.choose(allLists).agree();
+    psp.settle();
+    psp.site.nets[origin] = rb::Net::Offline;
+    psp.restart().open_library();
+    CHECK(name() == "Game 1000b");
+}
+
+// Home saves the consoles only with the switch on.
+TEST(all_lists_bring_a_new_console_with_the_switch_off) {
+    Shelves psp;
+    psp.restart().choose(allLists).agree();
+    psp.settle();
+    psp.files.write_atomic(data + "/save-lists.txt", "don't save\n");
+    psp.site.platforms.insert(psp.site.platforms.size() - 1, R"(,{"id":5,"slug":"psx","name":"PlayStation","rom_count":1})");
+    psp.add("Old", 1000, "psx", ".bin");
+    psp.restart().choose(allLists).agree();
+    psp.settle();
+    psp.site.nets[origin] = rb::Net::Offline;
+    psp.restart();
+    CHECK(psp.view().tiles.size() == 3);
+    for (const rb::Tile& tile : psp.view().tiles) CHECK(psp.app->icon(tile.icon).starts_with(png));
+    psp.open_platform("PlayStation");
+    CHECK(psp.view().cells.size() == 1);
+}
+
+TEST(no_room_with_the_switches_off) {
+    for (const bool lists : {true, false}) {
+        Shelves psp;
+        for (const char* name : {"/save-lists.txt", "/save-covers.txt"}) psp.files.write_atomic(data + name, "don't save\n");
+        psp.files.space = rb::spareBytes;
+        psp.restart().choose(lists ? allLists : allCovers).agree();
+        psp.settle();
+        CHECK(psp.the(lists ? allLists : allCovers).starts_with("Stopped, ") && psp.view().warns);
+        CHECK(has(psp.view().message, lists ? "No more game lists are saved: 64 MB" : "No more covers are saved: 64 MB"));
+    }
 }
 
 // ---- One of them
@@ -272,19 +367,17 @@ TEST(a_restart_in_each_one_alone) {
     }
 }
 
-TEST(the_top_row_leaves_out_what_is_off) {
-    for (const bool lists : {true, false}) {
+TEST(the_top_row_brings_both_also_when_they_are_off) {
+    for (const int off : {1, 2, 3}) {
         Shelves psp;
-        psp.restart().open().go_to(lists ? "Save game lists" : "Save covers").press(Key::Ok);
-        psp.choose(byBoth);
-        CHECK(has(psp.view().message, lists ? "\"Save game lists\" is off, so the lists are left out." : "\"Save covers\" is off, so the covers are left out."));
+        if (off & 1) psp.files.write_atomic(data + "/save-lists.txt", "don't save\n");
+        if (off & 2) psp.files.write_atomic(data + "/save-covers.txt", "don't save\n");
+        psp.restart().choose(byBoth);
+        CHECK(psp.view().title == "Download all lists and covers?" && has(psp.view().message, "Together they take ") && !has(psp.view().message, " off"));
         psp.agree();
+        CHECK(psp.the(allLists) == "0 of 61 games, 0%" && psp.the(allCovers) == "Comes next" && psp.view().keys.front().second == "Stop");
         psp.settle();
-        CHECK(psp.the(allLists) == (lists ? "" : "Done") && psp.the(allCovers) == (lists ? "Done" : ""));
-        CHECK((psp.site.count(orders) == 0) == lists && (psp.site.count(pictures) == 0) == !lists);
-        psp.go_to(lists ? "Save covers" : "Save game lists").press(Key::Ok);
-        psp.choose(byBoth);
-        CHECK(!psp.view().asks && has(psp.view().message, "are off. Turn one on first."));
+        CHECK(psp.the(allLists) == "Done" && psp.the(allCovers) == "Done" && psp.has_lists() && psp.has_covers());
     }
 }
 

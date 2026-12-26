@@ -168,7 +168,7 @@ OwnPage::Keys CoversPage::keys() const {
     const auto remove = [](const SavedNow& one) { return one.used == 0 ? Keys() : Keys{{Key::Ok, "Delete"}}; };
     switch (static_cast<CoversChoice>(page_.cursor)) {
         case CoversChoice::AllOfBoth:
-            return all((now_.lists.save || now_.covers.save) && (!now_.lists.save || going(now_.lists)) && (!now_.covers.save || going(now_.covers)));
+            return all(going(now_.lists) && going(now_.covers));
         case CoversChoice::SaveLists:
         case CoversChoice::SaveCovers: return {{Key::Ok, "Change"}};
         case CoversChoice::AllLists: return one(now_.lists);

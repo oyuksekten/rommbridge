@@ -932,7 +932,8 @@ private:
         return true;
     }
 
-    // The game lists or the covers: whether they are saved, and loading all of them. Only one half loads at a time.
+    // The game lists or the covers: whether they are saved while the player browses, and loading all of them, which doesn't look at
+    // that. Only one half loads at a time.
     struct Half {
         Remembered<bool> save;
         Remembered<bool> want;  // loading all was chosen and hasn't come to its end, also over a restart
@@ -1596,7 +1597,7 @@ private:
     void start_wanted() {
         if (consoles_.empty() || consolesFromCopy_ || !packCover_) return;
         for (Half* const half : {&listsHalf_, &coversHalf_})
-            if (half->want.value && half->save.value && !half->notesOf.empty() && half->all.stage() == AllCovers::Stage::Off) start_all(*half);
+            if (half->want.value && !half->notesOf.empty() && half->all.stage() == AllCovers::Stage::Off) start_all(*half);
         update_covers();
     }
     static size_t known_without(const Half& half, int platform) {
@@ -1718,10 +1719,8 @@ private:
             }
             const bool both = shown->of() == ConsolesPage::Of::Both, onlyLists = only_lists_fit(lists, covers, freeForAll_);
             std::string text = all_question(lists, covers, freeForAll_, games_drive());
-            if (bothChosen_ && !coversHalf_.save.value) text += " \"Save covers\" is off, so the covers are left out.";
-            if (bothChosen_ && !listsHalf_.save.value) text += " \"Save game lists\" is off, so the lists are left out.";
             const bool loadsCovers = covers && !onlyLists;
-            ask(bothChosen_ ? "Download all lists and covers?" : lists ? "Download all game lists?" : "Download all covers?", std::move(text),
+            ask(both ? "Download all lists and covers?" : lists ? "Download all game lists?" : "Download all covers?", std::move(text),
                 {{"Not now", nullptr}, {onlyLists ? "Only the lists" : "Download", [this, both, loadsLists = lists.has_value(), loadsCovers, onlyLists] {
                       const ConsolesPage* const page = own_page<ConsolesPage>();
                       if (!page) return;
@@ -1798,7 +1797,8 @@ private:
         bool noOrders = false, prepares = false;
         Parts::Saved saved = Parts::Saved::Ok;
         const std::optional<Api> answer = ask_for_covers([&]() -> std::optional<Api> {
-            if (walk_.run != run || walk_.platform != page.platform) walk_ = {.run = run, .platform = page.platform};
+            if (walk_.run != run || walk_.platform != page.platform)
+                walk_ = {.run = run, .platform = page.platform, .consoles = walk_.run == run && walk_.consoles};
             if (walk_.step != Walk::Games) {
                 prepares = true;
                 return prepare_console(romm, account, run, saved, noOrders);
@@ -1889,13 +1889,14 @@ private:
         }
         return Api::Ok;
     }
-    // The consoles, when nobody has saved them, and this one's icon.
+    // The consoles, once in each run because Home doesn't always save them, and this one's icon.
     std::optional<Api> store_home(Romm& romm, int console, const Account& account, int run, Parts::Saved& saved) {
         std::vector<Platform> found;
-        if (!lists_.consoles(account.origin, found)) {
+        if (!walk_.consoles || !lists_.consoles(account.origin, found)) {
             if (const Api api = romm.platforms(found); api != Api::Ok) return api;
             if (!save_of_all([&] { return lists_.save_consoles(account.origin, found); }, account, run, saved)) return {};
             if (saved != Parts::Saved::Ok) return Api::Ok;
+            walk_.consoles = true;
         }
         const auto platform = std::ranges::find(found, console, &Platform::id);
         if (platform == found.end()) return Api::Ok;
@@ -2073,8 +2074,8 @@ private:
             case CoversChoice::AllOfBoth: return choose_all_of_both(*shown);
             case CoversChoice::SaveLists: return choose_saving(listsHalf_);
             case CoversChoice::SaveCovers: return choose_saving(coversHalf_);
-            case CoversChoice::AllLists: return choose_all(listsHalf_, *shown, "\"Save game lists\" is off. Turn it on first.");
-            case CoversChoice::AllCovers: return choose_all(coversHalf_, *shown, "\"Save covers\" is off. Turn it on first.");
+            case CoversChoice::AllLists: return choose_all(listsHalf_, *shown);
+            case CoversChoice::AllCovers: return choose_all(coversHalf_, *shown);
             case CoversChoice::DeleteLists:
                 return ask_to_delete(listsHalf_, "Delete the saved game lists?", "Your games and covers stay. Without the server there are no lists then.",
                                      "The saved game lists are deleted.", "Some game lists couldn't be deleted.");
@@ -2083,37 +2084,26 @@ private:
                                      "The saved covers are deleted.", "Some covers couldn't be deleted.");
         }
     }
+    // Only for what comes while the player browses. One that loads all of them goes on.
     void choose_saving(Half& half) {
         half.noRoom = false;
-        if (half.save.value) stop_all(half);
         change(half.save, !half.save.value, half.saveThem);
     }
-    void choose_all(Half& half, CoversPage& shown, const char* off) {
-        bothChosen_ = false;
+    void choose_all(Half& half, CoversPage& shown) {
         if (half.all.going() || half.nowhere) stop_all(half);
-        else if (!half.save.value) shown.tell(off);
         else choose_consoles(shown, &half == &listsHalf_ ? ConsolesPage::Of::Lists : ConsolesPage::Of::Covers);
         update_covers();
     }
-    // Only a way to choose the two together, those that are switched on.
+    // Only a way to choose the two together.
     void choose_all_of_both(CoversPage& shown) {
-        std::vector<Half*> halves;
-        for (Half* const half : {&listsHalf_, &coversHalf_})
-            if (half->save.value) halves.push_back(half);
-        if (halves.empty()) return shown.tell("\"Save game lists\" and \"Save covers\" are off. Turn one on first.");
-        if (std::ranges::all_of(halves, [](const Half* half) { return half->all.going(); })) {
-            // One of them can be done before the player has answered.
-            const auto stop = [this, halves] {
-                for (Half* const half : halves)
-                    if (half->all.going()) stop_all(*half);
-                update_covers();
-            };
-            return ask(halves.size() > 1 ? "Stop both downloads?" : "Stop the download?", "What is saved already stays.", {{"Go on", nullptr}, {"Stop", stop}});
-        }
-        bothChosen_ = true;
-        choose_consoles(shown, halves.size() > 1            ? ConsolesPage::Of::Both
-                               : halves[0] == &listsHalf_ ? ConsolesPage::Of::Lists
-                                                          : ConsolesPage::Of::Covers);
+        if (!listsHalf_.all.going() || !coversHalf_.all.going()) return choose_consoles(shown, ConsolesPage::Of::Both);
+        // One of them can be done before the player has answered.
+        const auto stop = [this] {
+            for (Half* const half : {&listsHalf_, &coversHalf_})
+                if (half->all.going()) stop_all(*half);
+            update_covers();
+        };
+        ask("Stop both downloads?", "What is saved already stays.", {{"Go on", nullptr}, {"Stop", stop}});
     }
     // Opens the page for it, with what was ticked the last time. When the two differ, that for both begins with all.
     void choose_consoles(CoversPage& shown, ConsolesPage::Of of) {
@@ -5299,7 +5289,6 @@ private:
                      .wantAll = &Work::want_covers,
                      .name = "covers"};
     Half* firstHalf_ = &listsHalf_;  // see running
-    bool bothChosen_ = false;        // by the top row, so its question is about both
     uint64_t freeForAll_ = 0;        // for ConsolesPage: free bytes on the drive, 0 when they aren't known
     // The list that is open, when it is one that is kept on the drive. Open: it is to be looked for there. Ask: the server is to be
     // asked for the order and the changes. Failed: it didn't answer. Off: the list comes from the server page by page.
@@ -5324,6 +5313,7 @@ private:
         size_t orders = 0;                      // that are saved
         std::vector<int> ids = {};              // all of its games
         std::optional<Changes> changes = {};
+        bool consoles = false;                  // they were saved in this run
     } walk_;
     int64_t aboutCoversTime_ = 0;    // milliseconds, for the log
     int64_t listOpened_ = 0;         // the same: when that was, until its first cover is here
