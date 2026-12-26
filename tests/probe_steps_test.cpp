@@ -60,11 +60,12 @@ std::vector<std::string> lines(const std::string& text) {
     return all;
 }
 
-std::string romm(const std::string& path) {
-    const char* port = std::getenv("RB_PORT_MAIN");
+std::string port_of(const char* name) {
+    const char* port = std::getenv(name);
     if (!port) throw std::runtime_error("run the tests with tests/run.sh");
-    return "http://127.0.0.1:" + std::string(port) + path;
+    return port;
 }
+std::string romm(const std::string& path) { return "http://127.0.0.1:" + port_of("RB_PORT_MAIN") + path; }
 std::string requests(const std::string& path, const std::string& server = "main") {
     rb::Reply reply;
     if (rb::curl_http("")->send({"GET", romm("/_requests/" + server + path), "", ""}, reply) != rb::Net::Ok)
@@ -144,6 +145,8 @@ struct Console {
     std::atomic<long long> time = 0, perLook = 0;
     std::vector<milliseconds> waits;
     std::function<void()> meanwhile;
+    std::string tokenServer = romm("");
+    std::function<std::unique_ptr<rb::Http>()> http = [] { return rb::curl_http(""); };
     rb::StreamServer server{0};
     ProbeLog log{folder.path + "/log.txt", {}, [this] { return look(); }, [] { return 512'000'000; }};
 
@@ -154,7 +157,7 @@ struct Console {
     std::string packages() const { return folder.path + "/packages"; }
     std::string text() const { return content(folder.path + "/log.txt"); }
     bool run(const std::vector<ProbeStep>& steps) {
-        return rb::run_steps({steps}, {installer, log, server, token, packages(), [] { return rb::curl_http(""); },
+        return rb::run_steps({steps, tokenServer}, {installer, log, server, token, packages(), http,
                                        [this] { return look(); },
                                        [this](milliseconds length, const std::atomic<bool>&) {
                                            waits.push_back(length);
@@ -303,7 +306,7 @@ TEST(files_that_are_refused) {
     CHECK(why_not(R"({"allowed": []})") == "\"steps\" is missing or isn't a list");
     CHECK(why_not(R"({"allowed": [], "steps": {}})") == "\"steps\" is missing or isn't a list");
     CHECK(why_not(R"({"allowed": [], "steps": []})") == "There are no steps");
-    CHECK(why_not(R"({"allowed": [], "steps": [{"do": "running"}], "alowed": []})") == "There is a field beside \"allowed\" and \"steps\"");
+    CHECK(why_not(R"({"allowed": [], "steps": [{"do": "running"}], "alowed": []})") == "There is a field beside \"allowed\", \"token_server\" and \"steps\"");
     CHECK(why_not(R"({"allowed": [], "steps": [)" + std::string(2 << 20, ' ') + R"({"do": "running"}]})") == "steps.json is too large");
 }
 
@@ -316,6 +319,25 @@ TEST(steps_that_need_another_one) {
     CHECK(why_step(R"({"do": "save", "url": "http://a/1/b.pkg", "size": 1}, {"do": "save", "url": "http://a/2/b.pkg", "size": 1})") ==
           "Step 2 (save): step 1 saves another file with this name");
     CHECK(why_step(R"({"do": "save", "url": "http://a/1/b.pkg", "size": 1}, {"do": "save", "url": "http://a/1/b.pkg", "size": 1})").empty());
+}
+
+TEST(the_token_server) {
+    const auto read = [](const std::string& field) {
+        std::string why;
+        const auto plan = rb::read_steps(R"({"allowed": [], )" + field + R"("steps": [{"do": "running"}]})", why);
+        CHECK(plan.has_value() == why.empty());
+        return plan ? "is " + plan->tokenServer : why;
+    };
+    CHECK(read("") == "is ");
+    CHECK(read(R"("token_server": "https://romm.example.com", )") == "is https://romm.example.com:443");
+    CHECK(read(R"("token_server": "HTTP://Romm.Example.com", )") == "is http://romm.example.com:80");
+    CHECK(read(R"("token_server": "http://[fd00::12]:8080", )") == "is http://[fd00::12]:8080");
+    for (const char* const bad : {"null", "1", "\"\"", "[\"https://romm.example.com\"]", "\"romm.example.com\"", "\"ftp://romm.example.com\"",
+                                  "\"https://\"", "\"https://romm.example.com/\"", "\"https://romm.example.com/api\"", "\"https://romm.example.com?a\"",
+                                  "\"https://romm.example.com#a\"", "\"https://me@romm.example.com\"", "\"https://romm.example.com:0\"",
+                                  "\"https://romm.example.com:99999\"", "\" https://romm.example.com\"", "\"https://romm.example.com\\\\a\""})
+        CHECK(read(R"("token_server": )" + std::string(bad) + ", ") ==
+              "\"token_server\" has to be like \"https://romm.server:8080\", with nothing behind it and without a user");
 }
 
 // The log
@@ -431,7 +453,7 @@ TEST(a_streamed_package_reaches_the_installer_whole) {
     // All but the first say which version of the file they want.
     CHECK(count(asked, "GET /") == count(asked, "\nif-range: \"1500000-whole.pkg\"") + 1);
     CHECK(!has(call.about, "rmm_") && !has(console.text(), "rmm_") && !has(console.text(), "127.0.0.1"));
-    CHECK(has(console.text(), "1 stream | ok: installing " + contentId + ", game 01.00, Alpha"));
+    CHECK(has(console.text(), "1 stream | ok: installing " + contentId + ", game 01.00, Alpha, with token |"));
 }
 
 std::string source_of(const Package& package, const std::string& name) {
@@ -515,6 +537,83 @@ TEST(the_token_never_goes_to_another_server) {
     CHECK(!console.run({stream("/away" + path), save("/away" + path)}));
     CHECK(requests(path, "away").empty());
     CHECK(count(console.text(), "the server sends elsewhere") == 2 && !has(console.text(), "rmm_"));
+}
+
+TEST(another_server_gets_no_token) {
+    const std::string elsewhere = "http://127.0.0.1:" + port_of("RB_PORT_AWAY");
+    const std::string streamed = path_of(game(), "stranger"), saved = path_of(game(), "stranger-saved");
+    Console console;
+    CHECK(console.run({{.what = ProbeDo::Stream, .url = elsewhere + streamed, .size = packageSize},
+                       {.what = ProbeDo::Save, .url = elsewhere + saved, .size = packageSize, .file = "a.pkg"}}));
+    const std::string source = console.installer.calls.at(0).about;
+    const size_t slash = source.rfind('/') + 1;
+    sim::install(console.server.port(), source.substr(slash, source.size() - slash - 4), contentId, packageSize);
+    for (const std::string& path : {streamed, saved}) {
+        const std::string asked = requests(path, "away");
+        CHECK(has(asked, "GET /") && !has(asked, "authorization") && !has(asked, "rmm_"));
+    }
+    CHECK(count(console.text(), ", without token |") == 2 && !has(console.text(), ", with token"));
+}
+
+TEST(only_the_very_same_origin_gets_the_token) {
+    // The same server for the network, but not the one that was named.
+    const std::string port = port_of("RB_PORT_MAIN");
+    const auto sent = [&](const std::string& tokenServer, const std::string& origin, const std::string& name) {
+        Console console;
+        console.tokenServer = tokenServer;
+        const std::string path = path_of(game(), name);
+        CHECK(console.run({{.what = ProbeDo::Save, .url = origin + path, .size = packageSize, .file = "a.pkg"}}));
+        const std::string asked = requests(path);
+        CHECK(has(asked, "GET /"));
+        const bool with = has(asked, "authorization: Bearer " + token);
+        CHECK(with == has(asked, "authorization") && has(console.text(), with ? ", with token |" : ", without token |"));
+        return with;
+    };
+    CHECK(sent("http://127.0.0.1:" + port, "http://127.0.0.1:" + port, "origin1"));
+    CHECK(sent("http://localhost:" + port, "HTTP://LocalHost:" + port, "origin2"));
+    CHECK(!sent("http://localhost:" + port, "http://127.0.0.1:" + port, "origin3"));
+    CHECK(!sent("https://127.0.0.1:" + port, "http://127.0.0.1:" + port, "origin4"));
+    CHECK(!sent("http://127.0.0.1:80", "http://127.0.0.1:" + port, "origin5"));
+    CHECK(!sent("", "http://127.0.0.1:" + port, "origin6"));
+}
+
+// Notes what it is asked for, and has nothing.
+struct NotingHttp : rb::Http {
+    std::vector<std::string>& bearers;
+    explicit NotingHttp(std::vector<std::string>& bearers) : bearers(bearers) {}
+    rb::Net send(const rb::Request&, rb::Reply&) override { return rb::Net::Offline; }
+    rb::FetchEnd fetch(const rb::Fetch& request, const rb::Sink&) override {
+        bearers.push_back(request.bearer);
+        return rb::FetchEnd::Missing;
+    }
+};
+
+TEST(look_alikes_get_no_token) {
+    const auto sent = [](const std::string& origin) {
+        std::vector<std::string> bearers;
+        Console console;
+        console.tokenServer = "https://romm.example.com:443";
+        console.http = [&] { return std::make_unique<NotingHttp>(bearers); };
+        const std::string url = origin + "/a.pkg";
+        CHECK(!console.run({{.what = ProbeDo::Stream, .url = url, .size = 1000}, {.what = ProbeDo::Save, .url = url, .size = 1000, .file = "a.pkg"}}));
+        CHECK(bearers.size() == 2 && bearers.at(0) == bearers.at(1) && (bearers.at(0).empty() || bearers.at(0) == token));
+        const bool with = !bearers.at(0).empty();
+        CHECK(count(console.text(), with ? ", with token |" : ", without token |") == 2);
+        CHECK(!has(console.text(), "romm.example"));
+        return with;
+    };
+    for (const char* const same : {"https://romm.example.com", "https://romm.example.com:443", "HTTPS://ROMM.example.COM"}) CHECK(sent(same));
+    for (const char* const other : {"https://romm.example.evil.test", "https://romm.example.com.evil.test", "https://evil.romm.example.com",
+                                    "https://romm.example.co", "https://romm.example.com:4433", "https://romm.example.com:44",
+                                    "http://romm.example.com", "http://romm.example.com:443", "https://romm-example.com", "https://romm.example.com."})
+        CHECK(!sent(other));
+}
+
+TEST(the_token_servers_name_is_hidden) {
+    Console console;
+    console.tokenServer = "https://romm.example.com:443";
+    CHECK(console.run({note("romm.example.com")}));
+    CHECK(has(console.text(), "ok: [hidden] |"));
 }
 
 TEST(the_file_changes_after_its_header_was_read) {
@@ -610,10 +709,10 @@ TEST(a_saved_package_is_installed_from_its_path) {
     CHECK(call.about == file && call.size == packageSize && call.package.title == "Alpha");
     // Nothing else is left in the folder.
     CHECK(std::distance(std::filesystem::directory_iterator(console.packages()), {}) == 1);
-    CHECK(has(console.text(), "1 save | ok: saved | 1500000 bytes |"));
+    CHECK(has(console.text(), "1 save | ok: saved, with token | 1500000 bytes |"));
     CHECK(has(requests(path), "authorization: Bearer " + token));
     // Not again.
-    CHECK(console.run({save(path)}) && has(console.text(), "ok: it was there already"));
+    CHECK(console.run({save(path)}) && has(console.text(), "ok: it was there already, so nothing was asked |"));
     CHECK(count(requests(path), "GET /") == 1);
 }
 
@@ -633,7 +732,7 @@ uint64_t interrupted(Console& console, const ProbeStep& step) {
     console.meanwhile = [&] { console.stop = true; };
     CHECK(!console.run({step, note("never")}));
     CHECK(console.installer.calls.empty());
-    CHECK(has(console.text(), " | stopped | "));
+    CHECK(has(console.text(), " | stopped, with token | "));
     console.meanwhile = nullptr;
     console.stop = false;
     return std::filesystem::file_size(console.packages() + "/a.pkg.part");
@@ -652,7 +751,7 @@ TEST(a_download_goes_on_after_a_restart) {
     CHECK(content(console.packages() + "/a.pkg") == whole(game()));
     const std::string asked = requests(path);
     CHECK(count(asked, "GET /") == 4 && has(asked, "range: bytes=400000-") && has(asked, "range: bytes=1200000-"));
-    CHECK(has(console.text(), "ok: saved, went on from 400000 |"));
+    CHECK(has(console.text(), "ok: saved, went on from 400000, with token |"));
 }
 
 TEST(a_download_starts_over_when_the_file_is_another_one) {
@@ -703,7 +802,7 @@ TEST(a_network_that_is_away_for_long) {
     CHECK(console.time >= 3'600'000 && console.time < 3'700'000);
     CHECK(std::vector(console.waits.begin(), console.waits.begin() + 6) == std::vector<milliseconds>{1s, 2s, 4s, 8s, 10s, 10s});
     const auto log = lines(console.text());
-    CHECK(log.size() > 300 && has(log.at(0), "1 save | the server is busy, trying again | 0 bytes"));
+    CHECK(log.size() > 300 && has(log.at(0), "1 save | the server is busy, trying again, with token | 0 bytes"));
     CHECK(has(log.at(log.size() - 1), "failed: the server is busy"));
 }
 
@@ -713,7 +812,7 @@ TEST(progress_of_a_download) {
     CHECK(console.run({save(path_of(game(), "progress"))}));
     const auto log = lines(console.text());
     CHECK(log.size() > 2);
-    CHECK(has(log.at(0), "1 save | saving of 1500000 |") && has(log.at(0), " MB/s |"));
+    CHECK(has(log.at(0), "1 save | saving of 1500000, with token |") && has(log.at(0), " MB/s |"));
 }
 
 TEST(a_stop_ends_a_silent_download) {

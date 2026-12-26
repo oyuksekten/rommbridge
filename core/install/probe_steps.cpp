@@ -179,6 +179,13 @@ bool read_url(json_object* value, std::string& url) {
     return url.substr(host, url.find_first_of("/?#", host) - host).find('@') == url.npos;
 }
 
+// "https://romm.example.com:443". Empty unless it is an address with nothing behind the port and without a user.
+std::string read_origin(json_object* value) {
+    const std::string text = text_of(value).value_or("");
+    const size_t mark = text.find("://");
+    return mark == text.npos || text.find_first_of("/?#@", mark + 3) != text.npos ? "" : origin_of(text);
+}
+
 // What is wrong with the field, or nothing.
 std::string read_field(std::string_view name, json_object* value, ProbeStep& step) {
     const auto whole = [](int64_t most) { return "has to be a whole number from 1 to " + std::to_string(most); };
@@ -463,12 +470,15 @@ public:
     explicit Run(const ProbeTools& tools) : tools_(tools), https_(std::make_shared<HttpPool>(tools.http)) {}
 
     bool all(const ProbePlan& plan) {
+        tokenServer_ = plan.tokenServer;
         tools_.log.hide(tools_.token);
+        if (!tokenServer_.empty()) tools_.log.hide(tokenServer_);
         for (const ProbeStep& step : plan.steps)
             if (!step.url.empty()) tools_.log.hide(origin_of(step.url));
         bool good = true;
         for (size_t i = 0; i < plan.steps.size(); ++i) {
             name_ = std::to_string(i + 1) + " " + name_of(plan.steps[i].what);
+            asked_.clear();
             Outcome outcome = failed("");
             try {
                 outcome = one(plan.steps[i]);
@@ -476,12 +486,12 @@ public:
                 outcome = failed(error.what());
             }
             if (tools_.stop) {
-                tools_.log.add({name_, "stopped"});
+                log("stopped");
                 return false;
             }
             good = good && outcome.end == Outcome::Ok;
             const char* const word = outcome.end == Outcome::Ok ? "ok: " : outcome.end == Outcome::Failed ? "failed: " : "skipped: ";
-            tools_.log.add({name_, word + outcome.text, outcome.bytes, outcome.speed});
+            log(word + outcome.text, outcome.bytes, outcome.speed);
         }
         return good;
     }
@@ -501,9 +511,9 @@ private:
     public:
         Progress(Run& run, uint64_t bytes) : run_(run), at_(run.tools_.now()), bytes_(bytes) {}
         bool due() const { return run_.tools_.now() - at_ >= 10s; }
-        void show(std::string text, uint64_t bytes) {
+        void show(const std::string& text, uint64_t bytes) {
             const milliseconds now = run_.tools_.now();
-            run_.tools_.log.add({run_.name_, std::move(text), bytes, speed_of(bytes_, bytes, now - at_)});
+            run_.log(text, bytes, speed_of(bytes_, bytes, now - at_));
             at_ = now;
             bytes_ = bytes;
         }
@@ -535,6 +545,22 @@ private:
         const milliseconds most_;
         milliseconds since_, delay_ = 1s;
     };
+
+    void log(const std::string& text, std::optional<uint64_t> bytes = {}, std::optional<double> speed = {}) {
+        tools_.log.add({name_, text + asked_, bytes, speed});
+    }
+
+    // For the whole file of a step. Every request of the steps comes from here, so nowhere else is decided who gets the token.
+    Fetch request_for(const ProbeStep& step) {
+        Fetch request;
+        request.url = step.url;
+        request.expectedSize = step.size;
+        // Http would leave out a token with control characters: then the log mustn't say that it was sent.
+        const bool with = !tokenServer_.empty() && origin_of(step.url) == tokenServer_ && !tools_.token.empty() && safe_in_header(tools_.token);
+        if (with) request.bearer = tools_.token;
+        asked_ = with ? ", with token" : ", without token";
+        return request;
+    }
 
     Outcome one(const ProbeStep& step) {
         switch (step.what) {
@@ -608,10 +634,7 @@ private:
 
     Outcome stream(const ProbeStep& step) {
         begin_install(step.url);
-        Fetch request;
-        request.url = step.url;
-        request.bearer = tools_.token;
-        request.expectedSize = step.size;
+        const Fetch request = request_for(step);
 
         std::string validator, why;
         FetchEnd end = FetchEnd::Complete;
@@ -662,7 +685,7 @@ private:
             outcome.bytes = step.size;
             return outcome;
         };
-        if (size_of(path) == step.size) return saved("it was there already");
+        if (size_of(path) == step.size) return saved("it was there already, so nothing was asked");
 
         mkdir(tools_.folder.c_str(), 0777);
         PartFile part(path, step.size);
@@ -680,10 +703,7 @@ private:
             return good;
         };
 
-        Fetch request;
-        request.url = step.url;
-        request.bearer = tools_.token;
-        request.expectedSize = step.size;
+        Fetch request = request_for(step);
         request.stop = &tools_.stop;
         request.validator = &part.validator;
         request.keepGoing = look;
@@ -827,7 +847,8 @@ private:
 
     const ProbeTools& tools_;
     const std::shared_ptr<HttpPool> https_;
-    std::string name_;
+    std::string tokenServer_;
+    std::string name_, asked_;  // of the step: what its lines begin with, and whether its requests have the token
     std::vector<Known> packages_;
     std::optional<PackageInfo> last_;  // of the last install step. Nothing when that one failed before its package was read
     std::set<std::string> unread_;     // addresses and paths of install steps whose package couldn't be read
@@ -845,10 +866,11 @@ std::optional<ProbePlan> read_steps(std::string_view text, std::string& why) {
     if (!json) return {};
     why = "steps.json has to be {\"allowed\": [...], \"steps\": [...]}";
     if (!json_object_is_type(json.get(), json_type_object)) return {};
-    why = "There is a field beside \"allowed\" and \"steps\"";
+    why = "There is a field beside \"allowed\", \"token_server\" and \"steps\"";
     json_object_object_foreach(json.get(), key, value) {
         static_cast<void>(value);
-        if (std::string_view(key) != "allowed" && std::string_view(key) != "steps") return {};
+        const std::string_view name = key;
+        if (name != "allowed" && name != "token_server" && name != "steps") return {};
     }
 
     why = "\"allowed\" is missing or isn't a list of title ids";
@@ -861,12 +883,18 @@ std::optional<ProbePlan> read_steps(std::string_view text, std::string& why) {
         allowed.insert(id);
     }
 
+    ProbePlan plan;
+    why = "\"token_server\" has to be like \"https://romm.server:8080\", with nothing behind it and without a user";
+    if (json_object_object_get_ex(json.get(), "token_server", nullptr)) {
+        plan.tokenServer = read_origin(member(json.get(), "token_server"));
+        if (plan.tokenServer.empty()) return {};
+    }
+
     why = "\"steps\" is missing or isn't a list";
     json_object* const steps = member(json.get(), "steps");
     if (!json_object_is_type(steps, json_type_array)) return {};
     why = "There are no steps";
     if (json_object_array_length(steps) == 0) return {};
-    ProbePlan plan;
     for (size_t i = 0; i < json_object_array_length(steps); ++i) {
         ProbeStep step;
         const std::string wrong = read_step(json_object_array_get_idx(steps, i), allowed, plan.steps, step);

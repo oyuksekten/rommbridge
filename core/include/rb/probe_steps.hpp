@@ -37,14 +37,16 @@ struct ProbeStep {
 };
 struct ProbePlan {
     std::vector<ProbeStep> steps;
+    std::string tokenServer = {};  // the only one that gets the token, in origin_of's form. Empty: none does
 };
 // Reads all of steps.json:
-//   {"allowed": ["CUSA00000"], "steps": [
+//   {"allowed": ["CUSA00000"], "token_server": "https://romm.example.com", "steps": [
 //     {"do": "note", "text": "..."}, {"do": "wait", "seconds": 60},
 //     {"do": "stream", "url": "https://...", "size": 1000}, {"do": "save", "url": "https://.../name.pkg", "size": 1000},
 //     {"do": "install_saved", "file": "name.pkg"}, {"do": "status_until", "phase": "done", "minutes": 30},
 //     {"do": "status_until", "phase": "none", "minutes": 1, "content_id": "...", "kind": "update"},
 //     {"do": "start", "title_id": "CUSA00000"}, {"do": "uninstall", "title_id": "CUSA00000"}, {"do": "running"}]}
+// Only addresses with the scheme, host and port of token_server are asked with the token. Without that field none is.
 // phase: none, working, paused, done or failed. kind: game (when it isn't there), update or add-on.
 // start and uninstall only take the title ids in "allowed". One bad step refuses the whole file. why: the reason, with the step's
 // number, and never an address or another long text of the file.
@@ -87,7 +89,7 @@ struct ProbeTools {
     Installer& installer;
     ProbeLog& log;
     StreamServer& server;  // started. What is offered on it stays when the steps are over
-    std::string token;     // RomM's. It goes only into the header of requests to the addresses in the steps
+    std::string token;     // RomM's. It goes only into the header of requests to the plan's tokenServer
     std::string folder;    // for saved packages. Made when it isn't there, but not the one above it
     // Kept by the server's sources, so what they capture must outlive the server. http is called by several threads.
     std::function<std::unique_ptr<Http>()> http;
