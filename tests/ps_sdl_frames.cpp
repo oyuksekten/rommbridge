@@ -222,7 +222,12 @@ int main() {
     drain(9);
     assert(app.screens.can_pair() && fixture.sends == 1 && !app.browser.active());
     struct stat info{};
-    assert(lstat("/tmp/RomMBridge", &info) != 0 && errno == ENOENT);
+    assert(lstat("/tmp/download0", &info) != 0 && errno == ENOENT);
+    press(square);
+    assert(std::string_view(app.preferences.status()).find("unavailable") != std::string_view::npos);
+    assert(lstat("/tmp/download0", &info) != 0 && errno == ENOENT);
+    // Simulate the system providing the title mount. Only the fixture creates it.
+    assert(mkdir("/tmp/download0", 0700) == 0);
     profile = -1;
     assert(!rb::tv::Preferences{}.remember(app.screens.server()));
     profile = 5;
@@ -240,7 +245,8 @@ int main() {
     denyRead = false;
     press(square);
     assert(std::string_view(app.preferences.saved().host) == host());
-    assert(lstat("/tmp/RomMBridge/user-00000005", &info) == 0 && S_ISDIR(info.st_mode));
+    save("library-ready.rgba");
+    assert(lstat("/tmp/download0/user-00000005", &info) == 0 && S_ISDIR(info.st_mode));
     assert((info.st_mode & 077) == 0);
     profile = 6;
     assert(!app.preferences.remember({}));
@@ -260,7 +266,7 @@ int main() {
         assert(std::string_view(rb::tv::Preferences{}.saved().host) == "second.example");
         profile = 5;
     }
-    save("library-ready.rgba");
+
     constexpr auto cross = SDL_CONTROLLER_BUTTON_A;
     constexpr auto triangle = SDL_CONTROLLER_BUTTON_Y;
     const auto& v = app.browser.view();
