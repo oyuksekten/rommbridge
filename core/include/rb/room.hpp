@@ -115,7 +115,7 @@ RoomPlan plan_room(const std::vector<Installed>& games, const ServerGames&, cons
 
 // A game that the player ticked, for Queue::add. It is deleted only when a download needs the space, and only when the same
 // game is still there: with the same path, size and id, and the same title of an Eboot. A Package also has to be installed still,
-// unless the server had it.
+// unless the server had it when it was ticked: that counts only until the app ends.
 struct Deletion {
     OnStick kind;
     std::string path;
@@ -124,7 +124,7 @@ struct Deletion {
     GameKey key = {};
     std::string title = {};
     bool revoked = false;  // only the queue sets it: started, but the player doesn't have it ticked any more
-    bool served = false;   // of a Package that isn't installed: the server had it. RoomPlan::deletions sets it
+    bool served = false;   // of a Package that isn't installed: the server had it. RoomPlan::deletions sets it. Not in queue.tsv
     bool operator==(const Deletion&) const = default;
 };
 Deletion deletion_of(const Installed&);

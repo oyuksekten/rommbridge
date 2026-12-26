@@ -35,7 +35,7 @@ bool of_an_emulator(std::string_view stem) {
 }
 // One of several discs, disks or tapes: without it the others are of no use.
 bool one_of_several(std::string_view stem) {
-    constexpr std::string_view words[] = {"(dis", "[dis", "(cd", "(side", "(tape", "(part"};
+    constexpr std::string_view words[] = {"(dis", "[dis", "(cd", "(side", "(tape", "(part", "(track"};
     return std::ranges::any_of(words, [&](std::string_view word) { return stem.contains(word); });
 }
 
@@ -76,7 +76,7 @@ public:
     bool has_parts_of(std::string_view file) const {
         const std::string name = lower(file), stem(stem_of(name));
         for (const std::string_view ending : {"cue", "bin", "ccd", "img", "sub", "mds", "mdf", "gdi", "toc", "m3u"})
-            if (names_.contains(stem + "." + std::string(ending))) return true;
+            if (const std::string other = stem + "." + std::string(ending); other != name && names_.contains(other)) return true;
         // A split archive: Game.zip with Game.z01.
         for (auto at = names_.lower_bound(stem + ".z"); at != names_.end() && at->starts_with(stem + ".z"); ++at)
             if (number<int>(std::string_view(*at).substr(stem.size() + 2))) return true;
@@ -200,7 +200,8 @@ std::optional<Package> read_package(Files& files, const std::string& path, uint6
 }
 
 // The title of the installed game, or nothing when it isn't certain that it is there. HG: a game on the drive. A disc's update
-// has a folder with the disc's id too.
+// has a folder with the disc's id too. This also has to catch old updates of discs whose package has the type and flags of a
+// whole game, without the bit of an update.
 std::optional<std::string> installed_title(Files& files, const std::string& titleId, bool& whole) {
     const std::string folder = std::string(installedGames) + titleId;
     const std::optional<std::string> text = small_file(files, folder + "/PARAM.SFO", 64 << 10, whole);

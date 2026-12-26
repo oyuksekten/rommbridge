@@ -298,6 +298,27 @@ TEST(games_of_several_files) {
     CHECK(ps3.paths() == (Strings{ps3Isos + "a.iso", cd + "a.chd"}));
 }
 
+TEST(a_game_in_a_single_bin) {
+    const std::string genesis = "/dev_hdd0/ROMS/genesis/";
+    for (const std::string name : {"a.bin", "A.BIN"}) {
+        Ps3 ps3;
+        ps3.put(genesis + name);
+        CHECK(ps3.paths() == Strings{genesis + name});
+        for (const std::string other : {"cue", "ccd", "img", "sub", "mds", "mdf", "gdi", "toc", "m3u", "bin.1"}) {
+            const std::string path = genesis + "a." + other;
+            ps3.put(path);
+            CHECK(ps3.paths().empty());
+            ps3.world.files.files.erase(path);
+        }
+        // It is still a part for the others.
+        ps3.put(genesis + "a.md");
+        CHECK(ps3.paths() == Strings{genesis + name});
+    }
+    Ps3 ps3;
+    ps3.put(genesis + "a (Track 02).bin");
+    CHECK(ps3.paths().empty());
+}
+
 TEST(a_file_that_a_list_of_tracks_names) {
     for (const std::string list : {"Other.cue", "Other.m3u"}) {
         Ps3 ps3;
@@ -598,30 +619,37 @@ TEST(the_drive_of_a_path) {
 }
 
 TEST(replaced_file_stays) {
-    const std::vector<std::pair<const char*, std::function<void(Ps3&)>>> changes = {
-        {"nothing", [](Ps3&) {}},
-        {"another size", [](Ps3& ps3) { ps3.put(p, a_package({.size = 50001})); }},
-        {"another content id", [](Ps3& ps3) { ps3.put(p, a_package({.id = "UP9999-BLUS00001_00-MADEUPGAME000009"})); }},
-        {"another game", [](Ps3& ps3) {
+    const std::vector<std::tuple<const char*, std::string, std::function<void(Ps3&)>>> changes = {
+        {"nothing", a, [](Ps3&) {}},
+        {"a disc of another size", a, [](Ps3& ps3) { ps3.put(a, a_disc(50001)); }},
+        {"a disc without its header", a, [](Ps3& ps3) { ps3.put(a, bytes(50000, 1)); }},
+        {"nothing", c, [](Ps3&) {}},
+        {"an emulator's game of another size", c, [](Ps3& ps3) { ps3.put(c, bytes(50001, 1)); }},
+        {"nothing", p, [](Ps3&) {}},
+        {"another size", p, [](Ps3& ps3) { ps3.put(p, a_package({.size = 50001})); }},
+        {"another content id", p, [](Ps3& ps3) { ps3.put(p, a_package({.id = "UP9999-BLUS00001_00-MADEUPGAME000009"})); }},
+        {"another game", p, [](Ps3& ps3) {
              ps3.install("BLUS00002");
              ps3.put(p, a_package({.id = otherId}));
          }},
-        {"an update", [](Ps3& ps3) { ps3.put(p, a_package({.flags = 0x5e})); }},
-        {"a damaged one", [](Ps3& ps3) { ps3.put(p, bytes(50000, 1)); }},
-        {"a folder", [](Ps3& ps3) {
+        {"an update", p, [](Ps3& ps3) { ps3.put(p, a_package({.flags = 0x5e})); }},
+        {"a damaged one", p, [](Ps3& ps3) { ps3.put(p, bytes(50000, 1)); }},
+        {"a folder", p, [](Ps3& ps3) {
              ps3.world.files.files.erase(p);
              ps3.put(p + "/x.pkg", a_package());
          }},
-        {"a link", [](Ps3& ps3) { ps3.world.files.links = {p}; }},
-        {"gone", [](Ps3& ps3) { ps3.world.files.files.erase(p); }},
-        {"no longer installed", [](Ps3& ps3) { ps3.world.files.files.erase(installedGames + "BLUS00001/PARAM.SFO"); }},
+        {"a link", p, [](Ps3& ps3) { ps3.world.files.links = {p}; }},
+        {"gone", p, [](Ps3& ps3) { ps3.world.files.files.erase(p); }},
+        {"no longer installed", p, [](Ps3& ps3) { ps3.world.files.files.erase(installedGames + "BLUS00001/PARAM.SFO"); }},
     };
-    for (const auto& [what, change] : changes)
+    for (const auto& [what, ticked, change] : changes)
         for (const bool late : {false, true}) {
             Ps3 ps3;
             ps3.install();
             ps3.put(p, a_package());
-            ps3.tick(p);
+            ps3.put(a, a_disc());
+            ps3.put(c, bytes(50000, 1));
+            ps3.tick(ticked);
             Drive before;
             const bool same = std::string(what) == "nothing";
             const Item game = ps3.game(1, 45000);
@@ -644,7 +672,7 @@ TEST(replaced_file_stays) {
             for (int i = 0; i < 40; ++i) ps3->run();
             Drive now = ps3.drive();
             std::erase_if(now, [](const auto& file) { return file.first.ends_with(".part"); });
-            const bool good = same ? ps3->all_ready() && ps3.removed == Strings{p}
+            const bool good = same ? ps3->all_ready() && ps3.removed == Strings{ticked}
                                    : ps3->reason("1") == noSpace && ps3.removed.empty() && now == before && ps3.saved().empty();
             if (!good) std::printf("  %s, late %d\n", what, late);
             CHECK(good);
@@ -659,6 +687,29 @@ TEST(a_package_from_the_server_goes_without_being_installed) {
         ps3.add({ps3.game(1, 45000)});
         ps3->run();
         CHECK(ps3->all_ready() == served && ps3.world.has(p) != served);
+    }
+}
+
+TEST(after_a_restart_only_an_installed_package_goes) {
+    // What the server had when the player ticked it can be gone from there by now.
+    for (const bool installed : {false, true}) {
+        Ps3 ps3;
+        ps3.put(p, a_package());
+        if (installed) ps3.install();
+        ps3.tick(p, !installed);
+        const Item item = ps3.game(1, 45000);
+        const Drive before = ps3.drive();
+        ps3.add({item});
+        ps3->queue.pause("1");
+        ps3->run();
+        CHECK(ps3.saved().size() == 1);
+        ps3.world.start();
+        CHECK(ps3->queue.deletions().size() == 1);
+        ps3->queue.resume("1");
+        ps3->run();
+        CHECK(ps3.saved().empty() && ps3->queue.deletions().empty());
+        if (installed) CHECK(ps3->all_ready() && ps3.drive() == ps3.after(before, {p}, {item}));
+        else CHECK(ps3->reason("1") == noSpace && ps3.removed.empty() && ps3.drive() == before);
     }
 }
 
@@ -943,7 +994,10 @@ TEST(a_ticked_file_in_the_queue_file) {
     rb::Entries read;
     std::vector<Deletion> found;
     bool paused = true;
-    CHECK(rb::from_text(text, read, paused, &found) == rb::Loaded::All && found == all);
+    // That the server had the first one isn't kept.
+    std::vector<Deletion> kept = all;
+    kept[0].served = false;
+    CHECK(rb::from_text(text, read, paused, &found) == rb::Loaded::All && found == kept);
     for (size_t at = text.find("delete"); at < text.size() - 4; ++at) {
         std::string damaged = text;
         damaged[at] ^= 1;
@@ -954,7 +1008,7 @@ TEST(a_ticked_file_in_the_queue_file) {
             while (next < all.size() && all[next].path != one.path) ++next;
             CHECK(next < all.size());
             if (next == all.size()) break;
-            Deletion wanted = all[next++];
+            Deletion wanted = kept[next++];
             wanted.revoked = wanted.revoked || one.revoked;  // when what is damaged could have been a download
             CHECK(one == wanted);
         }
@@ -963,6 +1017,14 @@ TEST(a_ticked_file_in_the_queue_file) {
     // A path where nothing may go isn't taken from the file.
     for (const Deletion& bad : {Deletion{OnStick::Disc, "/dev_hdd0/game/a.iso", 5}, Deletion{OnStick::Eboot, a, 5}, Deletion{OnStick::Package, a, 5}})
         CHECK(rb::from_text(rb::to_text({}, false, {bad}), read, paused, &found) == rb::Loaded::SomeLost && found.empty());
+    // For a while there was a field that said it.
+    std::string line = "delete\tpackage\t" + p + '\t' + gameId + "\tp\tp\t50000\tticked\t1";
+    uint64_t number = 14695981039346656037ull;
+    for (const char c : line) number = (number ^ static_cast<uint8_t>(c)) * 1099511628211ull;
+    std::string old = rb::to_text({}, false);
+    old.insert(old.size() - 4, '\n' + line + '\t' + std::to_string(number) + '\n');
+    (void)rb::from_text(old, read, paused, &found);
+    CHECK(std::ranges::none_of(found, &Deletion::served));
 }
 
 TEST(a_damaged_top_costs_nothing_else) {

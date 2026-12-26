@@ -282,7 +282,7 @@ bool read_game(Reader& in, Entry& entry) {
     return true;
 }
 
-// Written like an item without files.
+// Written like an item without files. served isn't: after a restart the server can have lost the package.
 void write_deletion(std::string& text, const Deletion& deletion) {
     std::string line;
     Writer out(line);
@@ -291,7 +291,6 @@ void write_deletion(std::string& text, const Deletion& deletion) {
     for (const std::string* field : {&deletion.path, &deletion.key.id, &deletion.key.stem, &deletion.title}) out.add(*field);
     out.add(deletion.bytes);
     out.add(progress[deletion.revoked ? 2 : deletion.started ? 1 : 0]);
-    if (deletion.kind == OnStick::Package) out.add(deletion.served ? "1" : "0");
     write_record(text, line);
 }
 
@@ -303,7 +302,6 @@ bool read_deletion(Reader& in, std::vector<Deletion>& deletions) {
     const size_t at = in.choice(progress);
     deletion.started = at > 0;
     deletion.revoked = at == 2;
-    if (deletion.kind == OnStick::Package) deletion.served = in.flag();
     if (!in.ok() || !in.all_done() || !may_be_deleted(deletion.kind, deletion.path)) return false;
     deletions.push_back(std::move(deletion));
     return true;
