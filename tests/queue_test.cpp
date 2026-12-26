@@ -2700,7 +2700,7 @@ TEST(a_leftover_is_tried_again_less_and_less) {
     }
 }
 
-TEST(a_ps3_never_deletes_games_to_make_room) {
+TEST(a_ps3_never_deletes_where_no_file_may_go) {
     World world;
     world.files.space = rb::spareBytes + 500;
     const std::string path = "/dev_hdd0/ISO/a.iso";

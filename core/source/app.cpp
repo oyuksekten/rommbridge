@@ -886,9 +886,9 @@ private:
         const std::vector<Item> queued = queue_.items();
         const bool keepZips = keeps_zips();
         const Stick* stick = stick_for(roms, true);
-        offer.keep = plan_batch(roms, folders_, files_, queued, false, origin, keepZips, stick, canMakeRoom);
+        offer.keep = plan_batch(roms, folders_, files_, queued, false, origin, keepZips, stick, hasRoomPage);
         if (!offer.keep.existing.empty())
-            offer.replace = plan_batch(roms, folders_, files_, queued, true, origin, keepZips, stick, canMakeRoom);
+            offer.replace = plan_batch(roms, folders_, files_, queued, true, origin, keepZips, stick, hasRoomPage);
         offer.queued = offer.keep.queued;
         offer.remind = remindsPowerOff && from != From::Licence && from != From::Retry && !files_.exists(remindedPath_);
         return offer;
@@ -2129,7 +2129,7 @@ private:
 
     void choose(std::vector<Rom> roms, From from) {
         // The button said "Download again".
-        const bool again = canMakeRoom && from == From::GamePage && game_.onThisPs3;
+        const bool again = findsGamesHere && from == From::GamePage && game_.onThisPs3;
         auto kept = std::make_shared<bool>(false);
         wait_for(screen_, "Looking at the " RB_STORAGE,
                  [this, from, again, kept, roms = std::move(roms), origin = account_now().origin](int visit) mutable {
@@ -2145,7 +2145,8 @@ private:
             if (!wanted()) return;
             Offer offer = look(roms, from, origin);
             // For "Download again" the game is looked for once more: it can have been moved.
-            Game here = found_again(roms.at(0), offer);
+            Game here;
+            if constexpr (findsGamesHere) here = found_again(roms.at(0), offer);
             offer.replacing = again && here.onThisPs3 && !here.hereElsewhere;
             find_room(offer);
             if (from == From::Licence) look_for_licences();  // it can have come since the page was opened
@@ -2166,7 +2167,7 @@ private:
                 page(screen_).message = licenceIsHere;
                 return;
             }
-            if (canMakeRoom && from == From::GamePage && !offer.replacing && !offer.keep.existing.empty()) {
+            if (findsGamesHere && from == From::GamePage && !offer.replacing && !offer.keep.existing.empty()) {
                 // It has come since the page was opened. Now its button says so.
                 game_.rom = std::move(here.rom);  // with the ids that were read, so that a later look finds it too
                 game_.onThisPs3 = true;
@@ -2187,8 +2188,8 @@ private:
     // For jobs: the game after look, with where it is.
     Game found_again(const Rom& rom, const Offer& offer) {
         Game here{.rom = rom};
-        here.onThisPs3 = canMakeRoom && !offer.keep.existing.empty();
-        find_on_stick(here, canMakeRoom ? stick_for({rom}, false) : nullptr, offer.keep);
+        here.onThisPs3 = findsGamesHere && !offer.keep.existing.empty();
+        find_on_stick(here, findsGamesHere ? stick_for({rom}, false) : nullptr, offer.keep);
         return here;
     }
     bool replaceable(const Rom& rom, const Offer& offer) {
@@ -2345,7 +2346,7 @@ private:
                 })) {
                 if (item.origin == origin) arrived_.insert(item.id);  // of only a licence, this is no game's id
                 spaceWanted_ = ps3gbaLook_ = ps3gbaGo_ = true;
-                lookAgain = lookAgain || canMakeRoom || item.rom.platformSlug == "ps3";
+                lookAgain = lookAgain || findsGamesHere || item.rom.platformSlug == "ps3";
             }
         }
         if (lookAgain) later([this] { look_at_games_again(); });
@@ -2594,9 +2595,9 @@ private:
                 read_disc_ids(fresh, account);
                 offer = look({fresh}, From::Retry, item.origin);
                 offer->retried = item.id;
-                offer->replacing = canMakeRoom && item.replace && replaceable(fresh, *offer);
+                offer->replacing = findsGamesHere && item.replace && replaceable(fresh, *offer);
                 const Placement now = place(fresh, folders_);
-                if (same_files(now, item.place, canMakeRoom) && (item.replace || offer->keep.existing.empty())) offer.reset();
+                if (same_files(now, item.place, findsGamesHere) && (item.replace || offer->keep.existing.empty())) offer.reset();
                 // Its licence is gone or no longer good. Trying again says so.
                 if (is_licence_only(item) && now.files.empty()) offer.reset();
             }

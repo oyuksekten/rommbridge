@@ -105,15 +105,6 @@ bool in_ps3_game(std::string_view folder) {
     return false;
 }
 
-// Such as UP0001-ABCD12345_00-ABCDEFGHIJKLMNOP.
-bool is_content_id(std::string_view text) {
-    constexpr std::string_view form = "AA0000-AAAA00000_00-****************";  // *: a letter or a digit
-    return std::ranges::equal(text, form, [](char c, char kind) {
-        const bool letter = c >= 'A' && c <= 'Z', digit = c >= '0' && c <= '9';
-        return kind == 'A' ? letter : kind == '0' ? digit : kind == '*' ? letter || digit : c == kind;
-    });
-}
-
 bool licence(const Candidate& c) { return c.row && c.row->folder == licenceFolder; }
 
 // Gives each licence the name the PS3 looks for. A package that the player left out counts: it can be on the PS3 already.
@@ -179,7 +170,53 @@ void check_disc_set(std::string_view slug, std::vector<Candidate>& candidates) {
         if (c->refusal.empty()) c->refusal = reason;
 }
 
+// Calls use with each retro platform and its row.
+template <typename Use>
+void each_retro(Use use) {
+    for (const Row& row : rows) {
+        if (row.archives.empty()) continue;
+        std::optional<std::string_view> rest = row.slugs;
+        while (rest) {
+            const auto [slug, others] = split(*rest, ' ');
+            use(row, std::string(slug));
+            rest = others;
+        }
+    }
+}
+
 }  // namespace
+
+bool is_content_id(std::string_view text) {
+    constexpr std::string_view form = "AA0000-AAAA00000_00-****************";  // *: a letter or a digit
+    return std::ranges::equal(text, form, [](char c, char kind) {
+        const bool letter = c >= 'A' && c <= 'Z', digit = c >= '0' && c <= '9';
+        return kind == 'A' ? letter : kind == '0' ? digit : kind == '*' ? letter || digit : c == kind;
+    });
+}
+
+std::vector<std::string> retro_folders(const Folders& folders) {
+    std::set<std::string> result;
+    each_retro([&](const Row& row, const std::string& slug) {
+        const RetroFolders used = folders_for(row, folders, slug), usual = folders_for(row, {}, slug);
+        if (used.games != usual.games) return;
+        result.insert(usual.games);
+        result.insert(usual.archives);
+    });
+    return {result.begin(), result.end()};
+}
+
+std::vector<std::string> retro_consoles(std::string_view folder, std::string_view ending) {
+    std::vector<std::string> consoles;
+    each_retro([&](const Row& row, const std::string& slug) {
+        const RetroFolders usual = folders_for(row, {}, slug);
+        // Where a game can be a disc with tracks, only the endings that hold all of it.
+        const bool track = has_word(row.endings, "cue") && has_word("cue bin iso", ending);
+        if ((has_word(row.endings, ending) && !track && folder == usual.games) ||
+            (has_word(row.archives, ending) && folder == usual.archives))
+            consoles.push_back(slug);
+    });
+    return consoles;
+}
 
 bool game_ending(std::string_view ending) {
     return std::ranges::any_of(rows, [&](const Row& row) {

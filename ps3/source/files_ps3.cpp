@@ -313,4 +313,22 @@ FileResult Ps3Files::list(const std::string& folder, std::vector<std::string>& n
     return error == Error::Missing ? nothing_at(folder) : FileResult::Failed;
 }
 
+FileResult Ps3Files::list_kinds(const std::string& folder, std::vector<rb::Listed>& found) {
+    found.clear();
+    if (!lock_.ready()) return FileResult::Failed;
+    const std::lock_guard<rb::Lock> guard(lock_);
+    std::vector<std::string> names;
+    std::vector<disk::Is> kinds;
+    const Error error = disk::list(folder, names, &kinds);
+    if (error != Error::None) return error == Error::Missing ? nothing_at(folder) : FileResult::Failed;
+    if (kinds.size() != names.size()) return FileResult::Failed;
+    for (size_t i = 0; i < names.size(); ++i) {
+        const disk::Is is = kinds[i];
+        found.push_back({std::move(names[i]), is == disk::Is::File     ? rb::FileKind::File
+                                              : is == disk::Is::Folder ? rb::FileKind::Folder
+                                                                       : rb::FileKind::Other});
+    }
+    return FileResult::Ok;
+}
+
 Ps3Files::Slowest Ps3Files::slowest() { return {slowestAtomic_.exchange(0), slowestFlush_.exchange(0)}; }

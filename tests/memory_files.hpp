@@ -18,6 +18,7 @@ public:
     std::map<std::string, File> files;
     uint64_t space = 1ull << 40;
     std::set<std::string> noDrives;  // free_bytes fails for paths on these, such as "ef0:"
+    std::set<std::string> links;  // list_kinds says that these files and folders are links
     std::map<std::string, uint64_t> freeOn;  // by drive: what free_bytes says there, instead of space
 
     int calls = 0;  // every call counts, also the failed ones
@@ -152,6 +153,17 @@ public:
             if (path.starts_with(start)) found.insert(path.substr(start.size(), path.find('/', start.size()) - start.size()));
         names.assign(found.begin(), found.end());
         return found.empty() ? rb::FileResult::Missing : rb::FileResult::Ok;
+    }
+
+    rb::FileResult list_kinds(const std::string& folder, std::vector<rb::Listed>& found) override {
+        std::vector<std::string> names;
+        found.clear();
+        const rb::FileResult result = list(folder, names);
+        for (const std::string& name : names) {
+            const std::string path = folder + "/" + name;
+            found.push_back({name, links.contains(path) ? rb::FileKind::Other : files.contains(path) ? rb::FileKind::File : rb::FileKind::Folder});
+        }
+        return result;
     }
 
 private:

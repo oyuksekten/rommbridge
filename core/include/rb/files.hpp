@@ -9,6 +9,12 @@ namespace rb {
 
 // Failed: something may be there, but it could not be read.
 enum class FileResult { Ok, Missing, Failed };
+// Other: a link, or it isn't known what it is.
+enum class FileKind { File, Folder, Other };
+struct Listed {
+    std::string name;
+    FileKind kind;
+};
 
 // Paths are absolute. When the memory is short a call may throw std::bad_alloc; otherwise nothing throws. Calls that create a file also create its missing folders.
 // A write_atomic, truncate, rename or remove that returned true survives a power loss.
@@ -45,6 +51,11 @@ public:
     virtual FileResult free_bytes(const std::string& path, uint64_t& bytes) = 0;
     // Names of the files and folders directly inside a folder, in any order.
     virtual FileResult list(const std::string& folder, std::vector<std::string>& names) = 0;
+    // The same with what each of them is itself, without following a link. Failed also where that can't be known.
+    virtual FileResult list_kinds(const std::string&, std::vector<Listed>& found) {
+        found.clear();
+        return FileResult::Failed;
+    }
 };
 
 }  // namespace rb

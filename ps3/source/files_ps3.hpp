@@ -27,6 +27,7 @@ public:
     bool remove_folder(const std::string& path) override;
     rb::FileResult free_bytes(const std::string& path, uint64_t& bytes) override;
     rb::FileResult list(const std::string& folder, std::vector<std::string>& names) override;
+    rb::FileResult list_kinds(const std::string& folder, std::vector<rb::Listed>& found) override;
 
     // The longest write_atomic and the longest flush since the last call, in milliseconds.
     struct Slowest {

@@ -45,6 +45,8 @@ inline constexpr int gamesShown = 7, rowsShown = 7;
 inline constexpr int tileColumns = 4, tilesShown = 8;
 
 inline constexpr bool sideMenu = false, smallFirst = true, canMakeRoom = true, asksWhoFailed = true;
+inline constexpr bool hasRoomPage = true, findsGamesHere = true;
+inline constexpr bool othersChangeFiles = false;
 inline constexpr bool canLoseDrive = true;  // the games' drive can be taken out while the app runs
 inline constexpr int noDataSeconds = 20;  // without a byte from the server, a request has failed
 inline constexpr bool remindsPowerOff = false;  // the player has to turn off the automatic power-off
@@ -83,7 +85,10 @@ inline constexpr int gamesShown = 15, rowsShown = 12;  // and the most rows of a
 // The consoles of the first page: tiles in this many columns, and the most of them in one View.
 inline constexpr int tileColumns = 4, tilesShown = 12;
 
-inline constexpr bool sideMenu = true, smallFirst = false, canMakeRoom = false, asksWhoFailed = false;
+inline constexpr bool sideMenu = true, smallFirst = false, canMakeRoom = true, asksWhoFailed = false;
+inline constexpr bool hasRoomPage = false;  // whether the player can already tick files for it: else none is ever ticked
+inline constexpr bool findsGamesHere = false;  // whether the app looks for a game also where a download wouldn't put it
+inline constexpr bool othersChangeFiles = true;  // other programs can change the drive while the app runs, such as webMAN's FTP
 inline constexpr bool canLoseDrive = false;
 inline constexpr int noDataSeconds = 30;  // without a byte from the server, a request has failed
 inline constexpr bool remindsPowerOff = true;

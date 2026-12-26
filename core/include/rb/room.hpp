@@ -1,5 +1,5 @@
-// The games that are on a PSP's memory stick or a PSP Go's own storage, and which of them make room for downloads. Only for
-// the PSP.
+// The games that are on the console, and which of them can make room for downloads. What may be listed differs: stick.cpp has
+// the PSP's rules, room_ps3.cpp the PS3's.
 #pragma once
 #include "rb/files.hpp"
 #include "rb/identity.hpp"
@@ -15,17 +15,29 @@ namespace rb {
 
 struct Item;
 
-enum class OnStick { Disc, Eboot };
+// On a PS3 there is no Eboot, on a PSP no Package and no Retro: a game of a console that needs an emulator.
+enum class OnStick { Disc, Eboot, Package, Retro };
 struct Installed {
     OnStick kind;
     std::string path;  // of an Eboot: its folder, which holds nothing else
     uint64_t bytes;
-    GameKey key;
-    std::string title;  // of an Eboot: its own, which can be empty. Of a Disc: its file name without the ending
+    GameKey key;        // of a Package: with its whole content ID as id
+    std::string title;  // of an Eboot: its own, which can be empty. Of an installed Package: its game's. Else its file name
+                        // without the ending
+    // Only on a PS3. consoles: RomM's names of those that can have this file there, the likeliest first.
+    std::vector<std::string> consoles = {};
+    bool installed = false;  // of a Package: it is a whole game, and that game is installed
 };
 
-// Finds the games in ISO and PSP/GAME, and in the folders directly in those. What may be a program, or holds files that no
-// game has, is left out: what is listed can be deleted later. For one thread.
+#ifndef RB_PSP
+// Finds the files that may make room, largest first: packages, disc images, and games in the emulators' folders. All that isn't
+// certainly one of those is left out. A package that isn't installed is among them, but only plan_room says whether it may go.
+// False when stopped or when something couldn't be read: then the list has only what was found. For one thread.
+bool scan_removable(Files&, const Folders&, const std::atomic<bool>& stop, std::vector<Installed>&);
+#endif
+
+// Only for the PSP. Finds the games in ISO and PSP/GAME, and in the folders directly in those. What may be a program, or holds
+// files that no game has, is left out: what is listed can be deleted later. For one thread.
 class Stick {
 public:
     explicit Stick(Files& files) : files_(files) {}
@@ -51,6 +63,7 @@ Folders find_folders(Files&, std::string_view drive, const std::atomic<bool>* st
 
 // Whether a game can be downloaded again. OtherFormat: it is there only as a file the PSP can't use. Unknown: not all of the
 // server's games were looked at.
+// On a PS3, Yes: the server has a file of that console with the same name and exactly the same size.
 enum class OnServer { Unknown, Yes, OtherFormat, No };
 
 // What the server has now of the consoles whose games are listed. For one thread.
@@ -62,10 +75,17 @@ public:
     OnServer look(const Installed&) const;
 
 private:
+#ifdef RB_PSP
     struct Game {
         GameKey key;
         bool usable, psp;
     };
+#else
+    struct Game {
+        std::string name, console;
+        uint64_t bytes;
+    };
+#endif
     std::vector<Game> games_;
     bool complete_ = false, unread_ = false;
 };
@@ -86,14 +106,16 @@ struct RoomPlan {
     bool enough() const;
     std::vector<Deletion> deletions() const;  // the ticked games in their order, for Queue::add
 };
-// games: from Stick::games, and in their order. downloads: those in the queue and those to be added. A game of one that isn't
-// finished isn't listed. The space for those that need attention isn't in needed, as in plan_batch.
+// games: from Stick::games or scan_removable, and in their order. downloads: those in the queue and those to be added. A game of
+// one that isn't finished isn't listed, and of a PS3's packages that aren't installed only those that the server has. The space
+// for those that need attention isn't in needed, as in plan_batch.
 // ticked: from Queue::deletions. Those games are ticked again, in their order, so that the player sees all that may go.
 RoomPlan plan_room(const std::vector<Installed>& games, const ServerGames&, const std::vector<Item>& downloads,
                    const std::vector<Deletion>& ticked, uint64_t free);
 
 // A game that the player ticked, for Queue::add. It is deleted only when a download needs the space, and only when the same
-// game is still there: with the same path, size and id, and the same title of an Eboot.
+// game is still there: with the same path, size and id, and the same title of an Eboot. A Package also has to be installed still,
+// unless the server had it.
 struct Deletion {
     OnStick kind;
     std::string path;
@@ -102,6 +124,7 @@ struct Deletion {
     GameKey key = {};
     std::string title = {};
     bool revoked = false;  // only the queue sets it: started, but the player doesn't have it ticked any more
+    bool served = false;   // of a Package that isn't installed: the server had it. RoomPlan::deletions sets it
     bool operator==(const Deletion&) const = default;
 };
 Deletion deletion_of(const Installed&);

@@ -68,6 +68,19 @@ TEST(sizes_folders_and_names) {
     CHECK(ps3.files->list("/dev_hdd0/x", names) == FileResult::Missing && names.empty());
 }
 
+TEST(links_are_no_files) {
+    Ps3 ps3;
+    ps3.disk.put("/dev_hdd0/d/a", "abc");
+    ps3.disk.put("/dev_hdd0/d/e/b", "x");
+    std::filesystem::create_symlink(ps3.disk.root + "/dev_hdd0/d/a", ps3.disk.root + "/dev_hdd0/d/link");
+    std::filesystem::create_directory_symlink(ps3.disk.root + "/dev_hdd0/d/e", ps3.disk.root + "/dev_hdd0/d/way");
+    std::vector<rb::Listed> found = {{"old", rb::FileKind::File}};
+    CHECK(ps3.files->list_kinds("/dev_hdd0/d", found) == FileResult::Ok && found.size() == 4);
+    for (const rb::Listed& one : found) CHECK(one.kind == (one.name == "a" ? rb::FileKind::File : one.name == "e" ? rb::FileKind::Folder : rb::FileKind::Other));
+    CHECK(ps3.files->list_kinds("/dev_hdd0/x", found) == FileResult::Missing && found.empty());
+    CHECK(ps3.files->list_kinds("/dev_usb000/d", found) == FileResult::Failed && found.empty());
+}
+
 TEST(a_file_over_4_gb) {
     Ps3 ps3;
     ps3.disk.put("/dev_hdd0/d/big", "");
