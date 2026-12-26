@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <rect width="1920" height="1080" fill="#10141A"/>
+  <g font-family="IBM Plex Sans">
+    <text x="96" y="130" font-size="51" font-weight="600" fill="#FFFFFF">RomMBridge test</text>
+    <rect x="96" y="210" width="1728" height="270" rx="21" fill="#1E2630"/>
+    <text x="144" y="320" font-size="45" fill="#FFFFFF">LINE1</text>
+    <text x="144" y="410" font-size="45" fill="#FFFFFF">LINE2</text>
+    <text x="96" y="1000" font-size="30" fill="#A8B4C0">Circle: close</text>
+  </g>
+</svg>

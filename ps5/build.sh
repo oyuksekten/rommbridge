@@ -1,15 +1,17 @@
 #!/bin/sh
-# Builds the PS5's test programs in Docker (docs/ps5-install-test.md). From Git Bash:  bash ps5/build.sh [helper|test-app|all]
+# Builds the PS5's test programs in Docker (docs/ps5-install-test.md). From Git Bash:  bash ps5/build.sh [helper|test-app|starter|all]
 #   helper    out/ps5/rommbridge-helper.elf, which goes to the PS5's ELF loader
 #   test-app  out/ps5/RomMBridgeTest/eboot.elf, which goes to /data/rommbridge-test/RomMBridgeTest/eboot.elf
-# The first build also makes the libraries in ps5/prefix, which takes some minutes and the network.
+#   starter   out/ps5/RomMBridgeStarter.pkg, the tile with our own id, installed with a package installer
+# The first build also makes the libraries in ps5/prefix and fetches the starter's tools into build/, which takes some minutes and the
+# network.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 what=${1:-all}
 case "$what" in
-    helper | test-app) targets=$what ;;
-    all) targets="helper test-app" ;;
-    *) echo "usage: ps5/build.sh [helper|test-app|all]" >&2; exit 2 ;;
+    helper | test-app | starter) targets=$what ;;
+    all) targets="helper test-app starter" ;;
+    *) echo "usage: ps5/build.sh [helper|test-app|starter|all]" >&2; exit 2 ;;
 esac
 
 # Before anything can fail, so a failed build leaves no older program there.
@@ -17,6 +19,7 @@ for target in $targets; do
     case "$target" in
         helper) rm -f "$here/out/ps5/rommbridge-helper.elf" ;;
         test-app) rm -rf "$here/out/ps5/RomMBridgeTest" ;;
+        starter) rm -rf "$here"/out/ps5/RomMBridgeStarter* ;;
     esac
 done
 
@@ -29,7 +32,8 @@ The Docker image $image is missing. Build it once, from the repository's folder:
 END
     exit 1
 fi
-[ -e "$here/ps5/prefix/all-built" ] || bash "$here/ps5/toolchain/build-libs.sh"
+programs=$(echo "$targets" | sed 's/ *starter//')
+[ -z "$programs" ] || [ -e "$here/ps5/prefix/all-built" ] || bash "$here/ps5/toolchain/build-libs.sh"
 
 # From here, where git is: the short commit, and "+" when files have changes that aren't in it.
 version=$(git -C "$here" rev-parse --short HEAD)
@@ -37,7 +41,7 @@ version=$(git -C "$here" rev-parse --short HEAD)
 
 root=$(cd "$here" && (pwd -W 2>/dev/null || pwd))
 mkdir -p "$here/out/ps5"
-MSYS_NO_PATHCONV=1 docker run --rm --network none -e TARGETS="$targets" -e VERSION="$version" -v "$root:/work:ro" \
+[ -z "$programs" ] || MSYS_NO_PATHCONV=1 docker run --rm --network none -e TARGETS="$programs" -e VERSION="$version" -v "$root:/work:ro" \
     -v "$root/out/ps5:/out" "$image" sh -ec '
 mkdir /tmp/build
 cd /tmp/build
@@ -51,3 +55,10 @@ for target in $TARGETS; do
     cp "$target.elf" "$to"
     ls -l "$to"
 done'
+
+case "$targets" in *starter*) ;; *) exit 0 ;; esac
+image=rb-ps5-starter:1
+docker image inspect "$image" >/dev/null 2>&1 || docker build -f "$here/docker/ps5-starter.Dockerfile" -t "$image" "$here/docker"
+export MSYS_NO_PATHCONV=1
+[ -e "$here/build/ps5-starter-src/all-fetched" ] || docker run --rm -v "$root:/work" "$image" bash /work/ps5/starter/fetch.sh
+docker run --rm --network none -e VERSION="$version" -v "$root:/work:ro" -v "$root/out/ps5:/out" "$image" bash /work/ps5/starter/build.sh
