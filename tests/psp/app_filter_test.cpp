@@ -436,6 +436,31 @@ TEST(short_of_memory_with_nothing_found) {
     CHECK(has(psp.view().message, noMatch));
 }
 
+// The same when the games that come next are saved here, so that the server isn't asked for them.
+TEST(it_goes_on_with_saved_games) {
+    Shelf psp(200);
+    psp.begin().filter().set("On this PSP").show();
+    CHECK(has(psp.view().message, noMatch));  // all are saved now
+    psp.start();
+    psp.open_library();
+    const int asked = psp.site.count(byIds);
+    psp.filter().set("On this PSP");
+    bool fails = true;
+    psp.files.before = [&](std::string_view name, const std::string&) {
+        if (fails && name == "free_bytes" && has(psp.view().message, "Looked at 50")) throw std::bad_alloc();
+    };
+    psp.press(Key::Back);
+    CHECK(has(psp.view().message, "ran out of memory"));
+    fails = false;
+    psp.clock += 12;
+    psp.app->tick();
+    psp.work_until([&] { return has(psp.view().message, "Looked at 100"); });
+    CHECK(psp.view().waiting && psp.ok().empty());
+    psp.settle();
+    CHECK(has(psp.view().message, noMatch));
+    CHECK(psp.site.count(byIds) < asked + 5);  // of 8 pages
+}
+
 // The look after a download comes at a bad moment.
 TEST(short_of_memory_when_a_download_ends) {
     Shelf psp;

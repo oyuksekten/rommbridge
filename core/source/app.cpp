@@ -1475,7 +1475,7 @@ private:
         looks_.missed = false;
     }
 
-    enum class Walking { No, Goes, Waits };  // Waits: until the server answers
+    enum class Walking { No, Goes, Waits };  // Waits: until the server answers, the drive is back or there is memory again
     Walking walking() const {
         if (!filter_.local() || !games_.ordered() || local_.done()) return Walking::No;
         return looks_.away || looks_.stuck || copy_.stage == Copy::Failed ? Walking::Waits : Walking::Goes;
@@ -1603,7 +1603,7 @@ private:
         if (missed) return look_at_found_games_again(), true;
         {
             const std::lock_guard<Lock> guard(lock_);
-            if (!list_open() || !filter_.local() || !games_.ordered() || local_.done()) return false;
+            if (!list_open() || place_ != MenuPlace::Home || !held_.empty() || !filter_.local() || !games_.ordered() || local_.done()) return false;
             if (copy_.stage != Copy::Here && copy_.stage != Copy::Failed) return false;
             const bool rested = now >= looks_.again;
             if (copy_.stage == Copy::Failed && silent_ && rested) {  // next_from_server begins again
@@ -1648,7 +1648,6 @@ private:
                 fail_walk(*answer);
                 return true;
             }
-            looks_.stuck = false;
             std::erase_if(missing, [&](int id) { return std::ranges::contains(loaded, id, &Rom::id); });
             local_.leave_out(missing);
             if (kept)
@@ -1664,6 +1663,7 @@ private:
         const std::lock_guard<Lock> guard(lock_);
         if (visit != listVisit_) return true;
         if (!learn(looked)) return true;
+        if (ask) looks_.stuck = false;
         if (looked.free) freeBytes_ = *looked.free;
         std::vector<Game> more;
         for (auto& [id, game] : looked.games) {
