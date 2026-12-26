@@ -1574,7 +1574,7 @@ TEST(the_page_of_a_download_follows_it) {
     };
     ps3.download();
     CHECK(seen.size() == 25);
-    CHECK(seen.at(10).detail == "400 of 1000 B, 40%, 40 B/s, less than a minute left" && seen.at(10).percent == 40);
+    CHECK(seen.at(10).step.detail == "400 of 1000 B, 40 B/s" && seen.at(10).step.percent == 40 && seen.at(10).percent == 20);
 
     // Finished while the page is open.
     CHECK(ps3.view().message == onPs3);
@@ -1598,13 +1598,13 @@ TEST(downloading_a_game_again_asks_before_it_replaces) {
     CHECK(ps3.view().title == "Downloads");
     ps3.press(Key::Downloads);
     CHECK(ps3.view().rows.at(0).detail == "Waiting, 1000 B" && ps3.view().message.empty());
-    ps3.press(Key::Ok).press(Key::Search).go_to("Remove it").press({Key::Ok, Key::Downloads});
+    ps3.press(Key::Ok).remove().go_to("Remove it").press({Key::Ok, Key::Downloads});
     CHECK(ps3.view().message == onPs3);  // the old one is still there
 }
 
 TEST(a_removed_download_can_be_started_from_the_page_again) {
     Ps3 ps3;
-    start_alpha(ps3).press(Key::Search).go_to("Remove it").press({Key::Ok, Key::Downloads});
+    start_alpha(ps3).remove().go_to("Remove it").press({Key::Ok, Key::Downloads});
     CHECK(ps3.view().message.empty());
     CHECK(ps3.view().rows.at(0).text == "Download" && ps3.view().rows.at(0).detail == "1000 B");
     CHECK(label(ps3.view(), Key::Ok) == "Download");
@@ -1867,7 +1867,7 @@ TEST(two_games_with_the_same_licence) {
 TEST(removing_a_licence_names_it) {
     Ps3 ps3;
     put(ps3, packageFile, "old");
-    open_pack(ps3).press({Key::Ok, Key::Search});
+    open_pack(ps3).press(Key::Ok).remove();
     CHECK(ps3.view().title == "Remove Pack (licence)?");
 }
 
@@ -2086,13 +2086,13 @@ TEST(a_summary_is_dropped_when_another_library_or_game_opens) {
 TEST(a_game_starts_without_moving_the_player) {
     Ps3 ps3;
     ps3.start().open_platform("Super Nintendo").press({Key::Ok, Key::Ok, Key::Ok});  // the reminder comes only once
-    ps3.press({Key::Search, Key::Down, Key::Ok, Key::Downloads});
+    ps3.remove().press({Key::Down, Key::Ok, Key::Downloads});
     const auto open_game = [&] {
         CHECK(ps3.view().kind == Kind::Game && badge(ps3.view()) == 0);
         keys_only(ps3, Key::Ok);
         CHECK(ps3.view().waiting);
     };
-    const auto remove = [&] { ps3.press({Key::Downloads, Key::Search, Key::Down, Key::Ok, Key::Downloads}); };
+    const auto remove = [&] { ps3.press(Key::Downloads).remove().press({Key::Down, Key::Ok, Key::Downloads}); };
     open_game();
     keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right});
     ps3.settle();
@@ -2166,8 +2166,8 @@ TEST(progress) {
     };
     ps3.download();
     CHECK(rows.size() == 25);
-    CHECK(rows.at(10).percent == 40);
-    CHECK(rows.at(10).detail == "400 of 1000 B, 40%, 40 B/s, less than a minute left");
+    CHECK(rows.at(10).step.percent == 40 && rows.at(10).percent == 20);  // of the download, and with the check
+    CHECK(rows.at(10).step.detail == "400 of 1000 B, 40 B/s" && rows.at(10).detail.empty());
     CHECK(ps3.view().rows.at(0).percent == -1);
 }
 
@@ -2184,6 +2184,237 @@ rb::Item pack(std::vector<std::pair<std::string, uint64_t>> files) {
 }
 using Lines = std::vector<rb::FileLine>;
 }  // namespace
+
+// ---- The expected time, and the two bars of the running game
+
+namespace {
+const std::string speedsFile = data + "/speeds.txt";
+constexpr uint64_t MB = 1 << 20;
+// 7.9 MB/s, 60 MB/s and 20 MB/s.
+const std::string ps3Speeds = rb::speeds_text({79 * MB / 10, 60 * MB, 20 * MB});
+Ps3& with_iron_tide(Ps3& ps3, uint64_t size = 74 * GB / 10) {
+    ps3.files.files[data + "/reminded.txt"] = {"1", 1, true};
+    ps3.site.games = {{51, "Iron Tide", "ps3", {{511, "Iron Tide.iso", size}}}};
+    return ps3;
+}
+bool has_time(const View& view) { return std::ranges::contains(view.rows, "Time", &Row::text); }
+}  // namespace
+
+TEST(time_on_the_game_page) {
+    Ps3 ps3;
+    with_iron_tide(ps3).start().open_platform("PlayStation 3").press(Key::Ok);
+    CHECK(ps3.view().title == "Iron Tide" && !has_time(ps3.view()));
+    for (const std::string& unread : {std::string("what is this"), rb::speeds_text({79 * MB / 10, 0, 0})}) {
+        ps3.files.files[speedsFile] = {unread, unread.size(), true};
+        CHECK(!has_time(ps3.start().open_platform("PlayStation 3").press(Key::Ok).view()));
+    }
+
+    ps3.files.files[speedsFile] = {ps3Speeds, ps3Speeds.size(), true};
+    ps3.start().open_platform("PlayStation 3").press(Key::Ok);
+    const std::vector<Row> rows = ps3.view().rows;
+    CHECK(rows.at(0).kind == RowKind::Button && rows.at(1).text == "Console" && rows.at(3).text == "Goes to");
+    CHECK(rows.at(2) == Row{.text = "Time", .detail = "About 18 min: 16 to download, 2 to check", .kind = RowKind::Fact});
+    // In the list its row has it.
+    ps3.press({Key::Ok, Key::Downloads});
+    CHECK(ps3.view().title == "Iron Tide" && !has_time(ps3.view()) && ps3.view().rows.at(0).detail == "Waiting, 7.4 GB, about 18 min");
+
+    // Speeds that can't be right say nothing, neither here nor in the list.
+    const std::string slow = rb::speeds_text({1, 1, 1});
+    ps3.files.files[speedsFile] = {slow, slow.size(), true};
+    ps3.start().open_platform("PlayStation 3").press(Key::Ok);
+    CHECK(ps3.view().rows.at(0).text == "Download" && !has_time(ps3.view()));
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().title == "Downloads" && ps3.view().rows.at(0).detail == "Waiting, 7.4 GB");
+
+    Ps3 small;
+    small.files.files[speedsFile] = {ps3Speeds, ps3Speeds.size(), true};
+    with_iron_tide(small, 100 * MB).start().open_platform("PlayStation 3").press(Key::Ok);
+    CHECK(row(small.view(), "Time").detail == "Less than a minute");
+
+    // Without the files that the player leaves out, and nothing for a game that can't be downloaded.
+    small.site.games = {{31, "Pack", "ps3", {{311, "base.pkg", 3 * GB}, {312, "extra.pkg", 3 * GB, "2026", "dlc"}}},
+                        {32, "Papers", "ps3", {{321, "guide.txt", GB}}}};
+    small.start().open_platform("PlayStation 3").press(Key::Ok);
+    CHECK(row(small.view(), "Time").detail == "About 15 min: 13 to download, 2 to check");
+    small.go_to("extra.pkg").press(Key::Select);
+    CHECK(row(small.view(), "Time").detail == "About 7 min: 6 to download, 1 to check");
+    small.press({Key::Back, Key::Right, Key::Ok});
+    CHECK(small.view().title == "Papers" && !has_time(small.view()));
+}
+
+TEST(waiting_game_has_its_time) {
+    Ps3 ps3;
+    ps3.files.files[speedsFile] = {ps3Speeds, ps3Speeds.size(), true};
+    with_iron_tide(ps3).start().open_platform("PlayStation 3").press({Key::Ok, Key::Ok});
+    CHECK(ps3.view().title == "Downloads" && ps3.view().rows.at(0).detail == "Waiting, 7.4 GB, about 18 min");
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().rows.at(0).detail == "Paused, 7.4 GB");
+
+    rb::WholeJob whole;
+    rb::Item item = pack({{"a.iso", 74 * GB / 10}});
+    const rb::Speeds speeds = rb::read_speeds(ps3Speeds);
+    CHECK(rb::timed_row(item, whole, {}, 0, false).detail == "Waiting, 7.4 GB");
+    item.fileDone = {item.done = 37 * GB / 10};
+    CHECK(rb::timed_row(item, whole, speeds, 0, false).detail == "Waiting, 3.7 of 7.4 GB, about 10 min");
+    item.reason = "The server is busy";
+    CHECK(rb::timed_row(item, whole, speeds, 0, false).detail == "The server is busy, 3.7 of 7.4 GB");
+}
+
+TEST(step_has_its_name) {
+    using rb::State;
+    using Step = rb::JobStep;
+    const rb::Speeds speeds = rb::read_speeds(ps3Speeds);
+    rb::WholeJob whole;
+    rb::Item item = pack({{"MAIN-PACKAGE.pkg", 7 * GB}, {"Extra.pkg", GB}});
+    const auto now = [&](State state, int file, std::vector<uint64_t> have, uint64_t checked = 0, uint64_t speed = 0, bool stalled = false) {
+        item.state = state;
+        item.file = file;
+        item.fileDone = std::move(have);
+        item.done = std::accumulate(item.fileDone.begin(), item.fileDone.end(), uint64_t{0});
+        item.checked = checked;
+        const Row row = rb::timed_row(item, whole, speeds, speed, stalled);
+        CHECK(row.steady && row.before.empty() && row.note.empty() && row.percent >= 0);
+        return row;
+    };
+    const uint64_t part = 29 * GB / 10;
+    Row row = now(State::Downloading, 0, {part, 0}, 0, 79 * MB / 10);
+    CHECK(row.detail == "about 13 min left" && row.percent == 32);
+    CHECK(row.step == Step{"Downloading, file 1 of 2", "2.9 of 7 GB, 7.9 MB/s", 41, "MAIN-PACKAGE.pkg", "Then: 1 more file, check"});
+    row = now(State::Downloading, 0, {part, 0}, 0, 0, true);
+    CHECK(row.detail.empty() && row.step.detail == "2.9 of 7 GB, Waiting for the server");
+    row = now(State::Checking, 0, {7 * GB, 0}, 35 * GB / 10, 60 * MB);
+    CHECK(row.step == Step{"Checking", "3.5 of 7 GB, 60 MB/s", 50, "MAIN-PACKAGE.pkg", "Then: 1 more file, check"});
+    row = now(State::Downloading, 1, {7 * GB, GB / 2});
+    CHECK(row.step == Step{"Downloading, file 2 of 2", "0.5 of 1 GB", 50, "Extra.pkg", "Then: check"});
+    row = now(State::Checking, 1, {7 * GB, GB}, GB / 4, 60 * MB);
+    CHECK(row.step.then.empty() && row.detail == "less than a minute left");
+    // Between two files.
+    row = now(State::Downloading, -1, {7 * GB, GB});
+    CHECK(row.step.text == "Downloading" && row.step.file.empty() && row.step.then.empty());
+
+    item = pack({{"One.zip", GB}});
+    item.place.files[0].second.gameFolder = "/dev_hdd0/ROMS/gb";
+    CHECK(now(State::Downloading, 0, {GB / 2}).step == Step{"Downloading", "0.5 of 1 GB", 50, "One.zip", "Then: check, unpack"});
+    CHECK(now(State::Checking, 0, {GB}).step == Step{"Checking", "0 of 1 GB", 0, "One.zip", "Then: unpack"});
+    item.unpackWork = 4 * GB;
+    CHECK(now(State::Unpacking, 0, {GB}, GB).step == Step{"Unpacking", "25%", 25, "One.zip", ""});
+    // Nothing is guessed before the first download.
+    CHECK(rb::timed_row(item, whole, {}, 0, false).detail.empty());
+    item.place.files[0].first.size = item.total = 0;
+    row = now(State::Downloading, 0, {0}, 0, MB);
+    CHECK(row.detail.empty() && row.step.detail == "1 MB/s" && row.step.percent == 0);
+}
+
+TEST(two_bars_only_for_the_running_one) {
+    Ps3 ps3;
+    ps3.site.games = {{11, "Alpha", "snes", {{111, "a.sfc", 1000}, {112, "b.sfc", 500}}}, {12, "Beta", "snes", {{121, "c.sfc", 1000}, {122, "d.sfc", 500}}}};
+    ps3.serve();
+    start_all(ps3).press(Key::Downloads);
+    if (ps3.view().cursor > 0) ps3.press(Key::Left);
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().title == "Alpha");
+    ps3.press(Key::Downloads);  // over its page
+    CHECK(std::ranges::all_of(ps3.view().rows, [](const Row& row) { return row.step == rb::JobStep{} && row.percent == -1; }));
+    std::vector<int> whole;
+    std::set<std::string> steps;
+    ps3.downloads.beforeSink = [&](size_t) {
+        ++ps3.clock;
+        ps3.app->tick();
+        const View view = ps3.view();
+        CHECK(std::ranges::count_if(view.rows, [](const Row& row) { return !row.step.text.empty(); }) == 1);
+        const Row running = *std::ranges::find_if(view.rows, [](const Row& row) { return !row.step.text.empty(); });
+        CHECK(running.files.empty());  // the step names the file
+        if (running.text != "Alpha") return;
+        whole.push_back(running.percent);
+        steps.insert(running.step.text + ", " + running.step.file);
+        // The game's own page has the same.
+        ps3.app->key(Key::Downloads);
+        CHECK(ps3.view().title == "Alpha");
+        const Row there = ps3.view().rows.at(0);
+        CHECK(there.text == "In your downloads" && there.step == running.step && there.percent == running.percent);
+        ps3.app->key(Key::Downloads);
+    };
+    ps3.download();
+    CHECK(whole.size() == 38 && std::ranges::is_sorted(whole) && whole.front() < 5 && whole.back() > 80 && whole.back() < 100);
+    CHECK((steps == std::set<std::string>{"Downloading, file 1 of 2, a.sfc", "Downloading, file 2 of 2, b.sfc"}));
+    CHECK(std::ranges::all_of(ps3.view().rows, [](const Row& row) { return row.step == rb::JobStep{} && row.percent == -1; }));
+}
+
+TEST(the_bar_stays_when_the_connection_drops) {
+    // Without speeds, and with some that weigh the check more than the download.
+    for (const std::string& speeds : {std::string(), rb::speeds_text({100, 50, 0})}) {
+        Ps3 ps3;
+        if (!speeds.empty()) ps3.files.files[speedsFile] = {speeds, speeds.size(), true};
+        ps3.site.games.resize(1);
+        start_all(ps3);
+        ps3.downloads.dropAfter = 800;
+        std::vector<Row> seen;
+        const auto look = [&] {
+            ps3.app->tick();
+            seen.push_back(ps3.view().rows.at(0));
+        };
+        ps3.downloads.beforeSink = [&](size_t) {
+            ++ps3.clock;
+            look();
+        };
+        ps3.onWait = look;
+        ps3.download();
+        CHECK(ps3.view().detail == "1 ready" && ps3.downloads.fetches.size() == 2);
+        const auto waits = [](const Row& row) { return row.step.text.empty(); };
+        const auto drop = std::ranges::find_if(seen, waits), again = std::find_if_not(drop, seen.end(), waits);
+        CHECK(drop != seen.begin() && drop != seen.end() && again != seen.end());
+        if (check::failed) return;
+        const int before = std::prev(drop)->percent;
+        std::printf("  before %d, during %d, after %d\n", before, drop->percent, again->percent);
+        CHECK(before > 0 && drop->percent >= before && drop->percent <= before + 2);  // what came last is counted by now
+        CHECK(again->percent >= drop->percent && again->percent <= drop->percent + 2);
+        CHECK(std::ranges::is_sorted(seen, {}, &Row::percent));
+        // Its text has the bytes, and no other percentage than the bar's.
+        CHECK(drop->detail.starts_with("Waiting, 800 of 1000 B") && !has(drop->detail, "%"));
+    }
+}
+
+TEST(speeds_are_remembered) {
+    Ps3 ps3;
+    ps3.site.games = {{11, "Alpha", "snes", {{111, "alpha.sfc", 1000000}}}, {12, "Beta", "snes", {{121, "beta.sfc", 5000}}}};
+    ps3.serve();
+    ps3.downloads.chunk = 40000;
+    start_all(ps3);
+    int writes = 0;
+    const auto second = [&] {
+        ++ps3.clock;
+        ps3.app->tick();
+        while (ps3.app->work(Worker::Jobs)) {}
+    };
+    ps3.downloads.beforeSink = [&](size_t) { second(); };
+    ps3.files.before = [&](std::string_view call, const std::string& path) {
+        writes += call == "write_atomic" && path == speedsFile;
+        if (call == "read" && path.ends_with(".part")) second();
+    };
+    ps3.download();
+    CHECK(ps3.view().detail == "2 ready" && writes == 2);  // Beta's steps were too short
+    const rb::Speeds speeds = rb::read_speeds(ps3.files.files[speedsFile].data);
+    CHECK(speeds.download == 40000 && speeds.check > 60000 && speeds.check < 70000 && speeds.unpack == 0);
+
+    // At the next start, also when they can't be written any more.
+    ps3.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "write_atomic" && path == speedsFile) ps3.files.failAt = ps3.files.calls + 1;
+    };
+    ps3.site.games = {{13, "Gamma", "snes", {{131, "gamma.sfc", 40000 * 600}}}};
+    ps3.start().open_platform("Super Nintendo").press(Key::Ok);
+    CHECK(row(ps3.view(), "Time").detail == "About 16 min: 10 to download, 6 to check");
+    CHECK(rb::read_speeds(ps3.files.files[speedsFile].data) == speeds);
+}
+
+TEST(idle_writes_nothing) {
+    Ps3 ps3;
+    ps3.files.files[speedsFile] = {ps3Speeds, ps3Speeds.size(), true};
+    start_all(ps3).press(Key::Select);  // all paused
+    ps3.download().download();
+    const int calls = ps3.files.calls;
+    for (int second = 0; second < 100; ++second) ps3.download();
+    CHECK(ps3.files.calls == calls && ps3.files.files[speedsFile].data == ps3Speeds);
+}
 
 TEST(files_of_the_chosen_download) {
     using rb::State;
@@ -2255,15 +2486,18 @@ TEST(files_of_the_chosen_download) {
     ps3.press(Key::Down);
     CHECK(ps3.view().rows.at(0).files.empty() && ps3.view().rows.at(1).files.at(0).name == "c.sfc");
     ps3.press(Key::Up);
-    std::set<std::string> seen;
-    ps3.downloads.beforeSink = [&](size_t) {
+    // The running one has its step instead. Paused, it has them again.
+    ps3.downloads.beforeSink = [&](size_t sent) {
+        if (ps3.downloads.fetches.size() > 1) return;
         ++ps3.clock;
         ps3.app->tick();
-        const Row running = ps3.view().rows.at(0);
-        for (const rb::FileLine& file : running.files) seen.insert(file.name + ": " + file.detail);
+        CHECK(ps3.view().rows.at(0).files.empty() && !ps3.view().rows.at(0).step.file.empty());
+        if (sent == 400) ps3.app->key(Key::Ok);
     };
     ps3.download();
-    for (const char* text : {"a.sfc: 400 of 1000 B", "b.sfc: 500 B, next", "a.sfc: 1000 B, downloaded", "b.sfc: 40 of 500 B"}) CHECK(seen.contains(text));
+    CHECK(has(ps3.view().rows.at(0).files.at(0).detail, " of 1000 B") && ps3.view().rows.at(0).files.at(1).detail == "500 B, next");
+    ps3.downloads.beforeSink = nullptr;
+    ps3.press(Key::Ok).download();
     CHECK(ps3.view().rows.at(0).files.empty());
 }
 
@@ -2300,9 +2534,10 @@ TEST(checking_shows_progress) {
     };
     ps3.download();
     CHECK(rows.size() == 16);
-    CHECK(rows.at(0).detail == "Checking, 0%" && rows.at(1).detail == "Checking, 6%" && rows.at(2).detail == "Checking, 13%");
-    for (size_t i = 0; i < 3; ++i) CHECK(!has(rows.at(i).detail, "left"));
-    CHECK(rows.at(5).detail == "Checking, 32%, less than a minute left" && rows.at(5).percent == 32);
+    CHECK(std::ranges::all_of(rows, [](const Row& row) { return row.step.text == "Checking"; }));
+    CHECK(rows.at(0).step.percent == 0 && rows.at(1).step.percent == 6 && rows.at(2).step.percent == 13);
+    CHECK(rows.at(2).step.detail == "128 of 977 KB");  // the speed comes later
+    CHECK(rows.at(5).step.detail == "320 of 977 KB, 64 KB/s" && rows.at(5).step.percent == 32);
 }
 
 TEST(waiting_for_the_server) {
@@ -2315,18 +2550,18 @@ TEST(waiting_for_the_server) {
             ps3.downloads.idle();
             ps3.app->tick();
         }
-        return ps3.view().rows.at(0).detail;
+        return ps3.view().rows.at(0).step.detail;
     };
     int stage = 0;
     ps3.downloads.onChunk = [&](size_t sent) {
         if (sent == 0) {
             CHECK(!has(later(9), "Waiting"));
-            CHECK(later(1) == "0 of 1000 B, 0%, Waiting for the server");
+            CHECK(later(1) == "0 of 1000 B, Waiting for the server");
             ++stage;
         } else if (sent == 400) {
             CHECK(has(later(1), "/s"));
             CHECK(has(later(8), "/s"));
-            CHECK(later(1) == "400 of 1000 B, 40%, Waiting for the server");
+            CHECK(later(1) == "400 of 1000 B, Waiting for the server");
             CHECK(ps3.view().message.empty());
             ++stage;
         } else if (sent == 440) {
@@ -2347,7 +2582,7 @@ TEST(waiting_for_the_server) {
         for (int i = 0; i < 30; ++i) {
             ++ps3.clock;
             ps3.app->tick();
-            CHECK(!has(ps3.view().rows.at(0).detail, "Waiting"));
+            CHECK(!has(ps3.view().rows.at(0).step.detail, "Waiting"));
         }
         slow = false;
     };
@@ -2574,7 +2809,7 @@ TEST(pause_all_ends_with_its_last_download) {
     for (const bool restart : {false, true}) {
         Ps3 ps3;
         start_all(ps3).press(Key::Select);
-        for (int i = 0; i < 2; ++i) ps3.press(Key::Search).go_to("Remove it").press(Key::Ok);
+        for (int i = 0; i < 2; ++i) ps3.remove().go_to("Remove it").press(Key::Ok);
         CHECK(ps3.view().rows.empty());
         ps3.download();
         if (restart) ps3.start().open_platform("Super Nintendo");
@@ -2590,7 +2825,7 @@ TEST(try_again_after_pause_all_lost_its_downloads) {
     ps3.downloads.refuses[rb::file_address(origin, 11, 111, "alpha.sfc")] = FetchEnd::Missing;
     start_all(ps3).press({Key::Down, Key::Ok}).download();
     CHECK(ps3.view().detail == "1 needs attention, 1 paused");
-    ps3.press({Key::Ok, Key::Select}).press(Key::Search).go_to("Remove it").press(Key::Ok);
+    ps3.press({Key::Ok, Key::Select}).remove().go_to("Remove it").press(Key::Ok);
     CHECK(ps3.view().detail == "1 needs attention");
     ps3.downloads.refuses.clear();
     CHECK(ps3.press(Key::Ok).download().view().detail == "1 ready");
@@ -2611,17 +2846,17 @@ TEST(new_downloads_join_the_paused_ones) {
     CHECK(ps3.download().view().detail == "3 ready");
 }
 
-TEST(remove_asks_before_it_deletes) {
+TEST(remove_keeps_its_question) {
     Ps3 ps3;
-    start_all(ps3).press(Key::Search);
-    CHECK(has(ps3.view().title, "Alpha"));
+    start_all(ps3).remove();
+    CHECK(ps3.view().title == "Remove Alpha?" && ps3.view().message == "What was downloaded of it so far is deleted.");
     ps3.press(Key::Ok);  // Keep
     CHECK(ps3.view().rows.size() == 2);
-    ps3.press(Key::Search).go_to("Remove").press(Key::Ok);
+    ps3.remove().go_to("Remove").press(Key::Ok);
     CHECK(ps3.view().rows.size() == 1);
     ps3.download();
     CHECK(ps3.view().detail == "1 ready");
-    ps3.press(Key::Search);  // a finished game only leaves the list
+    ps3.remove();  // a finished game only leaves the list
     CHECK(ps3.view().title == "Downloads" && ps3.view().rows.empty());
     ps3.download();
     CHECK(ps3.files.files.contains("/dev_hdd0/ROMS/snes/beta.sfc"));
@@ -2662,7 +2897,7 @@ TEST(finished_downloads_are_below_the_others) {
     CHECK(order(ps3.view()) == "101 103 102 100 ");
 
     // The keys are for the row that has the cursor.
-    ps3.go_to("Game 102").press(Key::Search);
+    ps3.go_to("Game 102").remove();
     CHECK(order(ps3.view()) == "101 103 100 " && on_row(ps3.view()).text == "Game 100");
     ps3.downloads.refuses.clear();
     ps3.go_to("Game 101").press(Key::Ok).download();
@@ -2722,7 +2957,7 @@ TEST(clear_finished_during_the_next_download) {
         ps3.app->tick();
         if (!std::exchange(pressed, true)) ps3.app->key(Key::ChangeView);
         CHECK(ps3.view().rows.size() == 1 && ps3.view().detail == "1 to go" && on_row(ps3.view()).text == "Beta");
-        CHECK(ps3.view().rows.at(0).percent >= 40);
+        CHECK(ps3.view().rows.at(0).step.percent >= 40);
     };
     ps3.download();
     CHECK(pressed && ps3.downloads.fetches.size() == 2 && ps3.view().detail == "1 ready");
@@ -2865,7 +3100,7 @@ TEST(a_removed_download_is_not_offered_again) {
         Ps3 ps3;  // removed before the server has answered
         fail(ps3, replace);
         Held held(ps3);
-        keys_only(ps3, {Key::Search, Key::Down, Key::Ok});
+        keys_only(ps3, {Key::Search, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
         held.release();
         CHECK(ps3.settle().view().title == "Downloads" && ps3.view().rows.empty());
         CHECK(ps3.press({Key::Downloads, Key::Downloads}).view().rows.empty());
@@ -2873,21 +3108,21 @@ TEST(a_removed_download_is_not_offered_again) {
     {
         Ps3 ps3;  // removed while the answer waits under the question
         fail(ps3, true);
-        keys_only(ps3, {Key::Search, Key::Down});
+        keys_only(ps3, {Key::Search, Key::Down, Key::Down, Key::Ok, Key::Down});
         CHECK(ps3.settle().view().title == "Remove Alpha?");
         CHECK(ps3.press(Key::Ok).view().title == "Downloads" && ps3.view().rows.empty());
     }
     {
         Ps3 ps3;  // removed before the server was asked
         fail(ps3, true);
-        keys_only(ps3, {Key::Search, Key::Down, Key::Ok});
+        keys_only(ps3, {Key::Search, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
         CHECK(has(ps3.view().message, "Asking the server"));
         CHECK(ps3.settle().view().rows.empty() && ps3.view().message == "No downloads yet.");
     }
     {
         Ps3 ps3;  // kept: the question comes
         fail(ps3, true);
-        keys_only(ps3, Key::Search);
+        keys_only(ps3, {Key::Search, Key::Down, Key::Down, Key::Ok});
         CHECK(has(all_text(ps3.settle().press(Key::Ok).view()), "Replace the games"));
     }
 }
@@ -2963,7 +3198,7 @@ TEST(a_failed_connection_does_not_replace_an_open_question) {
     ps3.app->text("new.example.com");
     Held held(ps3);
     ps3.app->key(Key::Downloads);
-    ps3.app->key(Key::Search);
+    keys_only(ps3, {Key::Search, Key::Down, Key::Down, Key::Ok});
     CHECK(ps3.view().title == "Remove Alpha?");
     held.release();
     CHECK(ps3.view().title == "Remove Alpha?");
@@ -2985,7 +3220,7 @@ TEST(a_refused_sign_in_does_not_replace_an_open_question) {
         ps3.app->key(Key::Ok);
         Held held(ps3);
         ps3.app->key(Key::Downloads);
-        ps3.app->key(Key::Search);
+        keys_only(ps3, {Key::Search, Key::Down, Key::Down, Key::Ok});
         held.release();
         CHECK(ps3.view().title == "Remove Alpha?");
         ps3.press({Key::Down, Key::Ok});
@@ -2995,7 +3230,7 @@ TEST(a_refused_sign_in_does_not_replace_an_open_question) {
     {
         Ps3 ps3;  // the same when a download was refused
         ps3.downloads.next = {FetchEnd::Unauthorized};
-        start_all(ps3).press(Key::Search).download();
+        start_all(ps3).remove().download();
         CHECK(ps3.view().title == "Remove Alpha?");
         CHECK(has(ps3.press(Key::Back).pass(1).view().title, "Sign in"));
     }
@@ -3788,10 +4023,10 @@ TEST(unpacking_shows_progress) {
         ++ps3.clock;
         ps3.app->tick();
         const Row now = ps3.view().rows.at(0);
-        if (!has(now.detail, "Unpacking")) return;
+        if (now.step.text != "Unpacking") return;
         rows.push_back(now);
         CHECK(now.steady && now.before.empty() && now.note.empty() && now.percent >= 0 && now.files.empty());
-        CHECK(!has(now.detail, "Waiting") && ps3.view().message.empty());
+        CHECK(!has(now.step.detail, "Waiting") && ps3.view().message.empty());
         ps3.app->key(Key::Downloads);
         CHECK(ps3.view().title == "Tetra");
         onPage.push_back(ps3.view().rows.at(0));
@@ -3799,11 +4034,11 @@ TEST(unpacking_shows_progress) {
     };
     ps3.download();
     ps3.files.before = nullptr;
-    CHECK(rows.size() > 10 && rows.front().detail == "Unpacking, 0%" && rows.back().percent > 80);
+    CHECK(rows.size() > 10 && rows.front().step.detail == "0%" && rows.back().step.percent > 80 && rows.back().percent > 90);
     CHECK(std::ranges::is_sorted(rows, {}, &Row::percent));
-    CHECK(has(rows.back().detail, "%, less than a minute left"));
+    CHECK(rows.back().detail == "less than a minute left");
     for (size_t i = 0; i < onPage.size(); ++i)
-        CHECK(onPage[i].text == "In your downloads" && onPage[i].detail == rows[i].detail && onPage[i].percent == rows[i].percent);
+        CHECK(onPage[i].text == "In your downloads" && onPage[i].step == rows[i].step && onPage[i].percent == rows[i].percent);
     const Row ready = ps3.view().rows.at(0);
     CHECK(ready.detail == "Ready, 195 KB" && ready.note == "Open it from your emulator." && ready.percent == -1);
     CHECK(ps3.files.files.at(gbGame).data == ps3.game && !ps3.files.files.contains(gbZip));
@@ -3873,7 +4108,7 @@ TEST(delete_zips_setting) {
         CHECK(ps3.view().rows.at(0).detail == "Ready, 195 KB" && ps3.files.files.at(gbGame).data == ps3.game);
         CHECK(ps3.files.files.contains(gbZip) == keep);
         // The kept one stays when the item goes and the setting changes.
-        ps3.press(Key::Search).download();
+        ps3.remove().download();
         CHECK(ps3.view().rows.empty() && ps3.files.files.contains(gbZip) == keep && ps3.files.files.contains(gbGame));
     }
     ZipPs3 ps3;
@@ -4345,13 +4580,530 @@ TEST(what_comes_while_the_card_is_open) {
     CHECK(refused.view().kind == Kind::Pairing);
 }
 
+// ---- The options card
+
+namespace {
+
+using Options = std::vector<std::pair<std::string, std::string>>;  // text and detail
+const std::string toRemove = "Remove from the list", toPage = "Open the game's page", deletes = "deletes what has arrived";
+Options options(const View& card) {
+    CHECK(card.kind == Kind::Card);
+    Options found;
+    for (const Row& row : card.rows) found.emplace_back(row.text, row.detail);
+    return found;
+}
+// On the card or the page: does this in each second while Alpha is downloaded.
+void during_a_download(Ps3& ps3, const std::function<void(size_t sent)>& look) {
+    ps3.downloads.beforeSink = [&ps3, look](size_t sent) {
+        ++ps3.clock;
+        ps3.app->tick();
+        look(sent);
+    };
+}
+const std::string alphaAddress = rb::file_address(origin, 11, 111, "alpha.sfc");
+Ps3& open_page(Ps3& ps3) { return ps3.press(Key::Search).go_to(toPage).press(Key::Ok); }
+
+}  // namespace
+
+TEST(options_card) {
+    Ps3 ps3;
+    ps3.start().press(Key::Downloads);
+    CHECK(ps3.press(Key::Search).view().kind == Kind::Downloads);  // without a game
+    start_all(ps3);
+    const View page = ps3.view();
+    CHECK(label(page, Key::Search) == "Options" && page.under.empty());
+    const View card = ps3.press(Key::Search).view();
+    CHECK(card.title == "Alpha" && card.cursor == 0 && card.total == 3 && card.message.empty());
+    CHECK((options(card) == Options{{"Pause", ""}, {toPage, ""}, {toRemove, ""}}));  // waiting: nothing has arrived
+    CHECK((card.keys == std::vector<std::pair<Key, std::string>>{{Key::Ok, "Choose"}, {Key::Back, "Close"}}));
+    CHECK(card.under.size() == 1 && card.under.at(0) == page);
+
+    // Nothing else can be done meanwhile, and Circle changes nothing.
+    ps3.press({Key::Left, Key::Right, Key::Select, Key::Search, Key::Downloads, Key::ChangeView, Key::NextLetter, Key::Sort});
+    CHECK(ps3.view() == card);
+    CHECK(ps3.press(Key::Down).press(Key::Back).view() == page);
+
+    ps3.press({Key::Down, Key::Search});
+    CHECK(ps3.view().title == "Beta" && ps3.view().cursor == 0);
+}
+
+TEST(the_first_row_of_the_card_does_what_x_does) {
+    const auto alpha = [](const Ps3& ps3) { return row(ps3.view(), "Alpha").detail; };
+    Ps3 ps3;
+    start_all(ps3).press({Key::Search, Key::Ok});
+    CHECK(ps3.view().kind == Kind::Downloads && ps3.view().detail == "1 paused, 1 to go" && has(alpha(ps3), "Paused"));
+    ps3.press(Key::Search);
+    CHECK((options(ps3.view()) == Options{{"Resume", ""}, {toPage, ""}, {toRemove, ""}}));
+    CHECK(ps3.press(Key::Ok).view().detail == "2 to go");
+
+    // With all of them paused, only this one goes on.
+    ps3.press({Key::Select, Key::Search, Key::Ok});
+    CHECK(ps3.view().detail == "1 paused, 1 to go" && alpha(ps3) == "Waiting, 1000 B");
+
+    ps3.downloads.refuses[alphaAddress] = FetchEnd::Missing;
+    CHECK(ps3.download().view().detail == "1 needs attention, 1 paused");
+    ps3.press(Key::Search);
+    CHECK((options(ps3.view()) == Options{{"Try again", ""}, {toPage, ""}, {toRemove, ""}}));
+    ps3.downloads.refuses.clear();
+    keys_only(ps3, Key::Ok);
+    CHECK(ps3.view().message == "Asking the server about Alpha");
+    CHECK(ps3.settle().download().view().detail == "1 ready, 1 paused");
+
+    ps3.go_to("Alpha").press(Key::Search);
+    CHECK(ps3.view().title == "Alpha" && (options(ps3.view()) == Options{{toPage, ""}, {toRemove, ""}}));
+}
+
+TEST(the_card_says_what_remove_deletes) {
+    Ps3 ps3;
+    ps3.site.games.resize(1);
+    start_all(ps3).press(Key::Search);
+    std::vector<std::string> said;
+    during_a_download(ps3, [&](size_t sent) {
+        said.push_back(row(ps3.view(), toRemove).detail);
+        if (sent == 400) ps3.app->key(Key::Ok);  // Pause
+    });
+    ps3.download();
+    CHECK(said.front().empty() && said.at(1) == deletes && said.back() == deletes);
+    ps3.press(Key::Search);
+    CHECK((options(ps3.view()) == Options{{"Resume", ""}, {toPage, ""}, {toRemove, deletes}}));
+    ps3.press({Key::Down, Key::Down, Key::Ok});
+    CHECK(ps3.view().title == "Remove Alpha?" && ps3.view().cursor == 0);
+    CHECK(ps3.press(Key::Ok).view().kind == Kind::Downloads && ps3.view().rows.size() == 1);  // Keep it
+    ps3.remove().go_to("Remove it").press(Key::Ok).download();
+    CHECK(ps3.view().rows.empty());
+    CHECK(std::ranges::none_of(ps3.files.files, [](const auto& file) { return has(file.first, "alpha"); }));
+}
+
+TEST(card_follows_the_queue) {
+    // Finished while the card is open: the cursor stays on its row when that is still there.
+    for (const int down : {0, 1, 2}) {
+        Ps3 ps3;
+        start_all(ps3).press(Key::Search);
+        for (int i = 0; i < down; ++i) ps3.press(Key::Down);
+        const std::string before = on_row(ps3.view()).text;
+        during_a_download(ps3, [&](size_t) { CHECK(ps3.view().title == "Alpha"); });
+        ps3.download();
+        CHECK(ps3.view().title == "Alpha" && ps3.view().kind == Kind::Card);
+        CHECK((options(ps3.view()) == Options{{toPage, ""}, {toRemove, ""}}));
+        CHECK(on_row(ps3.view()).text == (before == "Pause" ? toPage : before));
+        // Alpha has another place in the list now, and the choice is still for it.
+        CHECK(ps3.view().under.at(0).rows.at(0).text == "Beta");
+        ps3.press(Key::Back).remove();
+        CHECK(ps3.view().rows.size() == 1 && ps3.view().rows.at(0).text == "Beta");
+    }
+    {
+        Ps3 ps3;  // a failure
+        ps3.downloads.refuses[alphaAddress] = FetchEnd::Missing;
+        start_all(ps3).press(Key::Search).download();
+        CHECK(ps3.view().kind == Kind::Card && options(ps3.view()).at(0).first == "Try again" && ps3.view().cursor == 0);
+    }
+    {
+        // The queue has it finished already, but the player still sees "Pause".
+        Ps3 ps3;
+        ps3.site.games.resize(1);
+        start_all(ps3).press(Key::Search);
+        ps3.app->work(Worker::Downloads);
+        CHECK(options(ps3.view()).at(0).first == "Pause");
+        ps3.app->key(Key::Ok);
+        CHECK(ps3.settle().view().kind == Kind::Downloads && ps3.view().detail == "1 ready");
+    }
+}
+
+// Another game brings the same licence, so its download takes over from the one of only the licence.
+TEST(card_closes_when_its_download_is_gone) {
+    const std::string licence = licencePath.substr(licencePath.rfind('/') + 1);
+    for (const bool pressed : {false, true}) {
+        Ps3 ps3;
+        put(ps3, packageFile, "old");
+        put(ps3, data + "/reminded.txt", "1\n");
+        ps3.site.games = {{31, "Pack", "ps3", {{311, "base.pkg", 3000}, {312, licence, 16}}},
+                          {32, "Pack two", "ps3", {{321, "other.pkg", 3000}, {322, licence, 16}}}};
+        ps3.serve();
+        ps3.downloads.refuses[rb::file_address(origin, 31, 312, licence)] = FetchEnd::Missing;
+        ps3.start().open_platform("PlayStation 3").press({Key::Ok, Key::Ok}).download();
+        CHECK(ps3.view().detail == "1 needs attention");
+        ps3.press({Key::Back, Key::Back, Key::Right, Key::Ok});
+        CHECK(ps3.view().title == "Pack two");
+        keys_only(ps3, {Key::Ok, Key::Left, Key::Down, Key::Right, Key::Search});  // it starts while the card is open
+        CHECK(ps3.view().kind == Kind::Card && ps3.view().title == "Pack (licence)");
+        ps3.settle();
+        if (pressed) ps3.press(Key::Ok);  // before the card has followed: it was for the other one, so nothing is done
+        else ps3.pass(2);
+        CHECK(ps3.view().kind == Kind::Downloads && ps3.view().rows.size() == 1 && ps3.view().rows.at(0).text == "Pack two");
+        CHECK(ps3.view().rows.at(0).detail == "Waiting, 2.9 KB");
+    }
+}
+
+TEST(page_of_a_game_opens_and_circle_comes_back_to_downloads) {
+    Ps3 ps3;
+    start_all(ps3).press(Key::Down).press(Key::Search).go_to(toPage);
+    keys_only(ps3, Key::Ok);
+    View page = ps3.view();  // at once, with what the queue knows
+    CHECK(page.kind == Kind::Game && page.title == "Beta" && page.waiting && page.message == "Loading the game");
+    CHECK(page.rows.at(0).text == "In your downloads" && page.rows.at(1) == (Row{.text = "Console", .detail = "Super Nintendo", .kind = RowKind::Fact}));
+    CHECK(page.cells.at(0).cover == "/covers/12.png");
+    page = ps3.settle().view();
+    CHECK(page.kind == Kind::Game && page.title == "Beta" && !page.waiting && page.message.empty());
+    CHECK(row(page, "Goes to").detail == "/dev_hdd0/ROMS/snes" && row(page, "beta.sfc").detail == "1000 B");
+    CHECK(ps3.site.count("/api/roms/12") == 1);
+
+    ps3.press(Key::Back);
+    CHECK(ps3.view().title == "Downloads" && on_row(ps3.view()).text == "Beta");
+    CHECK(ps3.press(Key::Back).view().kind == Kind::Library && ps3.view().cells.size() == 2);  // where Downloads was opened
+    CHECK(ps3.view().cells.at(0).selected == false && ps3.view().cursor == 1);
+
+    // Start and the row of the download go back too.
+    for (const Key key : {Key::Downloads, Key::Ok}) {
+        ps3.press(Key::Downloads).go_to("Beta");
+        CHECK(open_page(ps3).view().kind == Kind::Game);
+        CHECK(ps3.press(key).view().title == "Downloads" && on_row(ps3.view()).text == "Beta");
+        CHECK(ps3.press(Key::Downloads).view().kind == Kind::Library);
+    }
+}
+
+TEST(the_page_from_downloads_leaves_the_other_pages_as_they_were) {
+    Ps3 ps3;  // over the page of another game
+    ps3.files.files[data + "/reminded.txt"] = {"1", 1, true};
+    ps3.start().open_platform("Super Nintendo").press({Key::Ok, Key::Ok, Key::Downloads});
+    CHECK(ps3.view().title == "Alpha");
+    ps3.press({Key::Back, Key::Right, Key::Ok});
+    const View beta = ps3.view();
+    CHECK(beta.title == "Beta");
+    ps3.open_downloads().download();
+    CHECK(open_page(ps3).view().title == "Alpha" && ps3.view().message == onPs3 && ps3.view().cells.at(0).onThisPs3);
+    ps3.press(Key::Back);
+    CHECK(ps3.view().title == "Downloads" && ps3.view().rows.size() == 1);
+    ps3.press(Key::Back);
+    CHECK(ps3.view().title == "Beta" && ps3.view().rows == beta.rows && ps3.view().cursor == beta.cursor);
+    CHECK(ps3.press(Key::Back).view().kind == Kind::Library && ps3.view().cells.at(0).onThisPs3);
+
+    Ps3 home;  // over the consoles, before they are there
+    start_alpha(home).press(Key::Ok).download();  // paused
+    home.site.nets["https://"] = rb::Net::Offline;
+    home.start().site.nets.clear();
+    keys_only(home, {Key::Ok, Key::Downloads, Key::Search, Key::Down, Key::Ok});
+    CHECK(home.settle().view().title == "Alpha" && home.view().message.empty() && home.view().kind == Kind::Game);
+    CHECK(home.press(Key::Back).view().title == "Downloads");
+    CHECK(home.press(Key::Back).view().kind == Kind::Home && home.view().tiles.size() == 2);
+
+}
+
+TEST(the_menu_marks_where_a_page_came_from) {
+    Ps3 ps3;
+    start_all(ps3).press({Key::Downloads, Key::Ok});
+    CHECK(ps3.view().kind == Kind::Game && ps3.view().title == "Beta" && ps3.view().place == 0);  // opened from the library
+    ps3.press({Key::Back, Key::Downloads}).go_to("Alpha");
+    const View page = open_page(ps3).view();
+    CHECK(page.kind == Kind::Game && page.title == "Alpha" && page.place == 1 && !page.inMenu);
+
+    // The menu starts there. The page stays while Settings is open.
+    ps3.press(Key::Left);
+    CHECK(ps3.view().inMenu && ps3.view().place == 1 && ps3.view().title == "Alpha");
+    CHECK(ps3.press(Key::Right).view() == page);
+    CHECK(ps3.press({Key::Left, Key::Down}).view().title == "Settings" && ps3.view().place == 2);
+    CHECK(ps3.press({Key::Up, Key::Right}).view() == page);
+
+    // Home shows what was open there, and Downloads is then the list again.
+    ps3.press({Key::Left, Key::Up});
+    CHECK(ps3.view().inMenu && ps3.view().place == 0 && ps3.view().kind == Kind::Library && ps3.view().cells.size() == 2);
+    ps3.press(Key::Down);
+    CHECK(ps3.view().inMenu && ps3.view().place == 1 && ps3.view().kind == Kind::Downloads);
+
+    // Start opens the list from the menu, and from Settings with the way back there.
+    open_page(ps3.press(Key::Right)).press({Key::Left, Key::Downloads});
+    CHECK(ps3.view().kind == Kind::Downloads && !ps3.view().inMenu);
+    open_page(ps3).press({Key::Left, Key::Down, Key::Right, Key::Downloads});
+    CHECK(ps3.view().kind == Kind::Downloads && ps3.view().place == 1);
+    CHECK(ps3.press(Key::Back).view().title == "Settings");
+}
+
+namespace {
+const std::initializer_list<Key> toAlphasPage = {Key::Left, Key::Down, Key::Right, Key::Search, Key::Down, Key::Ok};  // from another page
+bool on_alphas_page(const View& view) { return view.kind == Kind::Game && view.title == "Alpha" && !view.waiting; }
+// Alpha waits in Downloads, and the library is open, with the cursor on it.
+Ps3& with_alpha_waiting(Ps3& ps3) {
+    put(ps3, data + "/reminded.txt", "1\n");
+    ps3.start().open_platform("Super Nintendo").press({Key::Ok, Key::Ok, Key::Downloads, Key::Back});
+    CHECK(ps3.view().kind == Kind::Library && badge(ps3.view()) == 1);
+    return ps3;
+}
+}  // namespace
+
+TEST(a_download_is_not_lost_when_a_page_opens_from_downloads) {
+    Ps3 ps3;
+    with_alpha_waiting(ps3).press({Key::Right, Key::Ok});
+    CHECK(ps3.view().title == "Beta");
+    keys_only(ps3, Key::Ok);
+    CHECK(ps3.view().waiting && badge(ps3.view()) == 1);
+    keys_only(ps3, toAlphasPage);
+    CHECK(ps3.view().title == "Alpha" && badge(ps3.view()) == 1);
+    CHECK(on_alphas_page(ps3.settle().view()) && badge(ps3.view()) == 2);  // it starts without moving the player
+    CHECK(ps3.press({Key::Back, Key::Down}).view().rows.size() == 2 && on_row(ps3.view()).text == "Beta");
+    CHECK(ps3.press(Key::Downloads).view().title == "Beta" && ps3.view().rows.at(0).text == "In your downloads");
+}
+
+TEST(a_summary_is_not_lost_when_a_page_opens_from_downloads) {
+    Ps3 ps3;
+    with_alpha_waiting(ps3).press({Key::Right, Key::Select});
+    keys_only(ps3, Key::Downloads);
+    CHECK(ps3.view().waiting);
+    keys_only(ps3, {Key::Left, Key::Left, Key::Down, Key::Right, Key::Search, Key::Down, Key::Ok});
+    CHECK(on_alphas_page(ps3.settle().view()) && badge(ps3.view()) == 1);  // not over the page of another game
+    CHECK(is_summary(ps3.press(Key::Back).view()));
+    CHECK(ps3.press(Key::Ok).view().title == "Downloads" && ps3.view().rows.size() == 2);
+    CHECK(ps3.press(Key::Downloads).view().kind == Kind::Library && !ps3.view().cells.at(1).selected);
+}
+
+// The same for what is asked on the page from Downloads, when the player leaves it through the menu.
+TEST(a_request_from_a_page_from_downloads_is_not_lost) {
+    for (const bool arrived : {false, true}) {
+        Ps3 ps3;
+        start_all(ps3).download().go_to("Alpha");
+        CHECK(open_page(ps3).view().rows.at(0).text == "Download again");
+        keys_only(ps3, {Key::Ok, Key::Left});
+        if (arrived) ps3.settle();
+        CHECK(ps3.view().title == "Alpha" && ps3.view().inMenu);
+        keys_only(ps3, Key::Up);
+        CHECK(ps3.settle().view().kind == Kind::Library && ps3.view().inMenu);
+        ps3.press({Key::Down, Key::Right});
+        CHECK(has(all_text(ps3.view()), "Replace the games"));
+        CHECK(ps3.press(Key::Back).view().title == "Downloads");
+        CHECK(ps3.press(Key::Back).view().title == "Downloads" && ps3.view().inMenu);  // asked only once
+    }
+    // Circle is still the way to change one's mind.
+    Ps3 ps3;
+    start_all(ps3).download().go_to("Alpha");
+    keys_only(open_page(ps3), {Key::Ok, Key::Back});
+    CHECK(ps3.settle().view().kind == Kind::Downloads && ps3.press(Key::Down).view().kind == Kind::Downloads);
+}
+
+TEST(two_requests_wait_for_each_other_in_downloads) {
+    Ps3 ps3;
+    with_alpha_waiting(ps3).download().press({Key::Right, Key::Select});
+    keys_only(ps3, Key::Downloads);  // Beta
+    keys_only(ps3, {Key::Left, Key::Left, Key::Down, Key::Right, Key::Search, Key::Ok});
+    CHECK(on_alphas_page(ps3.settle().view()) && ps3.view().rows.at(0).text == "Download again");
+    keys_only(ps3, {Key::Ok, Key::Left, Key::Up});
+    ps3.settle().press({Key::Down, Key::Right});
+    CHECK(is_summary(ps3.view()) && has(all_text(ps3.view()), "Download 1 game") && !has(all_text(ps3.view()), "Replace"));
+    CHECK(has(all_text(ps3.press(Key::Back).view()), "Replace the games"));
+    CHECK(ps3.press(Key::Back).view().title == "Downloads" && ps3.view().rows.size() == 1);
+}
+
+namespace {
+// Alpha is finished, and its page is open from Downloads. Home has no consoles: the server couldn't be reached at the start.
+Ps3& over_an_empty_home(Ps3& ps3) {
+    start_all(ps3).download();
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    ps3.start();
+    CHECK(ps3.view().kind == Kind::Home && ps3.view().tiles.empty() && !ps3.view().waiting);
+    ps3.site.nets.clear();
+    open_page(ps3.press(Key::Downloads).go_to("Alpha"));
+    CHECK(on_alphas_page(ps3.view()) && ps3.view().rows.at(0).text == "Download again");
+    return ps3;
+}
+bool asks_to_replace(const View& view) { return has(all_text(view), "Replace the games"); }
+}  // namespace
+
+TEST(a_kept_question_survives_an_empty_home) {
+    for (const bool arrived : {false, true}) {
+        for (const Key way : {Key::Up, Key::Downloads}) {  // from the menu to Home, or to the list
+            Ps3 ps3;
+            keys_only(over_an_empty_home(ps3), {Key::Ok, Key::Left});
+            if (arrived) ps3.settle();
+            CHECK(on_alphas_page(ps3.view()) == arrived && ps3.view().inMenu);
+            keys_only(ps3, way);
+            ps3.settle();
+            if (way == Key::Up) ps3.press({Key::Down, Key::Right});
+            CHECK(asks_to_replace(ps3.view()));
+            CHECK(ps3.press(Key::Back).view().title == "Downloads");
+            CHECK(ps3.press(Key::Downloads).view().kind == Kind::Home && ps3.view().tiles.size() == 2);
+            if (check::failed) std::printf("  arrived %d, %s\n", arrived, way == Key::Up ? "to Home" : "with Start");
+        }
+    }
+}
+
+TEST(a_kept_question_survives_another_try_of_home) {
+    Ps3 ps3;
+    over_an_empty_home(ps3).site.nets["https://"] = rb::Net::Offline;
+    keys_only(ps3, {Key::Ok, Key::Left, Key::Up});
+    ps3.settle().press(Key::Right);
+    CHECK(ps3.view().kind == Kind::Home && ps3.view().tiles.empty() && label(ps3.view(), Key::Ok) == "Try again");
+    ps3.site.nets.clear();
+    CHECK(ps3.press(Key::Ok).view().tiles.size() == 2);
+    CHECK(asks_to_replace(ps3.press(Key::Downloads).view()));
+}
+
+TEST(start_in_settings_loads_an_empty_home_too) {
+    Ps3 ps3;
+    over_an_empty_home(ps3).press({Key::Left, Key::Down, Key::Right, Key::Downloads});
+    CHECK(ps3.view().kind == Kind::Downloads);
+    ps3.press({Key::Left, Key::Up});
+    CHECK(ps3.view().kind == Kind::Home && ps3.view().inMenu && ps3.view().tiles.size() == 2);
+}
+
+TEST(a_kept_request_ends_with_the_pairing) {
+    const auto disconnect = [](Ps3& ps3) {
+        keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
+        CHECK(ps3.view().title == "Your RomM server");
+    };
+    const auto refused = [](Ps3& ps3) {
+        ps3.downloads.next = {FetchEnd::Unauthorized};
+        CHECK(ps3.download().view().kind == Kind::Pairing);
+    };
+    // The question is there already. It doesn't come back, also not after pairing with the same server.
+    for (const bool byServer : {false, true}) {
+        Ps3 ps3;
+        with_alpha_waiting(ps3).press({Key::Right, Key::Select});
+        keys_only(ps3, {Key::Downloads, Key::Left, Key::Left, Key::Down, Key::Right, Key::Search, Key::Down, Key::Ok});
+        CHECK(on_alphas_page(ps3.settle().view()));
+        if (byServer) refused(ps3);
+        else disconnect(ps3);
+        CHECK(ps3.settle().press(Key::Downloads).view().title == "Downloads" && ps3.view().rows.size() == 1);
+        ps3.site.polls = {"approved"};
+        ps3.press(Key::Downloads);
+        if (!byServer) ps3.pair_with("romm.example.com");
+        CHECK(ps3.pass(6).view().kind == Kind::Home && ps3.view().tiles.size() == 2);
+        CHECK(ps3.press(Key::Downloads).view().title == "Downloads" && ps3.view().rows.size() == 1);
+        if (check::failed) std::printf("  by the server: %d\n", byServer);
+    }
+    // The look is still under way.
+    Ps3 ps3;
+    with_alpha_waiting(ps3).press({Key::Right, Key::Ok});
+    keys_only(ps3, Key::Ok);
+    keys_only(ps3, toAlphasPage);
+    disconnect(ps3);
+    CHECK(ps3.settle().press(Key::Downloads).view().title == "Downloads" && ps3.view().rows.size() == 1);
+}
+
+TEST(a_finished_game_can_be_downloaded_again_from_its_page) {
+    Ps3 ps3;
+    start_all(ps3).download().go_to("Alpha");
+    CHECK(open_page(ps3).view().rows.at(0).text == "Download again");
+    ps3.press(Key::Ok).go_to("Replace").press(Key::Ok).go_to("Download 1 game").press(Key::Ok);
+    CHECK(ps3.view().title == "Downloads" && ps3.view().detail == "1 ready, 1 to go" && on_row(ps3.view()).text == "Alpha");
+    CHECK(ps3.press(Key::Back).view().kind == Kind::Library);
+}
+
+TEST(the_page_of_a_game_deleted_outside_the_app) {
+    Ps3 ps3;
+    start_alpha(ps3).download();
+    ps3.files.files.erase(alphaFile);
+    ps3.start().press(Key::Downloads);
+    CHECK(open_page(ps3).view().rows.at(0).text == "Download" && ps3.view().message.empty() && !ps3.view().cells.at(0).onThisPs3);
+}
+
+TEST(a_page_that_cannot_be_loaded_says_why) {
+    Ps3 ps3;
+    start_all(ps3);
+    ps3.site.games.erase(ps3.site.games.begin());
+    open_page(ps3);
+    CHECK(ps3.view().title == "Alpha" && ps3.view().message == "This game is no longer on the server." && !ps3.view().waiting);
+    CHECK(ps3.pass(3).view().message == "This game is no longer on the server.");
+    CHECK(ps3.press(Key::Back).view().title == "Downloads" && on_row(ps3.view()).text == "Alpha" && ps3.view().message.empty());
+    ps3.site.replies["/api/roms/"] = {200, "<html>a page of the network</html>"};
+    CHECK(open_page(ps3).view().message == "The server's answer couldn't be read.");
+    ps3.press(Key::Back).site.replies.clear();
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    CHECK(has(open_page(ps3).view().message, "can't be reached"));
+    ps3.press(Key::Back).site.nets.clear();
+    ps3.site.replies["/api/roms/"] = {401, "{}"};
+    CHECK(has(open_page(ps3).view().title, "Sign in"));
+
+    // Not signed in: there is nobody to ask. The page below stays, and so does the pairing.
+    ps3.site.replies.clear();
+    CHECK(ps3.press(Key::Downloads).view().title == "Downloads");
+    open_page(ps3);
+    CHECK(ps3.view().title == "This page can't be opened" && ps3.view().message == "Pair with RomM first.");
+    CHECK(ps3.press(Key::Ok).view().title == "Downloads" && ps3.view().rows.size() == 2);
+    ps3.site.polls = {"approved"};
+    CHECK(ps3.press(Key::Downloads).pass(6).view().kind == Kind::Home);
+
+    // The number means another game on another server.
+    ps3.download();
+    rb::save_account(ps3.files, {"https://other.example.com:443", oldToken, "device-7", std::string(32, 'a'), 40});
+    ps3.start().press(Key::Downloads);
+    open_page(ps3);
+    CHECK(ps3.view().message == "This game is from another RomM server." && ps3.press(Key::Back).view().title == "Downloads");
+}
+
+TEST(going_back_before_the_page_is_loaded) {
+    Ps3 ps3;
+    start_all(ps3);
+    keys_only(ps3, {Key::Search, Key::Down, Key::Ok});
+    Held held(ps3);
+    keys_only(ps3, Key::Ok);  // Open Downloads
+    CHECK(ps3.view().title == "Downloads");
+    held.release();
+    CHECK(ps3.settle().view().title == "Downloads" && ps3.view().message.empty());
+    CHECK(ps3.press(Key::Back).view().kind == Kind::Library && ps3.view().cells.size() == 2 && ps3.view().message.empty());
+}
+
+TEST(other_keys_as_before) {
+    Ps3 ps3;
+    ps3.site.games = many_games(3);
+    ps3.serve();
+    start_all(ps3);
+    CHECK(label(ps3.view(), Key::Ok) == "Pause" && label(ps3.view(), Key::Select) == "Pause all");
+    CHECK(ps3.press(Key::Ok).view().detail == "1 paused, 2 to go" && label(ps3.view(), Key::Ok) == "Resume");
+    ps3.download();
+    CHECK(label(ps3.view(), Key::ChangeView) == "Clear finished");
+    CHECK(ps3.press(Key::ChangeView).view().detail == "1 paused" && ps3.view().kind == Kind::Downloads);
+    CHECK(ps3.press(Key::Select).view().detail == "1 to go" && ps3.press(Key::Select).view().detail == "1 paused");
+    CHECK(ps3.press(Key::Downloads).view().kind == Kind::Library);
+}
+
+TEST(what_comes_while_the_options_card_is_open) {
+    Ps3 ps3;  // the answer to an earlier "Try again" waits
+    ps3.site.games.resize(1);
+    start_all(ps3);
+    ps3.files.files[alphaFile] = {"old", 3, true};
+    ps3.download();
+    CHECK(ps3.view().detail == "1 needs attention");
+    keys_only(ps3, {Key::Ok, Key::Search});
+    CHECK(ps3.settle().view().kind == Kind::Card);
+    CHECK(has(all_text(ps3.press(Key::Back).view()), "Replace the games"));
+
+    Ps3 refused;
+    start_all(refused).press(Key::Search);
+    refused.downloads.next = {FetchEnd::Unauthorized};
+    refused.download();
+    CHECK(refused.view().kind == Kind::Pairing && refused.press(Key::Downloads).view().kind == Kind::Downloads);
+}
+
+// The page is there, or says why it isn't, and can be opened again.
+TEST(a_page_from_downloads_without_memory) {
+    for (int good = 0; good < 400; ++good) {
+        Ps3 ps3;
+        start_alpha(ps3);
+        keys_only(ps3, {Key::Search, Key::Down, Key::Ok});
+        try {
+            const ShortMemory memory(good);
+            for (int i = 0; i < 3; ++i) ps3.app->work(Worker::Jobs);
+        } catch (const std::bad_alloc&) {
+            CHECK(false);
+        }
+        ps3.settle();
+        CHECK(ps3.view().title == "Alpha" && !ps3.view().waiting);
+        if (!ps3.view().message.empty()) {
+            CHECK(has(ps3.view().message, "out of memory") || has(ps3.view().message, "couldn't be loaded"));
+            open_page(ps3.press(Key::Back));
+        }
+        CHECK(row(ps3.view(), "alpha.sfc").detail == "1000 B");
+        if (check::failed) {
+            std::printf("  allocation %d\n", good);
+            break;
+        }
+    }
+}
+
 // ---- Short memory
 
 namespace {
 
 std::string whole_text(const View& view) {
     std::string text = all_text(view) + std::to_string(view.first + view.cursor) + (view.waiting ? " waiting" : "") +
-                       (view.inMenu ? " in the menu" : "") + (view.asList ? " as a list" : "") + "\n";
+                       (view.inMenu ? " in the menu" : "") + " at " + std::to_string(view.place) + (view.asList ? " as a list" : "") + "\n";
     for (const Row& row : view.rows) text += std::to_string(static_cast<int>(row.tick));
     for (const Cell& cell : view.cells) text += cell.selected ? "+" : "-";
     return text;
@@ -4447,8 +5199,14 @@ TEST(keys_without_memory_leave_nothing_half_done) {
         {"download a game", package, press_only(Key::Ok)},
         {"pause", downloads, press_only(Key::Ok)},
         {"pause all", downloads, press_only(Key::Select)},
-        {"ask to remove", downloads, press_only(Key::Search)},
-        {"remove", [=](Ps3& ps3) { downloads(ps3); ps3.press({Key::Search, Key::Down}); }, press_only(Key::Ok), "Downloads"},
+        {"options", downloads, press_only(Key::Search)},
+        {"pause on the card", [=](Ps3& ps3) { downloads(ps3); ps3.press(Key::Search); }, press_only(Key::Ok), "Downloads"},
+        {"ask to remove", [=](Ps3& ps3) { downloads(ps3); ps3.press({Key::Search, Key::Down, Key::Down}); }, press_only(Key::Ok)},
+        {"remove", [=](Ps3& ps3) { downloads(ps3); ps3.remove().press(Key::Down); }, press_only(Key::Ok), "Downloads"},
+        {"remove a finished one", [=](Ps3& ps3) { downloads(ps3); ps3.download().press({Key::Search, Key::Down}); }, press_only(Key::Ok), "Downloads"},
+        {"open a game's page", [=](Ps3& ps3) { downloads(ps3); ps3.press({Key::Search, Key::Down}); }, press_only(Key::Ok), "Console|"},
+        {"back to Downloads", [=](Ps3& ps3) { downloads(ps3); ps3.press({Key::Search, Key::Down, Key::Ok}); }, press_only(Key::Back), "Downloads"},
+        {"from that page to Home", [=](Ps3& ps3) { downloads(ps3); ps3.press({Key::Search, Key::Down, Key::Ok, Key::Left}); }, press_only(Key::Up), "Downloads"},
         {"clear finished", [](Ps3& ps3) {
              ps3.open_platform("Super Nintendo").select_games(2).press({Key::Downloads, Key::Ok, Key::Down, Key::Ok}).download().press(Key::Down);
          }, press_only(Key::ChangeView)},
@@ -4484,7 +5242,13 @@ TEST(seconds_without_memory_are_only_late) {
         ps3.site.polls = {"access_denied"};
         ps3.clock += 5;
     };
+    const auto card = [=](Ps3& ps3) {
+        ps3.open_platform("Super Nintendo").press(Key::Ok).press({Key::Downloads, Key::Search});
+        ps3.app->work(Worker::Downloads);
+        ++ps3.clock;
+    };
     const auto tick = [](Ps3& ps3) { ps3.app->tick(); };
+    without_memory({"the options of a game that finishes", card, tick, "Open the game's page"});
     without_memory({"a finished download", start, tick});
     without_memory({"a finished download that moves", moved, tick});
     without_memory({"a refused sign-in", refused, tick, "New code"});

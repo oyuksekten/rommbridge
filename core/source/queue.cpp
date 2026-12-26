@@ -1313,6 +1313,15 @@ private:
             std::ranges::find(deletions_, game)->started = true;
         }
         if (!save()) return Went::Stop;
+        if constexpr (othersChangeFiles) {
+            // Another program can have put something else there meanwhile.
+            const Look now = look_again(files_, game, files);
+            if (now != Look::Same) {
+                if (now == Look::Other) forget(game.path);
+                take_back(game);
+                return broken_ ? Went::Stop : Went::Next;
+            }
+        }
         delete_files_of(game, files);
         return broken_ ? Went::Stop : Went::Next;
     }

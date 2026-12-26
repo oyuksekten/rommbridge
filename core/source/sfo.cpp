@@ -30,13 +30,7 @@ std::string value_of(std::string_view data) {
     return text;
 }
 
-}  // namespace
-
-std::optional<Sfo> read_sfo(std::string_view pbp) {
-    if (pbp.size() < pbpHeader || !pbp.starts_with(std::string_view("\0PBP", 4))) return {};
-    const size_t start = little(pbp, 8, 4), end = little(pbp, 12, 4);
-    if (start > end || end > pbp.size()) return {};
-    const std::string_view sfo = pbp.substr(start, end - start);
+std::optional<Sfo> read_values(std::string_view sfo, std::string_view idName) {
     if (sfo.size() < sfoHeader || !sfo.starts_with(std::string_view("\0PSF", 4))) return {};
     const size_t keys = little(sfo, 8, 4), values = little(sfo, 12, 4), count = little(sfo, 16, 4);
     if (keys > sfo.size() || values > sfo.size() || count > mostEntries || count > (sfo.size() - sfoHeader) / entryBytes) return {};
@@ -49,11 +43,22 @@ std::optional<Sfo> read_sfo(std::string_view pbp) {
         if (key >= sfo.size() - keys || value > sfo.size() - values || length > sfo.size() - values - value) return {};
         if (format != 0x0204 && format != 0x0004) continue;  // a number
         const std::string_view name = text_at(sfo.substr(keys + key, longestKey));
-        std::string* wanted = name == "DISC_ID" ? &result.discId : name == "TITLE" ? &result.title
+        std::string* wanted = name == idName ? &result.discId : name == "TITLE" ? &result.title
                               : name == "CATEGORY" ? &result.category : nullptr;
         if (wanted) *wanted = value_of(sfo.substr(values + value, length));
     }
     return result;
 }
+
+}  // namespace
+
+std::optional<Sfo> read_sfo(std::string_view pbp) {
+    if (pbp.size() < pbpHeader || !pbp.starts_with(std::string_view("\0PBP", 4))) return {};
+    const size_t start = little(pbp, 8, 4), end = little(pbp, 12, 4);
+    if (start > end || end > pbp.size()) return {};
+    return read_values(pbp.substr(start, end - start), "DISC_ID");
+}
+
+std::optional<Sfo> read_param_sfo(std::string_view sfo) { return read_values(sfo, "TITLE_ID"); }
 
 }  // namespace rb

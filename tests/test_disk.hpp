@@ -539,14 +539,19 @@ bool free_bytes(const std::string& folder, uint64_t& bytes) {
     bytes = disk.space;
     return disk.next(false).act && std::filesystem::is_directory(disk.root + folder);
 }
-Error list(const std::string& folder, std::vector<std::string>& names) {
+Error list(const std::string& folder, std::vector<std::string>& names, std::vector<Is>* kinds) {
     TestDisk& disk = *TestDisk::now();
     const std::lock_guard lock(disk.mutex);
     if (!disk.next(false).act) return Error::Other;
     DIR* open = opendir((disk.root + folder).c_str());
     if (!open) return test::error();
     while (const dirent* entry = readdir(open))
-        if (const std::string name = entry->d_name; name != "." && name != "..") names.push_back(name);
+        if (const std::string name = entry->d_name; name != "." && name != "..") {
+            names.push_back(name);
+            struct stat found = {};
+            const bool known = lstat((disk.root + folder + "/" + name).c_str(), &found) == 0;
+            if (kinds) kinds->push_back(known && S_ISREG(found.st_mode) ? Is::File : known && S_ISDIR(found.st_mode) ? Is::Folder : Is::Other);
+        }
     closedir(open);
     return Error::None;
 }

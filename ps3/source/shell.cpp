@@ -186,8 +186,8 @@ void Shell::draw_menu() {
         const rb::MenuItem& item = view_.menu[i];
         const Rect box = layout::menu_item(static_cast<int>(i));
         if (static_cast<int>(i) == view_.place) {
-            if (view_.inMenu) frame(box, 3, 8, look::accent, look::raised);
-            else sbui::fill_round(box, 8, look::raised);
+            if (view_.inMenu) frame(box, 3, layout::menuRadius, look::accent, look::raised);
+            else sbui::fill_round(box, layout::menuRadius, look::raised);
         }
         line(textLeft, text_y(box.y, box.h, bodySize), bodySize, theme::TEXT, item.text);
         if (item.badge <= 0) continue;
@@ -429,10 +429,34 @@ void Shell::draw_row(const rb::Row& row, const layout::RowText& text, int x, int
     small(text.note);
 }
 
-void Shell::draw_progress(const Rect& track, int percent) {
+void Shell::draw_progress(const Rect& track, int percent, gfx::Color color) {
     sbui::fill_round(track, track.h / 2, theme::EDGE);
     if (percent > 0)
-        sbui::fill_round({track.x, track.y, std::max(track.h, track.w * std::min(percent, 100) / 100), track.h}, track.h / 2, look::accent);
+        sbui::fill_round({track.x, track.y, std::max(track.h, track.w * std::min(percent, 100) / 100), track.h}, track.h / 2, color);
+}
+
+// Below the name of a download on its way.
+void Shell::draw_steps(const rb::Row& row, const layout::DownloadText& text, const Rect& area, gfx::Color quiet) {
+    int y = area.y;
+    const auto at_the_end = [&](int height, gfx::Color color, std::string_view part) {
+        line(area.x + area.w - measure(layout::smallSize, part), text_y(y, height, layout::smallSize), layout::smallSize, color, part);
+    };
+    const auto beside = [&](gfx::Color color, std::string_view left, std::string_view right) {
+        line(area.x, text_y(y, layout::smallLine, layout::smallSize), layout::smallSize, color, left);
+        at_the_end(layout::smallLine, color, right);
+        y += layout::smallLine;
+    };
+    at_the_end(layout::textLine, theme::TEXT, row.detail);
+    y += layout::textLine;
+    beside(theme::TEXT, "Whole game", std::to_string(row.percent) + "%");
+    draw_progress({area.x, y + 5, area.w, layout::wholeBar}, row.percent, look::accent);
+    y += layout::wholeBarArea;
+    beside(quiet, text.step, row.step.detail);
+    draw_progress({area.x, y + 4, area.w, layout::stepBar}, row.step.percent, look::stepBar);
+    y += layout::stepBarArea;
+    line(area.x, text_y(y, layout::fileLine, layout::smallSize), layout::smallSize, quiet, text.file);
+    y += layout::fileLine;
+    line(area.x, text_y(y, layout::thenLine, layout::thenSize), layout::thenSize, quiet, text.then);
 }
 
 void Shell::draw_download(const rb::Row& row, const layout::DownloadText& text, const Rect& box, const Rect& area, bool focused) {
@@ -440,6 +464,7 @@ void Shell::draw_download(const rb::Row& row, const layout::DownloadText& text, 
     const gfx::Color quiet = focused ? theme::DETAIL : theme::QUIET;
     int y = area.y;
     line(area.x, text_y(y, layout::textLine, layout::downloadNameSize), layout::downloadNameSize, theme::TEXT, text.name);
+    if (!row.step.text.empty()) return draw_steps(row, text, area, quiet);
     y += layout::textLine;
     for (const auto* lines : {&text.status, &text.note})
         for (const std::string& part : *lines) {
@@ -447,7 +472,7 @@ void Shell::draw_download(const rb::Row& row, const layout::DownloadText& text, 
             y += layout::smallLine;
         }
     if (row.percent >= 0) {
-        draw_progress({area.x, y + 5, area.w, 8}, row.percent);
+        draw_progress({area.x, y + 5, area.w, 8}, row.percent, look::accent);
         y += 15;
     }
     y += layout::filesGap;

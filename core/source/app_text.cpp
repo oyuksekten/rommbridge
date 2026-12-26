@@ -49,6 +49,13 @@ std::string number_in(size_t unit, uint64_t bytes) {
 // "1.1 of 2.9 GB", both in the unit of the total.
 std::string part_text(uint64_t bytes, uint64_t total) { return number_in(unit_of(total), bytes) + " of " + size_text(total); }
 
+// "16 min" or "1 h 5 min".
+std::string minutes_text(uint64_t minutes) {
+    const uint64_t hours = minutes / 60, rest = minutes % 60;
+    if (hours == 0) return std::to_string(rest) + " min";
+    return std::to_string(hours) + " h" + (rest > 0 ? " " + std::to_string(rest) + " min" : "");
+}
+
 // The file that is being checked, or null.
 const RomFile* checked_file(const Item& item) {
     const bool known = item.state == State::Checking && item.file >= 0 && item.file < static_cast<int>(item.place.files.size());
@@ -218,6 +225,85 @@ Row item_row(const Item& item, uint64_t bytesPerSecond, bool stalled) {
             row.note = "Try again, or remove it from the list.";
             break;
     }
+    return row;
+}
+
+std::string duration_text(uint64_t seconds) {
+    return seconds < 60 ? "less than a minute" : "about " + minutes_text((seconds + 30) / 60);
+}
+
+std::string expected_text(const JobSeconds& time) {
+    if (time.all() < 60) return "Less than a minute";
+    const uint64_t total = (time.all() + 30) / 60;
+    struct Part {
+        uint64_t seconds;
+        const char* what;
+        uint64_t minutes = seconds / 60;
+    } parts[] = {{time.download, " to download"}, {time.check, " to check"}, {time.unpack, " to unpack"}};
+    // What the whole has more goes to the parts that lost the most.
+    for (uint64_t sum = parts[0].minutes + parts[1].minutes + parts[2].minutes; sum < total; ++sum)
+        ++std::ranges::max_element(parts, {}, [](const Part& part) {
+              return static_cast<int64_t>(part.seconds) - static_cast<int64_t>(part.minutes * 60);
+          })->minutes;
+    std::string text;
+    for (const Part& part : parts)
+        if (part.minutes > 0) add_part(text, (total < 60 ? std::to_string(part.minutes) : minutes_text(part.minutes)) + part.what);
+    const bool several = text.contains(',');
+    return "About " + minutes_text(total) + (several ? ": " + text : "");
+}
+
+Row timed_row(const Item& item, WholeJob& whole, const Speeds& speeds, uint64_t bytesPerSecond, bool stalled) {
+    if (item.state != State::Downloading && item.state != State::Checking && item.state != State::Unpacking) {
+        Row row = item_row(item, 0);
+        // A game waits after each lost connection, and then goes on: its bar stays where it is.
+        if (row.percent >= 0) row.percent = whole.percent(item, speeds);
+        const bool waits = item.state == State::Waiting && item.reason.empty();
+        if (const auto left = waits ? whole.left(item, speeds, 0) : std::nullopt) row.detail += ", " + duration_text(*left);
+        return row;
+    }
+    Row row{item_name(item)};
+    row.percent = whole.percent(item, speeds);
+    row.steady = true;
+    const auto left = stalled ? std::nullopt : whole.left(item, speeds, bytesPerSecond);
+    if (left) row.detail = duration_text(*left) + " left";
+
+    const auto& files = item.place.files;
+    const size_t count = files.size(), at = static_cast<size_t>(std::max(item.file, 0));
+    const bool known = item.file >= 0 && at < count;
+    const uint64_t size = known ? files[at].first.size : 0;
+    const uint64_t have = known && at < item.fileDone.size() ? item.fileDone[at] : 0;
+    JobStep& step = row.step;
+    if (known) step.file = files[at].second.name;
+    const auto progress = [&](uint64_t done) {
+        step.percent = percent(done, size);
+        if (size > 0) step.detail = part_text(done, size);
+        if (stalled) add_part(step.detail, "Waiting for the server");
+        else if (bytesPerSecond > 0) add_part(step.detail, size_text(bytesPerSecond) + "/s");
+    };
+    switch (item.state) {
+        case State::Checking:
+            step.text = "Checking";
+            progress(item.checked);
+            break;
+        case State::Unpacking:
+            step.text = "Unpacking";
+            step.percent = percent(item.checked, item.unpackWork);
+            step.detail = std::to_string(step.percent) + "%";
+            return row;  // the last step
+        default:
+            step.text = "Downloading";
+            if (known && count > 1) step.text += ", file " + std::to_string(at + 1) + " of " + std::to_string(count);
+            progress(have);
+            break;
+    }
+    size_t more = 0;
+    for (size_t i = 0; known && i < count; ++i)
+        more += i != at && (i < item.fileDone.size() ? item.fileDone[i] : 0) < files[i].first.size;
+    std::string then;
+    if (more > 0) add_part(then, count_text(more, "more file", "more files"));
+    if (known && (more > 0 || item.state == State::Downloading)) add_part(then, "check");
+    if (std::ranges::any_of(files, [](const auto& file) { return is_unpacked(file.second); })) add_part(then, "unpack");
+    if (!then.empty()) step.then = "Then: " + then;
     return row;
 }
 

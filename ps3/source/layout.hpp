@@ -44,6 +44,9 @@ int rows_that_fit(const std::vector<int>& heights, int first, int area);
 // The menu at the left, and the page beside it. whoY: the line below the menu.
 inline constexpr int sideWidth = 272, mainLeft = 304, mainWidth = 916, whoY = 598;
 inline constexpr Rect logo = {48, 31, 40, 40};
+inline constexpr int menuRadius = 8;
+// The box of a place in the menu. It begins outside the screen, so that it reaches the edge without a round corner. The text
+// in it has a place of its own, where every TV shows it, and doesn't move with the box.
 Rect menu_item(int index);
 
 // Home.
@@ -107,10 +110,14 @@ struct DownloadRow {
 DownloadRow download_row(int y, int height);
 inline constexpr int downloadGap = 8, downloadWidth = 812;  // the width of its text
 inline constexpr int downloadNameSize = 23, fileLine = 26, filesGap = 6;
+// One on its way has two bars. Below its name and the line with "Whole game": the first bar, the step's line, its bar, the
+// file and what comes then. A bar's area is the bar with the space around it.
+inline constexpr int wholeBar = 12, wholeBarArea = 25, stepBar = 6, stepBarArea = 20, thenSize = 18, thenLine = 22;
 struct DownloadText {
     std::string name;
     std::vector<std::string> status, note;
-    int height = 0;  // with the bar and the files
+    std::string step, file, then;  // of one on its way, which has no status and no note
+    int height = 0;  // with the bars and the files; the same for all steps
 };
 DownloadText lay_out_download(const Measure&, const rb::Row&, int width);
 

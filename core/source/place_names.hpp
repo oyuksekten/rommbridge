@@ -37,6 +37,15 @@ inline bool same_name(std::string_view a, std::string_view b) { return ignoresCa
 // The folder chosen in Settings without slashes at its end. Empty unless it is a folder below root, such as "ms0:/".
 std::string folder_below(std::string_view root, std::string_view chosen);
 
+#ifndef RB_PSP
+// Such as UP0001-ABCD12345_00-ABCDEFGHIJKLMNOP.
+bool is_content_id(std::string_view text);
+// The usual folders of the consoles that need an emulator, without those of a console for which another one is chosen.
+std::vector<std::string> retro_folders(const Folders&);
+// The consoles that have a game in one file with this ending, in small letters, in this usual folder; the likeliest first. Empty
+// for all other folders.
+std::vector<std::string> retro_consoles(std::string_view folder, std::string_view ending);
+#endif
 #ifdef RB_PSP
 // Where a name says that it isn't a game's but SaveBridge's, this app's, or one of a file manager's folders of programs; npos
 // when it doesn't. folder: also the custom firmware ARK's. The scan leaves such names out, and no game is saved in such a folder.

@@ -122,8 +122,8 @@ public:
     // ask for fewer games.
     // The letters stay empty when RomM gives none, or none that make sense: that is still Ok.
     Api roms(const RomQuery&, int offset, int limit, RomPage&);
-    // One game with fresh details. BadReply also when it is no longer on the server.
-    Api rom(int id, Rom&);
+    // One game with fresh details. BadReply also when it is no longer on the server; gone says whether it is that.
+    Api rom(int id, Rom&, bool* gone = nullptr);
     // For a copy of the lists, all without a search:
     static constexpr size_t mostIds = 1000000;
     // The order of all games of the console, in one short answer. Nothing when this RomM doesn't give it. It is whole: a reply that

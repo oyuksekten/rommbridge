@@ -17,7 +17,12 @@ constexpr std::array<std::string_view, 3> stages = {"fetching", "placing", "plac
 // The last one is a zip to unpack, whose size is checked. It has two fields more.
 constexpr std::array<std::string_view, 4> checks = {"package", "hash", "size", "zip"};
 constexpr size_t zipCheck = 3;
-constexpr std::array<std::string_view, 2> kinds = {"disc", "eboot"};  // of a deletion
+// Of a deletion, as in OnStick.
+#ifdef RB_PSP
+constexpr std::array<std::string_view, 2> kinds = {"disc", "eboot"};
+#else
+constexpr std::array<std::string_view, 4> kinds = {"disc", "eboot", "package", "retro"};
+#endif
 constexpr std::array<std::string_view, 3> progress = {"ticked", "started", "revoked"};
 
 // An item that is being downloaded or checked is waiting again after a restart.
@@ -184,7 +189,7 @@ void write_entry(std::string& text, const Entry& entry) {
         top.add(item.id);
         write_record(text, record);
     }
-    if (canMakeRoom && of_psp(item.rom.platformSlug)) {
+    if (canMakeRoom && known_by_names(item)) {
         // The names by which in_download knows the game.
         std::string record;
         Writer game(record);
@@ -277,7 +282,7 @@ bool read_game(Reader& in, Entry& entry) {
     return true;
 }
 
-// Written like an item without files.
+// Written like an item without files. served isn't: after a restart the server can have lost the package.
 void write_deletion(std::string& text, const Deletion& deletion) {
     std::string line;
     Writer out(line);
@@ -357,11 +362,15 @@ Loaded from_text(std::string_view text, Entries& entries, bool& allPaused, [[may
     // When it can't be known, nothing starts by itself.
     allPaused = second != pause_line(false);
     bool lost = allPaused && second != pause_line(true);
+    [[maybe_unused]] bool itemLost = false;  // or what was perhaps an item
 
     // The item before, unless it was left out. Another record that is damaged costs only itself.
     Entry* latest = nullptr;
     while (text != "end\n") {
-        if (text.empty()) return Loaded::SomeLost;
+        if (text.empty()) {
+            itemLost = lost = true;
+            break;
+        }
         if (text.starts_with('\n')) {
             text.remove_prefix(1);
             continue;
@@ -369,9 +378,11 @@ Loaded from_text(std::string_view text, Entries& entries, bool& allPaused, [[may
         const size_t size = record_size(text);
         const std::string record = checked(text.substr(0, size));
         const bool isItem = text.starts_with("item\t");
+        const bool other = text.starts_with("top\t") || text.starts_with("game\t") || text.starts_with("delete\t");
         text.remove_prefix(size);
         if (record.empty() && !isItem) {
             lost = true;
+            itemLost = itemLost || !other;
             continue;
         }
         Reader in(record);
@@ -395,10 +406,19 @@ Loaded from_text(std::string_view text, Entries& entries, bool& allPaused, [[may
                                          return !other->removed && other->item.id == entry->item.id;
                                      })));
         latest = in.ok() ? entry.get() : nullptr;
-        lost = lost || !in.ok();
-        if (!in.ok()) continue;
+        if (!in.ok()) {
+            itemLost = lost = true;
+            continue;
+        }
         entries.push_back(std::move(entry));
     }
+#ifndef RB_PSP
+    // Nobody knows which files a lost download needs, so nothing stays ticked. What has already started to go is only recorded.
+    if (itemLost && deletions) {
+        std::erase_if(*deletions, [](const Deletion& one) { return !one.started; });
+        for (Deletion& one : *deletions) one.revoked = true;
+    }
+#endif
     return lost ? Loaded::SomeLost : Loaded::All;
 }
 

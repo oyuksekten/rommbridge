@@ -82,7 +82,7 @@ bool free_bytes(const std::string& folder, uint64_t& bytes) {
     return true;
 }
 
-Error list(const std::string& folder, std::vector<std::string>& names) {
+Error list(const std::string& folder, std::vector<std::string>& names, std::vector<Is>* kinds) {
     s32 handle = -1;
     if (const Error error = error_of(sysLv2FsOpenDir(folder.c_str(), &handle)); error != Error::None) return error;
     sysFSDirent entry = {};
@@ -90,7 +90,11 @@ Error list(const std::string& folder, std::vector<std::string>& names) {
     s32 result = 0;
     try {
         while ((result = sysLv2FsReadDir(handle, &entry, &got)) == 0 && got > 0)
-            if (const std::string name = entry.d_name; name != "." && name != "..") names.push_back(name);
+            if (const std::string name = entry.d_name; name != "." && name != "..") {
+                names.push_back(name);
+                // As in lv2: 1 is a folder, 2 a file, and 3 a link.
+                if (kinds) kinds->push_back(entry.d_type == 1 ? Is::Folder : entry.d_type == 2 ? Is::File : Is::Other);
+            }
     } catch (...) {
         sysLv2FsCloseDir(handle);
         throw;

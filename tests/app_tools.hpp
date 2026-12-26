@@ -454,6 +454,8 @@ struct Ps3 {
         CHECK(view().inMenu && view().title == "Settings");
         return press(Key::Right);
     }
+    // In Downloads, on the PS3: the game's card, and there "Remove from the list". An unfinished game is asked about then.
+    Ps3& remove() { return press(Key::Search).go_to("Remove from the list").press(Key::Ok); }
     Ps3& ask_to_disconnect() { return open_settings().go_to("Disconnect").press(Key::Ok); }
     // The setting, from the first column of Home and back to the same tile.
     Ps3& show_all_consoles() {

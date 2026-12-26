@@ -31,7 +31,9 @@ Error remove_file(const std::string& path);
 Error make_folder(const std::string& path);
 Error remove_folder(const std::string& path);  // only an empty one
 bool free_bytes(const std::string& folder, uint64_t& bytes);
-Error list(const std::string& folder, std::vector<std::string>& names);
+enum class Is { File, Folder, Other };
+// kinds: when it isn't null, what each of them is itself, without following a link.
+Error list(const std::string& folder, std::vector<std::string>& names, std::vector<Is>* kinds = nullptr);
 uint64_t milliseconds();
 
 }  // namespace disk

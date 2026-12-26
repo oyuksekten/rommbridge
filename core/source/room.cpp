@@ -1,5 +1,5 @@
-// Which games can make room for downloads, and whether one is still what the player ticked. Only the PSP has this.
-#ifdef RB_PSP
+// Which games can make room for downloads, and whether one is still what the player ticked. For the PS3, room_ps3.cpp has the
+// rest.
 #include "making_room.hpp"
 
 #include "place_names.hpp"
@@ -11,17 +11,16 @@
 namespace rb {
 namespace {
 
+#ifdef RB_PSP
 // All that a game's folder can hold, in the order to delete it. Without the first one it isn't a game any more.
 constexpr std::string_view gameFiles[] = {"EBOOT.PBP", "KEYS.BIN", "DOCUMENT.DAT"};
+
+#endif
 
 std::string_view name_of(std::string_view path) { return path.substr(path.rfind('/') + 1); }
 std::string_view folder_of(std::string_view path) { return path.substr(0, std::min(path.rfind('/'), path.size())); }
 
-bool same_as_ticked(const Installed& game, const Deletion& ticked) {
-    return game.kind == ticked.kind && same_name(game.path, ticked.path) && game.bytes == ticked.bytes &&
-           game.key.id == ticked.key.id && (game.kind == OnStick::Disc || game.title == ticked.title);
-}
-
+#ifdef RB_PSP
 // The files in a game's folder, in the order to delete them.
 Look files_in(Files& files, const std::string& folder, std::vector<std::string>& found) {
     std::vector<std::string> names, inside;
@@ -41,8 +40,14 @@ Look files_in(Files& files, const std::string& folder, std::vector<std::string>&
             if (same_name(one, name)) found.push_back(folder + "/" + name);
     return Look::Same;
 }
+#endif
 
 }  // namespace
+
+bool same_as_ticked(const Installed& game, const Deletion& ticked) {
+    return game.kind == ticked.kind && same_name(game.path, ticked.path) && game.bytes == ticked.bytes &&
+           game.key.id == ticked.key.id && (game.kind != OnStick::Eboot || game.title == ticked.title);
+}
 
 // ---- What the player chooses from
 
@@ -60,7 +65,11 @@ void RoomPlan::tick(size_t row, bool on) {
 }
 std::vector<Deletion> RoomPlan::deletions() const {
     std::vector<Deletion> result;
-    for (const size_t row : order) result.push_back(deletion_of(rows[row].game));
+    for (const size_t row : order) {
+        const auto& [game, server, ticked] = rows[row];
+        result.push_back(deletion_of(game));
+        result.back().served = game.kind == OnStick::Package && !game.installed && server == OnServer::Yes;
+    }
     return result;
 }
 bool RoomPlan::enough() const { return free + chosen() >= needed; }
@@ -76,7 +85,9 @@ RoomPlan plan_room(const std::vector<Installed>& games, const ServerGames& serve
     for (const Installed& game : games) {
         const bool queued = std::ranges::any_of(
             downloads, [&](const Item& item) { return item.state != State::Ready && in_download(item, game.path, game.key); });
-        if (!queued) plan.rows.push_back({game, server.look(game), false});
+        if (queued) continue;
+        const OnServer there = server.look(game);
+        if (may_go(game, there == OnServer::Yes)) plan.rows.push_back({game, there, false});
     }
     for (const Deletion& one : ticked) {
         const auto row = std::ranges::find_if(plan.rows, [&](const RoomRow& other) { return same_as_ticked(other.game, one); });
@@ -84,6 +95,9 @@ RoomPlan plan_room(const std::vector<Installed>& games, const ServerGames& serve
     }
     return plan;
 }
+
+#ifdef RB_PSP
+bool may_go(const Installed&, bool) { return true; }
 
 void ServerGames::add(const std::vector<Rom>& roms) {
     for (const Rom& rom : roms) {
@@ -116,10 +130,13 @@ OnServer ServerGames::look(const Installed& game) const {
     return found;
 }
 
+#endif
+
 Deletion deletion_of(const Installed& game) { return {game.kind, game.path, game.bytes, false, game.key, game.title}; }
 
 // ---- What the queue deletes
 
+#ifdef RB_PSP
 Look look_again(Files& files, const Deletion& ticked, std::vector<std::string>& found) {
     found.clear();
     if (!may_be_deleted(ticked.kind, ticked.path)) return Look::Other;
@@ -141,18 +158,21 @@ Look look_again(Files& files, const Deletion& ticked, std::vector<std::string>& 
 bool still_whole(const Deletion& ticked, const std::vector<std::string>& files) {
     return ticked.kind == OnStick::Disc || (!files.empty() && same_name(name_of(files.front()), gameFiles[0]));
 }
+#endif
 
+// In any case of the letters, also on a PS3: there it only leaves out more.
 bool touches(const Place& place, std::string_view path) {
     const auto inside = [&](std::string_view folder) {
-        return folder.size() >= path.size() && same_name(folder.substr(0, path.size()), path) &&
+        return folder.size() >= path.size() && same_text(folder.substr(0, path.size()), path) &&
                (folder.size() == path.size() || folder[path.size()] == '/');
     };
     if (inside(place.folder) || inside(place.gameFolder)) return true;
     const std::string_view folder = folder_of(path), name = name_of(path);
-    return (same_name(place.folder, folder) && same_name(place.name, name)) ||
-           (is_unpacked(place) && same_name(place.gameFolder, folder) && same_name(stem_of(place.name), stem_of(name)));
+    return (same_text(place.folder, folder) && same_text(place.name, name)) ||
+           (is_unpacked(place) && same_text(place.gameFolder, folder) && same_text(stem_of(place.name), stem_of(name)));
 }
 
+#ifdef RB_PSP
 bool in_download(const Item& item, std::string_view path, const GameKey& key) {
     if (std::ranges::any_of(item.place.files, [&](const auto& file) { return touches(file.second, path); })) return true;
     if (!of_psp(item.rom.platformSlug)) return false;
@@ -166,6 +186,6 @@ bool in_download(const Item& item, std::string_view path, const GameKey& key) {
                same_game(key_of_name(file.name), key) || (is_disc_id(file.discId) && file.discId == key.id);
     });
 }
+#endif
 
 }  // namespace rb
-#endif
