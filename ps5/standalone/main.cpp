@@ -1,0 +1,89 @@
+// Controller layout, frame callback and exit adapted from ps5-native-app-boilerplate 1b8dc01,
+// examples/self-update/src/main.cpp (Copyright (C) 2026 BlackBearReloaded, GPL-3.0-or-later).
+#include "buttons.hpp"
+#include "canvas.hpp"
+#include "demo_renderer.hpp"
+#include "version.hpp"
+
+namespace {
+struct PadSample {
+    uint32_t buttons;
+    uint8_t sticksAndTriggers[6];
+    uint8_t reserved0[66];
+    int32_t connected;
+    uint64_t microseconds;
+    uint8_t reserved1[32];
+};
+static_assert(sizeof(PadSample) == 120);
+}
+
+extern "C" {
+uint64_t sceKernelGetProcessTime(void);
+int sceKernelUsleep(uint32_t);
+int sceSystemServiceLoadExec(const char*, const char**);
+int sceUserServiceInitialize(const void*);
+int sceUserServiceGetInitialUser(int*);
+int scePadInit(void);
+int scePadOpen(int, int, int, const void*);
+int scePadRead(int, PadSample*, int);
+}
+
+namespace {
+using namespace rb::preview;
+using Color = ps5::demo::Color;
+
+struct Frame {
+    ps5::demo::Canvas& canvas;
+    void clear(uint32_t color) { canvas.clear(static_cast<Color>(color)); }
+    void fill(int x, int y, int w, int h, uint32_t color) {
+        canvas.rectangle(x, y, w, h, static_cast<Color>(color));
+    }
+};
+
+constinit Screens screens(true);
+Buttons buttons;
+const char* last = "None yet";
+int pad = -1;
+uint64_t nextTry = 0;
+
+[[noreturn]] void close_app() {
+    sceSystemServiceLoadExec("exit", nullptr);
+    for (;;) sceKernelUsleep(1'000'000);
+}
+
+void poll(uint64_t now) {
+    if (pad < 0 && now >= nextTry) {
+        nextTry = now + 1'000'000;
+        int user = 0;
+        if (sceUserServiceGetInitialUser(&user) == 0) pad = scePadOpen(user, 0, 0, nullptr);
+        last = pad < 0 ? "No controller" : "None yet";
+    }
+    if (pad < 0) return;
+    PadSample samples[16];
+    const int count = scePadRead(pad, samples, 16);
+    if (count < 0) {
+        last = "Read failed";
+        buttons.reset();
+        return;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (const auto* button = buttons.read(samples[i].buttons)) {
+            last = button->name;
+            if (screens.press(button->key)) close_app();
+        }
+    }
+}
+
+void frame(ps5::demo::Canvas& canvas) noexcept {
+    const uint64_t now = sceKernelGetProcessTime();
+    poll(now);
+    Canvas<Frame> output{{canvas}};
+    draw(output, screens, {"PS5", RB_VERSION, last, static_cast<unsigned>(now / 1'000'000)});
+}
+}  // namespace
+
+int main() {
+    sceUserServiceInitialize(nullptr);
+    scePadInit();
+    ps5::demo::run_frames(frame, "RomMBridge standalone preview");
+}

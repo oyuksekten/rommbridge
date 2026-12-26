@@ -1,17 +1,18 @@
 #!/bin/sh
-# Builds the PS5's test programs in Docker (docs/ps5-install-test.md). From Git Bash:  bash ps5/build.sh [helper|test-app|starter|all]
+# Builds the PS5's test programs in Docker (docs/ps5-install-test.md). From Git Bash:  bash ps5/build.sh [helper|test-app|starter|standalone|all]
 #   helper    out/ps5/rommbridge-helper.elf, which goes to the PS5's ELF loader
 #   test-app  out/ps5/RomMBridgeTest/eboot.elf, which goes to /data/rommbridge-test/RomMBridgeTest/eboot.elf
 #   starter   out/ps5/RomMBridgeStarter.pkg, the tile with our own id, installed with a package installer
+#   standalone   out/ps5/RomMBridgeStandalone.pkg, the offline screen test, built separately from the helper tests
 # The first build also makes the libraries in ps5/prefix and fetches the starter's tools into build/, which takes some minutes and the
 # network.
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 what=${1:-all}
 case "$what" in
-    helper | test-app | starter) targets=$what ;;
+    helper | test-app | starter | standalone) targets=$what ;;
     all) targets="helper test-app starter" ;;
-    *) echo "usage: ps5/build.sh [helper|test-app|starter|all]" >&2; exit 2 ;;
+    *) echo "usage: ps5/build.sh [helper|test-app|starter|standalone|all]" >&2; exit 2 ;;
 esac
 
 # Before anything can fail, so a failed build leaves no older program there.
@@ -19,6 +20,7 @@ for target in $targets; do
     case "$target" in
         helper) rm -f "$here/out/ps5/rommbridge-helper.elf" ;;
         test-app) rm -rf "$here/out/ps5/RomMBridgeTest" ;;
+        standalone) rm -f "$here/out/ps5/RomMBridgeStandalone.pkg" ;;
         starter) rm -rf "$here"/out/ps5/RomMBridgeStarter* ;;
     esac
 done
@@ -32,7 +34,7 @@ The Docker image $image is missing. Build it once, from the repository's folder:
 END
     exit 1
 fi
-programs=$(echo "$targets" | sed 's/ *starter//')
+programs=$(echo "$targets" | sed 's/ *starter//;s/standalone//')
 [ -z "$programs" ] || [ -e "$here/ps5/prefix/all-built" ] || bash "$here/ps5/toolchain/build-libs.sh"
 
 # From here, where git is: the short commit, and "+" when files have changes that aren't in it.
@@ -56,7 +58,11 @@ for target in $TARGETS; do
     ls -l "$to"
 done'
 
-case "$targets" in *starter*) ;; *) exit 0 ;; esac
+case "$targets" in
+    *starter*) package=starter ;;
+    standalone) package=standalone ;;
+    *) exit 0 ;;
+esac
 image=rb-ps5-starter:1
 docker image inspect "$image" >/dev/null 2>&1 || docker build -f "$here/docker/ps5-starter.Dockerfile" -t "$image" "$here/docker"
 export MSYS_NO_PATHCONV=1
@@ -66,4 +72,4 @@ if ! cmp -s "$here/ps5/starter/pins" "$here/build/ps5-starter-src/all-fetched"; 
     docker run --rm -v "$root/build/ps5-starter-src:/tools" -v "$root/ps5/starter/fetch.sh:/fetch/fetch.sh:ro" \
         -v "$root/ps5/starter/pins:/fetch/pins:ro" "$image" bash /fetch/fetch.sh
 fi
-docker run --rm --network none -e VERSION="$version" -v "$root:/work:ro" -v "$root/out/ps5:/out" "$image" bash /work/ps5/starter/build.sh
+docker run --rm --network none -e VERSION="$version" -v "$root:/work:ro" -v "$root/out/ps5:/out" "$image" bash /work/ps5/starter/build.sh "$package"

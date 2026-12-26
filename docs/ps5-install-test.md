@@ -1,9 +1,43 @@
 # PS5 install test
 
+## Standalone preview
+
+Build with `bash ps5/build.sh standalone` from Git Bash. The output is `out/ps5/RomMBridgeStandalone.pkg`.
+The default build and `all` still make the three earlier test programs below. The two packages share the test title ID
+`PPSA97512` and content ID. The preview uses version `01.000.002` and the name **RomMBridge preview**.
+Installing it would target the existing test tile. Whether the console accepts it as an update is untested.
+
+The package starts its own screen and controller loop in `ps5/standalone/main.cpp`. The shared code in
+`shared/ui/ps/preview*` uses sample games and keeps choices in memory. The PS4 mode has PS4 samples only.
+There is no PS4 executable yet. The preview needs no helper, RomM account or network. It neither reads installed
+games nor downloads or installs anything. Its font covers printable ASCII for the sample text.
+
+### PC checks
+
+- `bash tests/run.sh ps_preview` in the host test image checks navigation, held buttons, duplicate entries, removal
+  and the method saved with each choice.
+- In `rb-ps5-starter:1`, mount this repo at `/work:ro` and an empty output folder at `/out`, then run
+  `bash /work/tests/ps_preview_frames.sh`. It draws six PNGs with the same layout, glyphs and colour conversion as
+  the package. The clock and button name are examples. This checks drawing bounds on a PC.
+
+### Console checks still open
+
+1. With the helper stopped, opening the preview should go straight to Home. Check the build label, clock and last button.
+2. Press Cross to browse, Cross for game details and Cross to add a game. Repeating the choice should show it is already queued.
+3. In Settings change Stream to Save first and choose whether to keep the package. Add another game.
+   Options opens Downloads. Check both methods, then enter the list and remove a choice with Cross.
+4. Circle backs out one level at a time and closes from Home. After reopening, the queue should be empty.
+   Check three launches and a return from the system menu with Circle held.
+
+This test checks direct startup, input and drawing. It cannot establish what caused the earlier crash or verify
+the workaround in `f4609ab`. Pairing, real library data and background work need separate tests.
+
+## Earlier helper tests
+
 This test decides how RomMBridge can work on a jailbroken PS5: whether a helper without a picture can go on running, start by itself
 after a jailbreak, and open the app from a tile of its own. Installing packages is tested later, with the same helper.
 
-## The programs
+### The programs
 
 `bash ps5/build.sh` makes all three.
 
