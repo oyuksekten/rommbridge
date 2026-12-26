@@ -499,6 +499,15 @@ TEST(list_changed_and_became_smaller) {
     CHECK(list.total() == 5 && is(list, 4, 0));
 }
 
+TEST(pictures_around_the_cursor) {
+    GameList list = rows_of(1000, true);
+    CHECK((list.pictures_around(3, 2) == std::vector{0, 1, 2, 3}));
+    list.move(Move::Down);
+    list.move(Move::Down);
+    CHECK((list.pictures_around(3, 1) == std::vector{2, 3, 4, 5, 1}));
+    list.move(Move::Up);
+    CHECK((list.pictures_around(3, 2) == std::vector{1, 0, 2, 3}));  // the other way now
+}
 TEST(list_pictures) {
     GameList list = rows_of(1000, true);
     list.jump(true);

@@ -100,6 +100,9 @@ public:
     // Up to 24 places with a game, the most urgent first; some may have no cover. As a list these are fewer, and all among
     // those that the covers want, so that changing the shape asks for nothing new.
     std::vector<int> pictures() const;
+    // For where one picture is shown at a time: the cursor's place, then so many in the direction of the last move, the nearest
+    // first, and then behind it.
+    std::vector<int> pictures_around(int ahead, int behind) const;
     void each(const std::function<void(Game&)>&);
 
 private:

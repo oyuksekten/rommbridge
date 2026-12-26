@@ -54,7 +54,11 @@ struct Remembered {
 constexpr uint64_t saveEvery = 64ull << 20;  // see Queue
 constexpr int listStep = 5;            // rows, for L1 and R1
 constexpr size_t iconsKept = 16;
-constexpr size_t coversKept = sideMenu ? 24 : 6;  // a PSP shows one at a time, and has little memory for them
+constexpr size_t coversKept = sideMenu ? 24 : 45;
+// A PSP shows one at a time. For a held button it has some more ready, as far as this memory goes; the largest one takes largestCover.
+constexpr size_t coverMemory = sideMenu ? SIZE_MAX : 2 << 20, largestCover = sideMenu ? 0 : 46'132;
+constexpr int coversAhead = 24, coversBehind = 8;
+constexpr size_t coversAsked = sideMenu ? coversKept : 6;  // of the server: only the first ones, because each takes long
 constexpr size_t namesShown = 5;        // of a question that is longer than one page, below its message
 constexpr size_t downloadsShown = 5;    // on a PSP, because each has two lines; one less below a message
 constexpr uint64_t speedSeconds = 10;   // the speed shown is the average of this time
@@ -717,6 +721,11 @@ private:
 
     bool is_due(const PictureFile& picture) const { return picture.again > 0 && seconds_() >= picture.again; }
 
+    bool server_has_to_give(const std::string& cover) const {
+        const auto here = covers_.find(cover);
+        if (here != covers_.end()) return !here->second.saved && is_due(here->second);
+        return !packCover_ || notSaved_.contains(cover);  // else next_saved_cover looks for it on the drive
+    }
     bool next_cover() {
         Rom rom;
         Account account;
@@ -727,12 +736,9 @@ private:
             account = account_now();  // with the path: another server can have the same one
             const std::vector<std::string> near = covers_near();
             drop_far_covers(near);
-            const auto wanted = std::ranges::find_if(near, [&](const std::string& cover) {
-                const auto here = covers_.find(cover);
-                if (here != covers_.end()) return !here->second.saved && is_due(here->second);
-                return !packCover_ || notSaved_.contains(cover);  // else next_saved_cover looks for it on the drive
-            });
-            if (wanted == near.end() || server_is_silent()) return false;
+            const auto last = near.begin() + static_cast<std::ptrdiff_t>(std::min(near.size(), coversAsked));
+            const auto wanted = std::find_if(near.begin(), last, [&](const std::string& cover) { return server_has_to_give(cover); });
+            if (wanted == last || server_is_silent()) return false;
             rom.cover = *wanted;
         }
         // Without an answer the picture stays empty, and isn't asked for again while the cursor is near it, or until
@@ -787,6 +793,8 @@ private:
                 return here == covers_.end() ? !notSaved_.contains(one) : here->second.saved && is_due(here->second);
             });
             if (wanted == near.end()) return false;
+            // The one that the player is at doesn't wait for saved ones after it. Jobs goes on with them meanwhile.
+            if (worker == Worker::Covers && server_has_to_give(near.front()) && !server_is_silent()) return false;
             cover = *wanted;
         }
         const CoverName name = cover_name(cover);
@@ -1266,7 +1274,7 @@ private:
         {
             const std::lock_guard<Lock> guard(lock_);
             if (!copy_.behind || copy_.stage != Copy::Here || open_screen() != Screen::Games || !own_.empty() || !held_.empty() || any_going() ||
-                to_go(items_) > 0 || !std::ranges::all_of(covers_near(), [&](const std::string& cover) { return covers_.contains(cover); }))
+                to_go(items_) > 0 || covers_come())
                 return false;
             changes = copy_.behind;
             account = account_now();
@@ -1881,6 +1889,7 @@ private:
             }
         }
         const std::lock_guard<Lock> guard(lock_);
+        if (!noRoom && !failure && !none) notSaved_.erase(rom.cover);  // the player may be near it
         if (run != coversHalf_.all.run()) return true;
         if (noRoom) coversHalf_.all.no_room();
         else if (failure) coversHalf_.all.cover_failed(*failure, seconds_());
@@ -2263,9 +2272,8 @@ private:
     // The covers to have here, the most urgent first: of the page on top, then of the library.
     std::vector<std::string> covers_near() const {
         std::vector<std::string> covers;
-        const auto add = [&](const std::string& cover) {
-            if (!cover.empty() && covers.size() < coversKept && !std::ranges::contains(covers, cover)) covers.push_back(cover);
-        };
+        size_t bytes = 0;
+        const auto add = [&](const std::string& cover) { add_cover(covers, bytes, cover); };
         if (open_screen() == Screen::Downloads) {
             const Page& page = pages_[static_cast<size_t>(Screen::Downloads)];
             const size_t end = std::min(page.first + rowsShown, page.rows.size());
@@ -2276,19 +2284,36 @@ private:
         }
         if (screen_ == Screen::Game) add(game_.rom.cover);
         if (list_open() && (sideMenu || !asList_.value))
-            for (const int place : games_.pictures()) add(games_.at(place)->rom.cover);
+            for (const int place : sideMenu ? games_.pictures() : games_.pictures_around(coversAhead, coversBehind)) add(games_.at(place)->rom.cover);
         return covers;
+    }
+    // While there is room. bytes: what those before it take, or can take once they are here.
+    void add_cover(std::vector<std::string>& covers, size_t& bytes, const std::string& cover) const {
+        if (cover.empty() || covers.size() >= coversKept || std::ranges::contains(covers, cover)) return;
+        const auto here = covers_.find(cover);
+        const size_t size = here == covers_.end() ? largestCover : here->second.file.size();
+        if (size > coverMemory - std::min(bytes, coverMemory)) return;
+        bytes += size;
+        covers.push_back(cover);
+    }
+    // Whether some of them are still to come that will be asked for by themselves.
+    bool covers_come() const {
+        const std::vector<std::string> near = covers_near();
+        for (size_t i = 0; i < near.size(); ++i)
+            if (!covers_.contains(near[i]) && (i < coversAsked || !notSaved_.contains(near[i]))) return true;
+        return false;
     }
     // These, and as long as there is room those that are here of the games around the cursor: the other view needs them.
     std::vector<std::string> covers_kept(std::vector<std::string> covers) const {
         if (!list_open()) return covers;
+        size_t bytes = 0;
+        for (const std::string& cover : covers)
+            if (const auto here = covers_.find(cover); here != covers_.end()) bytes += here->second.file.size();
+            else bytes += largestCover;
         const int most = static_cast<int>(coversKept);
         for (int away = 1; away <= most; ++away)
-            for (const int place : {games_.cursor() - away, games_.cursor() + away}) {
-                const Game* game = covers.size() < coversKept ? games_.at(place) : nullptr;
-                if (game && covers_.contains(game->rom.cover) && !std::ranges::contains(covers, game->rom.cover))
-                    covers.push_back(game->rom.cover);
-            }
+            for (const int place : {games_.cursor() - away, games_.cursor() + away})
+                if (const Game* game = games_.at(place); game && covers_.contains(game->rom.cover)) add_cover(covers, bytes, game->rom.cover);
         return covers;
     }
     void drop_far_covers(const std::vector<std::string>& near) {

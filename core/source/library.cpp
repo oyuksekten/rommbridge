@@ -311,6 +311,18 @@ std::vector<int> GameList::pictures() const {
     return places;
 }
 
+std::vector<int> GameList::pictures_around(int ahead, int behind) const {
+    std::vector<int> places;
+    const auto add = [&](int place) {
+        if (at(place)) places.push_back(place);
+    };
+    const int forward = forward_ ? 1 : -1;
+    add(cursor_);
+    for (int i = 1; i <= ahead; ++i) add(cursor_ + forward * i);
+    for (int i = 1; i <= behind; ++i) add(cursor_ - forward * i);
+    return places;
+}
+
 void GameList::each(const std::function<void(Game&)>& change) {
     for (auto& [first, part] : parts_)
         for (std::optional<Game>& game : part.games)
