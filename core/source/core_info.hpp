@@ -16,10 +16,11 @@ struct CoreInfo {
 };
 CoreInfo read_core_info(std::string_view text);
 
-// Each file is read once while the app runs. Only for the Jobs thread.
+// Each file that says what its core takes is read once while the app runs. Only for the Jobs thread.
 class CoreInfos {
 public:
-    // retroArch: its folder. core: as in its file's name. Nothing without an info file; that is looked for again the next time.
+    // retroArch: its folder. core: as in its file's name. Nothing when no info file says what it takes; that is
+    // looked at again the next time.
     const CoreInfo* of(Files&, const std::string& retroArch, const std::string& core);
 
 private:

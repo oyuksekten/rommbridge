@@ -27,7 +27,7 @@ constexpr Own ownPrograms[] = {
 };
 constexpr std::string_view retro = "RetroArch", coreId = "core ";
 
-// For cores without an info file.
+// For cores without an info file, or whose file is damaged.
 struct KnownCore {
     std::string_view core, name, endings, databases;
 };
@@ -180,19 +180,17 @@ Installs look_for_programs(Files& files, CoreInfos& infos, std::string_view firs
             found.cores = true;
             const std::string core = core_of(name), small = lower(core), id = std::string(coreId) + small;
             if (core.empty() || found.has(id)) continue;
-            std::string shown;
+            const CoreInfo* const info = infos.of(files, folder, core);
+            const auto known = std::ranges::find(knownCores, small, &KnownCore::core);
+            const bool isKnown = known != std::end(knownCores);
+            if (!info && !isKnown) continue;
             Takes takes;
-            if (const CoreInfo* const info = infos.of(files, folder, core)) {
-                shown = info->name;
-                takes = {.endings = info->endings, .databases = info->databases};
-            } else {
-                const auto known = std::ranges::find(knownCores, small, &KnownCore::core);
-                if (known == std::end(knownCores)) continue;
-                shown = known->name;
-                takes = {.endings = known->endings, .databases = known->databases};
-            }
-            add({id, std::string(retro) + ": " + (shown.empty() ? core : shown), StartKind::RetroArch, folder + "/cores/" + name,
-                 folder + "/EBOOT.PBP", has_word(riskyCores, small)},
+            if (isKnown) takes = {.endings = known->endings, .databases = known->databases};
+            if (info) takes.endings = info->endings;
+            if (info && !info->databases.empty()) takes.databases = info->databases;
+            const std::string_view shown = info && !info->name.empty() ? info->name : isKnown ? known->name : core;
+            add({id, std::string(retro) + ": " + std::string(shown), StartKind::RetroArch, folder + "/cores/" + name, folder + "/EBOOT.PBP",
+                 has_word(riskyCores, small)},
                 takes);
         }
     };

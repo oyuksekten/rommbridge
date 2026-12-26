@@ -12,6 +12,7 @@ namespace {
 constexpr size_t readAtOnce = 4 << 10, largestInfo = 64 << 10;
 
 // Of a line such as: corename = "gpSP". Null when it is another line. The value can have no quotes.
+// One whose last quote is missing was cut off.
 std::string* value_of(CoreInfo& info, std::string_view line, std::string_view& value) {
     const auto trim = [](std::string_view text) {
         const size_t start = text.find_first_not_of(" \t\r");
@@ -20,7 +21,11 @@ std::string* value_of(CoreInfo& info, std::string_view line, std::string_view& v
     const auto [key, rest] = split(line, '=');
     if (!rest) return nullptr;
     value = trim(*rest);
-    if (value.starts_with('"')) value = split(value.substr(1), '"').first;
+    if (value.starts_with('"')) {
+        const auto [inside, after] = split(value.substr(1), '"');
+        if (!after) return nullptr;
+        value = inside;
+    }
     const std::string_view name = trim(key);
     return name == "corename" ? &info.name : name == "supported_extensions" ? &info.endings : name == "database" ? &info.databases : nullptr;
 }
@@ -54,7 +59,9 @@ const CoreInfo* CoreInfos::of(Files& files, const std::string& retroArch, const 
         const CoreInfo info = read_core_info(std::string_view(text).substr(0, text.rfind('\n') + 1));
         if (!info.name.empty() && !info.endings.empty() && !info.databases.empty()) break;
     }
-    return &read_.emplace(path, read_core_info(text)).first->second;
+    CoreInfo info = read_core_info(text);
+    if (info.endings.empty()) return nullptr;
+    return &read_.emplace(path, std::move(info)).first->second;
 }
 
 }  // namespace rb

@@ -286,6 +286,31 @@ TEST(cores_without_an_info_file) {
     CHECK((names(psp.programs("genesis", "ms0:/ROMs/x/Alpha.bin").programs) == std::vector<std::string>{"RetroArch: PicoDrive"}));
 }
 
+// What a copy that was cut off leaves. Then it is as if there were none, or as if the lines that are missing were ours.
+TEST(cores_with_a_broken_info_file) {
+    const std::string folder = "ms0:/PSP/GAME/CAT_EMULATORS/retroarch/info/";
+    for (const std::string text : {"", "# Software Information\n", "supported_extensions = \"sm", "supported_extensions = \"smc|fig|sfc\"\ncorename = \"Snes9x 2"}) {
+        Psp psp;
+        psp.put("ms0:/ROMs/snes/Alpha.sfc");
+        psp.core("snes9x2005", "Snes9x 2005", "smc|fig|sfc");
+        psp.put(folder + "snes9x2005_libretro.info", text);
+        CHECK((names(psp.programs("snes", "ms0:/ROMs/snes/Alpha.sfc").programs) == std::vector<std::string>{"RetroArch: Snes9x 2005"}));
+    }
+    Psp psp;
+    psp.put("ms0:/ROMs/genesis/Alpha.bin");
+    psp.core("picodrive", "PicoDrive", "");
+    psp.put(folder + "picodrive_libretro.info", "supported_extensions = \"bin|md\"\ncorename = \"PicoDrive\"\n");
+    CHECK(psp.programs("genesis", "ms0:/ROMs/genesis/Alpha.bin").programs.size() == 1);
+    // Another core is only known by its file. That is looked at again.
+    psp.put("ms0:/ROMs/gamegear/Alpha.gg");
+    psp.core("gearsystem", "Gearsystem", "sms|gg");
+    const std::string whole = psp.files.files[folder + "gearsystem_libretro.info"].data;
+    psp.put(folder + "gearsystem_libretro.info", "");
+    CHECK(psp.programs("gamegear", "ms0:/ROMs/gamegear/Alpha.gg").programs.empty());
+    psp.put(folder + "gearsystem_libretro.info", whole);
+    CHECK(psp.programs("gamegear", "ms0:/ROMs/gamegear/Alpha.gg").programs.size() == 1);
+}
+
 // The same core on both drives is one row: the one beside the game.
 TEST(a_core_on_both_drives) {
     Psp psp;
