@@ -1,4 +1,4 @@
-// Controller layout, frame callback and exit adapted from ps5-native-app-boilerplate 1b8dc01,
+// Controller layout and frame callback adapted from ps5-native-app-boilerplate 1b8dc01,
 // examples/self-update/src/main.cpp (Copyright (C) 2026 BlackBearReloaded, GPL-3.0-or-later).
 #include "buttons.hpp"
 #include "canvas.hpp"
@@ -25,8 +25,6 @@ static_assert(sizeof(PadSample) == 120);
 
 extern "C" {
 uint64_t sceKernelGetProcessTime(void);
-int sceKernelUsleep(uint32_t);
-int sceSystemServiceLoadExec(const char*, const char**);
 int sceUserServiceInitialize(const void*);
 int sceUserServiceGetInitialUser(int*);
 int scePadInit(void);
@@ -46,7 +44,11 @@ struct Frame {
     }
 };
 
+#ifdef RB_PS_VERSION_ONLY
+constinit Screens screens(true, false);
+#else
 constinit Screens screens(true);
+#endif
 constinit rb::tv::Browser browser;
 constinit rb::tv::Session session;
 rb::tv::Request job;
@@ -55,11 +57,6 @@ Buttons buttons;
 const char* last = "None yet";
 int pad = -1;
 uint64_t nextTry = 0;
-
-[[noreturn]] void close_app() {
-    sceSystemServiceLoadExec("exit", nullptr);
-    for (;;) sceKernelUsleep(1'000'000);
-}
 
 // The frame callback primes both buffers, then alternates them. A third draw
 // covers a change while the second buffer is primed and then reused.
@@ -88,7 +85,7 @@ void poll(uint64_t now) {
             last = button->name;
             if (browser.active()) browser.press(button->key);
             else if (button->key == Key::Triangle && browser.start(screens)) continue;
-            else if (screens.press(button->key)) close_app();
+            else screens.press(button->key);
         }
     }
 }

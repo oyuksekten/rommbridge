@@ -1,5 +1,22 @@
 #include "ps_session_fixture.hpp"
 
+TEST(native_tv_version_check_without_pairing) {
+    fixture = {};
+    rb::preview::Screens screens(true, false);
+    for (auto k : {Button::Circle, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Cross})
+        screens.press(k);
+    enter_address(screens, host());
+    screens.press(Button::Options);
+    rb::preview::ServerAddress server;
+    CHECK(screens.take_check(server));
+    screens.checked(rb::preview::heartbeat(server));
+    CHECK(screens.check().state == rb::preview::CheckState::Ready && !screens.can_pair());
+    rb::tv::Browser browser;
+    rb::tv::Request job;
+    CHECK(!browser.start(screens) && !browser.take(job, 100));
+    CHECK(fixture.sends == 1);
+}
+
 TEST(native_tv_pair_browse_and_disconnect) {
     Trip t;
     t.pair();

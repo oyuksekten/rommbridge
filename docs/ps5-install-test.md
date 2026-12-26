@@ -2,9 +2,21 @@
 
 ## Standalone preview
 
+**Hardware testing paused after a system error.** Version `01.000.007` reached the PS4 and PS5
+tiles and the controller worked. The PS button did not open the system UI inside the app. The test
+ended with CE-108262-9 on Circle exit. The PS button worked again on the console Home screen.
+The only new capture found was the system error. [PlayStation Support](https://www.playstation.com/en-ca/support/error-codes/ps5/ce-108262-9/)
+lists system software or application data read errors. The code does not identify which operation failed.
+
+The standalone preview now uses Circle for navigation only. The build checks that the app has no
+`sceSystemServiceLoadExec` import. The startup notification was removed while preserving renderer
+errors. The navigation change cannot establish why system controls were unavailable. Keep the
+diagnostics on the PC until there is a reliable way to leave the foreground app even if the PS button
+does not respond. The PC tests cannot exercise that system behaviour.
+
 Build with `bash ps5/build.sh standalone` from Git Bash. The output is `out/ps5/RomMBridgeStandalone.pkg`.
 The default build and `all` still make the three earlier test programs below. The two packages share the test title ID
-`PPSA97512` and content ID. The preview uses version `01.000.006` and the name **RomMBridge preview**.
+`PPSA97512` and content ID. The preview uses version `01.000.010` and the name **RomMBridge preview**.
 Installing it targets the existing test tile.
 
 ### Launch investigation
@@ -21,17 +33,19 @@ still uses `sceRandomGetRandomNumber`. The same launch message appeared on `01.0
 bytes matched that build too. Removing the WebKit import was insufficient to restore launch.
 The earlier helper crash in `f4609ab` involved a separate startup path.
 
-### Offline launch test
+### PC diagnostic builds
 
-Run `bash ps5/build.sh offline` to build `out/ps5/RomMBridgeOffline.pkg` (version `01.000.007`,
-**RomMBridge offline test**). This uses the same test tile. Stop if the installer asks to delete anything.
-The first diagnostic package was built separately from `759ac76` with the same two requests stubbed out.
+| Build command | Output under `out/ps5/` | Purpose |
+| --- | --- | --- |
+| `bash ps5/build.sh offline` | `RomMBridgeOffline.pkg` (01.000.008) | Shared screens with both requests stubbed out |
+| `bash ps5/build.sh check` | `RomMBridgeCheck.pkg` (01.000.009) | Adds the HTTPS version check and JSON parser, without pairing |
 
-The screen, controller and worker loop stay in place. The version check reports an unavailable connection
-and pairing returns offline. No account or network is needed. The build checks that only the six runtime,
-display and input libraries shared with the working starter are required. Check for PS4 and PS5 tiles,
-then try Cross and Circle. A successful launch would narrow the investigation to differences in the
-connected build, including its linked libraries and size. It would not identify a specific library.
+The original offline diagnostic (01.000.007) was prepared from `759ac76` with the network calls
+disabled. That launch established that the shared screens can run on hardware. The linked libraries
+and executable size differ from the connected build, so the specific cause of the earlier launch
+failures is still open. The offline build checks for dependencies outside the six libraries used
+by that diagnostic. The HTTPS test checks for the HTTP, TLS and network libraries and rejects the
+pairing library dependency. Neither diagnostic includes the real pairing client.
 
 ### Preview behaviour
 
@@ -106,7 +120,7 @@ The current font substitutes a question mark for characters outside printable AS
   `bash /work/tests/ps_preview_frames.sh`. It draws 20 PNGs with the same layout, glyphs and colour conversion as
   the package. The clock, button names and server results are examples. This checks drawing bounds on a PC.
 
-### Console checks still open
+### Console checks deferred pending a reliable exit path
 
 1. With the helper stopped, opening the preview should go straight to the PS4 and PS5 tiles. Open a console with Cross.
 2. Try the touch pad for list or covers, R3 for sort, L1/R1 for a page and L2/R2 for a letter.
@@ -121,8 +135,8 @@ The current font substitutes a question mark for characters outside printable AS
    certificate. Check the timeout and redirect behaviour. The PC tests cannot verify the native API or TLS settings.
 7. Once HTTPS behaviour is confirmed, use a test account to check pairing, cancellation, browsing and
    disconnect. Check that RomM revoked the token. Do not share a live QR screenshot or pairing code.
-8. Circle from the Home tile grid opens the menu, then Circle with Home focused closes the app. Reopen it three times.
-   The queue and Installed should start empty. Check a return from the system menu with Circle held.
+8. From Home, press Circle twice and check that the selected tile stays focused. Check a return from
+   the system menu with Circle held. Verify the queue and Installed are empty after a normal relaunch.
 
 These checks cannot establish the cause of the earlier crash or verify the workaround in `f4609ab`.
 Background work and actual downloads remain separate from this preview.

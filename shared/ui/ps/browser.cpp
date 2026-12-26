@@ -6,7 +6,7 @@ using Button = preview::Key;
 
 bool Browser::start(const preview::Screens& screens) {
     if (active_ || screens.page() != preview::Page::Settings || screens.in_menu() || screens.row() ||
-        screens.card() != preview::Card::None || screens.check().state != preview::CheckState::Ready) return false;
+        screens.card() != preview::Card::None || !screens.can_pair()) return false;
     *this = {};
     active_ = true;
     panel_.title = "Pair with RomM";

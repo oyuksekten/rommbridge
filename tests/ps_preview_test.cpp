@@ -8,7 +8,7 @@ using namespace rb::preview;
 
 namespace {
 void press(Screens& s, std::initializer_list<Key> keys) {
-    for (Key key : keys) CHECK(!s.press(key));
+    for (Key key : keys) s.press(key);
 }
 }
 
@@ -20,7 +20,11 @@ TEST(home_tiles_and_controller_back) {
     press(s, {Key::Circle, Key::Circle});
     CHECK(s.page() == Page::Home && s.row() == 1);
     s.press(Key::Circle);
-    CHECK(s.in_menu() && s.press(Key::Circle));
+    CHECK(s.in_menu());
+    s.press(Key::Circle);
+    CHECK(!s.in_menu() && s.page() == Page::Home && s.row() == 1);
+    press(s, {Key::Circle, Key::Down, Key::Circle, Key::Cross});
+    CHECK(s.page() == Page::Library && s.console() == 1);
 }
 
 TEST(ps4_only_offers_ps4_samples) {
@@ -143,7 +147,7 @@ TEST(repeated_input_keeps_focus_in_bounds) {
     uint32_t state = 12345;
     for (int i = 0; i < 50000; ++i) {
         state = state * 1664525u + 1013904223u;
-        if (s.press(static_cast<Key>(state >> 28))) s = Screens(true);
+        s.press(static_cast<Key>(state >> 28));
         if (i % 10 == 0) s.advance(1);
         CHECK(s.menu_row() >= 0 && s.menu_row() < 4);
         CHECK(s.row() >= 0 && (s.rows() ? s.row() < s.rows() : !s.row()));

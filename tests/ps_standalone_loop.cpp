@@ -15,8 +15,6 @@ unsigned seconds = 100;
 
 extern "C" {
 uint64_t sceKernelGetProcessTime() { return uint64_t(seconds) * 1000000; }
-int sceKernelUsleep(uint32_t) { std::abort(); }
-int sceSystemServiceLoadExec(const char*, const char**) { std::abort(); }
 int sceUserServiceInitialize(const void*) { return 0; }
 int sceUserServiceGetInitialUser(int* player) { *player = 1; return 0; }
 int scePadInit() { return 0; }
@@ -67,6 +65,13 @@ void Canvas::rectangle(int x, int y, int w, int h, Color color) {
         std::fprintf(stderr, "Timed out waiting for %s\n", name);
         std::exit(1);
     };
+    // Exercise the sequence that used to request a process exit. The same Home
+    // tiles must return and the next Settings trip must still accept input.
+    std::memcpy(expected, pixels, sizeof pixels);
+    press(Button::Circle);
+    CHECK(std::memcmp(expected, pixels, sizeof pixels) != 0);
+    press(Button::Circle);
+    CHECK(std::memcmp(expected, pixels, sizeof pixels) == 0);
     for (auto k : {Button::Circle, Button::Down, Button::Down, Button::Down, Button::Cross, Button::Cross}) press(k);
     int at = 10;
     for (char c : host()) {

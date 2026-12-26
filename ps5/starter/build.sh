@@ -20,7 +20,7 @@ case "${1:-starter}" in
         files=(ps5/starter/{main,ask,mark}.cpp ps5/starter/{ask,mark,pictures}.hpp ps5/shared.hpp ps5/launcher/starter_mark.h
                core/install/local_socket.hpp)
         ;;
-    standalone | offline)
+    standalone | offline | check)
         name=RomMBridgeStandalone
         folder=ps5/standalone
         files=(ps5/standalone/{main.cpp,buttons.hpp,canvas.hpp,heartbeat.hpp,session.hpp}
@@ -29,6 +29,9 @@ case "${1:-starter}" in
         if [ "$1" = offline ]; then
             name=RomMBridgeOffline
             files+=(ps5/standalone/offline.cpp)
+        elif [ "$1" = check ]; then
+            name=RomMBridgeCheck
+            files+=(ps5/standalone/{heartbeat,offline}.cpp)
         else
             files+=(ps5/standalone/{heartbeat,session}.cpp)
         fi
@@ -41,7 +44,7 @@ for file in "${files[@]}"; do
 done
 printf '#pragma once\n#define RB_VERSION "%s"\n' "$VERSION" > "src/$folder/version.hpp"
 
-if [ "$name" = RomMBridgeStandalone ]; then
+if [ "$name" = RomMBridgeStandalone ] || [ "$name" = RomMBridgeCheck ]; then
     # A single worker parses JSON. Native libc lacks the optional locale and thread-local facilities.
     # The SDK finds arc4random in WebKit, which native apps don't load. Use json-c's
     # portable hash seed path. Pairing still gets its identifier from sceRandomGetRandomNumber.
@@ -59,6 +62,12 @@ if [ "$name" = RomMBridgeStandalone ]; then
 fi
 if [ "$folder" = ps5/standalone ]; then
     export APP_DEFINITIONS=NDEBUG
+    if [ "$name" = RomMBridgeCheck ]; then
+        export APP_DEFINITIONS="NDEBUG RB_PS_VERSION_ONLY"
+    fi
+    # The pinned renderer sends a startup notification unconditionally. Keep error notifications.
+    grep -Fq 'notify(ready_message);' src/demo_renderer.cpp
+    sed -i 's/notify(ready_message);/(void)ready_message;/' src/demo_renderer.cpp
     python3 "$repo/$folder/make-fonts.py" "$repo/shared/fonts" "src/$folder/fonts.hpp"
 else
     mkdir -p ~/.fonts
@@ -71,22 +80,29 @@ sed 's/width="320" height="176" viewBox="0 0 320 176"/width="512" height="512" v
 rsvg-convert -w 512 -h 512 -b '#11151B' /tmp/icon.svg -o sce_sys/icon0.png
 # The boilerplate wants a version of one digit first, installed games have two: ours goes into the finished folder.
 param="$repo/$folder/param.json"
-if [ "$name" = RomMBridgeOffline ]; then
-    python3 - "$param" > /tmp/offline-param.json <<'PY'
+if [ "$name" = RomMBridgeOffline ] || [ "$name" = RomMBridgeCheck ]; then
+    python3 - "$param" "$name" > /tmp/test-param.json <<'PY'
 import json, sys
 with open(sys.argv[1]) as source:
     param = json.load(source)
-param["localizedParameters"]["en-US"]["titleName"] = "RomMBridge offline test"
-param["contentVersion"] = "01.000.007"
+offline = sys.argv[2] == "RomMBridgeOffline"
+param["localizedParameters"]["en-US"]["titleName"] = "RomMBridge offline test" if offline else "RomMBridge HTTPS test"
+param["contentVersion"] = "01.000.008" if offline else "01.000.009"
 print(json.dumps(param, indent=2))
 PY
-    param=/tmp/offline-param.json
+    param=/tmp/test-param.json
 fi
 sed 's/"contentVersion": "0/"contentVersion": "/' "$param" > sce_sys/param.json
 
 APP_ASSETS= APP_INCLUDE_PATHS="src src/shared/qrcodegen" USE_CCACHE=0 BUILD_JOBS=4 bash tools/build.sh > /tmp/build.log 2>&1 || { cat /tmp/build.log; exit 1; }
 if grep -E 'src/(ps5|core|shared)/.*warning:' /tmp/build.log; then exit 1; fi
 if [ "$folder" = ps5/standalone ]; then
+    # Circle only navigates. Closing the app belongs to the system menu.
+    nm -D -u build/llvm-pie.elf > /tmp/app-undefined.txt
+    if grep -F 'sceSystemServiceLoadExec' /tmp/app-undefined.txt; then
+        echo 'Unexpected process exit request in standalone app' >&2
+        exit 1
+    fi
     # Check the final executable, including imports pulled in by static archives.
     readelf -W -d build/eboot.elf > /tmp/app-dynamic.txt
     grep -Fq 'libkernel.prx' /tmp/app-dynamic.txt || { echo 'Cannot read native imports' >&2; exit 1; }
@@ -100,6 +116,15 @@ if [ "$name" = RomMBridgeOffline ]; then
     awk '/NEEDED/ { print $NF }' /tmp/app-dynamic.txt > /tmp/offline-imports.txt
     if grep -Ev '^\[(libkernel|libSce(LibcInternal|Pad|SystemService|UserService|VideoOut))\.prx\]$' /tmp/offline-imports.txt; then
         echo 'Unexpected dependency in the offline launch test' >&2
+        exit 1
+    fi
+fi
+if [ "$name" = RomMBridgeCheck ]; then
+    for lib in libSceHttp2 libSceNet libSceSsl; do
+        grep -Fq "[$lib.prx]" /tmp/app-dynamic.txt || { echo "Missing $lib" >&2; exit 1; }
+    done
+    if grep -F 'libSceRandom.prx' /tmp/app-dynamic.txt; then
+        echo 'Unexpected pairing dependency in the HTTPS test' >&2
         exit 1
     fi
 fi

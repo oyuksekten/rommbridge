@@ -359,7 +359,9 @@ class ScreenPainter : private TvControls<Canvas> {
             case CheckState::Idle: note = "Check the server version over HTTPS. No account is needed."; color = quiet; break;
             case CheckState::Queued:
             case CheckState::Checking: note = "Checking the server over HTTPS..."; color = mint; break;
-            case CheckState::Ready: note = format("RomM %s is compatible. Press Triangle to pair.", result.version);
+            case CheckState::Ready:
+                note = s.can_pair() ? format("RomM %s is compatible. Press Triangle to pair.", result.version)
+                                    : format("Connected to RomM %s. Version check passed.", result.version);
                 color = mint; break;
             case CheckState::TooOld: note = "This server needs RomM 5.5.2 or newer."; break;
             case CheckState::Redirect: note = "The server redirected the request. Enter the final HTTPS address."; break;
@@ -369,7 +371,8 @@ class ScreenPainter : private TvControls<Canvas> {
             case CheckState::Unavailable: note = "Could not start the connection check."; break;
             case CheckState::Failed: note = "HTTPS failed. Check the address, network and server certificate."; break;
         }
-        if (result.state == CheckState::Ready && c.measure(small, note) > width) note = "RomM is compatible. Press Triangle to pair.";
+        if (result.state == CheckState::Ready && c.measure(small, note) > width)
+            note = s.can_pair() ? "RomM is compatible. Press Triangle to pair." : "RomM version check passed.";
         text(left, 213, note, small, color);
         row(302, "Download method", method_name(s.method()), 1);
         if (s.rows() == 3) row(370, "Keep the package after installation", s.keep() ? "Yes" : "No", 2);
@@ -433,7 +436,7 @@ class ScreenPainter : private TvControls<Canvas> {
         } else if (s.card() != Card::None) {
             hint("O", "Back"); hint("X", "Choose");
         } else if (s.in_menu()) {
-            hint("O", s.page() == Page::Home && !s.menu_row() ? "Close" : "Home");
+            hint("O", s.page() == Page::Home ? "Back" : "Home");
             hint("X", "Open");
         } else if (s.details() >= 0) {
             hint("O", "Back");
@@ -463,7 +466,7 @@ class ScreenPainter : private TvControls<Canvas> {
                     if (s.row()) hint("X", "Change");
                     else if (!s.checking()) {
                         hint("X", "Edit server");
-                        if (s.check().state == CheckState::Ready) hint("T", "Pair with RomM");
+                        if (s.can_pair()) hint("T", "Pair with RomM");
                     }
                     break;
                 case Page::Downloads:

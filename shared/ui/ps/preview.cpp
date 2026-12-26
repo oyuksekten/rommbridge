@@ -186,7 +186,7 @@ void Screens::edit_server(Key key) {
     else if (key == Key::Down && at < 30) at += 10;
 }
 
-bool Screens::press(Key key) {
+void Screens::press(Key key) {
     if (card_ == Card::Server) edit_server(key);
     else if (card_ == Card::Search) search(key);
     else if (card_ != Card::None) action(key);
@@ -197,7 +197,6 @@ bool Screens::press(Key key) {
         open(Page::Downloads);
     } else if (menu_) {
         if (key == Key::Circle) {
-            if (page_ == Page::Home && menuRow_ == 0) return true;
             open(Page::Home);
         } else if (key == Key::Down && menuRow_ < 3) ++menuRow_;
         else if (key == Key::Up && menuRow_) --menuRow_;
@@ -237,7 +236,7 @@ bool Screens::press(Key key) {
             std::reverse(results_, results_ + matches_);
             if (matches_) row_ = matches_ - 1 - row_;
         }
-        if (!matches_) return false;
+        if (!matches_) return;
         if (key == Key::Left && row_ % cols) --row_;
         if (key == Key::Right && row_ % cols != cols - 1 && row_ + 1 < matches_) ++row_;
         if (key == Key::Up && row_ >= cols) row_ -= cols;
@@ -291,7 +290,6 @@ bool Screens::press(Key key) {
             field_ = 0;
         }
     }
-    return false;
 }
 
 }  // namespace rb::preview

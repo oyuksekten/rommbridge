@@ -56,8 +56,8 @@ struct Choice {
 
 class Screens {
 public:
-    constexpr explicit Screens(bool ps5) : consoles_(ps5 ? 2 : 1) {}
-    bool press(Key key);  // true to close
+    constexpr explicit Screens(bool ps5, bool pairing = true) : consoles_(ps5 ? 2 : 1), pairing_(pairing) {}
+    void press(Key key);
     void advance(unsigned seconds);
     Page page() const { return page_; }
     bool in_menu() const { return menu_; }
@@ -89,6 +89,7 @@ public:
     const ServerEditor& editor() const { return editor_; }
     const ServerAddress& server() const { return server_; }
     const CheckResult& check() const { return check_; }
+    bool can_pair() const { return pairing_ && check_.state == CheckState::Ready; }
     bool checking() const { return check_.state == CheckState::Queued || check_.state == CheckState::Checking; }
     bool take_check(ServerAddress& target);
     void checked(CheckResult result);
@@ -112,6 +113,7 @@ private:
     int consoles_, console_ = 0;
     Page page_ = Page::Home;
     int menuRow_ = 0, row_ = 0, details_ = -1, field_ = 0;
+    bool pairing_;
     bool menu_ = false, list_ = false, reverse_ = false, all_ = false;
     Card card_ = Card::None;
     int option_ = 0;
