@@ -2,7 +2,6 @@
 // also for the PS4 and PS5, whose system comes from FreeBSD.
 #include "rb/stream_server.hpp"
 
-#include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -20,6 +19,7 @@
 #include <utility>
 
 #include "../source/text.hpp"
+#include "local_socket.hpp"
 
 namespace rb {
 namespace {
@@ -39,29 +39,13 @@ constexpr auto quietTime = 400ms;
 // What the system may hold of a connection's bytes. Nothing else is buffered: a fetch waits until its bytes are sent.
 constexpr int sendBuffer = 256 << 10;
 
-// Without these, sending to a client that has gone would end the program with SIGPIPE. No flags for send and recv on consoles:
-// OpenOrbis has Linux's values for them, and the PS4 takes its MSG_DONTWAIT for "wait for all".
-#ifdef __FreeBSD__
-constexpr int sendFlags = 0;
-constexpr int noSignalOption = 0x0800;  // SO_NOSIGPIPE, which OpenOrbis doesn't have
-#else
-constexpr int sendFlags = MSG_NOSIGNAL;
-#endif
-
 bool prepare(int socket) {
     const int on = 1;
-#ifdef __FreeBSD__
-    if (setsockopt(socket, SOL_SOCKET, noSignalOption, &on, sizeof on) != 0) return false;
-#endif
+    if (!without_signals(socket)) return false;
     // Otherwise the last bytes of an answer wait until the client has confirmed those before.
     setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
     setsockopt(socket, SOL_SOCKET, SO_SNDBUF, &sendBuffer, sizeof sendBuffer);
     return fcntl(socket, F_SETFL, O_NONBLOCK) == 0;
-}
-
-bool ready(int socket, short events, int milliseconds) {
-    pollfd wait{socket, events, 0};
-    return poll(&wait, 1, milliseconds) > 0;
 }
 
 bool really_wait(std::chrono::milliseconds time, const std::atomic<bool>& stop) {
@@ -473,31 +457,16 @@ StreamServer::~StreamServer() {
 
 bool StreamServer::start() {
     if (impl_->listener >= 0) return true;
-    const int listener = socket(AF_INET, SOCK_STREAM, 0);
-    if (listener < 0) return false;
-    // Only for the connections of a server before this one, which the system remembers for a while: a port in use stays taken.
-    const int on = 1;
-    setsockopt(listener, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_port = htons(impl_->port);
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t size = sizeof address;
-    // Not blocking: a client may be gone again between poll and accept.
-    if (bind(listener, reinterpret_cast<sockaddr*>(&address), size) != 0 || listen(listener, 16) != 0 ||
-        getsockname(listener, reinterpret_cast<sockaddr*>(&address), &size) != 0 || fcntl(listener, F_SETFL, O_NONBLOCK) != 0) {
-        close(listener);
-        return false;
-    }
-    impl_->listener = listener;
+    uint16_t port = impl_->port;
+    impl_->listener = listen_here(port);
+    if (impl_->listener < 0) return false;
     try {
         impl_->watcher = std::thread([impl = impl_.get()] { impl->watch(); });
     } catch (...) {
-        impl_->listener = -1;
-        close(listener);
+        close(std::exchange(impl_->listener, -1));
         return false;
     }
-    impl_->port = ntohs(address.sin_port);
+    impl_->port = port;
     return true;
 }
 

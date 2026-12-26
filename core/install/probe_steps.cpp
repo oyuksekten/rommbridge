@@ -1,27 +1,23 @@
-// Plain BSD files and sockets, as in stream_server.cpp. What fails is said in fixed words, never with an address in them.
+// Plain BSD files. What fails is said in fixed words, never with an address in them.
 #include "rb/probe_steps.hpp"
 
-#include <arpa/inet.h>
 #include <fcntl.h>
 #include <json-c/json.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <cerrno>
-#include <charconv>
 #include <cstdio>
 #include <mutex>
 #include <new>
 #include <set>
-#include <thread>
 #include <utility>
 
 #include "../source/text.hpp"
+#include "encoded.hpp"
 #include "rb/url.hpp"
+#include "write_all.hpp"
 
 namespace rb {
 namespace {
@@ -123,30 +119,6 @@ std::string shown(std::string_view word) {
     constexpr size_t longestName = 14;  // of those there are
     const auto plain = [](char c) { return (c >= 'a' && c <= 'z') || c == '_'; };
     return !word.empty() && word.size() <= longestName && std::all_of(word.begin(), word.end(), plain) ? " \"" + std::string(word) + "\"" : "";
-}
-
-// The character at a place of a text, which can be percent-encoded or be written with one of JSON's backslashes, and how many bytes
-// it takes there.
-std::pair<char, size_t> character_at(std::string_view text, size_t at) {
-    const auto hex = [&](size_t from, size_t digits) -> std::optional<unsigned> {
-        if (text.size() < from + digits) return {};
-        unsigned value = 0;
-        const char* const first = text.data() + from;
-        const auto [end, error] = std::from_chars(first, first + digits, value, 16);
-        if (error != std::errc() || end != first + digits) return {};
-        return value;
-    };
-    if (text[at] == '%') {
-        if (const auto value = hex(at + 1, 2)) return {static_cast<char>(*value), 3};
-    }
-    if (text[at] == '\\' && at + 1 < text.size()) {
-        const char next = text[at + 1];
-        if (next == '/' || next == '\\' || next == '"') return {next, 2};
-        if (next == 'u') {
-            if (const auto value = hex(at + 2, 4); value && *value < 0x80) return {static_cast<char>(*value), 6};
-        }
-    }
-    return {text[at], 1};
 }
 
 bool is_file_name(std::string_view name) {
@@ -263,21 +235,6 @@ std::string read_step(json_object* json, const std::set<std::string>& allowed, c
 }
 
 // Files
-
-// How many bytes were written: fewer after an error, which is in errno.
-size_t write_all(int file, const char* data, size_t size) {
-    size_t done = 0;
-    while (done < size) {
-        const ssize_t written = write(file, data + done, size - done);
-        if (written > 0) {
-            done += static_cast<size_t>(written);
-        } else if (written == 0 || errno != EINTR) {
-            if (written == 0) errno = ENOSPC;
-            break;
-        }
-    }
-    return done;
-}
 
 struct File {
     explicit File(int number) : number(number) {}
@@ -907,235 +864,5 @@ std::optional<ProbePlan> read_steps(std::string_view text, std::string& why) {
 }
 
 bool run_steps(const ProbePlan& plan, const ProbeTools& tools) { return Run(tools).all(plan); }
-
-ProbeLog::ProbeLog(std::string path, const std::vector<std::string>& secrets, Clock now, std::function<uint64_t()> freeMemory)
-    : path_(std::move(path)), now_(std::move(now)), freeMemory_(std::move(freeMemory)) {
-    for (const std::string& each : secrets) hide(each);
-}
-
-ProbeLog::~ProbeLog() {
-    if (file_ >= 0) close(file_);
-}
-
-void ProbeLog::hide(std::string_view secret) {
-    const auto add = [this](std::string text) {
-        if (!text.empty() && std::find(secrets_.begin(), secrets_.end(), text) == secrets_.end()) secrets_.push_back(std::move(text));
-    };
-    // A file typed by hand ends with a line end.
-    secret.remove_prefix(std::min(secret.find_first_not_of(" \t\r\n"), secret.size()));
-    secret = secret.substr(0, secret.find_last_not_of(" \t\r\n") + 1);
-    const bool address = secret.find("://") != secret.npos;
-    if (address || secret.find_first_of("/?#@") == secret.npos) {
-        // "https://romm.example.com:443", of which only the name is secret.
-        const std::string origin = origin_of(address ? std::string(secret) : "http://" + std::string(secret));
-        if (!origin.empty()) {
-            const size_t start = origin.find("://") + 3;
-            std::string host = origin.substr(start, origin.rfind(':') - start);
-            if (host.front() == '[') host = host.substr(1, host.size() - 2);
-            add(std::move(host));
-            if (address) return;
-        }
-    }
-    add(lower(secret));
-}
-
-std::string ProbeLog::hidden(std::string_view text) const {
-    constexpr size_t shortestPart = 8;
-    std::vector<bool> secret(text.size());
-    // Looked at as it is, and then decoded again and again. from: where each character of it begins in the text, and the end.
-    std::string layer = lower(text);
-    std::vector<size_t> from(text.size() + 1);
-    for (size_t i = 0; i < from.size(); ++i) from[i] = i;
-    for (int depth = 0; depth < 4; ++depth) {
-        for (const std::string& each : secrets_) {
-            const size_t least = std::min(shortestPart, each.size());
-            for (size_t at = 0; at + least <= layer.size(); ++at) {
-                size_t longest = 0;
-                for (size_t part = 0; part + least <= each.size(); ++part) {
-                    size_t same = 0;
-                    while (part + same < each.size() && at + same < layer.size() && each[part + same] == layer[at + same]) ++same;
-                    longest = std::max(longest, same);
-                }
-                if (longest < least) continue;
-                size_t end = at + longest;
-                // A port belongs to the address before it.
-                const auto digit = [&](size_t place) { return place < layer.size() && layer[place] >= '0' && layer[place] <= '9'; };
-                if (end < layer.size() && layer[end] == ':' && digit(end + 1))
-                    for (++end; digit(end);) ++end;
-                std::fill(secret.begin() + static_cast<ptrdiff_t>(from[at]), secret.begin() + static_cast<ptrdiff_t>(from[end]), true);
-            }
-        }
-        std::string next;
-        std::vector<size_t> nextFrom;
-        for (size_t at = 0; at < layer.size();) {
-            const auto [c, length] = character_at(layer, at);
-            next += lower(c);
-            nextFrom.push_back(from[at]);
-            at += length;
-        }
-        if (next.size() == layer.size()) break;
-        nextFrom.push_back(text.size());
-        layer = std::move(next);
-        from = std::move(nextFrom);
-    }
-
-    std::string result;
-    for (size_t at = 0; at < text.size(); ++at) {
-        if (!secret[at]) result += text[at];
-        else if (at == 0 || !secret[at - 1]) result += "[hidden]";
-    }
-    return result;
-}
-
-bool ProbeLog::add(const Line& line) {
-    constexpr size_t mostWaiting = 64 << 10;
-    char number[48];
-    const long long now = now_().count();
-    std::snprintf(number, sizeof number, "%5lld.%03lld | ", now / 1000, now % 1000);
-    std::string text = number + hidden(clean(line.step + " | " + line.result)) + " | ";
-    text += line.bytes ? std::to_string(*line.bytes) + " bytes | " : "- | ";
-    std::snprintf(number, sizeof number, "%.1f MB/s | ", line.speed.value_or(0) / 1e6);
-    text += line.speed ? number : "- | ";
-    text += std::to_string(freeMemory_() / 1'000'000) + " MB free\n";
-    if (waiting_.size() + text.size() <= mostWaiting) waiting_ += text;
-
-    if (file_ < 0) file_ = open(path_.c_str(), O_WRONLY | O_CREAT | O_APPEND, 0666);
-    if (file_ < 0) return false;
-    waiting_.erase(0, write_all(file_, waiting_.data(), waiting_.size()));
-    return waiting_.empty() && fsync(file_) == 0;
-}
-
-// /hello. One client after the other, each for a second at most.
-
-struct HelloServer::Impl {
-    Impl(uint16_t port, std::string key, std::string version, ProbeLog::Clock now)
-        : port(port), key(std::move(key)), version(std::move(version)), now(std::move(now)) {}
-
-    uint16_t port;
-    const std::string key, version;
-    const ProbeLog::Clock now;
-    int listener = -1;
-    std::thread thread;
-    std::atomic<bool> ending = false;
-
-    static constexpr int stepMilliseconds = 100;
-    static bool ready(int socket, short events) {
-        pollfd wait{socket, events, 0};
-        return poll(&wait, 1, stepMilliseconds) > 0;
-    }
-
-    // How long it takes says nothing about where the first wrong letter is.
-    bool right_key(std::string_view given) const {
-        unsigned different = given.size() != key.size() || key.empty();
-        for (size_t i = 0; i < key.size(); ++i)
-            different |= static_cast<unsigned char>(key[i]) ^ static_cast<unsigned char>(i < given.size() ? given[i] : 0);
-        return different == 0;
-    }
-
-    std::string answer(std::string_view question) const {
-        const auto [method, rest] = split(question.substr(0, question.find("\r\n")), ' ');
-        const auto [target, protocol] = split(rest.value_or(""), ' ');
-        const auto [path, query] = split(target, '?');
-        const std::string_view given = query.value_or("");
-        constexpr std::string_view name = "key=";
-        std::string status = "200 OK", body;
-        if (!protocol || protocol->substr(0, 7) != "HTTP/1.") status = "400 Bad Request";
-        else if (method != "GET") status = "405 Method Not Allowed\r\nAllow: GET";
-        else if (path != "/hello") status = "404 Not Found";
-        else if (given.substr(0, name.size()) != name || !right_key(given.substr(name.size()))) status = "403 Forbidden";
-        else body = version + "\n" + std::to_string(now().count() / 1000) + "\n";
-        return "HTTP/1.1 " + status + "\r\nContent-Type: text/plain\r\nContent-Length: " + std::to_string(body.size()) +
-               "\r\nConnection: close\r\n\r\n" + body;
-    }
-
-    void talk(int socket) const {
-        // As in stream_server.cpp: sending to a client that has gone mustn't end the program.
-#ifdef __FreeBSD__
-        const int on = 1, flags = 0, noSignalOption = 0x0800;
-        if (setsockopt(socket, SOL_SOCKET, noSignalOption, &on, sizeof on) != 0) return;
-#else
-        const int flags = MSG_NOSIGNAL;
-#endif
-        if (fcntl(socket, F_SETFL, O_NONBLOCK) != 0) return;
-        const auto end = std::chrono::steady_clock::now() + 1s;
-        const auto going = [&] { return !ending && std::chrono::steady_clock::now() < end; };
-        const auto may_work = [] { return errno == EAGAIN || errno == EINTR; };
-
-        std::string question;
-        while (question.find("\r\n\r\n") == question.npos) {
-            if (!going() || question.size() > 2048) return;
-            if (!ready(socket, POLLIN)) continue;
-            char piece[1024];
-            const ssize_t got = recv(socket, piece, sizeof piece, 0);
-            if (got == 0 || (got < 0 && !may_work())) return;
-            if (got > 0) question.append(piece, static_cast<size_t>(got));
-        }
-        const std::string text = answer(question);
-        for (size_t done = 0; done < text.size() && going();) {
-            const ssize_t sent = send(socket, text.data() + done, text.size() - done, flags);
-            if (sent > 0) done += static_cast<size_t>(sent);
-            else if (sent < 0 && may_work()) ready(socket, POLLOUT);
-            else return;
-        }
-    }
-
-    void serve() {
-        while (!ending) {
-            if (!ready(listener, POLLIN)) continue;
-            const int socket = accept(listener, nullptr, nullptr);
-            if (socket < 0) {
-                // For example too many open files: not again at once.
-                std::this_thread::sleep_for(milliseconds(stepMilliseconds));
-                continue;
-            }
-            try {
-                talk(socket);
-            } catch (...) {
-                // No memory: the app asks again.
-            }
-            close(socket);
-        }
-    }
-};
-
-HelloServer::HelloServer(uint16_t port, std::string key, std::string version, ProbeLog::Clock now)
-    : impl_(new Impl(port, std::move(key), std::move(version), std::move(now))) {}
-
-HelloServer::~HelloServer() {
-    impl_->ending = true;
-    if (impl_->thread.joinable()) impl_->thread.join();
-    if (impl_->listener >= 0) close(impl_->listener);
-}
-
-bool HelloServer::start() {
-    if (impl_->listener >= 0) return true;
-    File listener(socket(AF_INET, SOCK_STREAM, 0));
-    if (listener.number < 0) return false;
-    // Only for the connections of a server before this one: a port in use stays taken.
-    const int on = 1;
-    setsockopt(listener.number, SOL_SOCKET, SO_REUSEADDR, &on, sizeof on);
-    sockaddr_in address{};
-    address.sin_family = AF_INET;
-    address.sin_port = htons(impl_->port);
-    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t size = sizeof address;
-    // Not blocking: a client may be gone again between poll and accept.
-    if (bind(listener.number, reinterpret_cast<sockaddr*>(&address), size) != 0 || listen(listener.number, 8) != 0 ||
-        getsockname(listener.number, reinterpret_cast<sockaddr*>(&address), &size) != 0 ||
-        fcntl(listener.number, F_SETFL, O_NONBLOCK) != 0)
-        return false;
-    impl_->listener = listener.number;
-    try {
-        impl_->thread = std::thread([impl = impl_.get()] { impl->serve(); });
-    } catch (...) {
-        impl_->listener = -1;
-        return false;
-    }
-    listener.number = -1;  // the thread's now
-    impl_->port = ntohs(address.sin_port);
-    return true;
-}
-
-uint16_t HelloServer::port() const { return impl_->port; }
 
 }  // namespace rb
