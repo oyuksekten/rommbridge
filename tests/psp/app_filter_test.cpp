@@ -1,107 +1,5 @@
 // "Sort and filter" in the whole app: what the server is asked, and what the PSP finds out itself.
-#include "app_tools_psp.hpp"
-
-using Strings = std::vector<std::string>;
-
-namespace {
-
-const std::string page = "Sort and filter", byIds = "&rom_ids=", orders = "with_rom_id_index=true", noMatch = "No game matches the filters.";
-
-// Games of the PSP with numbers from 0 on in their names: each third one is a puzzle, each second from Europe, each fifth for 1-2 players and
-// each tenth a favourite.
-struct Shelf : Psp {
-    explicit Shelf(int games = 60) {
-        site.games.clear();
-        for (int i = 0; i < games; ++i) {
-            add(name_of(i), 1000);
-            Game& game = site.games.back();
-            game.genres = i % 3 == 0 ? Strings{"Puzzle", "Role-playing (RPG)"} : Strings{"Action"};
-            game.regions = {i % 2 == 0 ? "Europe" : "Türkiye"};
-            game.players = i % 5 == 0 ? "1-2" : "1";
-            game.favourite = i % 10 == 0;
-        }
-        add("Other", 1000, "snes", ".sfc");
-        site.games.back().genres = {"Racing"};
-        site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":60},
-            {"id":2,"slug":"snes","name":"Super Nintendo","rom_count":1}])";
-    }
-    // "A000", ten with each letter.
-    static std::string name_of(int i) {
-        const std::string number = std::to_string(1000 + i);
-        return static_cast<char>('A' + i / 10 % 26) + number.substr(1);
-    }
-    void put_on_stick(std::initializer_list<int> games) {
-        for (const int i : games) put("ms0:/ISO/" + name_of(i) + ".iso", an_iso("", 40'000));
-    }
-    Shelf& begin() {
-        start();
-        open_library();
-        return *this;
-    }
-    // The page has to be open. value: for a row that opens a list of them.
-    Shelf& set(const std::string& row, const std::string& value = "") {
-        CHECK(view().title == page);
-        go_to(row).press(Key::Ok);
-        if (value.empty()) return *this;
-        CHECK(view().title == row);
-        for (int i = 0; i < 50 && row_at_cursor() != value; ++i) press(Key::Down);
-        for (int i = 0; i < 50 && row_at_cursor() != value; ++i) press(Key::Up);
-        CHECK(row_at_cursor() == value);
-        press(Key::Ok);
-        return *this;
-    }
-    Shelf& filter() {
-        press(Key::Sort);
-        CHECK(view().title == page);
-        return *this;
-    }
-    Shelf& show() {
-        press(Key::Back);
-        CHECK(view().kind == Kind::Library);
-        return *this;
-    }
-    // Until this is true, one piece of work after the other.
-    template <typename Done>
-    void work_until(const Done& done) {
-        for (int i = 0; i < 1000 && !done(); ++i)
-            if (!app->work(Worker::Jobs) && !app->work(Worker::Covers)) break;
-        CHECK(done());
-    }
-    // Of the whole list, from the top.
-    Strings names() {
-        while (view().first + view().cursor > 0) press(Key::Previous);
-        Strings all;
-        const int total = view().total;
-        for (int i = 0; i < total; ++i) {
-            const View now = view();
-            all.push_back(now.cells.at(static_cast<size_t>(now.cursor)).name);
-            press(Key::Down);
-        }
-        return all;
-    }
-    std::string last(const std::string& part) {
-        for (auto one = site.asked.rbegin(); one != site.asked.rend(); ++one)
-            if (has(one->url, part)) return one->url;
-        return "";
-    }
-    std::map<std::string, std::string> lists() const {
-        std::map<std::string, std::string> all;
-        for (const auto& [path, file] : files.files)
-            if (path.starts_with(data + "/lists/")) all[path] = file.data;
-        return all;
-    }
-    std::string ok() const { return label(view(), Key::Ok); }
-};
-
-template <typename Which>
-Strings some(int games, const Which& which) {
-    Strings names;
-    for (int i = 0; i < games; ++i)
-        if (which(i)) names.push_back(Shelf::name_of(i));
-    return names;
-}
-
-}  // namespace
+#include "shelf.hpp"
 
 // ---- What the server looks after
 
@@ -313,8 +211,7 @@ TEST(a_server_without_orders) {
 TEST(on_this_psp_over_many_pages) {
     for (const bool saved : {true, false}) {
         Shelf psp(330);
-        if (!saved) psp.put(data + "/save-lists.txt", "don't save\n");
-        psp.packCover = [](const std::string& file, bool&) { return file; };
+        if (!saved) psp.do_not_save();
         psp.put_on_stick({0, 7, 24, 25, 26, 299, 328, 329});
         psp.begin();
         int most = 0;
@@ -380,8 +277,7 @@ TEST(it_shows_what_it_has_found_and_goes_on) {
 
 TEST(leaving_stops_it) {
     Shelf psp(330);
-    psp.put(data + "/save-lists.txt", "don't save\n");
-    psp.packCover = [](const std::string& file, bool&) { return file; };
+    psp.do_not_save();
     psp.put_on_stick({2, 200});
     psp.begin().filter().set("On this PSP");
     psp.app->key(Key::Back);
@@ -430,8 +326,7 @@ TEST(sorting_within_a_filter) {
 // The server is away in the middle. What the copy knows comes all the same, and the rest once it answers again.
 TEST(a_page_that_fails_in_the_middle) {
     Shelf psp(200);
-    psp.put(data + "/save-lists.txt", "don't save\n");
-    psp.packCover = [](const std::string& file, bool&) { return file; };
+    psp.do_not_save();
     psp.put_on_stick({2, 30, 110, 190});
     psp.begin().filter().set("On this PSP");
     int pages = 0;
@@ -454,10 +349,36 @@ TEST(a_page_that_fails_in_the_middle) {
     CHECK(pages <= 6 + 4);  // the 150 others, and what the screen shows
 }
 
+// What the page says is about the last answer, not about one before it.
+TEST(it_goes_on_after_a_failure) {
+    for (const bool found : {false, true}) {
+        Shelf psp(200);
+        psp.do_not_save();
+        if (found) psp.put_on_stick({2});
+        psp.begin().filter().set("On this PSP");
+        int pages = 0;
+        psp.site.afterPage = [&] { pages += has(psp.site.asked.back().url, byIds); };
+        psp.app->key(Key::Back);
+        psp.work_until([&] { return pages == 2; });
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.settle();
+        CHECK(has(psp.view().message + psp.view().bar, found ? "Only 50 of 200" : "The server doesn't answer") && !psp.view().waiting);
+        psp.site.nets.clear();
+        psp.clock += 12;
+        psp.app->tick();
+        pages = 0;
+        psp.work_until([&] { return pages == 3; });
+        const View now = psp.view();
+        CHECK((found ? now.bar : now.message).starts_with("Looked at 125 of 200") && !has(now.message + now.bar, "answer"));
+        CHECK(found || (now.waiting && psp.ok().empty()));
+        psp.settle();
+        CHECK(psp.view().total == found && psp.view().bar.empty());
+    }
+}
+
 TEST(the_network_comes_back) {
     Shelf psp(100);
-    psp.put(data + "/save-lists.txt", "don't save\n");
-    psp.packCover = [](const std::string& file, bool&) { return file; };
+    psp.do_not_save();
     psp.put_on_stick({80});
     psp.begin().filter().set("On this PSP");
     psp.site.nets[origin + "/api/roms?with_files=true"] = rb::Net::Offline;
@@ -472,8 +393,7 @@ TEST(the_network_comes_back) {
 
 TEST(a_page_that_is_too_large_or_can_not_be_read) {
     Shelf psp;
-    psp.put(data + "/save-lists.txt", "don't save\n");
-    psp.packCover = [](const std::string& file, bool&) { return file; };
+    psp.do_not_save();
     psp.put_on_stick({2, 40});
     psp.site.mostGames = 7;
     psp.site.monsters = {psp.site.games.at(12).id};
@@ -485,8 +405,7 @@ TEST(a_page_that_is_too_large_or_can_not_be_read) {
 
 TEST(short_of_memory_in_the_middle) {
     Shelf psp(100);
-    psp.put(data + "/save-lists.txt", "don't save\n");
-    psp.packCover = [](const std::string& file, bool&) { return file; };
+    psp.do_not_save();
     psp.put_on_stick({2, 80});
     psp.begin().filter().set("On this PSP");
     psp.app->key(Key::Back);
@@ -500,6 +419,21 @@ TEST(short_of_memory_in_the_middle) {
     psp.site.noMemoryFor.clear();
     psp.pass(12);
     CHECK((psp.names() == Strings{"A002", "I080"}));
+}
+
+// The server isn't to blame then.
+TEST(short_of_memory_with_nothing_found) {
+    Shelf psp(100);
+    psp.do_not_save();
+    psp.begin().filter().set("On this PSP");
+    psp.app->key(Key::Back);
+    psp.work_until([&] { return has(psp.view().message, "Looked at 25"); });
+    psp.site.noMemoryFor = byIds;
+    psp.settle();
+    CHECK(has(psp.view().message, "ran out of memory") && !has(psp.view().message, "server") && psp.ok() == "Try again");
+    psp.site.noMemoryFor.clear();
+    psp.press(Key::Ok);
+    CHECK(has(psp.view().message, noMatch));
 }
 
 TEST(offline_with_the_saved_list) {
@@ -634,8 +568,7 @@ TEST(an_old_answer_is_dropped) {
     for (const std::string& part : {orders, byIds}) {
         Shelf psp;
         psp.put_on_stick({3});
-        psp.put(data + "/save-lists.txt", "don't save\n");
-        psp.packCover = [](const std::string& file, bool&) { return file; };
+        psp.do_not_save();
         psp.begin().filter().set("On this PSP").set("Genre", "Puzzle");
         bool changed = false;
         psp.site.afterPage = [&] {

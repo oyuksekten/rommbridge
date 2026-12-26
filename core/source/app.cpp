@@ -1043,7 +1043,7 @@ private:
     void ask_lists_again() {
         if (consolesFromCopy_) later([this] { ask_for_consoles(); });
         if (copy_.stage == Copy::Here) copy_.stage = Copy::Ask;  // Failed: see try_failed_again
-        walkAgain_ = 0;
+        looks_.again = 0;
     }
     // The server can't be asked, but there is something to show.
     void note_silence(Api api) {
@@ -1215,7 +1215,7 @@ private:
                        : !whole_list()        ? "This search needs the server. " + problem
                        : others               ? "This order isn't saved. " + problem
                                               : problem;
-        walkAgain_ = seconds_() + walkSeconds;
+        fail_walk(api);
         if (games_.ordered() || consolesFromCopy_) note_silence(api);
     }
     void check_list(int visit, int console) {
@@ -1398,7 +1398,7 @@ private:
 
     // An order of the server, or the saved one.
     void take_order(RomOrder order, std::vector<Game> more = {}) {
-        walkStuck_ = false;
+        looks_.stuck = false;
         if (!filter_.local()) return games_.order(std::move(order), std::move(more));
         games_.order(local_.matching(order), std::move(more));
         local_.list(std::move(order));
@@ -1418,9 +1418,9 @@ private:
     // What the queue still needs isn't free.
     void measure_room() {
         if (!filter_.fits || !list_open()) return;
-        if (lastSecond_ >= spaceAgain_) {
+        if (lastSecond_ >= looks_.spaceAgain) {
             spaceWanted_ = true;
-            spaceAgain_ = lastSecond_ + spaceSeconds;
+            looks_.spaceAgain = lastSecond_ + spaceSeconds;
         }
         if (freeBytes_ == 0) return;
         const uint64_t taken = taken_by(items_, "", drive());
@@ -1432,11 +1432,11 @@ private:
         int console = 0;
         {
             const std::lock_guard<Lock> guard(lock_);
-            roms = std::move(newHere_);
-            newHere_.clear();
+            roms = std::move(looks_.newHere);
+            looks_.newHere.clear();
             console = local_.console();
             if (console == 0 || !local_.used()) return;
-            walkStuck_ = false;
+            looks_.stuck = false;
             for (Rom& rom : local_.games_here())
                 if (!std::ranges::contains(roms, rom.id, &Rom::id)) roms.push_back(std::move(rom));
         }
@@ -1456,7 +1456,11 @@ private:
     enum class Walking { No, Goes, Waits };  // Waits: until the server answers
     Walking walking() const {
         if (!filter_.local() || !games_.ordered() || local_.done()) return Walking::No;
-        return walkStuck_ || copy_.stage == Copy::Failed ? Walking::Waits : Walking::Goes;
+        return looks_.stuck || copy_.stage == Copy::Failed ? Walking::Waits : Walking::Goes;
+    }
+    void fail_walk(Api api) {
+        looks_.why = api == Api::NoMemory ? Looks::Memory : Looks::Server;
+        looks_.again = seconds_() + walkSeconds;
     }
     std::string walk_text() const {
         if (walking() == Walking::No) return "";
@@ -1473,6 +1477,7 @@ private:
             case Walking::Goes: return walk_text();
             case Walking::Waits: break;
         }
+        if (looks_.why == Looks::Memory) return outOfMemory;
         const size_t left = local_.total() - local_.looked();
         return "No game found. The server doesn't answer, and " + games_text(left) + (left == 1 ? " isn't" : " aren't") + " saved here.";
     }
@@ -1509,7 +1514,7 @@ private:
                 if (chosen.sort != sort_.value) change(sort_, chosen.sort, &Work::sort_by);  // the list begins again with it
                 else show_games(platform_, search_);
             });
-        if (valuesOf_ == platform_.id) shown->fill(values_);
+        if (values_.console == platform_.id) shown->fill(values_.all);
         else later([this, console = platform_.id] { ask_for_values(console); });
         own_.push_back(std::move(shown));
     }
@@ -1520,8 +1525,8 @@ private:
         const std::lock_guard<Lock> guard(lock_);
         if (console != platform_.id) return;
         if (api == Api::Ok || api == Api::BadReply) {
-            valuesOf_ = console;
-            values_ = values;
+            values_.all = values;
+            values_.console = console;
         }
         if (FilterPage* const page = own_page<FilterPage>()) page->fill(std::move(values));
     }
@@ -1533,8 +1538,9 @@ private:
             return look_at_next();
         } catch (const std::bad_alloc&) {
             const std::lock_guard<Lock> guard(lock_);
-            walkAgain_ = seconds_() + walkSeconds;
-            walkStuck_ = true;  // until then
+            looks_.again = seconds_() + walkSeconds;
+            looks_.stuck = true;  // until then
+            looks_.why = Looks::Memory;
             return false;
         }
     }
@@ -1548,14 +1554,14 @@ private:
             const std::lock_guard<Lock> guard(lock_);
             if (!list_open() || place_ != MenuPlace::Home || !held_.empty() || !filter_.local() || !games_.ordered() || local_.done()) return false;
             if (copy_.stage != Copy::Here && copy_.stage != Copy::Failed) return false;
-            const bool rested = now >= walkAgain_;
+            const bool rested = now >= looks_.again;
             if (copy_.stage == Copy::Failed && silent_ && rested) {  // next_from_server begins again
-                walkAgain_ = now + walkSeconds;
+                looks_.again = now + walkSeconds;
                 copy_.stage = Copy::Ask;
                 return true;
             }
             ask = copy_.stage == Copy::Here && rested;
-            if (walkStuck_ && !ask) return false;
+            if (looks_.stuck && !ask) return false;
             ids = local_.next(ask ? GameList::perLoad : local_.total());
             for (const int id : ids) newest.push_back(as_on_server(id));
             visit = listVisit_;
@@ -1588,9 +1594,10 @@ private:
             if (visit != listVisit_) return true;
             if (*answer != Api::Ok) {
                 // Those that the copy has come next.
-                walkAgain_ = seconds_() + walkSeconds;
+                fail_walk(*answer);
                 return true;
             }
+            looks_.stuck = false;
             std::erase_if(missing, [&](int id) { return std::ranges::contains(loaded, id, &Rom::id); });
             local_.leave_out(missing);
             if (kept)
@@ -1599,7 +1606,7 @@ private:
         }
         if (!ask && roms.empty()) {
             const std::lock_guard<Lock> guard(lock_);
-            if (visit == listVisit_) walkStuck_ = true;
+            if (visit == listVisit_) looks_.stuck = true;
             return false;
         }
         Looked looked = look_for(std::move(roms), account.origin, true);
@@ -2861,8 +2868,8 @@ private:
         listProblem_.clear();
 #ifdef RB_PSP
         if (copy_.stage == Copy::Failed) copy_.stage = Copy::Ask;
-        walkAgain_ = 0;
-        walkStuck_ = false;
+        looks_.again = 0;
+        looks_.stuck = false;
 #endif
         std::erase_if(covers_, [](const auto& cover) { return cover.second.failed; });
     }
@@ -3499,8 +3506,8 @@ private:
 #ifdef RB_PSP
         filter_ = {};  // filters_ keeps it
         local_.open(0);
-        newHere_.clear();
-        valuesOf_ = 0;
+        looks_ = {};
+        values_ = {};
 #endif
     }
     void forget_library() {
@@ -3641,7 +3648,7 @@ private:
 #ifdef RB_PSP
         copy_ = {};
         local_.close_list();
-        walkStuck_ = false;
+        looks_.stuck = false;
 #endif
         sorting_ = false;
         arrived_.clear();  // the look at the drive that comes with each part finds what is there
@@ -3674,7 +3681,7 @@ private:
         filter_ = std::move(filter);
         local_.open(platform_.id);
         local_.choose(filter_.here, filter_.fits);
-        spaceAgain_ = walkAgain_ = 0;
+        looks_.spaceAgain = looks_.again = 0;
         if (platform_.id != 0 && !noOrders_) {
             if (whole_list()) copy_.stage = Copy::Open;
             else if (filter_.any()) copy_.stage = Copy::Ask;
@@ -4366,7 +4373,7 @@ private:
                 if (item.origin == origin) arrived_.insert(item.id);  // of only a licence, this is no game's id
 #ifdef RB_PSP
                 std::ranges::move(disc_ids_of(item), std::back_inserter(newDiscIds_));
-                if (item.origin == origin && local_.used()) newHere_.push_back(rom_of(item));
+                if (item.origin == origin && local_.used()) looks_.newHere.push_back(rom_of(item));
 #endif
                 spaceWanted_ = ps3gbaLook_ = ps3gbaGo_ = true;
                 lookAgain = lookAgain || canMakeRoom || item.rom.platformSlug == "ps3";
@@ -5765,12 +5772,18 @@ private:
     std::map<std::pair<std::string, int>, GameFilter> filters_;  // by the server and the console, until the app closes
     GameFilter filter_;            // of the open list, empty for a search over all consoles
     LocalFilter local_;
-    bool walkStuck_ = false;       // without the server nothing more can be looked at for local_
-    uint64_t walkAgain_ = 0;       // the second for asking the server again after it didn't answer
-    uint64_t spaceAgain_ = 0;      // the same for the free space while the filter needs it
-    std::vector<Rom> newHere_;     // the games of the downloads that have finished, for local_
-    RomValues values_;             // that a filter can have for the console valuesOf_
-    int valuesOf_ = 0;
+    // How the look at the list's games goes, for local_.
+    struct Looks {
+        enum Why { Server, Memory } why = Server;  // the last thing that went wrong
+        bool stuck = false;       // because of that, nothing more can be looked at before `again`
+        uint64_t again = 0;       // the second for asking the server again
+        uint64_t spaceAgain = 0;  // the same for the free space while the filter needs it
+        std::vector<Rom> newHere = {};  // the games of the downloads that have finished
+    } looks_;
+    struct {
+        int console = 0;
+        RomValues all = {};
+    } values_;  // that a filter can have for this console
     std::string copyNote_;           // that the server doesn't answer, over what the copy has
     bool silent_ = false;            // it is because the server can't be reached
     bool consolesFromCopy_ = false;  // and the server hasn't said yet whether they are still right
