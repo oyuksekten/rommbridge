@@ -64,6 +64,19 @@ struct Shelves : Psp {
         const auto file = files.files.find(data + "/" + name);
         return file == files.files.end() ? "" : file->second.data;
     }
+    // Two consoles are saved, the switch for the lists is off, and the server has a third one now.
+    Shelves& with_a_new_console() {
+        restart().choose(allLists).agree();
+        settle();
+        files.write_atomic(data + "/save-lists.txt", "don't save\n");
+        site.platforms.insert(site.platforms.size() - 1, R"(,{"id":5,"slug":"psx","name":"PlayStation","rom_count":1})");
+        add("Old", 1000, "psx", ".bin");
+        return restart();
+    }
+    size_t consoles_without_the_server() {
+        site.nets[origin] = rb::Net::Offline;
+        return restart().view().tiles.size();
+    }
     // The covers of all games are there.
     bool has_covers() {
         const int asked = site.count(pictures);
@@ -259,19 +272,56 @@ TEST(saved_lists_follow_the_server_with_the_switch_off) {
 // Home saves the consoles only with the switch on.
 TEST(all_lists_bring_a_new_console_with_the_switch_off) {
     Shelves psp;
-    psp.restart().choose(allLists).agree();
+    psp.with_a_new_console().choose(allLists).agree();
     psp.settle();
-    psp.files.write_atomic(data + "/save-lists.txt", "don't save\n");
-    psp.site.platforms.insert(psp.site.platforms.size() - 1, R"(,{"id":5,"slug":"psx","name":"PlayStation","rom_count":1})");
-    psp.add("Old", 1000, "psx", ".bin");
-    psp.restart().choose(allLists).agree();
-    psp.settle();
-    psp.site.nets[origin] = rb::Net::Offline;
-    psp.restart();
-    CHECK(psp.view().tiles.size() == 3);
+    CHECK(psp.consoles_without_the_server() == 3);
     for (const rb::Tile& tile : psp.view().tiles) CHECK(psp.app->icon(tile.icon).starts_with(png));
     psp.open_platform("PlayStation");
     CHECK(psp.view().cells.size() == 1);
+}
+
+// Only the request for the consoles fails, and then it is answered. Until then the saved ones stay.
+TEST(the_consoles_do_not_come_at_first) {
+    Shelves psp;
+    psp.with_a_new_console().choose(allLists).agree();
+    const auto before = psp.lists();
+    psp.site.nets[origin + "/api/platforms"] = rb::Net::Offline;
+    const int asked = psp.site.count("/api/platforms");
+    psp.pass(2);
+    CHECK(psp.view().message == "The server doesn't answer. It tries again soon." && psp.lists() == before && psp.site.count(orders) == 12);
+    psp.pass(400);
+    CHECK(psp.the(allLists).starts_with("Stopped, ") && psp.view().warns && psp.lists() == before && psp.site.count("/api/platforms") == asked + 3);
+    psp.site.nets.clear();
+    psp.app->network_back();
+    psp.settle();
+    CHECK(psp.the(allLists) == "Done" && psp.consoles_without_the_server() == 3);
+}
+
+TEST(stopped_while_it_asks_for_the_consoles) {
+    Shelves psp;
+    psp.with_a_new_console().choose(allLists).agree();
+    const auto before = psp.lists();
+    psp.site.hold = true;
+    std::thread worker([&] { psp.app->work(Worker::Covers); });
+    {
+        std::unique_lock lock(psp.site.mutex);
+        CHECK(psp.site.changed.wait_for(lock, std::chrono::seconds(20), [&] { return psp.site.held == 1; }));
+        CHECK(psp.site.asked.back().url.ends_with("/api/platforms"));
+    }
+    CHECK(psp.view().keys.front().second == "Stop");
+    psp.app->key(Key::Ok);
+    {
+        const std::lock_guard lock(psp.site.mutex);
+        psp.site.hold = false;
+        psp.site.changed.notify_all();
+    }
+    worker.join();
+    psp.settle();
+    CHECK(psp.the(allLists).empty() && psp.choice("all-lists.txt") == "no\n" && psp.lists() == before);
+    // The next one asks again.
+    psp.choose(allLists).agree();
+    psp.settle();
+    CHECK(psp.the(allLists) == "Done" && psp.consoles_without_the_server() == 3);
 }
 
 TEST(no_room_with_the_switches_off) {
