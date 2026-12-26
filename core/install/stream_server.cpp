@@ -31,13 +31,16 @@ constexpr size_t mostConnections = 8, mostHeadBytes = 8192;
 constexpr int mostFetches = 4;
 constexpr int stepMilliseconds = 100;  // the longest time in which nobody looks at stop
 constexpr auto longestDelay = 60s;
+// How long a connection has at least without a request before it can be ended for a new client. The installer asks for its next
+// range at once, so one that has been without for this long isn't in the middle of that.
+constexpr auto idleTime = 500ms;
 // How long nothing may be sent to a client that has ended its side, see look_at.
 constexpr auto quietTime = 400ms;
 // What the system may hold of a connection's bytes. Nothing else is buffered: a fetch waits until its bytes are sent.
 constexpr int sendBuffer = 256 << 10;
 
-// Without these, sending to a client that has gone would end the program with SIGPIPE. The flags for send and recv other than
-// MSG_PEEK aren't used on consoles: OpenOrbis has Linux's values for them, and the PS4 takes its MSG_DONTWAIT for "wait for all".
+// Without these, sending to a client that has gone would end the program with SIGPIPE. No flags for send and recv on consoles:
+// OpenOrbis has Linux's values for them, and the PS4 takes its MSG_DONTWAIT for "wait for all".
 #ifdef __FreeBSD__
 constexpr int sendFlags = 0;
 constexpr int noSignalOption = 0x0800;  // SO_NOSIGPIPE, which OpenOrbis doesn't have
@@ -48,7 +51,7 @@ constexpr int sendFlags = MSG_NOSIGNAL;
 bool prepare(int socket) {
     const int on = 1;
 #ifdef __FreeBSD__
-    setsockopt(socket, SOL_SOCKET, noSignalOption, &on, sizeof on);
+    if (setsockopt(socket, SOL_SOCKET, noSignalOption, &on, sizeof on) != 0) return false;
 #endif
     // Otherwise the last bytes of an answer wait until the client has confirmed those before.
     setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
@@ -139,16 +142,21 @@ struct Offer {
 };
 
 struct Connection {
-    explicit Connection(int socket) : socket(socket) {}
+    explicit Connection(int socket) : socket(socket) { unread.reserve(mostHeadBytes); }
     const int socket;
     std::thread thread;
     std::atomic<bool> stop = false;  // the client has gone, or nothing more is for it. Never unset
-    std::atomic<bool> busy = false;  // it sends a package, so its thread doesn't see when the client goes
     std::atomic<bool> over = false;  // the thread's last act
     std::atomic<uint32_t> signs = 0;  // changes when bytes are sent, and while some can't be because the client reads slowly
     // Guarded by the mutex.
     std::shared_ptr<Offer> offer;
+    bool answering = false;  // a whole request has come and isn't answered yet
+    bool sending = false;  // a package, so the connection's thread doesn't see when the client goes
     bool waiting = false;
+    Clock::time_point idleSince = Clock::now();  // when it isn't answering
+    // What the client has sent and wasn't used yet, at most mostHeadBytes. While sending is set only the watching thread uses it,
+    // with the mutex held, and otherwise only the connection's thread.
+    std::string unread;
     // Only for the watching thread.
     std::optional<Clock::time_point> quietSince;
     uint32_t signsSeen = 0;
@@ -172,26 +180,32 @@ size_t push(Connection& connection, const char* data, size_t size) {
 }
 bool push(Connection& connection, const std::string& text) { return push(connection, text.data(), text.size()) == text.size(); }
 
-// Sets stop when the client has gone.
+// Sets stop when the client of a connection that sends has gone. With the mutex held.
+// What the client sends meanwhile is read, because the end of its data only shows behind it. That is the next request, or a part;
+// more than fits isn't an installer.
 // A client that closed its socket looks the same as one that only won't ask anything more: both end their side, and only the next
 // bytes sent tell which it is. So as long as bytes are sent such a client gets them, and an error tells when it has gone. When
 // there is nothing to send because RomM is silent, it counts as gone. The installer uses its connections again and again, so it
 // doesn't end its side before it is done.
 void look_at(Connection& connection) {
-    bool gone = ready(connection.socket, 0, 0);  // only an error or a hang-up
-    if (!gone) {
-        char next;
-        const ssize_t got = recv(connection.socket, &next, 1, MSG_PEEK);
-        if (got < 0) gone = errno != EAGAIN && errno != EINTR;
-        if (got == 0) {
-            const uint32_t signs = connection.signs;
-            const auto now = Clock::now();
-            if (!connection.quietSince || signs != connection.signsSeen) connection.quietSince = now;
-            connection.signsSeen = signs;
-            gone = now - *connection.quietSince >= quietTime;
+    char piece[2048];
+    ssize_t got;
+    while ((got = recv(connection.socket, piece, sizeof piece, 0)) > 0) {
+        if (static_cast<size_t>(got) > mostHeadBytes - connection.unread.size()) {
+            connection.stop = true;
+            return;
         }
+        connection.unread.append(piece, static_cast<size_t>(got));  // needs no memory: it is reserved
     }
-    if (gone) connection.stop = true;
+    if (got < 0) {
+        if (errno != EAGAIN && errno != EINTR) connection.stop = true;
+        return;
+    }
+    const uint32_t signs = connection.signs;
+    const auto now = Clock::now();
+    if (!connection.quietSince || signs != connection.signsSeen) connection.quietSince = now;
+    connection.signsSeen = signs;
+    if (now - *connection.quietSince >= quietTime) connection.stop = true;
 }
 
 }  // namespace
@@ -288,11 +302,19 @@ struct StreamServer::Impl {
         return false;
     }
 
-    // Reads one request and answers it. False when the connection has to end. buffer: what was read and not yet used.
-    bool answer(Connection& connection, std::string& buffer) {
+    // From here on the connection isn't ended for a new client. False when it was already.
+    bool start_answer(Connection& connection) {
+        const std::lock_guard guard(mutex);
+        connection.answering = !connection.stop;
+        return connection.answering;
+    }
+
+    // Reads one request and answers it. False when the connection has to end.
+    bool answer(Connection& connection) {
+        std::string& buffer = connection.unread;
         size_t end;
         while ((end = buffer.find("\r\n\r\n")) == buffer.npos) {
-            if (buffer.size() == mostHeadBytes) return refuse(connection, "400 Bad Request");
+            if (buffer.size() == mostHeadBytes) return start_answer(connection) && refuse(connection, "400 Bad Request");
             if (connection.stop) return false;
             if (!ready(connection.socket, POLLIN, stepMilliseconds)) continue;
             char piece[2048];
@@ -300,6 +322,7 @@ struct StreamServer::Impl {
             if (got == 0 || (got < 0 && errno != EAGAIN && errno != EINTR)) return false;
             if (got > 0) buffer.append(piece, static_cast<size_t>(got));
         }
+        if (!start_answer(connection)) return false;
         const std::string text = buffer.substr(0, end);
         buffer.erase(0, end + 4);
 
@@ -310,7 +333,11 @@ struct StreamServer::Impl {
 
         const std::shared_ptr<Offer> offer = begin(connection, question->path);
         const std::string last = std::string("Connection: ") + (question->close ? "close" : "keep-alive") + "\r\n\r\n";
-        if (!offer) return push(connection, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n" + last) && !question->close;
+        if (!offer) {
+            const bool good = push(connection, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n" + last);
+            finish(connection);
+            return good && !question->close;
+        }
 
         const uint64_t size = offer->source.size;
         const std::string total = "/" + std::to_string(size) + "\r\n";
@@ -343,20 +370,21 @@ struct StreamServer::Impl {
         const auto at = offers.find(path);
         if (at == offers.end() || at->second->state.ended) return nullptr;
         connection.offer = at->second;
-        connection.busy = true;
+        connection.sending = true;
         return at->second;
     }
     void finish(Connection& connection) {
+        std::shared_ptr<Offer> last;  // let go after the lock
         const std::lock_guard guard(mutex);
-        connection.busy = false;
-        connection.waiting = false;
-        connection.offer = nullptr;
+        connection.answering = connection.sending = connection.waiting = false;
+        // One that has been ended keeps its time: see end_longest_idle.
+        if (!connection.stop) connection.idleSince = Clock::now();
+        last.swap(connection.offer);
     }
 
     void talk(Connection& connection) {
         try {
-            std::string buffer;
-            while (!connection.stop && answer(connection, buffer)) {}
+            while (!connection.stop && answer(connection)) {}
         } catch (...) {
             // No memory: the installer asks again.
         }
@@ -391,6 +419,16 @@ struct StreamServer::Impl {
         }
     }
 
+    // Without this, clients that ask nothing could keep the installer out. The one that has been idle longest stays that until it
+    // is removed, so only one goes at a time.
+    void end_longest_idle() {
+        const std::lock_guard guard(mutex);
+        Connection* longest = nullptr;
+        for (Connection& each : connections)
+            if (!each.answering && (!longest || each.idleSince < longest->idleSince)) longest = &each;
+        if (longest && Clock::now() - longest->idleSince >= idleTime) longest->stop = true;
+    }
+
     // Waits for the connection's thread.
     std::list<Connection>::iterator remove(std::list<Connection>::iterator at) {
         at->thread.join();
@@ -403,9 +441,15 @@ struct StreamServer::Impl {
         while (!ending) {
             // With all places taken, a new client waits in the system's queue. poll leaves a socket of -1 out.
             const bool full = connections.size() == mostConnections;
-            if (ready(full ? -1 : listener, POLLIN, stepMilliseconds)) accept_one();
+            if (ready(full ? -1 : listener, POLLIN, stepMilliseconds))
+                accept_one();
+            else if (full && ready(listener, POLLIN, 0))
+                end_longest_idle();
             for (auto at = connections.begin(); at != connections.end();) {
-                if (at->busy && !at->stop) look_at(*at);
+                {
+                    const std::lock_guard guard(mutex);
+                    if (at->sending && !at->stop) look_at(*at);
+                }
                 at = at->over ? remove(at) : std::next(at);
             }
         }
@@ -421,6 +465,10 @@ StreamServer::~StreamServer() {
     impl_->ending = true;
     if (impl_->watcher.joinable()) impl_->watcher.join();
     if (impl_->listener >= 0) close(impl_->listener);
+    // Let go while everything else is still there: a source may hold something that uses the server.
+    decltype(impl_->offers) offers;
+    const std::lock_guard guard(impl_->mutex);
+    offers.swap(impl_->offers);
 }
 
 bool StreamServer::start() {
@@ -457,18 +505,21 @@ uint16_t StreamServer::port() const { return impl_->port; }
 
 void StreamServer::offer(std::string name, StreamSource source) {
     if (!valid_name(name)) return;
-    const auto offer = std::make_shared<Offer>(Offer{std::move(source)});
+    // After the swap the old one, which is let go after the lock: it may hold something that uses the server.
+    auto offer = std::make_shared<Offer>(Offer{std::move(source)});
     const std::lock_guard guard(impl_->mutex);
     std::shared_ptr<Offer>& place = impl_->offers[std::move(name)];
     if (place) impl_->stop_connections_of(place);
-    place = offer;
+    place.swap(offer);
 }
 
 void StreamServer::withdraw(std::string_view name) {
+    std::shared_ptr<Offer> old;  // let go after the lock, as in offer
     const std::lock_guard guard(impl_->mutex);
     const auto at = impl_->offers.find(name);
     if (at == impl_->offers.end()) return;
     impl_->stop_connections_of(at->second);
+    old.swap(at->second);
     impl_->offers.erase(at);
 }
 

@@ -430,40 +430,94 @@ struct Noticed {
     }
 };
 
+// What a client may have sent behind its request when it goes. The server reads it, or it would hide that the client has gone.
+const std::vector<std::string> extras{"", "G", "GET /game.pkg HTTP/1.1\r\n\r\n"};
+
 TEST(client_that_goes_while_romm_is_silent) {
-    for (const bool broken : {false, true}) {
-        Noticed noticed;
-        Started started({1000, [&](uint64_t from, uint64_t, const Sink& sink, Stop stop) {
-                             give(from, from + 10, sink);
-                             noticed.until_stop(stop);
-                             return FetchEnd::Stopped;
-                         }});
-        Client client(started.port());
-        client.ask("GET", address);
-        CHECK(client.head().status == 200 && client.body(10).size() == 10);
-        if (broken) client.send("GET");  // unread bytes of a next request don't hide it
-        CHECK(noticed.within_a_second([&] { broken ? client.break_off() : client.leave(); }));
+    for (const std::string& extra : extras) {
+        for (const bool broken : {false, true}) {
+            Noticed noticed;
+            Started started({1000, [&](uint64_t from, uint64_t, const Sink& sink, Stop stop) {
+                                 give(from, from + 10, sink);
+                                 noticed.until_stop(stop);
+                                 return FetchEnd::Stopped;
+                             }});
+            Client client(started.port());
+            client.ask("GET", address);
+            CHECK(client.head().status == 200 && client.body(10).size() == 10);
+            client.send(extra);
+            CHECK(noticed.within_a_second([&] { broken ? client.break_off() : client.leave(); }));
+        }
     }
 }
 
 TEST(client_that_goes_while_the_server_waits) {
+    for (const std::string& extra : extras) {
+        Noticed noticed;
+        std::atomic<int> calls = 0;
+        Started started({1000,
+                         [&](auto&&...) {
+                             ++calls;
+                             return FetchEnd::Offline;
+                         }},
+                        [&](std::chrono::milliseconds, Stop stop) {
+                            noticed.until_stop(stop);
+                            return false;
+                        });
+        Client client(started.port());
+        client.ask("GET", address);
+        CHECK(client.head().status == 200);
+        CHECK(noticed.within_a_second([&] {
+            client.send(extra);  // both at once
+            client.leave();
+        }));
+        CHECK(until([&] { return !started.state().waiting; }));  // nobody is waiting any more
+        CHECK(calls == 1);
+    }
+}
+
+TEST(next_request_during_a_transfer) {
+    const std::string start = "GET /game.pkg HTTP/1.1\r\nRange: bytes=500-599\r\nX: ";
+    for (const size_t size : {size_t{100}, size_t{8192}}) {  // 8192: the longest there may be
+        const std::string next = start + std::string(size - start.size() - 4, 'x') + "\r\n\r\n";
+        // How much of it comes before the transfer has ended.
+        for (const size_t early : {size_t{1}, size - 1, size}) {
+            std::atomic<bool> go = false;
+            Started started({1000, [&](uint64_t from, uint64_t to, const Sink& sink, Stop stop) {
+                                 give(from, from + 10, sink);
+                                 until([&] { return go || stop; });
+                                 return whole(from + 10, to, sink, stop);
+                             }});
+            Client client(started.port());
+            client.ask("GET", address, "bytes=0-99");
+            CHECK(client.head().status == 206 && client.body(10) == bytes(0, 10));
+            client.send(next.substr(0, early));
+            std::this_thread::sleep_for(250ms);  // the server has looked at it
+            go = true;
+            CHECK(client.body(90) == bytes(10, 100));
+            client.send(next.substr(early));
+            const Answer answer = client.head();
+            CHECK(answer.status == 206 && answer.header("content-range") == "bytes 500-599/1000");
+            CHECK(client.body(100) == bytes(500, 600));
+            client.ask("GET", address, "bytes=7-7");
+            CHECK(client.head().status == 206 && client.body(1) == bytes(7, 8));
+        }
+    }
+}
+
+TEST(flood_during_a_transfer) {
     Noticed noticed;
-    std::atomic<int> calls = 0;
-    Started started({1000,
-                     [&](auto&&...) {
-                         ++calls;
-                         return FetchEnd::Offline;
-                     }},
-                    [&](std::chrono::milliseconds, Stop stop) {
-                        noticed.until_stop(stop);
-                        return false;
-                    });
+    Started started({1000, [&](uint64_t from, uint64_t, const Sink& sink, Stop stop) {
+                         give(from, from + 10, sink);
+                         noticed.until_stop(stop);
+                         return FetchEnd::Stopped;
+                     }});
     Client client(started.port());
     client.ask("GET", address);
-    CHECK(client.head().status == 200);
-    CHECK(noticed.within_a_second([&] { client.leave(); }));
-    CHECK(until([&] { return !started.state().waiting; }));  // nobody is waiting any more
-    CHECK(calls == 1);
+    CHECK(client.head().status == 200 && client.body(10) == bytes(0, 10));
+    client.send(std::string(8192, 'x'));  // as much as is kept
+    CHECK(noticed.within_a_second([&] { client.send("x"); }));
+    CHECK(client.ended());
 }
 
 TEST(client_that_goes_while_bytes_flow) {
@@ -581,10 +635,10 @@ TEST(four_fetches_at_most) {
         CHECK(clients.back()->head().status == 200);
         if (i < 4) CHECK(until([&] { return calls == i + 1; }));  // so the last four wait
     }
-    // The ninth isn't answered until one of the others has gone, and one that waits for its turn is noticed too.
+    // All are being answered, so none has to go for the ninth. It waits until one of them leaves, and one that waits for its turn is noticed too.
     Client ninth(started.port());
     ninth.ask("HEAD", address);
-    CHECK(ninth.nothing_comes(300));
+    CHECK(ninth.nothing_comes(900));
     CHECK(calls == 4);
     clients[7]->leave();
     const auto left = Clock::now();
@@ -593,6 +647,58 @@ TEST(four_fetches_at_most) {
     go = true;
     for (size_t i = 0; i < 7; ++i) CHECK(clients[i]->body(1000) == bytes(0, 1000));
     CHECK(most == 4 && calls == 7);
+}
+
+TEST(idle_connection_goes_for_a_new_client) {
+    std::atomic<bool> go = false;
+    Started started({1000, [&](uint64_t from, uint64_t to, const Sink& sink, Stop stop) {
+                         until([&] { return go || stop; });
+                         return whole(from, to, sink, stop);
+                     }});
+    // The oldest ones are busy: four with a fetch and two that wait for their turn.
+    std::vector<std::unique_ptr<Client>> busy;
+    for (int i = 0; i < 6; ++i) {
+        busy.push_back(std::make_unique<Client>(started.port()));
+        busy.back()->ask("GET", address);
+        CHECK(busy.back()->head().status == 200);
+    }
+    Client half(started.port());
+    half.send("GET /game.pkg");
+    std::this_thread::sleep_for(100ms);
+    Client used(started.port());
+    used.ask("HEAD", address);
+    CHECK(used.head().status == 200);
+    half.send(" HTTP/1.1\r\n");  // a little more of a head doesn't count
+    const auto serves_one_more = [&] {
+        const auto start = Clock::now();
+        const auto client = std::make_unique<Client>(started.port());
+        client->ask("HEAD", address);
+        const bool served = client->head().status == 200 && Clock::now() - start < 2s;
+        std::this_thread::sleep_for(300ms);  // time in which one too many could be ended
+        return served;
+    };
+    CHECK(serves_one_more());
+    CHECK(half.ended());
+    // Its place is free again, so nobody else had to go.
+    used.ask("HEAD", address);
+    CHECK(used.head().status == 200);
+    go = true;
+    for (auto& each : busy) CHECK(each->body(1000) == bytes(0, 1000));
+}
+
+// Between two requests a connection is idle too, for a moment.
+TEST(connection_that_was_just_used_stays) {
+    Started started({1000, whole});
+    const auto start = Clock::now();
+    std::vector<std::unique_ptr<Client>> clients;
+    for (int i = 0; i < 8; ++i) {
+        clients.push_back(std::make_unique<Client>(started.port()));
+        clients.back()->ask("HEAD", address);
+        CHECK(clients.back()->head().status == 200);
+    }
+    CHECK(ask(started.port(), "HEAD", address).status == 200);
+    CHECK(Clock::now() - start >= 500ms);
+    CHECK(clients[0]->ended());
 }
 
 TEST(a_wait_leaves_the_turn_to_others) {
@@ -686,6 +792,56 @@ TEST(only_this_machine_reaches_it) {
     }
     freeifaddrs(all);
     CHECK(tried > 0);
+}
+
+// A source may hold something that uses the server when it is let go.
+struct AsksAtTheEnd {
+    StreamServer& server;
+    std::atomic<int>& count;
+    ~AsksAtTheEnd() {
+        server.state("game");
+        ++count;
+    }
+};
+
+TEST(sources_are_let_go_without_the_lock) {
+    std::atomic<int> gone = 0, fetching = 0, waiting = 0;
+    std::atomic<bool> go = false;
+    {
+        StreamServer server(0, [&](std::chrono::milliseconds, Stop) -> bool {
+            ++waiting;
+            until([&] { return go.load(); });
+            throw std::runtime_error("no memory");
+        });
+        CHECK(server.start());
+        const auto offer = [&](FetchEnd end) {
+            const std::shared_ptr<AsksAtTheEnd> held(new AsksAtTheEnd{server, gone});
+            server.offer("game", {1000, [&, held, end](uint64_t, uint64_t, const Sink&, Stop stop) {
+                                      ++fetching;
+                                      return end == FetchEnd::Stopped ? silence(stop) : end;
+                                  }});
+        };
+        offer(FetchEnd::Stopped);
+        offer(FetchEnd::Stopped);
+        CHECK(gone == 1);  // replaced
+        server.withdraw("game");
+        CHECK(gone == 2);
+        // The connection is the last one to have it: after a fetch, and after an exception.
+        Client client(server.port()), other(server.port());
+        offer(FetchEnd::Stopped);
+        client.ask("GET", address);
+        CHECK(until([&] { return fetching == 1; }));
+        server.withdraw("game");
+        CHECK(until([&] { return gone == 3; }));
+        offer(FetchEnd::Offline);
+        other.ask("GET", address);
+        CHECK(until([&] { return waiting == 1; }));
+        server.withdraw("game");
+        go = true;
+        CHECK(until([&] { return gone == 4; }));
+        offer(FetchEnd::Stopped);
+    }
+    CHECK(gone == 5);  // the server's end
 }
 
 // With the real Http and the fake RomM server, whose files have another pattern.

@@ -26,6 +26,9 @@ struct StreamState {
     std::optional<FetchEnd> ended;  // set by Unauthorized, Missing, Changed, Redirected, BadCertificate: no more is sent
 };
 
+// Holds 8 connections. When a ninth client comes, the one that has been without a request longest ends, if there is one.
+// On consoles the app should ignore SIGPIPE as well: the server asks the system for no signals on its own sockets, and refuses a
+// connection when the system won't, but it can't answer for sockets that aren't its own.
 class StreamServer {
 public:
     // Waits, and says false when stop was set meanwhile.
