@@ -2,7 +2,7 @@
 # Draws the PSP's pages with the real App and Shell on a PC, for looking at them.  From Git Bash:  bash tests/psp/preview.sh [folder]
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-out=${1:-E:/savebridge-tmp/rb-psp/preview}
+out=${1:-$repo/out/psp-preview}
 
 if [ -d /c ]; then
   free=$(df -k /c 2>/dev/null | awk 'END {print $4}') || free=

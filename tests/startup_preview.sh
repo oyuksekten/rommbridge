@@ -3,7 +3,7 @@
 # From Git Bash:  bash tests/startup_preview.sh [folder]
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-out=${1:-E:/savebridge-tmp/rb-ui}
+out=${1:-$repo/out/preview}
 if [ -d /c ] && [ "$(df -k /c | awk 'END {print $4}')" -lt $((30 * 1024 * 1024)) ]; then
   echo "less than 30 GB free on C:" >&2
   exit 1
