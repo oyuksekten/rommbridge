@@ -59,6 +59,24 @@ TEST(a_retro_game_with_another_ending_is_here) {
     CHECK(same.files.files.at("ms0:/ROMs/snes/Kid.sfc").data.size() == 1000);
 }
 
+// It finished while the open search had no games yet, and its file is gone when they come.
+TEST(a_search_shows_what_is_on_the_stick) {
+    Psp psp;
+    psp.start();
+    psp.download_one("Alpha").press({Key::Back, Key::Back, Key::Back});
+    psp.site.nets[origin] = rb::Net::Offline;
+    psp.press(Key::Search).type("Alpha");
+    CHECK(has(psp.view().message, "can't be reached"));
+    psp.download().pass(1);
+    CHECK(psp.holds("ms0:/ISO/Alpha.iso"));
+    psp.files.files.erase("ms0:/ISO/Alpha.iso");
+    psp.site.nets.clear();
+    psp.app->network_back();
+    psp.settle().pass(3);
+    psp.to_game("Alpha");
+    CHECK(!psp.view().cells.at(static_cast<size_t>(psp.view().cursor)).onThisPs3);
+}
+
 // ---- Trying again after the folders have changed
 
 TEST(a_failed_download_goes_on_in_its_own_folder) {
