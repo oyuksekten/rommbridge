@@ -116,7 +116,7 @@ with open(sys.argv[1]) as source:
 title, version = {
     "RomMBridgeOffline": ("RomMBridge offline test", "01.000.008"),
     "RomMBridgeCheck": ("RomMBridge HTTPS test", "01.000.009"),
-    "RomMBridgeSDLLibrary": ("RomMBridge Library", "01.000.030"),
+    "RomMBridgeSDLLibrary": ("RomMBridge Library", "01.000.031"),
     "RomMBridgeSDLCheck": ("RomMBridge SDL HTTPS", "01.000.016"),
     "RomMBridgeSDL": ("RomMBridge SDL test", "01.000.013"),
     "RomMBridgeController": ("RomMBridge controller test", "01.000.011"),

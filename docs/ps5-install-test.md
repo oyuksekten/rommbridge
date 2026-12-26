@@ -169,7 +169,11 @@ showed a single file marked missing. One filename also appeared on an available
 record with a different game title. Equal filenames alone cannot identify a file.
 
 Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
-(01.000.030, **RomMBridge Library**). This diagnostic uses the same test tile.
+(01.000.031, **RomMBridge Library**). This diagnostic uses the same test tile.
+On .030 the reopened connection screen showed no remembered host. In .031
+press Square after a successful version check. The app verifies the saved file
+by reopening it and reading back the host. Note the storage message before
+closing. If saving fails, pairing is still available. Do not share the address.
 In .030 the worker fills a preallocated response and the UI resets from static
 storage. A compiler check of the SDL, browser, preview and session objects found
 the largest individual stack reservation went from 9,304 to 5,336 bytes.

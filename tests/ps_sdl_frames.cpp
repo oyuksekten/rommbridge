@@ -8,11 +8,21 @@
 #include "ps_session_fixture.hpp"
 // Intercept only the diagnostic's random source. Success uses the real OS device.
 static bool short_read = false;
+static int addressError = 0;
+static bool denyRead = false;
 extern "C" FILE* __real_fopen(const char*, const char*);
 extern "C" FILE* __wrap_fopen(const char* path, const char* mode) {
     if (std::strcmp(path, "/dev/urandom") == 0) {
         if (fixture.randomFails) return nullptr;
         if (short_read) return __real_fopen("/dev/null", mode);
+    }
+    if (addressError && std::string_view(path).ends_with("/server-v1.txt.tmp")) {
+        errno = addressError;
+        return nullptr;
+    }
+    if (denyRead && std::string_view(path).ends_with("/server-v1.txt")) {
+        errno = EACCES;
+        return nullptr;
     }
     return __real_fopen(path, mode);
 }
@@ -210,7 +220,20 @@ int main() {
     finish(std::wstring(url.begin(), url.end()).c_str());
     drain(9);
     assert(app.screens.can_pair() && fixture.sends == 1 && !app.browser.active());
+    for (int error : {ENOENT, EACCES, EROFS}) {
+        addressError = error;
+        press(square);
+        assert(!*app.preferences.saved().host);
+        std::string_view message(app.preferences.status());
+        assert(message.find(error == ENOENT ? "missing" : error == EACCES ? "denied" : "read-only") != message.npos);
+    }
+    addressError = 0;
+    denyRead = true;
     press(square);
+    assert(!*app.preferences.saved().host && std::string_view(app.preferences.status()).find("reopen") != std::string_view::npos);
+    denyRead = false;
+    press(square);
+    assert(std::string_view(app.preferences.saved().host) == host());
     {
         static App reopened;
         assert(std::string_view(reopened.screens.server().host) == host());
