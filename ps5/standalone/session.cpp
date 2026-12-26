@@ -6,7 +6,9 @@
 #include <climits>
 #include <cstdlib>
 
+#ifndef RB_PS_LIBRARY
 extern "C" int sceRandomGetRandomNumber(void*, size_t);
+#endif
 
 namespace rb::tv {
 namespace {
@@ -199,7 +201,16 @@ bool library(json_object* root, const Query& q, Panel& panel) {
 bool Session::prepare_device() {
     if (*installation_) return true;
     unsigned char random[16]{};
+#ifdef RB_PS_LIBRARY
+    // Avoid the random module in this diagnostic and require a complete OS read.
+    auto* source = std::fopen("/dev/urandom", "rb");
+    if (!source) return false;
+    const auto count = std::fread(random, 1, sizeof random, source);
+    const bool complete = count == sizeof random && !std::ferror(source);
+    if (std::fclose(source) != 0 || !complete) return false;
+#else
     if (sceRandomGetRandomNumber(random, sizeof random) != 0) return false;
+#endif
     constexpr char hex[] = "0123456789abcdef";
     for (size_t i = 0; i < sizeof random; ++i) {
         installation_[2 * i] = hex[random[i] >> 4];

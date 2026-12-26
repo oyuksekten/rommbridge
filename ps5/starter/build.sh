@@ -73,7 +73,7 @@ printf '#pragma once\n#define RB_VERSION "%s"\n' "$VERSION" > "src/$folder/versi
 if [ "$name" = RomMBridgeStandalone ] || [ "$name" = RomMBridgeSDLLibrary ] || [ "$name" = RomMBridgeCheck ] || [ "$name" = RomMBridgeSDLCheck ]; then
     # A single worker parses JSON. Native libc lacks the optional locale and thread-local facilities.
     # The SDK finds arc4random in WebKit, which native apps don't load. Use json-c's
-    # portable hash seed path. Pairing still gets its identifier from sceRandomGetRandomNumber.
+    # portable hash seed path. The device ID uses a separate OS randomness source.
     mkdir -p /tmp/nolibm
     printf "!<arch>\n" > /tmp/nolibm/libm.a
     "$PS5_PAYLOAD_SDK/bin/prospero-cmake" -Wno-dev -Wno-deprecated -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release \
@@ -116,7 +116,7 @@ with open(sys.argv[1]) as source:
 title, version = {
     "RomMBridgeOffline": ("RomMBridge offline test", "01.000.008"),
     "RomMBridgeCheck": ("RomMBridge HTTPS test", "01.000.009"),
-    "RomMBridgeSDLLibrary": ("RomMBridge Library", "01.000.018"),
+    "RomMBridgeSDLLibrary": ("RomMBridge Library", "01.000.019"),
     "RomMBridgeSDLCheck": ("RomMBridge SDL HTTPS", "01.000.016"),
     "RomMBridgeSDL": ("RomMBridge SDL test", "01.000.013"),
     "RomMBridgeController": ("RomMBridge controller test", "01.000.011"),
@@ -166,8 +166,11 @@ if [ "$name" = RomMBridgeSDL ] || [ "$name" = RomMBridgeSDLLibrary ] || [ "$name
     libs='LibcInternal|Pad|SystemService|UserService|VideoOut|Sysmodule|AudioOut|ImeDialog'
     if [ "$name" = RomMBridgeSDLCheck ]; then libs+='|Net|Ssl|Http2'; fi
     if [ "$name" = RomMBridgeSDLLibrary ]; then
-        libs+='|Net|Ssl|Http2|Random'
-        grep -Fq '[libSceRandom.prx]' /tmp/sdl-imports.txt
+        libs+='|Net|Ssl|Http2'
+        if grep -Fq sceRandomGetRandomNumber /tmp/app-undefined.txt; then
+            echo 'Unexpected RNG import in SDL library app' >&2
+            exit 1
+        fi
     fi
     if grep -Ev "^\[(libkernel|libSce($libs))\.prx\]$" /tmp/sdl-imports.txt; then
         echo 'Unexpected SDL diagnostic dependency' >&2

@@ -76,7 +76,18 @@ int sceHttp2SendRequest(int, const void* data, size_t size) {
         CHECK(f.method == "POST" && f.bearer.empty() && f.json);
         CHECK(body.find("\"platform\":\"" + f.platform + "\"") != body.npos);
         CHECK(body.find("\"requested_scopes\":[\"platforms.read\",\"roms.read\"]") != body.npos);
+#ifdef RB_PS_LIBRARY
+        constexpr std::string_view field = "client_device_identifier";
+        const auto id = body.find(field);
+        CHECK(id != body.npos);
+        if (id != body.npos) {
+            const auto first = id + field.size() + 3;
+            CHECK(body.find_first_not_of("0123456789abcdef", first) == first + 32);
+            CHECK(body.at(first + 32) == char(34));
+        }
+#else
         CHECK(body.find(std::string(32, '1')) != body.npos);
+#endif
     } else if (f.url.ends_with("/token")) {
         CHECK(f.method == "POST" && f.bearer.empty() && f.json && body.find("device_code") != body.npos);
     } else if (f.url.ends_with("/heartbeat")) {

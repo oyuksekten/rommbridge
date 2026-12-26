@@ -136,8 +136,13 @@ bytes match. The tester saw no QR code before the crash. Whether the pairing req
 reached RomM is unknown.
 The helper log predates this run. Avoid repeating the same test on this build.
 
+**PS5 result for 01.000.018 (commit `d4f5585`)** — The first prompt appeared at
+23:54:14. Pressing Cross on step 1 caused CE-108255-1 before step 2 appeared.
+The system capture at 23:54:24 and the error history confirm the crash. The pairing
+request was still queued locally. The crash location inside this step is unknown.
+
 Build `bash ps5/build.sh sdl-library` for `out/ps5/RomMBridgeSDLLibrary.pkg`
-(01.000.018, **RomMBridge Library**). This diagnostic uses the same test tile.
+(01.000.019, **RomMBridge Library**). This diagnostic uses the same test tile.
 The HTTPS-only package remains available. The PS5 compiler's stack reservation in
 Browser::start dropped from 25,368 to 304 bytes by copying a static empty browser.
 This does not establish why .017 crashed.
@@ -146,10 +151,14 @@ After the version check, Triangle on the server row opens step 1. Press Cross on
 step and note the last number selected if the app closes. Circle cancels.
 
 1. Prepare the temporary device ID locally. No pairing request has been sent.
+   The SDL library build uses a complete 16-byte read from `/dev/urandom` and excludes
+   libSceRandom. Access to that device in the installed app is unverified. If unavailable,
+   the preview stays on a failure prompt. Press Circle to return. For the first .019
+   hardware check cancel at step 2 without requesting a code.
 2. Ask RomM for a pairing code. The app checks the reply and keeps it private.
 3. Show the QR and begin polling for approval. Hidden codes still expire.
 
-For the first hardware check, cancel at the QR screen without approving. For a later
+For a subsequent QR check, cancel at the QR screen without approving. For a later
 full test, follow **Pair and browse** below. Use a test account and
 keep the approval screen private. The PS5 keyboard's Search action submits a library
 query. Hold L1 while opening search for the controller editor. Disconnect from the

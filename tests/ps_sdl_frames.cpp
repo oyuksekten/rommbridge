@@ -6,6 +6,16 @@
 
 #ifdef RB_PS_LIBRARY
 #include "ps_session_fixture.hpp"
+// Intercept only the diagnostic's random source. Success uses the real OS device.
+static bool short_read = false;
+extern "C" FILE* __real_fopen(const char*, const char*);
+extern "C" FILE* __wrap_fopen(const char* path, const char* mode) {
+    if (std::strcmp(path, "/dev/urandom") == 0) {
+        if (fixture.randomFails) return nullptr;
+        if (short_read) return __real_fopen("/dev/null", mode);
+    }
+    return __real_fopen(path, mode);
+}
 #endif
 #ifdef RB_SDL_NETWORK
 #include "ps_server_keys.hpp"
@@ -175,6 +185,14 @@ int main() {
     drain(9);
     assert(!app.browser.active());
     fixture.randomFails = false;
+    short_read = true;
+    press(triangle);
+    press(cross);
+    app.tick(9);
+    assert(app.step == App::Step::Failed && fixture.sends == 1);
+    press(circle);
+    drain(9);
+    short_read = false;
     press(triangle);
     press(cross);
     app.tick(9);

@@ -96,7 +96,7 @@ struct App {
         prompt.keys.count = 0;
         prompt.hint(rb::Key::Back, "Cancel");
         if (next == Step::Failed) {
-            prompt.message = "The PS5 could not create a device ID. Press Circle to return.";
+            prompt.message = "Random bytes unavailable. Pairing stopped. Press Circle.";
             return;
         }
         prompt.hint(rb::Key::Ok, "Continue");

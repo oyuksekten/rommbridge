@@ -15,7 +15,8 @@ for part in ps_preview ps_heartbeat ps_session; do
   /tmp/test
 done
 echo '#define RB_VERSION "SDL library test"' > /tmp/version.hpp
-g++ $flags -DRB_PS_LIBRARY -I/tmp -I/out -I/out/linux/include tests/ps_sdl_frames.cpp /tmp/*.o /out/linux/lib/libSDL2.a -Wl,--gc-sections -lcurl -ljson-c -lz -lm -ldl -o /tmp/app
+g++ $flags -DRB_PS_LIBRARY -c ps5/standalone/session.cpp -o /tmp/session.cpp.o
+g++ $flags -DRB_PS_LIBRARY -Wl,--wrap=fopen -I/tmp -I/out -I/out/linux/include tests/ps_sdl_frames.cpp /tmp/*.o /out/linux/lib/libSDL2.a -Wl,--gc-sections -lcurl -ljson-c -lz -lm -ldl -o /tmp/app
 mkdir -p /out/browser
 cd /out/browser
 SDL_VIDEODRIVER=dummy timeout 50 /tmp/app
