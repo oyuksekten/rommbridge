@@ -1,0 +1,794 @@
+// The console test helper's steps, their log and /hello, with a stand-in installer and the fake RomM server.
+#include "check.hpp"
+#include "installer_sim.hpp"
+#include "packages.hpp"
+#include "rb/probe_steps.hpp"
+
+#include <sys/stat.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <mutex>
+#include <set>
+#include <sstream>
+#include <thread>
+
+using namespace std::chrono_literals;
+using rb::InstallPhase;
+using rb::InstallStatus;
+using rb::PackageInfo;
+using rb::PackageKind;
+using rb::ProbeDo;
+using rb::ProbeLog;
+using rb::ProbePlan;
+using rb::ProbeStep;
+using std::chrono::milliseconds;
+
+namespace {
+
+const std::string token = "rmm_0123456789abcdef";
+const std::string one = "CUSA00000", contentId = aContentId;
+
+struct Folder {
+    std::string path;
+    Folder() {
+        char name[] = "/dev/shm/probe-XXXXXX";  // each line is synced, which takes long on a real disk
+        if (!mkdtemp(name)) throw std::runtime_error("no folder");
+        path = name;
+    }
+    ~Folder() { std::filesystem::remove_all(path); }
+    Folder(const Folder&) = delete;
+};
+std::string content(const std::string& path) {
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+void write(const std::string& path, const std::string& data) { std::ofstream(path, std::ios::binary) << data; }
+bool exists(const std::string& path) { return std::filesystem::exists(path); }
+bool has(const std::string& text, const std::string& part) { return text.find(part) != text.npos; }
+int count(const std::string& text, const std::string& part) {
+    int found = 0;
+    for (size_t at = 0; (at = text.find(part, at)) != text.npos; at += part.size()) ++found;
+    return found;
+}
+std::vector<std::string> lines(const std::string& text) {
+    std::vector<std::string> all;
+    std::istringstream stream(text);
+    for (std::string line; std::getline(stream, line);) all.push_back(line);
+    return all;
+}
+
+std::string romm(const std::string& path) {
+    const char* port = std::getenv("RB_PORT_MAIN");
+    if (!port) throw std::runtime_error("run the tests with tests/run.sh");
+    return "http://127.0.0.1:" + std::string(port) + path;
+}
+std::string requests(const std::string& path, const std::string& server = "main") {
+    rb::Reply reply;
+    if (rb::curl_http("")->send({"GET", romm("/_requests/" + server + path), "", ""}, reply) != rb::Net::Ok)
+        throw std::runtime_error("no list of requests");
+    return reply.body;
+}
+char pattern(uint64_t position) { return static_cast<char>(position * 7 % 251); }
+
+constexpr uint64_t packageSize = 1'500'000;
+std::string hex(const std::string& data) {
+    std::string text;
+    for (const unsigned char c : data) {
+        text += "0123456789abcdef"[c >> 4];
+        text += "0123456789abcdef"[c & 15];
+    }
+    return text;
+}
+// Where the fake server has a package that begins like this one. Each test takes another name, because the server counts by path.
+std::string path_of(const Package& package, const std::string& name) {
+    return "/package/" + std::to_string(packageSize) + "/" + hex(package.bytes()) + "/" + name + ".pkg";
+}
+std::string whole(const Package& package) {
+    std::string data = package.bytes();
+    for (uint64_t at = data.size(); at < packageSize; ++at) data += pattern(at);
+    return data;
+}
+Package game() { return a_ps4("gd", {{"APP_VER", "01.00"}}); }
+Package update(const std::string& version = "01.04") { return a_ps4("gp", {{"APP_VER", version}}); }
+
+struct FakeInstaller : rb::Installer {
+    struct Call {
+        std::string what, about;  // about: a source or a title id
+        PackageInfo package = {};
+        uint64_t size = 0;
+    };
+    std::vector<Call> calls;  // without status
+    int32_t code = 0;         // of every call
+    InstallStatus found{InstallPhase::None};
+    std::function<InstallStatus(const PackageInfo&)> next;  // in place of found
+    std::vector<PackageInfo> asked;
+    rb::Running open = rb::Running::No;
+
+    int32_t note(Call call) {
+        calls.push_back(std::move(call));
+        return code;
+    }
+    int32_t install(const std::string& source, const PackageInfo& package, uint64_t size) override {
+        return note({"install", source, package, size});
+    }
+    InstallStatus status(const PackageInfo& package) override {
+        asked.push_back(package);
+        return next ? next(package) : found;
+    }
+    int32_t pause(const PackageInfo& package) override { return note({"pause", "", package}); }
+    int32_t resume(const PackageInfo& package) override { return note({"resume", "", package}); }
+    int32_t cancel(const PackageInfo& package) override { return note({"cancel", "", package}); }
+    rb::Running game_open(std::string& titleId) override {
+        if (open == rb::Running::Yes) titleId = one;
+        return open;
+    }
+    int32_t start(const std::string& titleId) override { return note({"start", titleId}); }
+    int32_t uninstall(const PackageInfo& package) override { return note({"uninstall", package.titleId, package}); }
+    void notify(const std::string& text) override { note({"notify", text}); }
+
+    std::string names() const {
+        std::string all;
+        for (const Call& call : calls) all += (all.empty() ? "" : " ") + call.what;
+        return all;
+    }
+};
+
+// A console whose time only passes when something waits, or by perLook each time somebody looks at the clock.
+struct Console {
+    Folder folder;
+    FakeInstaller installer;
+    std::atomic<bool> stop = false;
+    std::atomic<long long> time = 0, perLook = 0;
+    std::vector<milliseconds> waits;
+    std::function<void()> meanwhile;
+    rb::StreamServer server{0};
+    ProbeLog log{folder.path + "/log.txt", {}, [this] { return look(); }, [] { return 512'000'000; }};
+
+    Console() {
+        if (!server.start()) throw std::runtime_error("cannot start");
+    }
+    milliseconds look() { return milliseconds(time += perLook); }
+    std::string packages() const { return folder.path + "/packages"; }
+    std::string text() const { return content(folder.path + "/log.txt"); }
+    bool run(const std::vector<ProbeStep>& steps) {
+        return rb::run_steps({steps}, {installer, log, server, token, packages(), [] { return rb::curl_http(""); },
+                                       [this] { return look(); },
+                                       [this](milliseconds length, const std::atomic<bool>&) {
+                                           waits.push_back(length);
+                                           time += length.count();
+                                           if (meanwhile) meanwhile();
+                                           return !stop;
+                                       },
+                                       stop});
+    }
+};
+
+ProbeStep note(const std::string& text) { return {.what = ProbeDo::Note, .text = text}; }
+ProbeStep stream(const std::string& path, uint64_t size = packageSize) {
+    return {.what = ProbeDo::Stream, .url = romm(path), .size = size};
+}
+ProbeStep save(const std::string& path, uint64_t size = packageSize, const std::string& file = "a.pkg") {
+    return {.what = ProbeDo::Save, .url = romm(path), .size = size, .file = file};
+}
+ProbeStep install_saved(const std::string& file = "a.pkg") { return {.what = ProbeDo::InstallSaved, .file = file}; }
+ProbeStep until(InstallPhase phase, int minutes = 1) { return {.what = ProbeDo::StatusUntil, .phase = phase, .minutes = minutes}; }
+ProbeStep start(const std::string& titleId = one) { return {.what = ProbeDo::Start, .titleId = titleId}; }
+ProbeStep uninstall(const std::string& titleId = one) { return {.what = ProbeDo::Uninstall, .titleId = titleId}; }
+
+std::string why_not(const std::string& json) {
+    std::string why;
+    const bool good = rb::read_steps(json, why).has_value();
+    CHECK(good == why.empty());
+    return why;
+}
+// One step, with everything around it as it should be.
+std::string why_step(const std::string& step) { return why_not(R"({"allowed": ["CUSA00000"], "steps": [)" + step + "]}"); }
+
+}  // namespace
+
+// steps.json
+
+TEST(all_steps_are_read) {
+    std::string why;
+    const auto plan = rb::read_steps("\xEF\xBB\xBF" R"({"allowed": ["CUSA00000", "PPSA00000"], "steps": [
+        {"do": "note", "text": "now"},
+        {"do": "wait", "seconds": 60},
+        {"do": "stream", "url": "https://romm.example.com/api/roms/1/content/a.pkg?file_ids=2", "size": 5368709120},
+        {"do": "save", "url": "http://romm.example.com/api/roms/1/content/%C3%96rnek%20(1).pkg?file_ids=2", "size": 7},
+        {"do": "install_saved", "file": "Örnek (1).pkg"},
+        {"do": "status_until", "phase": "done", "minutes": 30},
+        {"do": "status_until", "phase": "paused", "minutes": 1, "content_id": "EP0000-CUSA00000_00-ALPHA00000000000", "kind": "update"},
+        {"do": "start", "title_id": "CUSA00000"},
+        {"do": "uninstall", "title_id": "PPSA00000"},
+        {"do": "running"}
+    ]}
+)", why);
+    if (!plan) std::printf("  %s\n", why.c_str());
+    CHECK(plan && why.empty());
+    if (!plan) return;
+    const std::vector<ProbeStep>& steps = plan->steps;
+    CHECK(steps.size() == 10);
+    CHECK(steps.at(0).what == ProbeDo::Note && steps.at(0).text == "now");
+    CHECK(steps.at(1).what == ProbeDo::Wait && steps.at(1).seconds == 60);
+    CHECK(steps.at(2).what == ProbeDo::Stream && steps.at(2).size == 5368709120);
+    CHECK(steps.at(2).url == "https://romm.example.com/api/roms/1/content/a.pkg?file_ids=2");
+    CHECK(steps.at(3).what == ProbeDo::Save && steps.at(3).size == 7 && steps.at(3).file == "Örnek (1).pkg");
+    CHECK(steps.at(4).what == ProbeDo::InstallSaved && steps.at(4).file == "Örnek (1).pkg");
+    CHECK(steps.at(5).what == ProbeDo::StatusUntil && steps.at(5).phase == InstallPhase::Done && steps.at(5).minutes == 30);
+    CHECK(steps.at(5).contentId.empty());
+    CHECK(steps.at(6).phase == InstallPhase::Paused && steps.at(6).contentId == contentId && steps.at(6).kind == PackageKind::Update);
+    CHECK(steps.at(7).what == ProbeDo::Start && steps.at(7).titleId == "CUSA00000");
+    CHECK(steps.at(8).what == ProbeDo::Uninstall && steps.at(8).titleId == "PPSA00000");
+    CHECK(steps.at(9).what == ProbeDo::Running);
+}
+
+TEST(one_bad_step_refuses_the_file_and_is_named) {
+    CHECK(why_not(R"({"allowed": [], "steps": [{"do": "running"}, {"do": "format"}]})") == "Step 2: there is no step \"format\"");
+    CHECK(why_not(R"({"allowed": [], "steps": [{"do": "running"}, {"do": "running"}, {"do": "wait", "seconds": "60"}]})") ==
+          "Step 3 (wait): \"seconds\" has to be a whole number from 1 to 86400");
+    CHECK(why_step(R"({"do": "uninstall", "title_id": "CUSA00001"})") == "Step 1 (uninstall): CUSA00001 isn't in \"allowed\"");
+    CHECK(why_step(R"({"do": "start", "title_id": "CUSA00001"})") == "Step 1 (start): CUSA00001 isn't in \"allowed\"");
+    CHECK(why_step(R"({"do": "wait", "seconds": 1, "minutes": 1})") == "Step 1 (wait): there is no field \"minutes\"");
+    CHECK(why_step(R"({"do": "wait"})") == "Step 1 (wait): \"seconds\" is missing");
+    CHECK(why_step(R"({"text": "a"})") == "Step 1: \"do\" is missing or isn't a text");
+    CHECK(why_step(R"({"do": 1})") == "Step 1: \"do\" is missing or isn't a text");
+    CHECK(why_step(R"(["running"])") == "Step 1: it has to be {...}");
+    CHECK(why_step("null") == "Step 1: it has to be {...}");
+}
+
+TEST(what_a_reason_never_shows) {
+    // What stands in a wrong place could be the token or an address.
+    const std::string secret = "rmm_aabbccddeeff", address = "romm.example.com";
+    CHECK(why_step(R"({"do": ")" + secret + "\"}") == "Step 1: there is no such step");
+    CHECK(why_step(R"({"do": ")" + address + "\"}") == "Step 1: there is no such step");
+    CHECK(why_step(R"({"do": "running", ")" + secret + "\": 1}") == "Step 1 (running): there is a field that it doesn't have");
+    CHECK(!has(why_step(R"({"do": "stream", "size": 1, "url": "ftp://)" + address + "/a.pkg\"}"), "example"));
+    CHECK(!has(why_step(R"({"do": "start", "title_id": ")" + address + "\"}"), "example"));
+    CHECK(!has(why_not("{\"allowed\": [" + secret), "aabb"));
+}
+
+TEST(numbers_have_bounds) {
+    const std::vector<std::pair<std::string, std::vector<std::string>>> steps = {
+        {R"({"do": "wait", "seconds": #})", {"0", "-1", "86401", "1.0", "1e3", "true", "null", "9223372036854775807", "99999999999999999999", "[1]"}},
+        {R"({"do": "stream", "url": "http://a/b", "size": #})", {"0", "-1", "1099511627777", "\"1\"", "18446744073709551616"}},
+        {R"({"do": "save", "url": "http://a/b.pkg", "size": #})", {"0", "1099511627777"}},
+        {R"({"do": "status_until", "phase": "done", "content_id": "EP0000-CUSA00000_00-ALPHA00000000000", "minutes": #})", {"0", "1441"}}};
+    const std::vector<std::string> most = {"86400", "1099511627776", "1099511627776", "1440"};
+    for (size_t i = 0; i < steps.size(); ++i) {
+        const auto with = [&](const std::string& value) { return std::string(steps[i].first).replace(steps[i].first.find('#'), 1, value); };
+        for (const std::string& value : steps[i].second) {
+            const std::string why = why_step(with(value));
+            if (!has(why, "from 1 to")) std::printf("  %s: %s\n", value.c_str(), why.c_str());
+            CHECK(has(why, "has to be a whole number from 1 to " + most[i]));
+        }
+        CHECK(why_step(with("1")).empty() && why_step(with(most[i])).empty());
+    }
+}
+
+TEST(other_values_that_are_refused) {
+    const std::string id = R"("content_id": "EP0000-CUSA00000_00-ALPHA00000000000")";
+    for (const std::string& step : std::vector<std::string>{
+             R"({"do": "note", "text": ""})", R"({"do": "note", "text": 5})", R"({"do": "note", "text": ")" + std::string(501, 'a') + "\"}",
+             R"({"do": "stream", "size": 1, "url": "romm/a.pkg"})", R"({"do": "stream", "size": 1, "url": "ftp://a/b.pkg"})",
+             R"({"do": "stream", "size": 1, "url": "http://a/b c.pkg"})", R"({"do": "stream", "size": 1, "url": "http://me:pass@a/b.pkg"})",
+             R"({"do": "save", "size": 1, "url": "http://a/"})", R"({"do": "save", "size": 1, "url": "http://a.pkg"})",
+             R"({"do": "save", "size": 1, "url": "http://a/b.iso?c.pkg"})", R"({"do": "save", "size": 1, "url": "http://a/..%2Fb.pkg"})",
+             R"({"do": "save", "size": 1, "url": "http://a/b%00.pkg"})", R"({"do": "save", "size": 1, "url": "http://a/.pkg"})",
+             R"({"do": "install_saved", "file": "../a.pkg"})", R"({"do": "install_saved", "file": "/data/a.pkg"})",
+             R"({"do": "install_saved", "file": "a.part"})", R"({"do": "install_saved", "file": 1})",
+             R"({"do": "status_until", "phase": "finished", "minutes": 1, )" + id + "}",
+             R"({"do": "status_until", "phase": 3, "minutes": 1, )" + id + "}",
+             R"({"do": "status_until", "phase": "done", "minutes": 1, "content_id": "CUSA00000"})",
+             R"({"do": "status_until", "phase": "done", "minutes": 1, "content_id": "EP0000_CUSA00000_00-ALPHA00000000000"})",
+             R"({"do": "status_until", "phase": "done", "minutes": 1, "kind": "other", )" + id + "}",
+             R"({"do": "start", "title_id": "cusa00000"})", R"({"do": "start", "title_id": ["CUSA00000"]})"}) {
+        const std::string why = why_step(step);
+        if (!why.starts_with("Step 1 (")) std::printf("  %s: %s\n", step.c_str(), why.c_str());
+        CHECK(why.starts_with("Step 1 ("));
+    }
+}
+
+TEST(files_that_are_refused) {
+    CHECK(has(why_not(""), "isn't valid JSON"));
+    CHECK(has(why_not("{\"allowed\": []"), "isn't valid JSON"));
+    CHECK(has(why_not(R"({"allowed": [], "steps": [{"do": "running"}]} more)"), "isn't valid JSON"));
+    CHECK(has(why_not(std::string(5000, '[')), "isn't valid JSON"));
+    CHECK(why_not("[]") == "steps.json has to be {\"allowed\": [...], \"steps\": [...]}");
+    CHECK(why_not(R"({"steps": [{"do": "running"}]})") == "\"allowed\" is missing or isn't a list of title ids");
+    CHECK(why_not(R"({"allowed": "CUSA00000", "steps": []})") == "\"allowed\" is missing or isn't a list of title ids");
+    CHECK(why_not(R"({"allowed": ["CUSA0000"], "steps": []})") == "\"allowed\" is missing or isn't a list of title ids");
+    CHECK(why_not(R"({"allowed": []})") == "\"steps\" is missing or isn't a list");
+    CHECK(why_not(R"({"allowed": [], "steps": {}})") == "\"steps\" is missing or isn't a list");
+    CHECK(why_not(R"({"allowed": [], "steps": []})") == "There are no steps");
+    CHECK(why_not(R"({"allowed": [], "steps": [{"do": "running"}], "alowed": []})") == "There is a field beside \"allowed\" and \"steps\"");
+    CHECK(why_not(R"({"allowed": [], "steps": [)" + std::string(2 << 20, ' ') + R"({"do": "running"}]})") == "steps.json is too large");
+}
+
+TEST(steps_that_need_another_one) {
+    const std::string wait = R"({"do": "status_until", "phase": "done", "minutes": 1})";
+    CHECK(why_step(wait) == "Step 1 (status_until): no step before it installs a package, so it needs a \"content_id\"");
+    CHECK(why_step(R"({"do": "install_saved", "file": "a.pkg"}, )" + wait).empty());
+    CHECK(why_step(R"({"do": "install_saved", "file": "a.pkg"}, {"do": "status_until", "phase": "done", "minutes": 1, "kind": "update"})") ==
+          "Step 2 (status_until): \"kind\" needs a \"content_id\"");
+    CHECK(why_step(R"({"do": "save", "url": "http://a/1/b.pkg", "size": 1}, {"do": "save", "url": "http://a/2/b.pkg", "size": 1})") ==
+          "Step 2 (save): step 1 saves another file with this name");
+    CHECK(why_step(R"({"do": "save", "url": "http://a/1/b.pkg", "size": 1}, {"do": "save", "url": "http://a/1/b.pkg", "size": 1})").empty());
+}
+
+// The log
+
+struct ALog {
+    Folder folder;
+    milliseconds time{0};
+    std::string path = folder.path + "/log.txt";
+    ProbeLog log;
+    explicit ALog(const std::vector<std::string>& secrets = {}) : log(path, secrets, [this] { return time; }, [] { return 123'400'000; }) {}
+};
+
+TEST(a_line_of_the_log) {
+    ALog a;
+    a.time = 12'345ms;
+    CHECK(a.log.add({"3 save", "saved", 1000, 12'340'000.0}));
+    CHECK(content(a.path) == "   12.345 | 3 save | saved | 1000 bytes | 12.3 MB/s | 123 MB free\n");
+    a.time = 100'000'005ms;
+    CHECK(a.log.add({"start", "two\nlines"}));
+    CHECK(lines(content(a.path)).size() == 2);
+    CHECK(lines(content(a.path)).at(1) == "100000.005 | start | two lines | - | - | 123 MB free");
+    // The next start writes behind it.
+    ProbeLog next(a.path, {}, [] { return 1ms; }, [] { return 0; });
+    next.add({"start", "again"});
+    CHECK(lines(content(a.path)).size() == 3);
+}
+
+TEST(secrets_are_hidden) {
+    ALog a({token + "\n", "", "https://romm.example.com:8443", "192.168.7.21", "k3y"});
+    const auto hidden = [&](const std::string& text) { return a.log.hidden(text); };
+    CHECK(hidden("with " + token + ".") == "with [hidden].");
+    CHECK(hidden("at https://romm.example.com:8443/a.pkg") == "at https://[hidden]/a.pkg");
+    CHECK(hidden("ROMM.Example.com is away") == "[hidden] is away");
+    CHECK(hidden("192.168.7.21, 192.168.7.21:80") == "[hidden], [hidden]");
+    CHECK(hidden("/hello?key=k3y&a") == "/hello?key=[hidden]&a");
+    CHECK(hidden(token + token) == "[hidden]");
+    // Parts.
+    CHECK(hidden("rmm_0123456") == "[hidden]");
+    CHECK(hidden("...6789abcdef") == "...[hidden]");
+    CHECK(hidden("*.example.com") == "*[hidden]");
+    // Written in other ways.
+    CHECK(hidden("https%3A%2F%2Fromm.example.com%3A8443%2Fa") == "https%3A%2F%2F[hidden]%2Fa");
+    CHECK(hidden("romm%2Eexample%2ecom") == "[hidden]");
+    CHECK(hidden("romm%252Eexample%252Ecom!") == "[hidden]!");
+    CHECK(hidden(R"("https:\/\/romm.example.com:8443\/a")") == R"("https:\/\/[hidden]\/a")");
+    CHECK(hidden("romm\\u002eexample\\u002Ecom") == "[hidden]");
+    CHECK(hidden("%72mm_0123456789abcdef") == "[hidden]");
+    // What stays.
+    CHECK(hidden("CUSA00000 " + contentId + " Alpha 100% \\ %zz %") == "CUSA00000 " + contentId + " Alpha 100% \\ %zz %");
+    CHECK(hidden("").empty());
+    a.log.add({"note " + token, "key k3y"});
+    CHECK(!has(content(a.path), "0123") && !has(content(a.path), "k3y") && count(content(a.path), "[hidden]") == 2);
+}
+
+TEST(a_secret_with_other_characters) {
+    ALog a({"http://[fd00::12]:80", "a/b+c", "nas:8080"});
+    CHECK(a.log.hidden("http://[fd00::12]/") == "http://[[hidden]]/");
+    CHECK(a.log.hidden("fd00::12") == "[hidden]");
+    CHECK(a.log.hidden("a\\/b+c a%2Fb%2Bc") == "[hidden] [hidden]");
+    CHECK(a.log.hidden("http://nas/x") == "http://[hidden]/x");
+    a.log.hide("later");
+    CHECK(a.log.hidden("see later") == "see [hidden]");
+}
+
+TEST(a_line_that_the_disk_refuses_comes_later) {
+    Folder folder;
+    const std::string path = folder.path + "/gone/log.txt";
+    ProbeLog log(path, {}, [] { return 0ms; }, [] { return 0; });
+    CHECK(!log.add({"1 note", "first"}));
+    mkdir((folder.path + "/gone").c_str(), 0777);
+    CHECK(log.add({"2 note", "second"}));
+    const auto all = lines(content(path));
+    CHECK(all.size() == 2 && has(all.at(0), "first") && has(all.at(1), "second"));
+}
+
+// The steps
+
+TEST(notes_waits_and_open_games) {
+    Console console;
+    CHECK(console.run({note("Press X, " + token), {.what = ProbeDo::Wait, .seconds = 90}, {.what = ProbeDo::Running}}));
+    CHECK(console.installer.names() == "notify" && console.installer.calls.at(0).about == "Press X, [hidden]");
+    CHECK(console.time == 90'000);
+    console.installer.open = rb::Running::Yes;
+    CHECK(console.run({{.what = ProbeDo::Running}}));
+    console.installer.open = rb::Running::Unknown;
+    console.run({{.what = ProbeDo::Running}});
+    const auto log = lines(console.text());
+    CHECK(log.size() == 5);
+    CHECK(has(log.at(0), "1 note | ok: Press X, [hidden] |"));
+    CHECK(has(log.at(1), "   90.000 | 2 wait | ok: waited 90 s |"));
+    CHECK(has(log.at(2), "3 running | ok: no game is open"));
+    CHECK(has(log.at(3), "1 running | ok: CUSA00000 is open"));
+    CHECK(has(log.at(4), "1 running | ok: the console doesn't say"));
+}
+
+TEST(a_streamed_package_reaches_the_installer_whole) {
+    Console console;
+    const std::string path = path_of(game(), "whole");
+    CHECK(console.run({stream(path)}));
+    CHECK(console.installer.names() == "install");
+    const auto call = console.installer.calls.at(0);
+    CHECK(call.package.titleId == one && call.package.contentId == contentId && call.size == packageSize);
+    CHECK(console.installer.asked.size() == 1);
+    // The offer is there after the steps.
+    const std::string start = "http://127.0.0.1:" + std::to_string(console.server.port()) + "/";
+    CHECK(call.about.starts_with(start) && call.about.ends_with(".pkg"));
+    const std::string name = call.about.substr(start.size(), call.about.size() - start.size() - 4);
+    CHECK(sim::install(console.server.port(), name, contentId, packageSize) == whole(game()));
+    // Every request had the token in its header, and it is nowhere else.
+    const std::string asked = requests(path);
+    CHECK(count(asked, "GET /") > 3 && count(asked, "GET /") == count(asked, "authorization: Bearer " + token + "\n"));
+    CHECK(count(asked, "GET /") == count(asked, "\nrange: bytes="));
+    // All but the first say which version of the file they want.
+    CHECK(count(asked, "GET /") == count(asked, "\nif-range: \"1500000-whole.pkg\"") + 1);
+    CHECK(!has(call.about, "rmm_") && !has(console.text(), "rmm_") && !has(console.text(), "127.0.0.1"));
+    CHECK(has(console.text(), "1 stream | ok: installing " + contentId + ", game 01.00, Alpha"));
+}
+
+std::string source_of(const Package& package, const std::string& name) {
+    Console console;
+    console.run({stream(path_of(package, name))});
+    const std::string source = console.installer.calls.at(0).about;
+    return source.substr(source.rfind('/'));
+}
+TEST(the_name_offered_comes_from_the_package) {
+    const std::string first = source_of(game(), "name1");
+    CHECK(source_of(game(), "name2") == first);
+    // An update has the content id of its game.
+    CHECK(source_of(update(), "name3") != first);
+    CHECK(source_of(update(), "name3") != source_of(update("01.05"), "name4"));
+    CHECK(source_of(a_ps4("gp", {{"APP_VER", "1/../\xC3\x96 "}}), "name5").ends_with(".pkg"));
+}
+
+TEST(a_task_from_before_a_restart_goes_on) {
+    for (const InstallPhase phase : {InstallPhase::Working, InstallPhase::Paused}) {
+        Console console;
+        console.installer.found = {phase, 5, 10};
+        console.installer.next = [&](const PackageInfo&) {
+            // The installer may ask for bytes as soon as it goes on.
+            if (console.installer.asked.size() == 1) CHECK(source_of(game(), "again") == "/" + std::string("EP0000-CUSA00000-00-ALPHA00000000000-game-01-00-1500000.pkg"));
+            CHECK(console.server.state("EP0000-CUSA00000-00-ALPHA00000000000-game-01-00-1500000"));
+            return console.installer.found;
+        };
+        CHECK(console.run({stream(path_of(game(), "again"))}));
+        CHECK(console.installer.names() == "resume");
+        CHECK(has(console.text(), "ok: goes on"));
+    }
+    for (const InstallPhase phase : {InstallPhase::Done, InstallPhase::Failed}) {
+        Console console;
+        console.installer.found = {phase};
+        CHECK(console.run({stream(path_of(game(), "anew"))}));
+        CHECK(console.installer.names() == "install");
+    }
+}
+
+TEST(what_a_failed_install_stops) {
+    Console console;
+    console.installer.code = static_cast<int32_t>(0x80990004);
+    CHECK(!console.run({stream(path_of(game(), "code")), until(InstallPhase::Done), start(), note("goes on"), uninstall()}));
+    CHECK(console.installer.names() == "install notify uninstall");
+    const auto log = lines(console.text());
+    CHECK(log.size() == 5);
+    CHECK(has(log.at(0), "failed: ") && has(log.at(0), "code 0x80990004"));
+    CHECK(has(log.at(1), "2 status_until | skipped: "));
+    CHECK(has(log.at(2), "3 start | skipped: "));
+}
+
+TEST(packages_that_cannot_be_read) {
+    Console console;
+    // The first one is no package, the second isn't there, the third has another size.
+    CHECK(!console.run({stream("/file/1000/no.pkg", 1000), until(InstallPhase::Done), start(), stream("/status/404/file/1000/gone.pkg", 1000),
+                        stream(path_of(game(), "size"), packageSize + 1), start("CUSA00001")}));
+    CHECK(console.installer.calls.empty());
+    const auto log = lines(console.text());
+    CHECK(log.size() == 6);
+    CHECK(has(log.at(0), "failed: This isn't a package the console can install"));
+    CHECK(has(log.at(1), "skipped: ") && has(log.at(2), "skipped: "));
+    CHECK(has(log.at(3), "failed: Couldn't read the package: the server doesn't have the file"));
+    CHECK(has(log.at(4), "failed: Couldn't read the package: "));
+    CHECK(has(log.at(5), "skipped: "));
+}
+
+TEST(a_server_that_is_away_is_asked_again_for_the_header) {
+    Console console;
+    // Every connection breaks after 100 bytes.
+    CHECK(console.run({stream("/drop/100" + path_of(game(), "header"))}));
+    CHECK(!console.waits.empty() && console.waits.front() == 1s);
+    Console away;
+    CHECK(!away.run({stream("/busy" + path_of(game(), "busy"))}));
+    CHECK(away.time >= 120'000 && away.time < 180'000);
+    CHECK(has(away.text(), "failed: Couldn't read the package: the server is busy"));
+}
+
+TEST(the_token_never_goes_to_another_server) {
+    Console console;
+    const std::string path = path_of(game(), "moved");
+    CHECK(!console.run({stream("/away" + path), save("/away" + path)}));
+    CHECK(requests(path, "away").empty());
+    CHECK(count(console.text(), "the server sends elsewhere") == 2 && !has(console.text(), "rmm_"));
+}
+
+TEST(the_file_changes_after_its_header_was_read) {
+    Console console;
+    CHECK(!console.run({stream("/changing" + path_of(game(), "changes"))}));
+    CHECK(console.installer.calls.empty());
+    CHECK(has(console.text(), "the file isn't the same any more"));
+}
+
+TEST(status_until_a_phase) {
+    Console console;
+    console.installer.next = [&](const PackageInfo&) -> InstallStatus {
+        const long long seconds = console.time / 1000;
+        if (console.installer.calls.empty()) return {InstallPhase::None};
+        return {seconds < 25 ? InstallPhase::Working : InstallPhase::Done, static_cast<uint64_t>(seconds) * 1'000'000, 25'000'000};
+    };
+    CHECK(console.run({stream(path_of(game(), "until")), until(InstallPhase::Done), start()}));
+    const auto log = lines(console.text());
+    CHECK(log.size() == 5);
+    CHECK(has(log.at(1), "   10.000 | 2 status_until | working of 25000000") && has(log.at(1), "| 10000000 bytes | 1.0 MB/s |"));
+    CHECK(has(log.at(2), "   20.000 | 2 status_until | working"));
+    CHECK(has(log.at(3), "   25.000 | 2 status_until | ok: done") && has(log.at(3), "| 25000000 bytes | 1.0 MB/s |"));
+    CHECK(has(log.at(4), "3 start | ok: "));
+    CHECK(console.installer.names() == "install start");
+}
+
+TEST(status_until_ends) {
+    const auto after = [](InstallStatus found, InstallPhase wanted) {
+        Console console;
+        console.installer.next = [&, found](const PackageInfo&) { return console.installer.calls.empty() ? InstallStatus{InstallPhase::None} : found; };
+        const bool good = console.run({stream(path_of(game(), "ends")), until(wanted, 2), start()});
+        CHECK(good == (found.phase == wanted));
+        return std::pair(console.time / 1000, console.installer.names());
+    };
+    const std::string started = "install start", not_started = "install";
+    CHECK(after({InstallPhase::Working}, InstallPhase::Done) == std::pair(120LL, not_started));  // too slow
+    CHECK(after({InstallPhase::Failed, 0, 0, 7}, InstallPhase::Done) == std::pair(0LL, not_started));  // won't come any more
+    CHECK(after({InstallPhase::Done}, InstallPhase::Paused) == std::pair(0LL, started));
+    CHECK(after({InstallPhase::Done}, InstallPhase::None) == std::pair(120LL, started));  // it may be being deleted
+    CHECK(after({InstallPhase::Working}, InstallPhase::Working).first == 0);
+}
+
+TEST(status_until_can_wait_again) {
+    Console console;
+    console.installer.next = [&](const PackageInfo&) -> InstallStatus {
+        if (console.installer.calls.empty()) return {InstallPhase::None};
+        return {console.time < 90'000 ? InstallPhase::Working : InstallPhase::Done};
+    };
+    CHECK(!console.run({stream(path_of(game(), "longer")), until(InstallPhase::Done), start(), until(InstallPhase::Done), start()}));
+    CHECK(console.time == 90'000 && console.installer.names() == "install start");
+    CHECK(has(console.text(), "2 status_until | failed: working, and not done") && has(console.text(), "3 start | skipped: "));
+}
+
+TEST(status_until_of_a_package_from_before_a_restart) {
+    Console console;
+    console.installer.found = {InstallPhase::Failed};
+    ProbeStep step = until(InstallPhase::Done);
+    step.contentId = contentId;
+    step.kind = PackageKind::Update;
+    CHECK(!console.run({step, start()}));
+    const PackageInfo asked = console.installer.asked.at(0);
+    CHECK(asked.contentId == contentId && asked.titleId == one && asked.kind == PackageKind::Update && asked.console == rb::PackageFor::Ps4);
+    CHECK(console.installer.calls.empty());
+    // One that this run has read is given as it was read.
+    Console again;
+    again.installer.found = {InstallPhase::Done};
+    CHECK(again.run({stream(path_of(update(), "read")), step}));
+    CHECK(again.installer.asked.at(1).version == "01.04");
+}
+
+TEST(uninstall_passes_the_package_that_was_read) {
+    Console console;
+    CHECK(console.run({uninstall(), uninstall("PPSA00000"), stream(path_of(update(), "remove1")), uninstall(),
+                       stream(path_of(game(), "remove2")), stream(path_of(update(), "remove3")), uninstall()}));
+    std::vector<PackageInfo> removed;
+    for (const auto& call : console.installer.calls)
+        if (call.what == "uninstall") removed.push_back(call.package);
+    CHECK(removed.size() == 4);
+    CHECK(removed.at(0).titleId == one && removed.at(0).kind == PackageKind::Game && removed.at(0).contentId.empty());
+    CHECK(removed.at(1).console == rb::PackageFor::Ps5);
+    CHECK(removed.at(2).kind == PackageKind::Update && removed.at(2).version == "01.04");
+    CHECK(removed.at(3).kind == PackageKind::Game && removed.at(3).contentId == contentId);
+}
+
+TEST(a_saved_package_is_installed_from_its_path) {
+    Console console;
+    const std::string path = path_of(game(), "saved");
+    CHECK(console.run({save(path), install_saved()}));
+    const std::string file = console.packages() + "/a.pkg";
+    CHECK(content(file) == whole(game()));
+    CHECK(console.installer.names() == "install");
+    const auto call = console.installer.calls.at(0);
+    CHECK(call.about == file && call.size == packageSize && call.package.title == "Alpha");
+    // Nothing else is left in the folder.
+    CHECK(std::distance(std::filesystem::directory_iterator(console.packages()), {}) == 1);
+    CHECK(has(console.text(), "1 save | ok: saved | 1500000 bytes |"));
+    CHECK(has(requests(path), "authorization: Bearer " + token));
+    // Not again.
+    CHECK(console.run({save(path)}) && has(console.text(), "ok: it was there already"));
+    CHECK(count(requests(path), "GET /") == 1);
+}
+
+TEST(what_a_failed_save_stops) {
+    Console console;
+    CHECK(!console.run({save("/status/404/file/1000/a.pkg", 1000), install_saved(), until(InstallPhase::Done), install_saved("b.pkg")}));
+    CHECK(console.installer.calls.empty());
+    const auto log = lines(console.text());
+    CHECK(has(log.at(0), "1 save | failed: the server doesn't have the file"));
+    CHECK(has(log.at(1), "2 install_saved | skipped: ") && has(log.at(2), "3 status_until | skipped: "));
+    CHECK(has(log.at(3), "4 install_saved | failed: "));
+    CHECK(!exists(console.packages() + "/a.pkg"));
+}
+
+// Ends the program while the network is away for the first time, and says how much is in the .part file.
+uint64_t interrupted(Console& console, const ProbeStep& step) {
+    console.meanwhile = [&] { console.stop = true; };
+    CHECK(!console.run({step, note("never")}));
+    CHECK(console.installer.calls.empty());
+    CHECK(has(console.text(), " | stopped | "));
+    console.meanwhile = nullptr;
+    console.stop = false;
+    return std::filesystem::file_size(console.packages() + "/a.pkg.part");
+}
+
+TEST(a_download_goes_on_after_a_restart) {
+    Console console;
+    const std::string path = "/drop/400000" + path_of(game(), "part");
+    CHECK(interrupted(console, save(path)) == 400'000);
+    CHECK(!exists(console.packages() + "/a.pkg"));
+    // Bytes that weren't surely on the disk before a power cut.
+    std::ofstream(console.packages() + "/a.pkg.part", std::ios::app | std::ios::binary) << std::string(packageSize, '\0');
+    console.waits.clear();
+    CHECK(console.run({save(path)}));
+    CHECK(console.waits == std::vector<milliseconds>{1s, 1s});  // each try brought something
+    CHECK(content(console.packages() + "/a.pkg") == whole(game()));
+    const std::string asked = requests(path);
+    CHECK(count(asked, "GET /") == 4 && has(asked, "range: bytes=400000-") && has(asked, "range: bytes=1200000-"));
+    CHECK(has(console.text(), "ok: saved, went on from 400000 |"));
+}
+
+TEST(a_download_starts_over_when_the_file_is_another_one) {
+    const auto start_over = [](const std::function<void(Console&)>& between, const std::string& before, const std::string& after) {
+        Console console;
+        interrupted(console, save("/drop/400000" + before));
+        between(console);
+        CHECK(console.run({save(after)}));
+        CHECK(content(console.packages() + "/a.pkg") == whole(game()));
+        CHECK(!has(console.text(), "went on"));
+    };
+    const auto nothing = [](Console&) {};
+    // The tag has the file's name in it. The bytes of the first one differ.
+    start_over(nothing, path_of(update(), "tag1"), path_of(game(), "tag2"));
+    // Without a tag nobody knows.
+    start_over(nothing, "/notags" + path_of(update(), "tag3"), path_of(game(), "tag4"));
+    // Files beside it that make no sense.
+    const auto spoil = [](const std::string& data) {
+        return [data](Console& console) { write(console.packages() + "/a.pkg.part.txt", data); };
+    };
+    const std::string tag = "\"1500000-tag5.pkg\"\n";
+    for (const std::string& data : std::vector<std::string>{"", "x", "1500000\n400000", "1500000\n999999999\n" + tag, "1500001\n400000\n" + tag})
+        start_over(spoil(data), path_of(game(), "tag5"), path_of(game(), "tag5"));
+}
+
+TEST(a_whole_part_is_compared_with_the_server_too) {
+    Console console;
+    interrupted(console, save("/drop/1499999" + path_of(update(), "end1")));
+    // As a crash right before the last step leaves it.
+    std::ofstream(console.packages() + "/a.pkg.part", std::ios::app | std::ios::binary) << pattern(packageSize - 1);
+    const std::string note = content(console.packages() + "/a.pkg.part.txt");
+    CHECK(has(note, "1499999"));
+    write(console.packages() + "/a.pkg.part.txt", std::string(note).replace(note.find("1499999"), 7, "1500000"));
+    CHECK(console.run({save(path_of(game(), "end2"))}));
+    CHECK(content(console.packages() + "/a.pkg") == whole(game()));
+}
+
+TEST(a_file_that_changes_all_the_time) {
+    Console console;
+    CHECK(!console.run({save("/changing/drop/400000" + path_of(game(), "always"))}));
+    CHECK(has(console.text(), "failed: the file isn't the same any more"));
+    CHECK(!exists(console.packages() + "/a.pkg"));
+}
+
+TEST(a_network_that_is_away_for_long) {
+    Console console;
+    CHECK(!console.run({save("/busy/file/1000/a.pkg", 1000)}));
+    CHECK(console.time >= 3'600'000 && console.time < 3'700'000);
+    CHECK(std::vector(console.waits.begin(), console.waits.begin() + 6) == std::vector<milliseconds>{1s, 2s, 4s, 8s, 10s, 10s});
+    const auto log = lines(console.text());
+    CHECK(log.size() > 300 && has(log.at(0), "1 save | the server is busy, trying again | 0 bytes"));
+    CHECK(has(log.at(log.size() - 1), "failed: the server is busy"));
+}
+
+TEST(progress_of_a_download) {
+    Console console;
+    console.perLook = 1000;
+    CHECK(console.run({save(path_of(game(), "progress"))}));
+    const auto log = lines(console.text());
+    CHECK(log.size() > 2);
+    CHECK(has(log.at(0), "1 save | saving of 1500000 |") && has(log.at(0), " MB/s |"));
+}
+
+TEST(a_stop_ends_a_silent_download) {
+    Console console;
+    std::thread stopper([&] {
+        std::this_thread::sleep_for(300ms);
+        console.stop = true;
+    });
+    const auto begin = std::chrono::steady_clock::now();
+    CHECK(!console.run({save("/stall/500" + path_of(game(), "silent"))}));
+    CHECK(std::chrono::steady_clock::now() - begin < 3s);
+    stopper.join();
+    CHECK(std::filesystem::file_size(console.packages() + "/a.pkg.part") == 500);
+}
+
+TEST(a_disk_that_takes_nothing) {
+    Console console;
+    write(console.packages(), "a file in the folder's place");
+    CHECK(!console.run({save(path_of(game(), "disk")), note("goes on")}));
+    CHECK(has(console.text(), "1 save | failed: couldn't write the file, error "));
+    CHECK(console.installer.names() == "notify");
+}
+
+TEST(an_installer_that_throws) {
+    Console console;
+    console.installer.next = [](const PackageInfo&) -> InstallStatus { throw std::runtime_error("about " + token); };
+    CHECK(!console.run({stream(path_of(game(), "throws")), start(), note("goes on")}));
+    CHECK(console.installer.names() == "notify");
+    CHECK(has(lines(console.text()).at(0), "1 stream | failed: ") && !has(console.text(), "rmm_"));
+}
+
+// /hello
+
+struct Hello {
+    rb::HelloServer server;
+    explicit Hello(const std::string& key = "0123456789abcdef") : server(0, key, "1.2", [] { return 61'999ms; }) {
+        if (!server.start()) throw std::runtime_error("cannot start");
+    }
+    std::pair<int, std::string> ask(const std::string& target, const std::string& method = "GET") {
+        sim::Client client(server.port());
+        client.ask(method, target);
+        const sim::Answer answer = client.head();
+        return {answer.status, client.body(answer.length())};
+    }
+};
+
+TEST(hello_with_the_key) {
+    Hello hello;
+    CHECK(hello.ask("/hello?key=0123456789abcdef") == std::pair(200, std::string("1.2\n61\n")));
+    rb::Reply reply;
+    const std::string url = "http://127.0.0.1:" + std::to_string(hello.server.port()) + "/hello?key=0123456789abcdef";
+    CHECK(rb::curl_http("")->send({"GET", url, "", ""}, reply) == rb::Net::Ok && reply.body == "1.2\n61\n");
+}
+
+TEST(hello_without_the_key) {
+    Hello hello;
+    for (const std::string target : {"/hello", "/hello?key=", "/hello?key=0123456789abcde", "/hello?key=0123456789abcdef0",
+                                     "/hello?key=0123456789abcdeF", "/hello?a=1", "/hello?key=0123456789abcdef&a=1"})
+        CHECK(hello.ask(target) == std::pair(403, std::string()));
+    CHECK(hello.ask("/?key=0123456789abcdef").first == 404 && hello.ask("/hello/?key=0123456789abcdef").first == 404);
+    CHECK(hello.ask("/hello?key=0123456789abcdef", "POST").first == 405);
+    Hello none("");
+    CHECK(none.ask("/hello?key=").first == 403 && none.ask("/hello").first == 403);
+}
+
+TEST(hello_and_clients_that_do_not_ask) {
+    Hello hello;
+    {
+        sim::Client silent(hello.server.port()), large(hello.server.port()), gone(hello.server.port());
+        large.send(std::string(3000, 'a'));
+        gone.break_off();
+        CHECK(hello.ask("/hello?key=0123456789abcdef").first == 200);  // after about a second
+    }
+    rb::HelloServer second(hello.server.port(), "a", "1", [] { return 0ms; });
+    CHECK(!second.start());
+}
+
+TEST_MAIN

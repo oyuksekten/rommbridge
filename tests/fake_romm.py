@@ -51,6 +51,7 @@ class Answer:
         self.status = 200
         self.headers = {}
         self.body = None
+        self.first = b""  # what a file begins with in place of the pattern
         self.size = self.start = self.end = 0
         self.etag = None
         self.last_modified = LAST_MODIFIED
@@ -273,6 +274,13 @@ def file(answer, size, name):
     if asked[2]:
         answer.end = min(answer.size, int(asked[2]) + 1)
     answer.headers["Content-Range"] = f"bytes {start}-{answer.end - 1}/{answer.size}"
+
+
+@resource
+def package(answer, size, first, name):
+    """A file that begins with these bytes, in hex."""
+    file(answer, size, name)
+    answer.first = bytes.fromhex(first)
 
 
 @resource
@@ -572,7 +580,8 @@ class Handler(BaseHTTPRequestHandler):
             if answer.body is not None:
                 piece = answer.body[position:position + left]
             else:
-                piece = pattern(answer.start + position, min(left, CHUNK))
+                at = answer.start + position
+                piece = answer.first[at:at + left] or pattern(at, min(left, CHUNK))
             self.wfile.write(b"%x\r\n%b\r\n" % (len(piece), piece) if chunked_body else piece)
             position += len(piece)
             left -= len(piece)

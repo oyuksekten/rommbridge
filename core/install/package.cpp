@@ -126,21 +126,20 @@ bool read_ps5(std::string_view data, uint32_t type, uint32_t flags, bool patch, 
     return true;
 }
 
+}  // namespace
+
 // Looks at the length and the letters only, not whether it is made up as "EP0000-CUSA00000_00-ALPHA00000000000" is. That is enough
 // for what it is used in: paths and calls of the console's installer.
-bool content_id(std::string_view id) {
+bool is_content_id(std::string_view id) {
     return id.size() == contentIdChars && std::all_of(id.begin(), id.end(), [](char c) {
         return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || digit(c) || c == '-' || c == '_';
     });
 }
 
-// Such as "CUSA00000".
-bool title_id(std::string_view id) {
+bool is_title_id(std::string_view id) {
     return id.size() == 9 && std::all_of(id.begin(), id.begin() + 4, [](char c) { return c >= 'A' && c <= 'Z'; }) &&
            std::all_of(id.begin() + 4, id.end(), digit);
 }
-
-}  // namespace
 
 std::optional<PackageInfo> read_package(uint64_t size, const ReadAt& readAt, std::string& why) {
     why = "This isn't a package the console can install";
@@ -172,7 +171,7 @@ std::optional<PackageInfo> read_package(uint64_t size, const ReadAt& readAt, std
     // Up to its zero; one that has none within its 36 characters and one more is too long.
     info.contentId = header.substr(0x40, contentIdChars + 1);
     info.contentId.resize(std::min(info.contentId.find('\0'), info.contentId.size()));
-    if (!content_id(info.contentId)) return {};
+    if (!is_content_id(info.contentId)) return {};
 
     const uint32_t count = be32(header, 0x10), tableAt = be32(header, 0x18);
     if (count == 0 || count > mostEntries || tableAt > rest || count * entryBytes > rest - tableAt) return {};
@@ -196,7 +195,7 @@ std::optional<PackageInfo> read_package(uint64_t size, const ReadAt& readAt, std
 
     const bool patch = differences || patchEntry;
     if (!(id == paramJson ? read_ps5(param, be32(header, 4), be32(header, 0x78), patch, info) : read_ps4(param, info))) return {};
-    if (!title_id(info.titleId)) return {};
+    if (!is_title_id(info.titleId)) return {};
     why.clear();
     return info;
 }
