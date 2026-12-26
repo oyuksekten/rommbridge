@@ -5,6 +5,7 @@
 
 #include <json-c/json.h>
 
+#include <algorithm>
 #include <charconv>
 #include <memory>
 #include <new>
@@ -54,6 +55,9 @@ json_object* member(json_object* object, const char* name) {
     return value;
 }
 
+// Also when its value is null, which member() gives as nothing.
+bool has(json_object* object, const char* name) { return json_object_object_get_ex(object, name, nullptr); }
+
 // Empty when it isn't there or isn't a text.
 std::string text_of(json_object* object, const char* name) {
     json_object* value = member(object, name);
@@ -75,6 +79,8 @@ std::string title_of(json_object* localized) {
     }
     return {};
 }
+
+bool digit(char c) { return c >= '0' && c <= '9'; }
 
 // "0x0900004000000000": the first 32 bits are as a PS4's SYSTEM_VER.
 uint32_t firmware_of(std::string_view text) {
@@ -106,8 +112,8 @@ bool read_ps5(std::string_view data, uint32_t type, uint32_t flags, bool patch, 
     if (!json) return false;
     const std::string category = text_of(json.get(), "category");
     // What only a game or an application has.
-    const bool application = member(json.get(), "applicationDrmType") || member(json.get(), "applicationCategoryType") ||
-                             member(json.get(), "contentBadgeType");
+    const bool application = has(json.get(), "applicationDrmType") || has(json.get(), "applicationCategoryType") ||
+                             has(json.get(), "contentBadgeType");
     const bool update = (flags & 0x40100000) || patch || (type & 0xff) == 0x1e || type >> 24 == 0x41 || category.starts_with("gp");
     const bool addOn = category.starts_with("ac") || category.starts_with("al") || category == "addcont" ||
                        ((type & 0xff) == 1 && !application);
@@ -118,6 +124,19 @@ bool read_ps5(std::string_view data, uint32_t type, uint32_t flags, bool patch, 
     info.version = text_of(json.get(), "contentVersion");
     info.firmware = firmware_of(text_of(json.get(), "requiredSystemSoftwareVersion"));
     return true;
+}
+
+// The ids of all real packages have these forms. Both later go into paths and calls of the console's installer.
+bool content_id(std::string_view id) {
+    return id.size() == contentIdChars && std::all_of(id.begin(), id.end(), [](char c) {
+        return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || digit(c) || c == '-' || c == '_';
+    });
+}
+
+// Such as "CUSA00000".
+bool title_id(std::string_view id) {
+    return id.size() == 9 && std::all_of(id.begin(), id.begin() + 4, [](char c) { return c >= 'A' && c <= 'Z'; }) &&
+           std::all_of(id.begin() + 4, id.end(), digit);
 }
 
 }  // namespace
@@ -148,13 +167,11 @@ std::optional<PackageInfo> read_package(uint64_t size, const ReadAt& readAt, std
     if (failed || !header.starts_with("\x7f" "CNT")) return {};
     const uint64_t rest = size - start;
 
-    const size_t idLength = header.substr(0x40, contentIdChars + 1).find('\0');
-    if (idLength == 0 || idLength == std::string::npos) return {};
     PackageInfo info{};
-    info.contentId = header.substr(0x40, idLength);
-    for (const char c : info.contentId) {
-        if (c <= ' ' || c > '~') return {};
-    }
+    // Up to its zero; one that has none within its 36 characters and one more is too long.
+    info.contentId = header.substr(0x40, contentIdChars + 1);
+    info.contentId.resize(std::min(info.contentId.find('\0'), info.contentId.size()));
+    if (!content_id(info.contentId)) return {};
 
     const uint32_t count = be32(header, 0x10), tableAt = be32(header, 0x18);
     if (count == 0 || count > mostEntries || tableAt > rest || count * entryBytes > rest - tableAt) return {};
@@ -178,6 +195,7 @@ std::optional<PackageInfo> read_package(uint64_t size, const ReadAt& readAt, std
 
     const bool patch = differences || patchEntry;
     if (!(id == paramJson ? read_ps5(param, be32(header, 4), be32(header, 0x78), patch, info) : read_ps4(param, info))) return {};
+    if (!title_id(info.titleId)) return {};
     why.clear();
     return info;
 }

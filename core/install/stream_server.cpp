@@ -31,8 +31,8 @@ constexpr size_t mostConnections = 8, mostHeadBytes = 8192;
 constexpr int mostFetches = 4;
 constexpr int stepMilliseconds = 100;  // the longest time in which nobody looks at stop
 constexpr auto longestDelay = 60s;
-// How long a connection has at least without a request before it can be ended for a new client. The installer asks for its next
-// range at once, so one that has been without for this long isn't in the middle of that.
+// How long a connection has at least without a request before it can be ended for a new client. It may still be in use: the
+// installer's two long connections take turns, so one can be idle for longer than this.
 constexpr auto idleTime = 500ms;
 // How long nothing may be sent to a client that has ended its side, see look_at.
 constexpr auto quietTime = 400ms;

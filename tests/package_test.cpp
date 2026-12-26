@@ -48,6 +48,8 @@ std::string with(std::string package, size_t at, const std::string& bytes) {
     return package;
 }
 
+std::string ps5_of(const std::string& more) { return R"({"titleId": "PPSA00000", )" + more + "}"; }
+
 }  // namespace
 
 TEST(ps4_kinds) {
@@ -88,7 +90,7 @@ TEST(a_ps5_package_says_what_it_is) {
 
 TEST(ps5_titles_without_the_default_language) {
     const auto title = [](const std::string& localized) {
-        return read(a_ps5(R"({"titleId": "PPSA00000", "localizedParameters": )" + localized + "}").bytes()).title;
+        return read(a_ps5(ps5_of(R"("localizedParameters": )" + localized)).bytes()).title;
     };
     CHECK(title(R"({"defaultLanguage": "fr-FR", "ja-JP": {"titleName": "Beta"}, "en-US": {"titleName": "Alpha"}})") == "Alpha");
     CHECK(title(R"({"ja-JP": {"titleName": "Beta"}})") == "Beta");
@@ -98,8 +100,8 @@ TEST(ps5_titles_without_the_default_language) {
 TEST(ps5_json_with_zeros_behind_it_and_odd_values) {
     CHECK(read(a_ps5(aParamJson + std::string(5, '\0')).bytes()).titleId == "PPSA00000");
     for (const char* firmware : {"9", "\"\"", "\"0x09\"", "\"0x09000000zz000000\"", "\"-x0900000000000000\""}) {
-        const PackageInfo info = read(a_ps5(std::string(R"({"titleId": 7, "requiredSystemSoftwareVersion": )") + firmware + "}").bytes());
-        CHECK(info.firmware == 0 && info.titleId.empty() && info.version.empty());
+        const PackageInfo info = read(a_ps5(ps5_of(std::string(R"("contentVersion": 7, "requiredSystemSoftwareVersion": )") + firmware)).bytes());
+        CHECK(info.firmware == 0 && info.version.empty());
     }
 }
 
@@ -120,7 +122,7 @@ TEST(ps5_updates) {
         package.type = type;
         CHECK(kind(package) == PackageKind::Update);
     }
-    CHECK(kind(a_ps5(R"({"titleId": "PPSA00000", "category": "gp"})")) == PackageKind::Update);
+    CHECK(kind(a_ps5(ps5_of(R"("category": "gp")"))) == PackageKind::Update);
 }
 
 TEST(a_ps5_patch_of_differences_is_an_update) {
@@ -133,7 +135,7 @@ TEST(a_ps5_patch_of_differences_is_an_update) {
 
 TEST(ps5_add_ons) {
     for (const char* category : {"ac", "al", "addcont"}) {
-        CHECK(read(a_ps5(std::string(R"({"category": ")") + category + "\"}").bytes()).kind == PackageKind::AddOn);
+        CHECK(read(a_ps5(ps5_of(std::string(R"("category": ")") + category + "\"")).bytes()).kind == PackageKind::AddOn);
     }
     Package package = a_ps5(R"({"titleId": "PPSA00000"})");
     CHECK(read(package.bytes()).kind == PackageKind::Game);
@@ -141,8 +143,10 @@ TEST(ps5_add_ons) {
     CHECK(read(package.bytes()).kind == PackageKind::AddOn);
     // What only a game or an application has.
     for (const char* key : {"applicationDrmType", "applicationCategoryType", "contentBadgeType"}) {
-        package.entries[0].second = std::string("{\"") + key + "\": 0}";
-        CHECK(read(package.bytes()).kind == PackageKind::Game);
+        for (const char* value : {"0", "null"}) {
+            package.entries[0].second = ps5_of(std::string("\"") + key + "\": " + value);
+            CHECK(read(package.bytes()).kind == PackageKind::Game);
+        }
     }
 }
 
@@ -173,6 +177,50 @@ TEST(not_a_package) {
     refused(with(fih, 0x58, std::string(8, '\xff')));
     refused(with(fih, 0x58, little(0x100, 4)));
     refused(fih.substr(0, 0x60));
+}
+
+TEST(a_content_id_has_36_characters_of_its_own_kind) {
+    Package package = a_ps4("gd");
+    package.contentId = "EP0000-CUSA00000_00-alpha-_zZ0900000";
+    CHECK(read(package.bytes()).contentId == package.contentId);
+    for (const std::string& id : {aContentId.substr(1), aContentId + "0"}) {
+        package.contentId = id;
+        refused(package.bytes());
+    }
+    for (const char c : std::string("/\\. \"'%:\x80")) {
+        package.contentId = aContentId;
+        package.contentId[20] = c;
+        refused(package.bytes());
+    }
+}
+
+TEST(a_title_id_has_4_capital_letters_and_5_digits) {
+    for (const std::string id : {"", "CUSA0000", "CUSA000000", "cusa00000", "CUS000000", "CUSAA0000", "CUSA0000/", "../../000"}) {
+        refused(Package{{{0x1000, an_sfo({{"CATEGORY", "gd"}, {"TITLE_ID", id}})}}}.bytes());
+        refused(a_ps5(R"({"titleId": ")" + id + "\"}").bytes());
+    }
+    refused(Package{{{0x1000, an_sfo({{"CATEGORY", "gd"}})}}}.bytes());
+    refused(a_ps5("{}").bytes());
+    refused(a_ps5(R"({"titleId": 7})").bytes());
+}
+
+TEST(the_edges_of_the_limits) {
+    Package package = a_ps4("gd");
+    package.entries.resize(2048, {0x1001, ""});
+    CHECK(read(package.bytes()).titleId == "CUSA00000");
+    package.entries.push_back({0x1001, ""});
+    refused(package.bytes());
+    const std::string most = aParamJson + std::string((256 << 10) - aParamJson.size(), '\0');
+    CHECK(read(a_ps5(most).bytes()).titleId == "PPSA00000");
+    refused(a_ps5(most + '\0').bytes());
+}
+
+TEST(a_param_json_goes_before_a_param_sfo) {
+    Package package = a_ps5();
+    package.entries.push_back(a_ps4("gd").entries[0]);
+    CHECK(read(package.bytes()).console == PackageFor::Ps5);
+    std::swap(package.entries[0], package.entries[1]);
+    CHECK(read(package.bytes()).console == PackageFor::Ps5);
 }
 
 TEST(cut_anywhere) {
