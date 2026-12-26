@@ -8,7 +8,7 @@ endif
 TARGET := rommbridge
 OWN    := $(patsubst $(REPO)/%,%,$(sort $(wildcard $(REPO)/core/source/*.cpp))) \
           $(addprefix psp/source/,canvas.cpp choice.cpp disk_psp.cpp files_psp.cpp glyphs.cpp input.cpp layout.cpp log.cpp main.cpp net_psp.cpp \
-            pictures.cpp pilot.cpp power.cpp screen_psp.cpp shell.cpp wifi.cpp window_psp.cpp)
+            pictures.cpp pilot.cpp power.cpp screen_psp.cpp shell.cpp start_psp.cpp wifi.cpp window_psp.cpp)
 # shared/psp/source/net.cpp and net_plan.cpp are only for the download test: they take the whole network down to join again.
 COPIED := $(addprefix shared/psp/source/,dns.cpp dns_message.cpp clock.cpp entropy.cpp ark_stubs.S) \
           shared/qrcodegen/qrcodegen.c shared/ui/sbui/nav.cpp shared/ui/ps/keyboard_text.cpp
@@ -21,7 +21,7 @@ CFLAGS   := -O2 -G0 -DRB_PSP -ffile-prefix-map=$(REPO)/= -DPSP_CLOCK_HOOKS -DPSP
 CXXFLAGS := -std=gnu++23
 ASFLAGS  := $(CFLAGS)
 LIBS     := -lcurl -ljson-c -lmbedtls -lmbedx509 -lmbedcrypto -lz -lstdc++ -lm -lpspgu -lpspge -lpspdmac -lpspdisplay -lpspctrl \
-            -lpsputility -lpspnet_apctl -lpspnet_resolver -lpspnet -lpspwlan -lpsppower -lpspkubridge
+            -lpsputility -lpspnet_apctl -lpspnet_resolver -lpspnet -lpspwlan -lpsppower -lpspkubridge -lpspsystemctrl_user
 # Name lookups go to shared/psp/source/dns.cpp, because the PSP's own can hang for good.
 LDFLAGS  := -Wl,-Map=$(TARGET).map -Wl,--wrap=gethostbyname -Wl,--cref
 

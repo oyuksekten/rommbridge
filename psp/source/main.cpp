@@ -3,6 +3,7 @@
 #include "../../ps3/source/request_log.hpp"
 #include "choice.hpp"
 #include "disk.hpp"
+#include "ending.hpp"
 #include "files_psp.hpp"
 #include "input.hpp"
 #include "log.hpp"
@@ -14,6 +15,7 @@
 #include "screen_psp.hpp"
 #include "shell.hpp"
 #include "start_logo.hpp"
+#include "start_psp.hpp"
 #include "window_psp.hpp"
 
 #include <psp/dns.hpp>
@@ -55,6 +57,7 @@ using rb::appName;
 constexpr size_t KiB = 1024;
 // How long the end waits for the threads: one can be in a slow write to the stick, or in the lookup of an address.
 constexpr int64_t longestQuit = 20'000;
+constexpr int64_t failureShown = 8'000;  // milliseconds for the text that a game did not start
 constexpr int64_t viewEvery = 100, powerEvery = 100, reportEvery = 60'000;  // milliseconds
 
 int64_t now() {
@@ -223,7 +226,7 @@ public:
             log_.step("start, next is the end of the logo:");
             logo_.ready();
             log_.write();
-            while (!exitAsked) frame();
+            while (!exitAsked && !game_is_wanted()) frame();
         } else {
             logo_.stop();
             log_.add("FAIL the picture or a font");
@@ -305,7 +308,9 @@ private:
             .unpackCover = [this](const std::string& saved, bool& later) {
                 return cover_to_show(saved, later, [this] { return heap_.free(); });
             },
-            .freeMemory = [this] { return uint64_t{heap_.free()}; }});
+            .freeMemory = [this] { return uint64_t{heap_.free()}; },
+            .startsGames = ark_is_here(),
+            .extraMemoryOff = extra_memory_is_off});
         app_->rejoin_with([this] {
             log_.add("Wi-Fi: leaving and joining again");
             pilot_.wifi().rejoin([] { sceKernelDelayThread(100'000); });
@@ -588,9 +593,15 @@ private:
 
     // ---- The end
 
+    bool game_is_wanted() {
+        if (app_) game_ = app_->take_start();
+        return game_.has_value();
+    }
+    // Also when a game is to be started in place of the app: only the last step is another one then.
     void quit() {
         const int64_t start = now();
-        log_.add("the end was asked for");
+        log_.add(game_ ? "the end was asked for, to start a game" : "the end was asked for");
+        const std::string message = game_ ? "Starting " + game_->game : "Closing.";
         screen_.turn_on();
         stopping_ = true;
         pilot_.close();
@@ -602,7 +613,7 @@ private:
                 display_.draw_window();
                 if (!display_.open()) shell_->forget();
             } else {
-                show_message("Closing.", true);
+                show_message(message, true);
             }
         }
         const bool ended = all_ended();
@@ -610,27 +621,47 @@ private:
         for (size_t i = 0; i < threads_.size(); ++i)
             if (!threads_[i].ended()) log_.add("still running, 0 jobs, 1 covers, 2 downloads, 3 log:", static_cast<long long>(i));
         note_errors();
-        // A thread that still runs has App, the network and perhaps the stick, so those are left to the PSP then.
-        if (ended) {
-            for (Thread& thread : threads_) thread.join();
-            // What Jobs would have finished, if it couldn't be started.
-            if (app_) app_->work(rb::Worker::Jobs);
-            shell_.reset();
-            app_.reset();
-            psp::dns_set_stop(nullptr);
-            net::stop();
-            display_.stop();
-        }
-        for (int i = 0; i < 10 && screen_.is_off(); ++i) {
-            screen_.turn_on();
-            sceKernelDelayThread(20'000);
-        }
-        lock_switch(false);
-        // Last, and only when no thread can hang in the stick: this one would wait for it too, and the app never end. So the log can
-        // miss these lines.
         const std::array<bool, 3> workersEnded = {threads_[0].ended(), threads_[1].ended(), threads_[2].ended()};
-        if (threads_.back().ended() && only_the_network_holds(activities_, workersEnded)) log_.write();
-        sceKernelExitGame();
+        if (game_) log_.add(GameStarter::line(*game_));
+        end_app({.letGo =
+                     [this] {
+                         for (Thread& thread : threads_) thread.join();
+                         // What Jobs would have finished, if it couldn't be started.
+                         if (app_) app_->work(rb::Worker::Jobs);
+                         if (!game_) shell_.reset();  // else it can still have to say that the start failed
+                         app_.reset();
+                         psp::dns_set_stop(nullptr);
+                         net::stop();
+                         display_.stop();
+                     },
+                 .screenOn =
+                     [this] {
+                         for (int i = 0; i < 10 && screen_.is_off(); ++i) {
+                             screen_.turn_on();
+                             sceKernelDelayThread(20'000);
+                         }
+                     },
+                 .unlock = [this] { lock_switch(false); },
+                 // Only when no thread can hang in the stick: this one would wait for it too, and the app never end. So the log can miss
+                 // these lines.
+                 .writeLog =
+                     [this, &workersEnded] {
+                         if (threads_.back().ended() && only_the_network_holds(activities_, workersEnded)) log_.write();
+                     },
+                 .sync =
+                     [this] {
+                         const std::string own = rb::games_drive(), other = game_->from.path.substr(0, own.size());
+                         disk::sync(own);
+                         if (other != own) disk::sync(other);
+                     },
+                 .start = [this](const rb::GameStart& game) { starter_.start(game); },
+                 .sayFailed =
+                     [this] {
+                         shell_->forget();
+                         for (const int64_t from = now(); now() - from < failureShown && !exitAsked;) show_message(didNotStart, false);
+                     },
+                 .exit = [] { sceKernelExitGame(); }},
+                ended, game_ ? &*game_ : nullptr);
     }
 
     const std::string folder_;
@@ -666,6 +697,8 @@ private:
     std::array<uint8_t, 16> random_ = {};
     rb::CoverCounts coverCounts_;
     std::unique_ptr<rb::App> app_;
+    std::optional<rb::GameStart> game_;  // the app ends for it
+    GameStarter starter_{start_calls([this](const char* line) { log_.add(line); })};
     std::string problem_;
     Decoder decoder_{[this](const std::string& name) { return app_->icon(name); }, [this] { return heap_.free(); }};
     const bool circleIsOk_ = circle_is_ok();
