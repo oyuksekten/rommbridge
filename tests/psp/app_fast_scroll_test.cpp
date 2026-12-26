@@ -1,11 +1,12 @@
-// Covers while the player goes through a list with the button held, in the whole app. The times are those that a PSP-3000 took.
+// Covers while the player goes through a list with the button held, in the whole app. The times are made up, see below.
 #include "app_tools_psp.hpp"
 #include "../../core/source/saved_covers.hpp"
 
 namespace {
 
 constexpr int rowTime = 90;  // milliseconds: a held button's next row
-// A read took 20 ms on average and 201 at most, and unpacking 31 and 69.
+// On a PSP-3000 a read took 20 ms on average and 201 at most, and unpacking 31 and 69. These are made up so that they give about the
+// same averages and the same most. A read of 64 KB takes as long here as one of 16 KB, which nobody has measured.
 constexpr int read_time(int number) { return number % 25 == 24 ? 201 : number % 8 == 7 ? 40 : 10; }
 constexpr int unpack_time(int number) { return number % 10 == 9 ? 69 : 27; }
 constexpr size_t shownBytes = 46'132, packedBytes = 11'800;
@@ -16,6 +17,7 @@ struct Shelf : Psp {
     int took = 0;  // by the thread for covers, in a step
     int reads = 0, unpacked = 0;
     bool stickAway = false;
+    size_t pictureBytes = shownBytes;
 
     explicit Shelf(int games = 402) {
         site.coverTime = "1";
@@ -25,7 +27,7 @@ struct Shelf : Psp {
         packCover = [](const std::string& file, bool&) { return file + std::string(packedBytes - file.size(), '.'); };
         unpackCover = [this](const std::string& file, bool&) {
             took += unpack_time(unpacked++);
-            return file + std::string(shownBytes - file.size(), '.');
+            return file + std::string(pictureBytes - file.size(), '.');
         };
         files.before = [this](std::string_view call, const std::string& path) {
             if (stickAway && has(path, "/covers")) files.failAt = files.calls + 1;
@@ -118,6 +120,27 @@ TEST(the_memory_for_covers_has_a_limit) {
         }
     std::printf("  held at once: %d covers, %zu bytes\n", covers, most);
     CHECK(most <= limit && covers > 30 && covers <= 45);
+}
+
+// The app's pictures are never larger than shownBytes, and 45 of those fit. Only with larger ones the bytes are the limit. The app
+// expects shownBytes of the one that it unpacks, so that one can be too much until the next step.
+TEST(the_memory_for_larger_covers_has_the_same_limit) {
+    Shelf psp;
+    const size_t large = psp.pictureBytes = 70'000;
+    psp.open_library();
+    size_t most = 0;
+    int covers = 0;
+    for (const auto& [key, rows] : {std::pair(Key::Down, 40), std::pair(Key::Up, 20), std::pair(Key::Next, 5)})
+        for (int i = 0; i < rows; ++i) {
+            psp.app->key(key);
+            psp.work(400);
+            CHECK(psp.shows());
+            const auto [bytes, count] = psp.held();
+            most = std::max(most, bytes);
+            covers = std::max(covers, count);
+        }
+    std::printf("  held at once: %d covers, %zu bytes\n", covers, most);
+    CHECK(most <= limit + large - shownBytes && covers > 25 && covers < 45);
 }
 
 // After a jump and after a change of direction, the one that the player is at comes before all others.
@@ -244,6 +267,25 @@ TEST(a_console_that_is_opened_while_the_stick_is_away) {
         CHECK(psp.shows());
         psp.press(Key::Down);
     }
+}
+
+// The log tells how long the first cover took, not how long the player was in the list before the covers were wanted.
+TEST(the_time_of_the_first_cover_is_only_for_a_list_with_covers) {
+    Shelf psp(60);
+    int told = 0;
+    psp.log = [&](const char* text, long long) { told += std::string(text) == "the list's first saved cover was here after ms:"; };
+    psp.start();
+    psp.open_library();
+    CHECK(told == 1);
+    psp.press({Key::ChangeView, Key::Back});
+    psp.open_library();
+    for (int i = 0; i < 40; ++i) psp.press(Key::Down);
+    CHECK(told == 1);
+    psp.press(Key::ChangeView);
+    CHECK(told == 1 && psp.shows());
+    psp.press(Key::Back);
+    psp.open_library();
+    CHECK(told == 2);
 }
 
 // The others come from the server only as far as the player can see them soon.

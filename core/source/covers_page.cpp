@@ -18,11 +18,12 @@ const std::string spareText = std::to_string(spareBytes >> 20) + " MB";
 
 bool going(const SavedNow& one) { return one.all == Stage::Counting || one.all == Stage::Loading; }
 bool has_stopped(const SavedNow& one) {
-    return one.all == Stage::NoServer || one.all == Stage::NoSaving || one.all == Stage::NoRoom || one.all == Stage::NoOrders;
+    return one.nowhere || one.all == Stage::NoServer || one.all == Stage::NoSaving || one.all == Stage::NoRoom || one.all == Stage::NoOrders;
 }
 // Why no more of them are saved, or an empty text.
 std::string stopped_text(const SavedNow& one, bool lists, std::string_view drive) {
     const std::string all = lists ? "The game lists" : "The covers";
+    if (one.nowhere) return all + " stopped because none of the chosen consoles is on Home now.";
     if (one.all == Stage::NoServer) return all + " stopped because the server doesn't answer.";
     if (one.all == Stage::NoSaving) return about_drive(all + " stopped because nothing can be saved on the memory stick.", drive);
     if (one.all == Stage::NoOrders) return "This RomM can't give whole game lists. A newer version of RomM can.";
@@ -106,7 +107,7 @@ std::string CoversPage::state(const SavedNow& one) const {
     const bool lists = &one == &now_.lists;
     const std::string left = (lists ? games_text(one.left) : covers_text(one.left)) + " left";
     switch (one.all) {
-        case Stage::Off:
+        case Stage::Off: return one.nowhere ? "Stopped" : "";
         case Stage::Counted: return "";
         case Stage::Counting: return "Counting";
         case Stage::Loading:

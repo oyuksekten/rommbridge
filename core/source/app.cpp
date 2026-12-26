@@ -828,7 +828,7 @@ private:
             std::erase_if(others, [&](const std::string& other) { return cover_name(other).console != name.console; });
             std::vector<std::optional<std::string>> more;
             const SavedCovers::Read result = saved_.read_near(account.origin, name, saved, others, more);
-            keep_packed(others, std::move(more));
+            keep_packed(account, others, std::move(more));
             found = result != SavedCovers::Read::Failed;
             if (coverCounts_ && found) coverCounts_->add_reading(microseconds_since(start));
             if (result == SavedCovers::Read::Ok) found = unpack(account.origin, name, saved, picture);
@@ -853,8 +853,9 @@ private:
         return true;
     }
     // Those that came with the one that was read. Never more than from one read, which is 64 KB. Locks.
-    void keep_packed(const std::vector<std::string>& covers, std::vector<std::optional<std::string>> packed) {
+    void keep_packed(const Account& account, const std::vector<std::string>& covers, std::vector<std::optional<std::string>> packed) {
         const std::lock_guard<Lock> guard(lock_);
+        if (account.token != account_now().token) return;  // another server can have the same paths
         packed_.clear();
         for (size_t i = 0; i < packed.size(); ++i)
             if (packed[i]) packed_.emplace(covers[i], std::move(*packed[i]));
@@ -916,6 +917,7 @@ private:
         std::string notesOf = {};     // the server that they are about, once they were read. Empty while nobody knows them
         bool notesToWrite = false;    // they aren't on the drive yet
         bool notesUnsaved = false;    // that has failed, so it is tried again with the next change and when the app closes
+        bool nowhere = false;               // it is wanted, but none of the ticked consoles is on Home. It begins when one is
         bool ended = false;                 // it has come to an end, also without all of them
         std::optional<uint64_t> used = {};  // bytes on the drive, once they were counted
         bool noRoom = false;                // the last one wasn't saved because of that
@@ -1544,7 +1546,7 @@ private:
         half.notesToWrite = true;
     }
 
-    // From the start of the ticked consoles: what is saved is only looked up.
+    // From the start of the ticked consoles: what is saved is only looked up. Without any of them it stays wanted. Home is loaded.
     void start_all(Half& half) {
         std::vector<AllCovers::Console> consoles;
         for (int i = 0; i < shown_consoles(); ++i) {
@@ -1552,9 +1554,18 @@ private:
             if (half.notes.chose(platform.id))
                 consoles.push_back({platform.id, static_cast<size_t>(platform.romCount), known_without(half, platform.id)});
         }
-        half.all.start(std::move(consoles));
+        half.nowhere = consoles.empty();
+        if (half.nowhere) half.all.stop();
+        else half.all.start(std::move(consoles));
         half.pace.forget();
         half.ended = false;
+    }
+    // Those from before a restart, and those that had no console. When Home or the notes aren't loaded yet, this comes again.
+    void start_wanted() {
+        if (consoles_.empty() || consolesFromCopy_ || !packCover_) return;
+        for (Half* const half : {&listsHalf_, &coversHalf_})
+            if (half->want.value && half->save.value && !half->notesOf.empty() && half->all.stage() == AllCovers::Stage::Off) start_all(*half);
+        update_covers();
     }
     static size_t known_without(const Half& half, int platform) {
         const auto found = half.notes.without.find(platform);
@@ -1562,7 +1573,7 @@ private:
     }
     void stop_all(Half& half) {
         half.all.stop();
-        half.ended = false;
+        half.nowhere = half.ended = false;
         if (half.want.value) change(half.want, false, half.wantAll);
     }
     // The count is over. While the other one loads it waits for that.
@@ -2016,7 +2027,7 @@ private:
     SavedNow now_of(const Half& half) const {
         return {.save = half.save.value, .all = half.all.stage(), .left = half.all.left(), .total = half.all.total(),
                 .percent = half.all.going() ? percent_of(half) : 0, .time = half.pace.left(), .after = loads(half) && &running() != &half,
-                .waits = why_all_waits(half.all), .noRoom = half.noRoom && half.save.value, .used = half.used};
+                .waits = why_all_waits(half.all), .nowhere = half.nowhere, .noRoom = half.noRoom && half.save.value, .used = half.used};
     }
     void update_covers() {
         if (CoversPage* shown = own_page<CoversPage>()) shown->update({now_of(listsHalf_), now_of(coversHalf_)});
@@ -2076,7 +2087,15 @@ private:
         if (shown_consoles() == 0) return shown.tell(noConsolesYet);
         const Half& half = of == ConsolesPage::Of::Covers ? coversHalf_ : listsHalf_;
         if (half.notesOf.empty() || (of == ConsolesPage::Of::Both && coversHalf_.notesOf.empty())) {
-            later([this] { read_notes(account_now().origin); });
+            later([this] {
+                read_notes(account_now().origin);
+                const std::lock_guard<Lock> guard(lock_);
+                start_wanted();
+                const bool read = !listsHalf_.notesOf.empty() && !coversHalf_.notesOf.empty();
+                const bool wanted = any_going() || listsHalf_.nowhere || coversHalf_.nowhere;
+                // Else the player has to choose once more.
+                if (CoversPage* const page = own_page<CoversPage>(); page && read && wanted) page->tell("");
+            });
             return shown.tell(about_drive("The memory stick can't be read now. Try again.", games_drive()));
         }
         std::vector<ConsoleChoice> consoles;
@@ -2709,6 +2728,7 @@ private:
 #ifdef RB_PSP
         for (Half* const half : {&listsHalf_, &coversHalf_})
             if (half->all.going()) start_all(*half);  // other consoles now
+        start_wanted();
 #endif
     }
     void keep_zips(bool keep) {
@@ -3094,10 +3114,7 @@ private:
         std::ranges::stable_partition(consoles, playable);
         consoles_ = std::move(consoles);
 #ifdef RB_PSP
-        if (consolesFromCopy_ || !packCover_) return;
-        // From before a restart.
-        for (Half* const half : {&listsHalf_, &coversHalf_})
-            if (half->want.value && half->save.value && !half->notesOf.empty() && half->all.stage() == AllCovers::Stage::Off) start_all(*half);
+        start_wanted();
 #endif
     }
 
@@ -3177,7 +3194,7 @@ private:
     void close_list() {
         ++listVisit_;
 #ifdef RB_PSP
-        listOpened_ = milliseconds();
+        listOpened_ = 0;
 #endif
         games_ = GameList();
         listProblem_.clear();
@@ -3208,6 +3225,7 @@ private:
         search_ = std::move(search);
         games_ = std::move(games);
 #ifdef RB_PSP
+        if (!asList_.value) listOpened_ = milliseconds();
         if (platform_.id != 0 && search_.empty() && !noOrders_) copy_.stage = Copy::Open;
 #endif
         page(Screen::Games).title = std::move(title);
@@ -3314,6 +3332,9 @@ private:
     void show_as_list(bool list) {
         asList_.value = list;
         games_.shape(shape());
+#ifdef RB_PSP
+        if (list) listOpened_ = 0;
+#endif
     }
 
     void move_in_games(Key key) {

@@ -21,6 +21,7 @@ struct SavedNow {
     std::optional<uint64_t> time = {};  // seconds that it still takes, once that can be told
     bool after = false;                 // loading all of them waits for the others
     std::string waits = {};             // why it doesn't go on now
+    bool nowhere = false;               // loading all is wanted, but none of the chosen consoles is on Home
     bool noRoom = false;                // for something that came while browsing
     std::optional<uint64_t> used = {};  // bytes on the drive, once it is known
     bool operator==(const SavedNow&) const = default;

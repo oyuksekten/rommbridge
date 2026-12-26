@@ -529,6 +529,15 @@ inline std::vector<Shot> all_shots() {
         psp.files.space = 28'000 * MB;
         psp.press({Key::Ok, Key::Down, Key::Down});
         keep(psp, "consoles-long-names");
+        // The only one that is ticked is gone at the next start.
+        for (const Key key : {Key::Up, Key::Up, Key::Ok, Key::Down, Key::Ok, Key::Downloads, Key::Right, Key::Ok}) {
+            psp.app->key(key);
+            while (psp.app->work(Worker::Jobs)) {}
+        }
+        psp.site.platforms = R"([{"id":32,"slug":"nes","name":"Nintendo Entertainment System","rom_count":808}])";
+        psp.start();
+        psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        keep(psp, "covers-no-console");
     }
     // The bar in the middle, with the time that is left, and at the end.
     {

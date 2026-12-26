@@ -63,6 +63,20 @@ struct Shelves : Psp {
             if (path.starts_with(data + "/covers/") && has(path, "/" + std::to_string(platform) + "-")) ++count;
         return count;
     }
+    // Only the Jobs thread works, so that what loads goes on later.
+    Shelves& jobs(std::initializer_list<Key> keys) {
+        for (const Key key : keys) {
+            app->key(key);
+            while (app->work(Worker::Jobs)) {}
+        }
+        return *this;
+    }
+    Shelves& jobs_at(const std::string& text) {
+        for (int i = 0; i < 20; ++i) app->key(Key::Up);
+        for (int i = 0; i < 20 && view().rows.at(static_cast<size_t>(view().cursor)).text != text; ++i) app->key(Key::Down);
+        CHECK(view().rows.at(static_cast<size_t>(view().cursor)).text == text);
+        return jobs({Key::Ok});
+    }
     int asked(int platform) { return site.count("platform_ids=" + std::to_string(platform) + "&"); }
 };
 
@@ -176,6 +190,67 @@ TEST(what_does_not_fit) {
     CHECK(has(psp.view().bar, " free: too much") && has(psp.view().message, "64 MB on the memory stick always stay free."));
     psp.press(Key::Downloads);
     CHECK(psp.view().asks && has(psp.view().message, "There is no room for them now"));
+}
+
+const std::string noneOnHome = "none of the chosen consoles is on Home";
+
+// The only ticked console is gone from the server, and comes back.
+TEST(none_of_the_chosen_consoles_is_there) {
+    Shelves psp;
+    psp.restart().pick(allCovers).tick("All consoles").tick(psx).jobs({Key::Downloads, Key::Right, Key::Ok});
+    CHECK(psp.the(allCovers) == "0 of 10 covers, 0%");
+    psp.list(false);
+    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+    CHECK(psp.the(allCovers) == "Stopped" && has(psp.view().message, noneOnHome) && psp.view().warns);
+    CHECK(psp.site.count("/cover/small") == 0 && !psp.app->should_sleep());
+    psp.list();
+    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+    CHECK(psp.the(allCovers) == "Done" && psp.site.count("/cover/small") == 10 && !has(psp.view().message, noneOnHome));
+}
+
+// The same for one that Home hides, while it loads.
+TEST(the_chosen_console_is_hidden) {
+    Shelves psp;
+    psp.restart().to_tab("Settings").go_to("Show all consoles").press(Key::Ok).go_to("Lists and covers").press(Key::Ok);
+    psp.pick(allCovers).tick("All consoles").tick("Arcade").jobs({Key::Downloads, Key::Right, Key::Ok});
+    CHECK(psp.the(allCovers) == "0 of 70 covers, 0%");
+    psp.jobs({Key::Back}).jobs_at("Show all consoles").jobs_at("Lists and covers");
+    CHECK(psp.the(allCovers) == "Stopped" && has(psp.view().message, noneOnHome) && !psp.app->should_sleep());
+    psp.jobs({Key::Back}).jobs_at("Show all consoles").jobs_at("Lists and covers");
+    CHECK(psp.the(allCovers) == "0 of 70 covers, 0%" && !has(psp.view().message, noneOnHome));
+    // Another choice ends it.
+    psp.jobs({Key::Back}).jobs_at("Show all consoles").jobs_at("Lists and covers");
+    psp.pick(allCovers).tick(snes).download().settle();
+    CHECK(psp.the(allCovers) == "Done" && psp.covers(2) == 1);
+}
+
+// Without an answer of the server nobody knows whether they are gone.
+TEST(home_is_not_there_yet) {
+    Shelves psp;
+    psp.restart().pick(allCovers).tick("All consoles").tick(psx).jobs({Key::Downloads, Key::Right, Key::Ok});
+    const auto nets = psp.site.nets;
+    psp.site.nets[origin] = rb::Net::Offline;
+    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+    CHECK(psp.the(allCovers).empty() && !has(psp.view().message, noneOnHome));
+    psp.site.nets = nets;
+    psp.restart();
+    CHECK(psp.site.count("/cover/small") == 10);
+}
+
+// "Try again" is about what the player had wanted before the restart too.
+TEST(the_notes_can_be_read_again) {
+    Shelves psp;
+    bool broken = false;
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (broken && call == "read" && has(path, "/all-covers-")) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.restart().pick(allCovers).tick(psp10).jobs({Key::Downloads, Key::Right, Key::Ok});
+    broken = true;
+    psp.restart().to_tab("Settings").go_to("Lists and covers").press(Key::Ok).go_to(allCovers).press(Key::Ok);
+    CHECK(has(psp.view().message, "can't be read now. Try again.") && psp.site.count("/cover/small") == 0);
+    broken = false;
+    psp.press(Key::Ok);
+    CHECK(psp.the(allCovers) == "Done" && psp.site.count("/cover/small") == 20 && !has(psp.view().message, "Try again"));
 }
 
 // What is asked is about the ticked ones, and all of them are counted.
