@@ -2,8 +2,10 @@
 #pragma once
 #include "../pngs.hpp"
 #include "app_tools_psp.hpp"
+#include "ending.hpp"
 #include "layout.hpp"
 #include "pictures.hpp"
+#include "rb/name.hpp"
 
 #include <cmath>
 #include <fstream>
@@ -504,6 +506,50 @@ inline std::vector<Shot> all_shots() {
             psp.start().press(Key::NextTab);
             show("other-server");
         }
+    }
+
+    // ---- Play, and the end of the app for it
+    {
+        Sample psp;
+        psp.startsGames = true;
+        bool memoryIsOff = false;
+        psp.extraMemoryOff = [&] { return memoryIsOff; };
+        psp.add("Copper Lamp", 700 * MB);
+        Game& discs = psp.add("Copper Discs", 700 * MB);
+        discs.files = {{9001, "Copper Discs (Disc 1).iso", 700 * MB}, {9002, "Copper Discs (Disc 2).iso", 650 * MB}};
+        discs.fsName = "Copper Discs";
+        psp.serve();
+        for (const char* disc : {"1", "2"}) psp.put(std::string("ms0:/ISO/CAT_PSP/Copper Discs (Disc ") + disc + ").iso", an_iso("", 40'000));
+        psp.put("ms0:/ISO/CAT_PSP/Copper Lamp.iso", an_iso("", 40'000));
+        psp.put("ms0:/ROMs/snes/Copper Kid.sfc", "game");
+        psp.start();
+        psp.open_library().to_game("Copper Lamp").press(Key::Ok);
+        keep(psp, "play");
+        psp.press(Key::Back);
+        psp.to_game("Copper Discs").press({Key::Ok, Key::Ok});
+        keep(psp, "play-which-disc");
+        psp.home();
+        psp.open_library("Super Nintendo").to_game("Copper Kid").press({Key::Ok, Key::Ok});
+        keep(psp, "play-program-missing");
+        psp.put("ms0:/PSP/GAME/RETROARCH/cores/snes9x2005_libretro.PBP", "core");
+        memoryIsOff = true;
+        psp.press(Key::Ok);
+        keep(psp, "question-play-memory");
+        psp.home();
+        psp.open_library().to_game("Deep Signal").press({Key::Ok, Key::Ok});
+        for (int i = 0; i < 3 && psp.view().kind != Kind::Library; ++i) psp.press(Key::Back);
+        psp.to_game("Copper Lamp").press({Key::Ok, Key::Ok});
+        keep(psp, "question-play-downloads");
+        // As main shows them, once there is no App.
+        View end;
+        end.title = rb::appName;
+        end.message = "Starting Copper Lamp";
+        end.waiting = true;
+        shots.push_back({"play-starting", end, {.wifi = {}}, {}});
+        end.message = didNotStart;
+        end.waiting = false;
+        end.warns = true;
+        shots.push_back({"play-failed", end, {.wifi = {}}, {}});
     }
 
     // ---- Settings

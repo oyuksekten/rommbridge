@@ -61,6 +61,7 @@ TEST(play_is_first_and_chosen) {
     Player psp;
     psp.on_alpha();
     CHECK(psp.chosen() && holds_row(psp.view(), "Download again") && !psp.wanted());
+    CHECK(holds_row(psp.view(), "Or start it from Game > Memory Stick"));
     psp.press(Key::Ok);
     CHECK(psp.message() == "Starting Alpha");
     const auto start = psp.wanted();

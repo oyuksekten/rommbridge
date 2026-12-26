@@ -401,6 +401,7 @@ TEST(only_a_download_is_the_main_button) {
     };
     CHECK(behind("game-psp", "Download") == layout::accent && behind("ready", "Download 21") == layout::accent);
     CHECK(behind("game-here", "Download again") == layout::raised && behind("question", "Delete and") == layout::raised);
+    CHECK(behind("play", "Play") == layout::accent && behind("play", "Download again") == layout::raised);
     CHECK(behind("disconnect", "Disconnect") != layout::accent && behind("first-folders", "Use these") == layout::accent);
 }
 

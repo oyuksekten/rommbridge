@@ -540,7 +540,8 @@ private:
                 const Row* next = view.asks && i + 1 < view.rows.size() ? &view.rows[i + 1] : nullptr;
                 const bool alone = !std::ranges::any_of(view.rows, [](const Row& one) { return one.kind != RowKind::Button; });
                 const int before = view.asks ? (alone ? 40 : 14) : i == 0 ? 0 : !game ? 11 : i == 1 ? 2 : 10, below = game ? 10 : 0;
-                const bool main = !view.asks && !(game && view.cells.front().onThisPs3), nextChosen = static_cast<int>(i) + 1 == view.cursor;
+                const bool here = game && view.cells.front().onThisPs3, play = here && i == 0 && view.first == 0;
+                const bool main = !view.asks && (!here || play), nextChosen = static_cast<int>(i) + 1 == view.cursor;
                 const bool wide = !view.asks && !game && i == 0;
                 blocks.push_back({before + 40 + below, 33, [=, this, &row](int y, int height) {
                                       const int spare = std::max(0, height - 40), top = y + 4 + (before + below > 0 ? spare * before / (before + below) : 0);
