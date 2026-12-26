@@ -347,7 +347,7 @@ def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False, created=
     lists = ("alternative_names", "regions", "languages", "tags", "merged_screenshots", "sibling_roms")
     no = ("has_manual", "has_soundtrack", "is_identifying", "is_unidentified", "has_nested_single_file",
           "is_easyrpg_game", "has_jsdos_bundle", "is_physical", "has_notes")
-    console = next(p for p in PLATFORMS if p["id"] == platform[0])
+    console = next(p for p in PLATFORMS + TV_PLATFORMS if p["id"] == platform[0])
     folder = f"roms/{console['fs_slug']}"
     # RomM puts a plain date after ?ts=, with its space.
     cover = f"/assets/romm/resources/roms/{platform[0]}/{id}/cover/%s.{'webp' if webp else 'png'}?ts=2026-01-02 03:04:05+00:00" if name else ""
@@ -367,6 +367,9 @@ def a_rom(id, name, fs_name, files, platform=(1, "ps3"), missing=False, created=
         "files": [f | {"rom_id": id} for f in files]}
 
 
+# Only the TV test server exposes these. Keep the ordinary PS3/PSP fixtures unchanged.
+TV_PLATFORMS = [a_platform(45, "ps5", "PlayStation 5", None, 1),
+                a_platform(44, "ps4", "PlayStation 4", "PS4 shelf", 10, "ps4-backups")]
 PLATFORMS = [a_platform(1, "ps3", "PlayStation 3", None, 3),
              a_platform(2, "snes", "Super Nintendo", "Süper", 1, "super nes")]
 ROMS = [
@@ -385,6 +388,15 @@ ROMS = [
     a_rom(21, "Small Game", "small.sfc", [a_file(201, "small.sfc", 512, "roms/super nes")], platform=(2, "snes"), webp=True,
           created="2026-01-04T00:00:00+00:00", released=1_200_000_000_000, rated=91.0),
 ]
+TV_ROMS = [a_rom(400 + i, name, name + ".pkg",
+                 [a_file(800 + i, name + ".pkg", (i + 1) << 30, "roms/ps4-backups")], platform=(44, "ps4"))
+           for i, name in enumerate(("Alpine Lake", "Amber Sky", "Beacon", "Blue Moon", "City Loop",
+                                     "Drift", "Echoes", "Harbour", "High Tide", "Winter Hill"))]
+TV_ROMS.append(a_rom(501, "Amber Coast", "Amber Coast", [
+    a_file(901, "Base.PKG", 12 << 30, "roms/ps5/Amber Coast"),
+    a_file(902, "Update.pkg", 1 << 30, "roms/ps5/Amber Coast", category="update"),
+    a_file(903, "Missing.pkg", 2 << 30, "roms/ps5/Amber Coast", missing=True),
+    a_file(904, "Manual.pdf", 100, "roms/ps5/Amber Coast", category="manual")], platform=(45, "ps5")))
 ORDERS = {
     "name": lambda rom: rom["name_sort_key"] or "",
     "created_at": lambda rom: rom["created_at"],
@@ -419,15 +431,15 @@ def pair_token(answer, sent):
         send_json(answer, {"detail": "authorization_pending" if state == "pending" else "expired_token"}, 400)
 
 
-def rom_list(answer, query, platforms, ids):
+def rom_list(answer, query, platforms, ids, roms):
     def on(name):
         return query.get(name, "true") == "true"
     if ids:  # in their order, and without a total
-        by_id = {str(rom["id"]): rom for rom in ROMS}
+        by_id = {str(rom["id"]): rom for rom in roms}
         send_json(answer, {"items": [by_id[id] for id in ids if id in by_id], "total": None, "limit": 50, "offset": 0,
                            "char_index": {}, "rom_id_index": []})
         return
-    found = [rom for rom in ROMS if (not platforms or str(rom["platform_id"]) in platforms)
+    found = [rom for rom in roms if (not platforms or str(rom["platform_id"]) in platforms)
              and query.get("search_term", "").lower() in (rom["name"] or rom["fs_name"]).lower()]
     if "updated_after" in query:
         after = datetime.fromisoformat(query["updated_after"])
@@ -462,6 +474,8 @@ def rom_content(answer, rom_id, query):
 @resource
 def api(answer, *parts):
     request = answer.request
+    tv = request.server.name == "tv"
+    roms = ROMS + TV_ROMS if tv else ROMS
     address = urlsplit("/".join(parts))
     query = {name: values[-1] for name, values in parse_qs(address.query).items()}
     path = tuple(unquote(part) for part in address.path.split("/"))
@@ -480,11 +494,11 @@ def api(answer, *parts):
         return
     match request.command, path:
         case "GET", ("platforms",):
-            send_json(answer, PLATFORMS)
+            send_json(answer, PLATFORMS + TV_PLATFORMS if tv else PLATFORMS)
         case "GET", ("roms",):
-            rom_list(answer, query, parse_qs(address.query).get("platform_ids"), parse_qs(address.query).get("rom_ids"))
+            rom_list(answer, query, parse_qs(address.query).get("platform_ids"), parse_qs(address.query).get("rom_ids"), roms)
         case "GET", ("roms", rom_id):
-            found = [rom for rom in ROMS if str(rom["id"]) == rom_id]
+            found = [rom for rom in roms if str(rom["id"]) == rom_id]
             send_json(answer, found[0] if found else {"detail": f"Rom {rom_id} not found"}, 200 if found else 404)
         case "GET", ("roms", rom_id, "content", _):
             rom_content(answer, rom_id, query)
@@ -659,6 +673,7 @@ def main(folder):
     servers = [
         Server("main"),
         Server("away"),
+        Server("tv", make_certificate(folder, "tv", here, -1, 30)),
         Server("tls_good", make_certificate(folder, "tls_good", here, -1, 30)),
         Server("tls_expired", make_certificate(folder, "tls_expired", here, -30, -1)),
         Server("tls_future", make_certificate(folder, "tls_future", here, 1, 30)),

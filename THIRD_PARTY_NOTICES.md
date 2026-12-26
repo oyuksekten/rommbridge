@@ -17,7 +17,7 @@ folder has them beside `EBOOT.PBP`.
 | ps5-native-app-boilerplate (Copyright (C) 2026 BlackBearReloaded): reading the controller, ending a native app, its param.json | `ps5/starter/` and `ps5/standalone/` (`main.cpp`, `param.json`) | GPL-3.0-or-later, `LICENSE` |
 | PSL1GHT sample code: screen setup and debug font (Copyright (c) 2011 PSL1GHT Development Team) | `shared/ps3/rsxutil.cpp`, `rsxutil.h`, `fontdata.h` | MIT, `licenses/PSL1GHT.txt` |
 | stb_image 2.30 (Sean Barrett) | `shared/stb/stb_image.h` | MIT or public domain, `licenses/stb.txt` |
-| stb_image_write 1.16 (Sean Barrett), only in the PSP's app | `shared/stb/stb_image_write.h` | MIT or public domain, `licenses/stb.txt` |
+| stb_image_write 1.16 (Sean Barrett), in the PSP app and PC screen tests | `shared/stb/stb_image_write.h` | MIT or public domain, `licenses/stb.txt` |
 | stb_truetype 1.26 (Sean Barrett) | `shared/stb/stb_truetype.h` | MIT or public domain, `licenses/stb.txt` |
 | QR Code generator (Copyright (c) Project Nayuki) | `shared/qrcodegen/` | MIT, `licenses/qrcodegen.txt` |
 | IBM Plex Sans (Copyright (c) 2017 IBM Corp., reserved font name "Plex") | `shared/fonts/` | OFL-1.1, `licenses/OFL.txt` |

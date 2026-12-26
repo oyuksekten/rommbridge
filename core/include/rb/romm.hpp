@@ -78,6 +78,9 @@ struct RomOrder {
 // NoMemory: the PS3 ran out of it, which says nothing about the server.
 enum class Api { Ok, Offline, BadCertificate, SignedOut, TooOld, Busy, BadReply, NoMemory };
 
+// Native keeps the existing build identity. The PC preview can also pair as a TV console.
+enum class PairDevice { Native, Ps4, Ps5 };
+
 struct PairCode {
     std::string deviceCode;  // secret: never show or log it
     std::string userCode, page, pageWithCode;
@@ -100,7 +103,7 @@ public:
 
     // Ok from 5.5.2 on. A pre-release such as 5.5.2-beta.1 comes before 5.5.2, so it is TooOld.
     Api version(std::string& found);
-    Api pair_start(PairCode&);
+    Api pair_start(PairCode&, PairDevice = PairDevice::Native);
     // On Approved, save `account` and use it for a new Romm: this one stays signed out.
     PairState pair_poll(const PairCode&, Account& account);
 

@@ -123,16 +123,7 @@ void Screens::search(Key key) {
         card_ = Card::None;
         return;
     }
-    const int length = std::strlen(draft_);
-    if (key == Key::Square && length) draft_[length - 1] = 0;
-    if (key == Key::Cross && length < 24) {
-        draft_[length] = option_ == 26 ? ' ' : char('A' + option_);
-        draft_[length + 1] = 0;
-    }
-    if (key == Key::Left && option_ % 9) --option_;
-    if (key == Key::Right && option_ % 9 != 8) ++option_;
-    if (key == Key::Up && option_ >= 9) option_ -= 9;
-    if (key == Key::Down && option_ < 18) option_ += 9;
+    edit_search(key, draft_, option_);
 }
 
 void Screens::action(Key key) {

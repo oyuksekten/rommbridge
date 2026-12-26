@@ -43,6 +43,30 @@ They have no effect on disk or on the simulated speed.
 This test checks direct startup, input and drawing. It cannot establish what caused the earlier crash or verify
 the workaround in `f4609ab`. Pairing, real library data and background work need separate tests.
 
+## Read-only TV library on the PC
+
+This is a separate test of the PS4 and PS5 screens. The standalone package above stays offline.
+The PC uses the existing RomM client with curl, json-c and C++ exceptions. The standalone runtime does
+not provide those dependencies. It still needs a compatible HTTPS client and a way to enter a server address.
+
+Run `bash tests/tv_library_frames.sh` in Git Bash with the local `rb-ps5-starter:1` and `sb-hosttest:local`
+images. Both containers run with external networking disabled. The second one starts a temporary RomM
+test server on loopback, trusts its test certificate and drives the screens through pairing and browsing.
+The server simulates approval. The QR code and user code in the pictures only belong to that test.
+
+The eight PNGs under `out/ps5/library/` show pairing, both Home screens, two pages of PS4 games,
+the keyboard, search results and a game's files. Run `bash tests/run.sh tv_library` in the host test
+image for the session and controller tests, including failures and retries.
+
+- PS4 mode shows PS4 games. PS5 mode shows PS4 and PS5 games. Home searches all supported consoles.
+  Inside a console, Triangle searches just that console. Cross types a letter, Square deletes it and Options submits.
+- L1 and R1 change pages. R3 reverses the alphabetical order. Cross opens the file list, and Circle goes back.
+- File totals include available single-file packages by extension. Missing files and other file types are
+  listed separately. The browser never requests package contents or changes the library.
+- The session asks for `platforms.read` and `roms.read`. It keeps the account in memory and requests token
+  revocation on disconnect. No account is saved. Run network operations on one worker and pass copies
+  of the resulting view and controller state to the renderer.
+
 ## Earlier helper tests
 
 This test decides how RomMBridge can work on a jailbroken PS5: whether a helper without a picture can go on running, start by itself

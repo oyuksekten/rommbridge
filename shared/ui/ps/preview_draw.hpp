@@ -19,10 +19,10 @@ inline const char* method_name(Method method) { return method == Method::Stream 
 
 // PS3 layout.hpp at 1.5x for a 1920 x 1080 TV. The renderer only needs solid rectangles, the logo and type.
 template<class Canvas>
-class ScreenPainter {
+class TvControls {
+public:
+    explicit TvControls(Canvas& canvas) : c(canvas) {}
     Canvas& c;
-    const Screens& s;
-    Status status;
     static constexpr uint32_t ground = 0x11151B, side = 0x171C24, panel = 0x1B212A, raised = 0x232B36;
     static constexpr uint32_t white = 0xE8ECF1, quiet = 0xAEB7C2, mint = 0x7FE3D4, line = 0x3A4553;
     static constexpr auto tiny = Font::Tiny, small = Font::Small, normal = Font::Regular, bold = Font::Body;
@@ -94,6 +94,77 @@ class ScreenPainter {
         round(x + 86, y + 22, 10, 10, 5, 0xE0B040);
         round(x + 100, y + 12, 10, 10, 5, 0x50B0E0);
     }
+    void search_box(const char* title, const char* draft, int option) {
+        constexpr int x = 552, y = 195, w = 1176, h = 562;
+        round(x - 12, y - 12, w + 24, h + 24, 25, ground);
+        round(x - 3, y - 3, w + 6, h + 6, 21, line);
+        round(x, y, w, h, 18, panel);
+        text(x + 48, y + 31, title, Font::Brand, white, panel);
+        text(x + 48, y + 102, format("%s_", draft), bold, mint, panel);
+        for (int i = 0; i < 27; ++i) {
+            const int a = x + 48 + 121 * (i % 9), b = y + 192 + 107 * (i / 9);
+            const auto bg = focus(a, b, 108, 86, i == option, ground);
+            const char key[] = {char('A' + i), 0};
+            center(a + 54, b + 20, i == 26 ? "Space" : key, i == 26 ? small : bold, white, bg);
+        }
+    }
+    void search_hints() {
+        hint("O", "Cancel"); hint("OPTIONS", "Search"); hint("S", "Delete"); hint("X", "Type");
+    }
+    // The footer reads right to left so a longer hint never moves Circle.
+    int edge = right;
+    void hint(const char* key, const char* label) {
+        edge -= c.measure(small, label);
+        text(edge, 989, label, small);
+        edge -= 12;
+        if (key[1]) {
+            const int w = c.measure(tiny, key) + 26;
+            edge -= w;
+            round(edge, 988, w, 44, 9, line);
+            round(edge + 2, 990, w - 4, 40, 7, ground);
+            center(edge + w / 2, 994, key, tiny, quiet, ground);
+        } else {
+            edge -= 44;
+            const int x = edge, y = 988;
+            round(x, y, 44, 44, 22, white);
+            switch (*key) {
+                case 'X':
+                    for (int i = 0; i < 20; ++i) {
+                        c.fill(x + 10 + i, y + 10 + i, 5, 5, ground);
+                        c.fill(x + 29 - i, y + 10 + i, 5, 5, ground);
+                    }
+                    break;
+                case 'O':
+                    round(x + 9, y + 9, 26, 26, 13, ground);
+                    round(x + 13, y + 13, 18, 18, 9, white);
+                    break;
+                case 'S':
+                    c.fill(x + 10, y + 10, 24, 24, ground);
+                    c.fill(x + 14, y + 14, 16, 16, white);
+                    break;
+                case 'T':
+                    for (int i = 0; i < 22; ++i) {
+                        c.fill(x + 20 - i * 3 / 5, y + 9 + i, 4, 2, ground);
+                        c.fill(x + 20 + i * 3 / 5, y + 9 + i, 4, 2, ground);
+                    }
+                    c.fill(x + 8, y + 29, 28, 4, ground);
+                    break;
+            }
+        }
+        edge -= 34;
+    }
+};
+
+template<class Canvas>
+class ScreenPainter : private TvControls<Canvas> {
+    using Base = TvControls<Canvas>;
+    using Base::c, Base::format, Base::text, Base::end, Base::center, Base::round, Base::focus, Base::tick;
+    using Base::cover, Base::pad, Base::edge, Base::hint;
+    using Base::ground, Base::side, Base::panel, Base::raised, Base::white, Base::quiet, Base::mint, Base::line;
+    using Base::tiny, Base::small, Base::normal, Base::bold, Base::left, Base::right, Base::width;
+    const Screens& s;
+    Status status;
+
     void sidebar() {
         c.fill(0, 0, 408, 960, side);
         c.logo(64, 39);
@@ -287,80 +358,27 @@ class ScreenPainter {
         row(639, "Time open", format("%u min %02u s", status.seconds / 60, status.seconds % 60));
     }
     void overlay() {
-        const bool search = s.card() == Card::Search;
-        const int x = search ? 552 : 690, w = 1920 - 2 * x + 360;
-        const int y = search ? 195 : 235, h = search ? 562 : s.card() == Card::Actions ? 480 : 392;
+        if (s.card() == Card::Search)
+            return this->search_box(s.page() == Page::Home || s.search_all() ? "Search all" : "Search", s.draft(), s.option());
+        const int x = 690, w = 900, y = 235, h = s.card() == Card::Actions ? 480 : 392;
         round(x - 12, y - 12, w + 24, h + 24, 25, ground);
         round(x - 3, y - 3, w + 6, h + 6, 21, line);
         round(x, y, w, h, 18, panel);
-        if (search) {
-            text(x + 48, y + 31, s.page() == Page::Home || s.search_all() ? "Search all" : "Search", Font::Brand, white, panel);
-            text(x + 48, y + 102, format("%s_", s.draft()), bold, mint, panel);
-            for (int i = 0; i < 27; ++i) {
-                const int a = x + 48 + 121 * (i % 9), b = y + 192 + 107 * (i / 9);
-                const auto bg = focus(a, b, 108, 86, i == s.option(), ground);
-                const char key[] = {char('A' + i), 0};
-                center(a + 54, b + 20, i == 26 ? "Space" : key, i == 26 ? small : bold, white, bg);
-            }
-        } else {
-            const auto& q = s.choice(s.row());
-            const bool remove = s.card() == Card::Remove;
-            text(x + 45, y + 34, samples[q.game].title, Font::Brand, white, panel);
-            text(x + 45, y + 107, remove ? "Remove this entry from the preview queue?" : "Download options", small, quiet, panel);
-            const char* action = q.done() ? "Close" : q.paused ? "Resume" : "Pause";
-            for (int i = 0; i < (remove ? 2 : 3); ++i) {
-                const auto bg = focus(x + 35, y + 181 + i * 90, w - 70, 73, i == s.option());
-                const char* label = !i ? (remove ? "Cancel" : action) :
-                                    i == 1 && !remove ? "Open the game page" : "Remove from the list";
-                text(x + 61, y + 194 + i * 90, label, bold, white, bg);
-            }
+        const auto& q = s.choice(s.row());
+        const bool remove = s.card() == Card::Remove;
+        text(x + 45, y + 34, samples[q.game].title, Font::Brand, white, panel);
+        text(x + 45, y + 107, remove ? "Remove this entry from the preview queue?" : "Download options", small, quiet, panel);
+        const char* action = q.done() ? "Close" : q.paused ? "Resume" : "Pause";
+        for (int i = 0; i < (remove ? 2 : 3); ++i) {
+            const auto bg = focus(x + 35, y + 181 + i * 90, w - 70, 73, i == s.option());
+            const char* label = !i ? (remove ? "Cancel" : action) :
+                                i == 1 && !remove ? "Open the game page" : "Remove from the list";
+            text(x + 61, y + 194 + i * 90, label, bold, white, bg);
         }
-    }
-    // The footer reads right to left so a longer hint never moves Circle.
-    int edge = right;
-    void hint(const char* key, const char* label) {
-        edge -= c.measure(small, label);
-        text(edge, 989, label, small);
-        edge -= 12;
-        if (key[1]) {
-            const int w = c.measure(tiny, key) + 26;
-            edge -= w;
-            round(edge, 988, w, 44, 9, line);
-            round(edge + 2, 990, w - 4, 40, 7, ground);
-            center(edge + w / 2, 994, key, tiny, quiet, ground);
-        } else {
-            edge -= 44;
-            const int x = edge, y = 988;
-            round(x, y, 44, 44, 22, white);
-            switch (*key) {
-                case 'X':
-                    for (int i = 0; i < 20; ++i) {
-                        c.fill(x + 10 + i, y + 10 + i, 5, 5, ground);
-                        c.fill(x + 29 - i, y + 10 + i, 5, 5, ground);
-                    }
-                    break;
-                case 'O':
-                    round(x + 9, y + 9, 26, 26, 13, ground);
-                    round(x + 13, y + 13, 18, 18, 9, white);
-                    break;
-                case 'S':
-                    c.fill(x + 10, y + 10, 24, 24, ground);
-                    c.fill(x + 14, y + 14, 16, 16, white);
-                    break;
-                case 'T':
-                    for (int i = 0; i < 22; ++i) {
-                        c.fill(x + 20 - i * 3 / 5, y + 9 + i, 4, 2, ground);
-                        c.fill(x + 20 + i * 3 / 5, y + 9 + i, 4, 2, ground);
-                    }
-                    c.fill(x + 8, y + 29, 28, 4, ground);
-                    break;
-            }
-        }
-        edge -= 34;
     }
     void footer() {
         if (s.card() == Card::Search) {
-            hint("O", "Cancel"); hint("OPTIONS", "Search"); hint("S", "Delete"); hint("X", "Type");
+            this->search_hints();
         } else if (s.card() != Card::None) {
             hint("O", "Back"); hint("X", "Choose");
         } else if (s.in_menu()) {
@@ -407,7 +425,7 @@ class ScreenPainter {
     }
 
 public:
-    ScreenPainter(Canvas& canvas, const Screens& screens, Status state) : c(canvas), s(screens), status(state) {}
+    ScreenPainter(Canvas& canvas, const Screens& screens, Status state) : Base(canvas), s(screens), status(state) {}
     void paint() {
         c.dimmed = s.card() != Card::None;
         c.clear(ground);

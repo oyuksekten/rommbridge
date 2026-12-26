@@ -397,7 +397,7 @@ Api Romm::version(std::string& found) {
     });
 }
 
-Api Romm::pair_start(PairCode& code) {
+Api Romm::pair_start(PairCode& code, PairDevice device) {
     code = {};
     return guarded(Api::BadReply, [&] {
         const Json body(json_object_new_object());
@@ -405,9 +405,10 @@ Api Romm::pair_start(PairCode& code) {
             json_object_object_add(body.get(), name, json_object_new_string_len(value.data(), static_cast<int>(value.size())));
         };
         add("client_device_identifier", account_.installId);
-        add("name", std::string(appName) + " on " RB_DEVICE);
+        const char* label = device == PairDevice::Ps5 ? "PS5" : device == PairDevice::Ps4 ? "PS4" : RB_DEVICE;
+        add("name", std::string(appName) + " on " + label);
         add("client", "rommbridge");
-        add("platform", pairPlatform);
+        add("platform", device == PairDevice::Ps5 ? "ps5" : device == PairDevice::Ps4 ? "ps4" : pairPlatform);
         add("client_version", appVersion);
         json_object* scopes = json_object_new_array();
         json_object_array_add(scopes, json_object_new_string("platforms.read"));

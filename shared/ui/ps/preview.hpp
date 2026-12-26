@@ -1,12 +1,27 @@
 // Offline PS4/PS5 preview. All library and transfer data is local to this session.
 #pragma once
 #include <cstdint>
+#include <cstring>
 #include <string_view>
 
 namespace rb::preview {
 
 enum class Page { Home, Library, Downloads, Installed, Settings };
 enum class Key { Up, Down, Left, Right, Cross, Circle, Options, Square, Triangle, View, Sort, L1, R1, L2, R2, Other };
+// Shared controller keyboard for TV searches. The caller handles submit and cancel.
+inline void edit_search(Key key, char (&draft)[25], int& option) {
+    const int length = std::strlen(draft);
+    if (key == Key::Square && length) draft[length - 1] = 0;
+    if (key == Key::Cross && length < 24) {
+        draft[length] = option == 26 ? ' ' : char('A' + option);
+        draft[length + 1] = 0;
+    }
+    if (key == Key::Left && option % 9) --option;
+    if (key == Key::Right && option % 9 != 8) ++option;
+    if (key == Key::Up && option >= 9) option -= 9;
+    if (key == Key::Down && option < 18) option += 9;
+}
+
 enum class Method { Stream, SaveFirst };
 enum class Card { None, Actions, Remove, Search };
 
