@@ -95,7 +95,9 @@ SceImeDialogStatus sceImeDialogGetStatus();
 namespace rb::preview {
 struct SystemKeyboard {
     SceImeDialogParam param{};
-    wchar_t text[ServerAddress::capacity + 1]{};
+    // Allow an HTTPS prefix and root slash in addition to the host and port.
+    static constexpr unsigned address_limit = ServerAddress::capacity + 9;
+    wchar_t text[address_limit + 1]{};
     bool active = false;
 
     void open(const Screens& screens) {
@@ -106,10 +108,10 @@ struct SystemKeyboard {
         param.type = SceImeDialogParam::SCE_IME_TYPE_BASIC_LATIN;
         param.enterLabel = host ? SceImeDialogParam::SCE_IME_ENTER_LABEL_GO
                                 : SceImeDialogParam::SCE_IME_ENTER_LABEL_SEARCH;
-        param.title = host ? L"RomM host (no https://) - Go to check" : L"Search games";
-        param.maxTextLength = host ? ServerAddress::capacity : 24;
+        param.title = host ? L"RomM host or HTTPS address - Go to check" : L"Search games";
+        param.maxTextLength = host ? address_limit : 24;
         param.inputTextBuffer = text;
-        std::fill_n(text, ServerAddress::capacity + 1, 0);
+        std::fill_n(text, address_limit + 1, 0);
         const char* initial = host ? screens.server().host :
             (screens.page() == Page::Library ? screens.query() : "");
         for (unsigned i = 0; i < param.maxTextLength && initial[i]; ++i) text[i] = initial[i];
@@ -129,7 +131,7 @@ struct SystemKeyboard {
             screens.press(Key::Circle);
             return true;
         }
-        char ascii[ServerAddress::capacity + 1]{};
+        char ascii[address_limit + 1]{};
         unsigned length = 0;
         while (length <= param.maxTextLength && text[length]) {
             if (text[length] < 32 || text[length] > 126) return true;

@@ -114,7 +114,18 @@ void Screens::library(bool all) {
 void Screens::submit_text(std::string_view text) {
     const bool host = card_ == Card::Server;
     if (!host && card_ != Card::Search) return;
-    if (text.size() >= (host ? sizeof editor_.draft.host : sizeof draft_)) return;
+    if (host) {
+        constexpr std::string_view scheme = "https://";
+        if (text.size() >= scheme.size() &&
+            std::equal(scheme.begin(), scheme.end(), text.begin(), [](char a, char b) {
+                return a == (b >= 'A' && b <= 'Z' ? b + ('a' - 'A') : b);
+            })) text.remove_prefix(scheme.size());
+        if (text.ends_with('/')) text.remove_suffix(1);
+        if (text.size() > ServerAddress::capacity || text.find_first_of("/@?#") != text.npos) {
+            editor_.invalid = true;
+            return;
+        }
+    } else if (text.size() >= sizeof draft_) return;
     for (char c : text) if (c < 32 || c > 126) return;
     char* out = host ? editor_.draft.host : draft_;
     for (char c : text) {

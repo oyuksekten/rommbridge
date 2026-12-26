@@ -171,16 +171,19 @@ int main() {
     assert(std::wstring_view(input) == L"romm.example.org");
     finish(L"other.example.org", true);
     assert(calls == 1 && std::string_view(app.screens.server().host) == "romm.example.org");
-    press(SDL_CONTROLLER_BUTTON_A);
-    finish(L"https://invalid");
-    assert(app.screens.card() == Card::Server && !app.screens.checking());
-    press(circle);
+    for (auto bad : {L"http://example.org", L"https://example.org/path", L"https://user@example.org",
+                     L"https://https://example.org", L"https://example.org?test", L"https://example.org:65536"}) {
+        press(SDL_CONTROLLER_BUTTON_A);
+        finish(bad);
+        assert(app.screens.card() == Card::Server && !app.screens.checking() && calls == 1);
+        press(circle);
+    }
     press(SDL_CONTROLLER_BUTTON_A);
     finish(L"host\u00e9");
     assert(app.screens.card() == Card::Server && calls == 1);
     press(circle);
     press(SDL_CONTROLLER_BUTTON_A);
-    finish(L"RomM.Example.ORG");
+    finish(L"HtTpS://RomM.Example.ORG/");
     app.tick(9);
     wait();
     assert(calls == 2 && app.screens.check().state == CheckState::Ready);

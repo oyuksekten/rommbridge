@@ -98,12 +98,16 @@ HTTPS version check against RomM 5.5.2 after controller entry of the host. This 
 successful request path only. Invalid certificates, redirects, pairing and library access were
 not exercised on the console.
 
+**PS5 result for 01.000.015 (commit `3b6f9d9`)** — Captures show the native server
+and game search dialogs and a successful RomM 5.5.2 check. An HTTPS prefix caused
+a duplicate scheme in the fallback editor. Search submission and cancellation remain unverified.
+
 Build with `bash ps5/build.sh sdl-check`. The output is `out/ps5/RomMBridgeSDLCheck.pkg`
-(01.000.015, **RomMBridge SDL HTTPS**). The offline target remains separate. The new build
+(01.000.016, **RomMBridge SDL HTTPS**). The offline target remains separate. The new build
 uses the same display buffers, renderer and controls. Its additional runtime dependencies
 are Net, SSL and HTTP2. It includes the version parser and excludes account pairing.
 
-Open Settings and select RomM server with Cross. Enter only a host and optional port.
+Open Settings and select RomM server with Cross. Enter a host and optional port, with or without an HTTPS prefix and root slash.
 The PS5 keyboard's Go action requests the version once on a background thread.
 Triangle on Home or in the library searches sample titles. Cancel preserves the current
 host or search. Text is limited to printable ASCII, 96 characters for hosts and 24 for search.
