@@ -227,7 +227,9 @@ struct GamePage {
     std::vector<GameRow> rows = {};  // one for each row of the page
     std::string note = {};           // its message, when it has no other
     bool moved = false;              // the player has moved the cursor since it was opened
-    std::optional<uint64_t> otherAction = {};  // only on a PSP: when another action came under the cursor by itself
+    // Only on a PSP: X does nothing, because another action came under the cursor by itself. It ends when the clock has shown another
+    // second so many times: that also works when it is set meanwhile.
+    int pause = 0;
 };
 // Only on a PS3: what was open under Home when a game's page was opened from Downloads. It comes back when that page closes, or
 // when the player goes to Home.
@@ -438,6 +440,8 @@ public:
         lastSecond_ = now;
         time_passed_for_pairing(passed);
 #ifdef RB_PSP
+        if (library_.pause > 0) --library_.pause;
+        if (queueGame_ && queueGame_->pause > 0) --queueGame_->pause;
         for (Half* const half : {&listsHalf_, &coversHalf_}) {
             const bool goes = loads(*half) && &running() == half && covers_go_on() && why_all_waits(half->all).empty() && !half->all.skips();
             half->pace.second(passed, half->all.came(), half->all.left(), goes);
@@ -4350,7 +4354,7 @@ private:
             if (const Item* queued = queued_game(shown)) return show_download(queued->id);
         if (is_busy(shown.screen)) return;
 #ifdef RB_PSP
-        if (key == Key::Ok && too_soon(shown)) return;
+        if (key == Key::Ok && shown.pause > 0) return;
 #endif
         if (key == Key::Downloads) return press_button(shown, *button(shown));
         if (!at_row(shown) || (key != Key::Ok && key != Key::Select)) return;
@@ -5466,15 +5470,12 @@ private:
         game.hereElsewhere = found ? is_elsewhere(*found, place(game.rom, folders_)) : plan.otherEnding.contains(game.rom.id);
     }
 
-    // A press that was meant for what was under the cursor until a moment ago does nothing.
-    bool too_soon(const GamePage& shown) const {
-        const uint64_t now = seconds_();
-        return shown.otherAction && now >= *shown.otherAction && now - *shown.otherAction < 2;
-    }
     void move_in_game(Screen screen, Key key) {
+        Page& on = page(screen);
+        const size_t before = on.cursor;
+        move_on_game_page(on, key);
         game_page_of(screen).moved = true;
-        game_page_of(screen).otherAction.reset();
-        move_on_game_page(page(screen), key);
+        if (on.cursor != before) game_page_of(screen).pause = 0;  // the player has seen it
     }
 
     void list_game(GamePage& shown) {
@@ -5487,7 +5488,8 @@ private:
                   deleting_.has(shown.game.rom.id, origin_of_page(shown)), rows, gameRows);
         Page& on = page(shown.screen);
         const KeptCursor kept = keep_cursor(shown.rows, on.cursor, shown.moved, gameRows);
-        if (kept.other) shown.otherAction = seconds_();
+        // A press that was meant for what was there until a moment ago does nothing, for 1 to 2 seconds.
+        if (kept.other) shown.pause = 2;
         shown.rows = std::move(gameRows);
         shown.note = own ? missing_text(queueGame_->says, queueGame_->origin) : "";
         on.cursor = kept.row;
