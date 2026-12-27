@@ -4050,6 +4050,9 @@ private:
         if (key == Key::Next || key == Key::Previous || key == Key::NextLetter || key == Key::PreviousLetter)
             return move_in_games(key);
         if (busy_) return;
+#ifdef RB_PSP
+        if (key == Key::Downloads && any_ticked_here()) return open_ticked();
+#endif
         if (key == Key::Downloads) return choose(roms_selected(), From::Selection);
 #ifdef RB_PSP
         if (!games_.at(games_.cursor()) && (key == Key::Ok || key == Key::Select)) {
@@ -4741,6 +4744,7 @@ private:
         games_.each(mark);
         mark(library_.game);
 #ifdef RB_PSP
+        std::ranges::for_each(selected_, mark);
         if (queueGame_ && queueGame_->origin == origin) mark(queueGame_->game);
 #endif
         if (choiceChanged_ != 0) follow_choice();
@@ -5351,7 +5355,7 @@ private:
                     if (ok != Without::Nothing) add(Key::Ok, ok == Without::TryAgain ? "Try again" : "Clear filters");
                     if (square != Without::Nothing) add(Key::Select, "Clear filters");
                 }
-                if (!selected_.empty()) add(Key::Downloads, "Download");
+                if (!selected_.empty()) add(Key::Downloads, any_ticked_here() ? "Download or delete" : "Download");
                 add(Key::Search, search_.empty() ? "Search" : "New search");
                 if (!games_.letters().empty()) add(Key::NextLetter, "Letter");
                 add(Key::Back, "Back");
@@ -5663,14 +5667,55 @@ private:
         page(screen).message = stays_text(removal.stays, removal.file, drive());
         if (removal.stays == Stays::NotHere || removal.stays == Stays::Changed) later([this] { look_at_games_again(); });
     }
+    bool any_ticked_here() const {
+        return std::ranges::any_of(selected_, [](const Game& game) { return game.is_here(); });
+    }
+    void open_ticked() {
+        const auto here = std::ranges::count_if(selected_, [](const Game& game) { return game.is_here(); });
+        const auto then = [this](void (Work::*what)()) {
+            return [this, what] {
+                close_own();
+                if (open_screen() == Screen::Games && !selected_.empty()) (this->*what)();
+            };
+        };
+        own_.push_back(std::make_unique<TickedPage>(selected_.size(), static_cast<size_t>(here), then(&Work::download_ticked), then(&Work::delete_ticked)));
+    }
+    void download_ticked() { choose(roms_selected(), From::Selection); }
+    void delete_ticked() {
+        // Without what the player left out of a download: all that is here of a game goes.
+        std::vector<Rom> roms = roms_selected();
+        std::erase_if(roms, [&](const Rom& rom) { return !std::ranges::contains(selected_, true, [&](const Game& game) { return game.rom.id == rom.id && game.is_here(); }); });
+        const size_t ticked = selected_.size(), leftOut = ticked - roms.size();
+        look_for_play(Screen::Games, [this, roms = std::move(roms), origin = account_now().origin] { return plan_removals(roms, origin); },
+                      [this, ticked, leftOut](Screen at, const std::vector<NamedRemoval>& found) {
+                          if (ticked == 1 && found.size() == 1) return ask_to_delete_one(at, found[0], false);
+                          DeleteQuestion question = question_for(found, leftOut, drive());
+                          std::vector<NamedRemoval> go = that_go(found);
+                          if (!go.empty()) return ask_to_delete(std::move(question), std::move(go));
+                          tell_about_deleting(std::move(question));
+                      });
+    }
     // A second press of X finds "Keep" chosen, so only the player's way to the other answer deletes.
     void ask_to_delete(DeleteQuestion question, std::vector<NamedRemoval> games) {
         ask(std::move(question.title), std::move(question.message),
             {{"Keep", nullptr}, {"Delete", [this, games = std::move(games)] { delete_now(games); }}}, std::move(question.detail), std::move(question.rows));
+        start_at_first_answer();
+    }
+    void tell_about_deleting(DeleteQuestion question) {
+        ask(std::move(question.title), std::move(question.message), {{"Go back", nullptr}}, "", std::move(question.rows));
+        start_at_first_answer();
+    }
+    // Also below a list of games, which the player can look through from there.
+    void start_at_first_answer() {
+        Page& shown = page(Screen::Question);
+        shown.answers = answers_.size();
+        shown.cursor = shown.rows.size() - answers_.size();
+        scroll(shown);
     }
     void delete_now(const std::vector<NamedRemoval>& games) {
         Deleting deleting = deleting_;
         deleting.begin(games);
+        if (open_screen() == Screen::Games) page(Screen::Games).message = "Deleting " + games_text(games.size());
         std::vector<GameToDelete> parts;
         for (const NamedRemoval& one : games)
             if (!deleting_.has(one.rom.id, one.removal.game.origin)) parts.push_back(one.removal.game);
@@ -5678,6 +5723,7 @@ private:
         // Nothing throws from here until both know it.
         deleting_ = std::move(deleting);
         deletedFrom_ = visit_of(open_screen());
+        std::erase_if(selected_, [&](const Game& game) { return deleting_.has(game.rom.id, account_now().origin); });
         list_open_games();
     }
     int visit_of(Screen screen) const { return screen == Screen::QueueGame ? queueGame_->visit : visit_; }
@@ -5691,8 +5737,7 @@ private:
         const std::optional<Screen> from = screen_of(deletedFrom_);
         if (from && *from == open_screen()) page(*from).message = gone_text(*report);
         if (report->stayed.empty()) return;
-        DeleteQuestion question = stayed_question(*report, drive());
-        ask(std::move(question.title), std::move(question.message), {{"Go back", nullptr}}, "", std::move(question.rows));
+        tell_about_deleting(stayed_question(*report, drive()));
     }
     // For the Jobs thread. Locks. Makes the marks, the filter and the free space right, with a look only at these games.
     bool next_deleted() {
@@ -5935,6 +5980,9 @@ private:
             if (looked.there) {
                 games_.each(take);
                 take(library_.game);
+#ifdef RB_PSP
+                std::ranges::for_each(selected_, take);
+#endif
                 for (const std::string& id : arrived) arrived_.erase(id);
             }
             if (looked.free) freeBytes_ = *looked.free;

@@ -44,5 +44,8 @@ std::string left_out_text(const std::vector<std::string>& unread, const std::vec
 std::vector<Row> left_out_rows(const std::vector<std::string>& unread, const std::vector<std::string>& gone);
 std::vector<Row> summary_rows_psp(const BatchPlan&, const std::vector<std::string>& queued, uint64_t bytesPerSecond);
 
+// As many of the names as fit the space, and how many there are besides.
+std::string names_text(const std::vector<std::string>& names, size_t longest);
+
 }  // namespace rb
 #endif

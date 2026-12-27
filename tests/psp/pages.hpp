@@ -303,7 +303,7 @@ inline std::vector<Shot> all_shots() {
         psp.open();
         for (int i = 10; i < 30; ++i) psp.to_game("Aa " + std::to_string(i)).press(Key::Select);
         for (const char* name : {"Deep Signal", "Copper Bakery"}) psp.to_game(name).press(Key::Select);
-        psp.press(Key::Downloads);
+        psp.press(Key::Downloads).press(Key::Ok);  // one of them is here already, so it asks what to do with them
         keep(psp, "ready");
     }
     {
@@ -912,6 +912,33 @@ inline std::vector<Shot> all_shots() {
         psp.put("ms0:/ISO/CAT_PSP/Desert Post: The Very Long Road Home and Back II.iso", "x");
         psp.press(Key::Ok).download();
         keep(psp, "question-delete-changed-since");
+    }
+    for (const int count : {3, 14}) {
+        Sample psp;
+        const auto name = [](int i) { return "Lantern Road Number " + std::to_string(10 + i); };
+        for (int i = 0; i < count; ++i) {
+            psp.add(name(i), 2 * MB);
+            if (i != 1) psp.put("ms0:/ISO/CAT_PSP/" + name(i) + ".iso", an_iso("", i % 5 == 2 ? 3 * MB : 2 * MB));
+        }
+        psp.open().to_game(name(0));
+        for (int i = 0; i < count; ++i) psp.press({Key::Select, Key::Down});
+        const std::string many = count > 3 ? "-many" : "";
+        const auto keep_it = [&](const std::string& shot) { keep(psp, (shot + many).c_str()); };
+        keep_it("delete-ticked");
+        psp.press(Key::Downloads).go_to("Delete from");
+        keep_it("delete-or-download");
+        psp.press(Key::Ok);
+        keep_it("question-delete-ticked");
+        for (int i = 0; i < 20; ++i) psp.press(Key::Up);
+        keep_it("question-delete-ticked-top");
+        psp.press({Key::Next, Key::Next, Key::Next, Key::Next, Key::Right});
+        psp.put("ms0:/ISO/CAT_PSP/" + name(0) + ".iso", "x");
+        psp.app->key(Key::Ok);
+        keep_it("delete-ticked-going");
+        psp.download();
+        keep_it("question-delete-ticked-end");
+        psp.press(Key::Ok);
+        keep_it("delete-ticked-done");
     }
     {
         Sample psp;

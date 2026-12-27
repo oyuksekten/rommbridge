@@ -3,12 +3,15 @@
 #ifdef RB_PSP
 #include "app_text.hpp"
 #include "making_room.hpp"
+#include "psp_text.hpp"
 #include "rb/console.hpp"
 
 #include <algorithm>
 
 namespace rb {
 namespace {
+
+constexpr size_t firstNames = 80;  // the letters for the names in a question about several games
 
 // What stays, whatever is deleted.
 const char* kept_text(bool ofPsp) { return ofPsp ? "Your saves stay, and so do installed updates and add-ons." : "Your saves and save states stay."; }
@@ -26,6 +29,56 @@ DeleteQuestion question_for(const NamedRemoval& one, bool gone, std::string_view
     if (gone) question.rows.push_back({.text = "Not on RomM any more, so it is gone for good.", .kind = RowKind::Fact, .tone = Tone::Warning});
     else question.message += " You can download it again while RomM has it.";
     return question;
+}
+
+std::vector<NamedRemoval> that_go(std::vector<NamedRemoval> games) {
+    std::erase_if(games, [](const NamedRemoval& one) { return one.removal.stays != Stays::No; });
+    return games;
+}
+
+DeleteQuestion question_for(const std::vector<NamedRemoval>& games, size_t leftOut, std::string_view drive) {
+    DeleteQuestion question;
+    std::vector<std::string> names;
+    std::vector<Row> stay;
+    uint64_t bytes = 0;
+    bool psp = false, retro = false;
+    for (const auto& [rom, removal] : games) {
+        if (removal.stays == Stays::NotHere) {
+            ++leftOut;
+        } else if (removal.stays != Stays::No) {
+            stay.push_back({.text = rom.name, .detail = stays_note(removal.stays)});
+        } else {
+            names.push_back(rom.name);
+            bytes += removal.bytes;
+            (of_psp(rom.platformSlug) ? psp : retro) = true;
+            question.rows.push_back({.text = rom.name, .detail = size_text(removal.bytes)});
+        }
+    }
+    const std::string away = leftOut == 0 ? "" : " " + games_text(leftOut) + (leftOut == 1 ? " that you ticked isn't" : " that you ticked aren't") + " on this " RB_DEVICE ".";
+    if (names.empty()) {
+        question.title = "No game can be deleted";
+        question.message = (stay.empty() ? "None of them is here any more." : "These stay on the memory stick.") + (stay.empty() ? "" : away);
+        question.message = about_drive(question.message, drive);
+        question.rows = std::move(stay);
+        return question;
+    }
+    const std::string some = names_text(names, firstNames);
+    const bool all = some == names_text(names, std::string::npos);
+    question.title = "Delete " + games_text(names.size()) + "?";
+    question.detail = "frees " + size_text(bytes);
+    question.message = about_drive(some + (names.size() == 1 ? " goes" : " go") + " from the memory stick for good. ", drive) +
+                       (psp && retro ? "Your saves and save states stay, and so do installed updates and add-ons." : kept_text(psp)) + away;
+    if (all && stay.empty()) question.rows.clear();
+    if (!stay.empty()) question.rows.push_back({.text = "These stay:", .kind = RowKind::Heading});
+    std::ranges::move(stay, std::back_inserter(question.rows));
+    return question;
+}
+
+TickedPage::TickedPage(size_t ticked, size_t here, std::function<void()> download, std::function<void()> remove)
+    : download_(std::move(download)), remove_(std::move(remove)) {
+    page_.title = games_text(ticked) + " ticked";
+    const std::string some = here == ticked ? "" : std::to_string(here) + " of " + games_text(ticked);
+    set_rows(page_, {{.text = "Download"}, {.text = "Delete from this " RB_DEVICE, .detail = some}});
 }
 
 std::vector<Deleting::One>::const_iterator Deleting::find(int rom, const std::string& origin) const {

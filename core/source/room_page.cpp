@@ -1,6 +1,7 @@
 #include "room_page.hpp"
 
 #include "app_text.hpp"
+#include "psp_text.hpp"
 #include "making_room.hpp"
 #include "place_names.hpp"
 #include "rb/batch.hpp"
@@ -48,18 +49,6 @@ const char* server_text(OnServer server) {
         case OnServer::Unknown: break;
     }
     return "Checking RomM";
-}
-
-// As many of the names as fit the space, and how many there are besides.
-std::string names_text(const std::vector<std::string>& names, size_t longest) {
-    std::string text;
-    size_t shown = 0;
-    for (const std::string& name : names) {
-        if (shown > 0 && text.size() + 2 + name.size() > longest) break;
-        text += (shown > 0 ? ", " : "") + name;
-        ++shown;
-    }
-    return shown < names.size() ? text + " and " + std::to_string(names.size() - shown) + " more" : text;
 }
 #endif
 

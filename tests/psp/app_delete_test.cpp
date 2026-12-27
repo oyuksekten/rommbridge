@@ -342,4 +342,108 @@ TEST(one_that_romm_no_longer_has) {
     CHECK(!has(psp.view().message, "again"));
 }
 
+// ---- Several that are ticked
+
+TEST(only_ticked_games_that_are_here_can_be_deleted) {
+    Owner psp;
+    psp.start();
+    psp.open_library().select({"A005", "A006"});
+    CHECK(label(psp.view(), Key::Downloads) == "Download");
+    psp.select({"A001", "A002"});
+    CHECK(label(psp.view(), Key::Downloads) == "Download or delete");
+    psp.press(Key::Downloads);
+    CHECK(psp.view().title == "4 games ticked" && (psp.row_texts() == Strings{"Download", button}) && psp.row_at_cursor() == "Download");
+    CHECK(row(psp.view(), button).detail == "2 of 4 games");
+    psp.press(Key::Back);
+    CHECK(psp.view().kind == Kind::Library && !psp.view().asks);
+    psp.press(Key::Downloads).go_to(button);
+    // Pressed more than once.
+    for (int i = 0; i < 3; ++i) psp.app->key(Key::Ok);
+    psp.settle();
+    CHECK(psp.view().asks && psp.view().title == "Delete 2 games?" && psp.view().detail == "frees 78 KB" && psp.row_at_cursor() == "Keep");
+    CHECK(psp.view().message.starts_with("A001, A002 go from the memory stick for good. Your saves stay") &&
+          psp.view().message.ends_with("2 games that you ticked aren't on this PSP."));
+    psp.press(Key::Ok);
+    psp.download();
+    CHECK(psp.holds(iso + "A001.iso") && psp.holds(iso + "A002.iso") && psp.view().bar.starts_with("4 games"));
+    psp.press(Key::Downloads).go_to(button).press(Key::Ok);
+    psp.answer_delete();
+    CHECK(psp.view().kind == Kind::Library && psp.view().message == "Deleting 2 games" && psp.view().bar.starts_with("2 games"));
+    psp.count_scans();
+    psp.download();
+    CHECK(!psp.holds(iso + "A001.iso") && !psp.holds(iso + "A002.iso") && psp.holds(iso + "A003.iso") && psp.scans() == 0);
+    CHECK(psp.view().message == "Deleted 2 games, 78 KB is free again" && (psp.marked() == Strings{"A003", "A004"}));
+    // The others are still ticked, and nothing deletes them.
+    CHECK(label(psp.view(), Key::Downloads) == "Download");
+}
+
+TEST(the_question_has_a_list_of_all_and_of_what_stays) {
+    Owner psp;
+    for (int i = 5; i < 12; ++i) {
+        psp.site.games[static_cast<size_t>(i)].files[0].size = 40'000;
+        psp.site.games[static_cast<size_t>(i)].name += " with a long name";
+        psp.put_on_stick({i});
+    }
+    psp.start();
+    psp.open_library();
+    for (int i = 0; i < 12; ++i) psp.press(Key::Select).press(Key::Down);
+    psp.press(Key::Downloads).go_to(button).press(Key::Ok);
+    CHECK(psp.view().title == "Delete 10 games?" && has(psp.view().message, " more go from the memory stick") && psp.row_at_cursor() == "Keep");
+    CHECK(psp.view().message.ends_with("1 game that you ticked isn't on this PSP."));
+    Strings all;
+    for (int i = 0; i < 30; ++i) psp.press(Key::Up);
+    for (int i = 0; i < 30 && psp.row_at_cursor() != "Keep"; ++i) {
+        all.push_back(psp.row_at_cursor() + ": " + psp.view().rows.at(static_cast<size_t>(psp.view().cursor)).detail);
+        psp.press(Key::Ok);  // nothing to choose there
+        CHECK(psp.view().asks);
+        psp.press(Key::Down);
+    }
+    CHECK(all.size() == 11 && all.front() == "A001: 39 KB" && all.back() == "A004: doesn't match RomM's");
+    psp.answer_delete();
+    psp.download();
+    CHECK(psp.holds(iso + "A004.iso") && !psp.holds(iso + "A001.iso") && !psp.holds(iso + "B011.iso"));
+}
+
+TEST(one_failure_among_several) {
+    Owner psp;
+    psp.start();
+    psp.open_library().select({"A001", "A002", "A003"});
+    psp.press(Key::Downloads).go_to(button).press(Key::Ok);
+    psp.put(iso + "A002.iso", an_iso("ABCD-00001", 40'000));
+    psp.answer_delete();
+    psp.download();
+    CHECK(!psp.holds(iso + "A001.iso") && psp.holds(iso + "A002.iso") && !psp.holds(iso + "A003.iso"));
+    CHECK(psp.view().asks && psp.view().title == "1 game wasn't deleted" && psp.view().message == "Deleted 2 games, 78 KB is free again.");
+    CHECK(row(psp.view(), "A002").detail == "it has changed");
+    psp.press(Key::Ok);
+    CHECK(psp.view().kind == Kind::Library && (psp.marked() == Strings{"A002", "A004"}));
+}
+
+TEST(none_of_the_ticked_ones_can_go) {
+    Owner psp;
+    psp.start();
+    psp.open_library().select({"A004", "A005"});
+    psp.press(Key::Downloads).go_to(button).press(Key::Ok);
+    CHECK(psp.view().asks && psp.view().title == "No game can be deleted" && row(psp.view(), "A004").detail == "doesn't match RomM's");
+    CHECK(psp.row_at_cursor() == "Go back");
+    psp.press(Key::Ok);
+    psp.download();
+    CHECK(psp.view().kind == Kind::Library && psp.holds(iso + "A004.iso"));
+    // One alone: the page says it.
+    psp.select({"A005"});
+    psp.press(Key::Downloads).go_to(button).press(Key::Ok);
+    CHECK(!psp.view().asks && psp.view().message.starts_with("It stays, because A004.iso"));
+}
+
+TEST(ticked_ones_can_still_be_downloaded) {
+    Owner psp;
+    psp.start();
+    psp.open_library().select({"A001", "A005"});
+    psp.press({Key::Downloads, Key::Ok});
+    CHECK(psp.view().title != "2 games ticked" && !psp.view().asks);
+    if (psp.view().title != "Downloads") psp.press(Key::Ok);
+    psp.download();
+    CHECK(psp.holds(iso + "A005.iso") && psp.holds(iso + "A001.iso"));
+}
+
 TEST_MAIN

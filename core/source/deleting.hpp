@@ -3,6 +3,7 @@
 #pragma once
 #ifdef RB_PSP
 #include "delete_game.hpp"
+#include "own_page.hpp"
 #include "room_page.hpp"
 
 #include <optional>
@@ -18,6 +19,23 @@ struct NamedRemoval {
 
 // gone: RomM doesn't have it any more.
 DeleteQuestion question_for(const NamedRemoval&, bool gone, std::string_view drive);
+// For several that the player has ticked. leftOut: how many of those aren't here. What can't be deleted is in its list, with the reason.
+// When none can be deleted it isn't a question, and has only one answer.
+DeleteQuestion question_for(const std::vector<NamedRemoval>&, size_t leftOut, std::string_view drive);
+// Those that can be deleted.
+std::vector<NamedRemoval> that_go(std::vector<NamedRemoval>);
+
+// What to do with the ticked games, when some of them are here.
+class TickedPage final : public OwnPage {
+public:
+    TickedPage(size_t ticked, size_t here, std::function<void()> download, std::function<void()> remove);
+
+    Keys keys() const override { return {{Key::Ok, "Choose"}}; }
+    Action press(Key key) override { return key != Key::Ok ? Action() : page_.cursor == 0 ? download_ : remove_; }
+
+private:
+    std::function<void()> download_, remove_;
+};
 
 class Deleting {
 public:

@@ -173,5 +173,16 @@ std::vector<Row> left_out_rows(const std::vector<std::string>& unread, const std
     return rows;
 }
 
+std::string names_text(const std::vector<std::string>& names, size_t longest) {
+    std::string text;
+    size_t shown = 0;
+    for (const std::string& name : names) {
+        if (shown > 0 && text.size() + 2 + name.size() > longest) break;
+        text += (shown > 0 ? ", " : "") + name;
+        ++shown;
+    }
+    return shown < names.size() ? text + " and " + std::to_string(names.size() - shown) + " more" : text;
+}
+
 }  // namespace rb
 #endif

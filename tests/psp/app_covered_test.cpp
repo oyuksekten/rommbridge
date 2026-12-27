@@ -102,6 +102,8 @@ TEST(ready_to_download_names_the_games_that_are_here) {
     psp.put("ms0:/ISO/Beta.iso", an_iso(""));
     psp.start();
     psp.open_library().select({"Alpha", "Beta", "Gamma"}).press(Key::Downloads);
+    CHECK(psp.view().title == "3 games ticked");  // because Beta could be deleted
+    psp.press(Key::Ok);
     CHECK(psp.view().title == "Ready to download" && psp.view().bar == "2 games fit");
     CHECK((texts_of(psp.view()) == Strings{"Download 2 games, 2 KB, less than a minute", "Will be downloaded", "Alpha", "Gamma",
                                            "Already on this PSP, will be skipped", "Beta"}));
