@@ -192,6 +192,10 @@ bool game_ending(std::string_view ending) {
            std::ranges::any_of(rows, [&](const Row& row) { return has_word(row.endings, ending); });
 }
 
+bool retro_ending(std::string_view ending) {
+    return ending == "zip" || std::ranges::any_of(rows, [&](const Row& row) { return row.kind == Kind::Retro && has_word(row.endings, ending); });
+}
+
 std::string_view zip_endings(std::string_view slug) {
     const Row* row = row_for(slug, "zip");
     return row ? row->endings : std::string_view();

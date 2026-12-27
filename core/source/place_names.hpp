@@ -20,6 +20,11 @@ std::string_view zip_endings(std::string_view slug);
 // Whether a game's file can have this ending, in small letters. Each console has its own.
 bool game_ending(std::string_view ending);
 
+#ifdef RB_PSP
+// Whether a game of a console that needs an emulator can have it on the memory stick, or its zip.
+bool retro_ending(std::string_view ending);
+#endif
+
 // words has spaces between them.
 bool has_word(std::string_view words, std::string_view word);
 // Without the dot, in the name's own case; empty without one.

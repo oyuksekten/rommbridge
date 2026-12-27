@@ -63,6 +63,7 @@ inline constexpr bool hasLicences = false, hasPs3gba = false;
 inline constexpr bool hasEboots = true;  // games are placed by the id in their EBOOT.PBP
 inline constexpr bool canKeepZips = false;  // whether a setting can keep the zips of unpacked games
 inline constexpr bool canStartGames = true;  // the app can end and start a game in its place
+inline constexpr bool canDeleteGames = true;  // the player can delete a game that is here, not only to make room
 // How many times its zip's size a game is taken to need before the zip is there. 0: only the zip itself counts.
 inline constexpr uint64_t unpackedZips = 2;
 
@@ -106,6 +107,7 @@ inline constexpr bool remindsPowerOff = true;
 inline constexpr bool hasLicences = true, hasPs3gba = true, hasEboots = false;
 inline constexpr bool canKeepZips = true;
 inline constexpr bool canStartGames = false;
+inline constexpr bool canDeleteGames = false;
 inline constexpr uint64_t unpackedZips = 0;
 
 }  // namespace rb

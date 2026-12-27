@@ -18,11 +18,7 @@ constexpr std::array<std::string_view, 3> stages = {"fetching", "placing", "plac
 constexpr std::array<std::string_view, 4> checks = {"package", "hash", "size", "zip"};
 constexpr size_t zipCheck = 3;
 // Of a deletion, as in OnStick.
-#ifdef RB_PSP
-constexpr std::array<std::string_view, 2> kinds = {"disc", "eboot"};
-#else
 constexpr std::array<std::string_view, 4> kinds = {"disc", "eboot", "package", "retro"};
-#endif
 constexpr std::array<std::string_view, 3> progress = {"ticked", "started", "revoked"};
 
 // An item that is being downloaded or checked is waiting again after a restart.

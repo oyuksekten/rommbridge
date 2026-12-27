@@ -61,6 +61,13 @@ struct Finished {
     std::string id, cover, origin;  // as in its Item
     auto operator<=>(const Finished&) const = default;
 };
+// The same with its size, for what belongs to a game.
+struct PlacedFile {
+    int rom = 0;
+    std::string origin = {}, path = {};
+    uint64_t bytes = 0;
+    bool operator==(const PlacedFile&) const = default;
+};
 // Running also covers the wait after a game that the server didn't send although it answers. WaitingForNetwork also covers
 // a server that is busy or whose certificate is refused.
 enum class Line { Running, WaitingForNetwork, SignedOut, Idle };
@@ -160,6 +167,18 @@ public:
     void add(std::vector<Item>, std::vector<Deletion>);
     // The games that are still ticked, in their order, as far as they aren't being deleted.
     std::vector<Deletion> deletions() const;
+
+    // With canDeleteGames: deletes these games, one after the other, also while a download goes on. The player has confirmed it.
+    // Each is looked at again right before: all of its parts have to be the same still, and neither of an unfinished download nor
+    // ticked. A finished download of it leaves the list. One that fails doesn't stop the others.
+    // They aren't in the record until their turn, so after a restart only one that was begun is deleted, or its rest. When the drive
+    // is out or the queue can't be saved, those that are left stay.
+    void delete_games(std::vector<GameToDelete>);
+    // What became of them, each one once.
+    std::vector<DeletedGame> take_deleted();
+    // The files of the finished downloads in the list, but for those that another one has replaced since.
+    std::vector<PlacedFile> placed() const;
+
     void pause(std::string_view id);
     // Until resume_all, nothing starts and unfinished items are shown as Paused. Items paused singly stay paused after it.
     void pause_all();

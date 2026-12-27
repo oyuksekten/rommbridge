@@ -140,6 +140,15 @@ Deletion deletion_of(const Installed& game) { return {game.kind, game.path, game
 Look look_again(Files& files, const Deletion& ticked, std::vector<std::string>& found) {
     found.clear();
     if (!may_be_deleted(ticked.kind, ticked.path)) return Look::Other;
+    if (ticked.kind == OnStick::Retro) {
+        uint64_t bytes = 0;
+        const FileResult size = files.size(ticked.path, bytes);
+        std::vector<std::string> inside;
+        if (size == FileResult::Failed) return files.list(ticked.path, inside) == FileResult::Ok ? Look::Other : Look::Unread;
+        if (size == FileResult::Missing || bytes != ticked.bytes) return Look::Other;
+        found.push_back(ticked.path);
+        return Look::Same;
+    }
     const bool eboot = ticked.kind == OnStick::Eboot;
     if (eboot) {
         const Look look = files_in(files, ticked.path, found);
@@ -156,7 +165,7 @@ Look look_again(Files& files, const Deletion& ticked, std::vector<std::string>& 
 }
 
 bool still_whole(const Deletion& ticked, const std::vector<std::string>& files) {
-    return ticked.kind == OnStick::Disc || (!files.empty() && same_name(name_of(files.front()), gameFiles[0]));
+    return ticked.kind != OnStick::Eboot || (!files.empty() && same_name(name_of(files.front()), gameFiles[0]));
 }
 #endif
 

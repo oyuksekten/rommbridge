@@ -121,8 +121,8 @@ struct Cleared {
 //   - Only run's thread uses files_, http_, lease_, the parts and `stage` of the entries, takes entries out of entries_ and
 //     files out of an item, and changes `games`.
 //   - lock_ guards entries_, the items, games and flags in them, Part::replaced, cleared_, changes_, changed_, allPaused_,
-//     deletions_, line_ and current_. It is never held during a file or network call. run's thread may read without it what
-//     no other thread changes.
+//     deletions_, toDelete_, deleted_, line_ and current_. It is never held during a file or network call. run's thread may
+//     read without it what no other thread changes.
 class Queue::Work {
 public:
     Work(Files& files, Http& http, Lease& lease, std::function<Account()> account, std::function<void(int)> wait,
@@ -216,6 +216,28 @@ public:
         return result;
     }
 
+    void delete_games(std::vector<GameToDelete> games) {
+        const std::lock_guard<Lock> guard(lock_);
+        toDelete_.insert(toDelete_.end(), std::make_move_iterator(games.begin()), std::make_move_iterator(games.end()));
+        changed_ = true;
+    }
+    std::vector<DeletedGame> take_deleted() {
+        const std::lock_guard<Lock> guard(lock_);
+        return std::exchange(deleted_, {});
+    }
+    std::vector<PlacedFile> placed() const {
+        const std::lock_guard<Lock> guard(lock_);
+        std::vector<PlacedFile> result;
+        for (const auto& entry : entries_) {
+            const Item& item = entry->item;
+            if (entry->removed || item.state != State::Ready || is_licence_only(item)) continue;
+            const auto [files, parts] = targets(*entry);
+            for (size_t i = 0; i < files.size(); ++i)
+                if (!parts[i].replaced) result.push_back({item.rom.id, item.origin, final_path(files[i].second), files[i].first.size});
+        }
+        return result;
+    }
+
     std::vector<Item> items() const {
         const std::lock_guard<Lock> guard(lock_);
         std::vector<Item> result;
@@ -294,7 +316,10 @@ public:
             set_away(false);
             if (resting) return;
             if (!lease_.take()) {
-                if (lease_.failed()) rest(true);
+                if (lease_.failed()) {
+                    keep_games(Stays::Failed);
+                    rest(true);
+                }
                 return;
             }
             stop_ = &stop;
@@ -304,6 +329,7 @@ public:
             const bool loaded = load(), signedOut = loaded && work();
             if (driveGone_ || ((broken_ || !loaded) && drive_lost())) return wait_for_drive();
             set_line(signedOut ? Line::SignedOut : Line::Idle);
+            if (!leaving_) keep_games(Stays::Failed);
             give_back();
             const bool lost = broken_ && !saveFailed_;  // the lease
             if (!leaving_ && !lost) rest(!loaded || saveFailed_ || lease_.failed() || something_left());
@@ -395,6 +421,7 @@ private:
     // Only for this run: the next one looks for the drive again, and reads the record. The player's changes are kept until then.
     void wait_for_drive() {
         give_back();
+        keep_games(Stays::Unread);
         const std::lock_guard<Lock> guard(lock_);
         away_ = true;
         line_ = Line::Idle;
@@ -806,6 +833,8 @@ private:
             leaving_ = lease_.asked();
             try {
                 if (!save_changes()) return false;
+                if constexpr (canDeleteGames) (void)delete_next();
+                if (broken_) return false;
                 if (otherGone_ || (current_ && elsewhere(*current_))) look_at_other();
             } catch (const std::exception&) {
                 // They are still in changes_.
@@ -954,6 +983,11 @@ private:
                 // While the other drive is out, each look sets it again.
                 if (std::exchange(deletionsLeft_, false)) finish_deletions();
                 if (broken_) return false;
+            }
+            if constexpr (canDeleteGames) {
+                while (delete_next())
+                    if (!going()) return false;
+                if (has_more_to_clean()) continue;
             }
             const Account account = known_ = account_();
             const std::string origin = origin_of(account.origin);
@@ -1290,7 +1324,9 @@ private:
     // Whether the game is one of an unfinished download, or has a file of it. Needs lock_ held.
     bool downloaded(const Deletion& game) const {
         return std::ranges::any_of(entries_, [&](const auto& entry) {
-            return entry->stage != Stage::Placed && in_download(entry->item, game.path, game.key);
+            return entry->stage != Stage::Placed &&
+                   (in_download(entry->item, game.path, game.key) ||
+                    (canDeleteGames && std::ranges::any_of(entry->games, [&](const auto& file) { return touches(file.second, game.path); })));
         });
     }
 
@@ -1326,16 +1362,107 @@ private:
         return broken_ ? Went::Stop : Went::Next;
     }
     // When the first file can't be deleted, nothing has happened. When a later one can't, the rest stays for the next run.
-    void delete_files_of(const Deletion& game, const std::vector<std::string>& files) {
+    enum class Gone { No, Begun, All };
+    Gone delete_files_of(const Deletion& game, const std::vector<std::string>& files) {
         for (const std::string& file : files) {
             if (remove(file)) continue;
             uint64_t size = 0;
-            if (still_ours() && still_whole(game, files) && file == files.front() && files_.size(file, size) == FileResult::Ok) take_back(game);
-            return;
+            if (file != files.front()) return Gone::Begun;
+            if (still_ours() && still_whole(game, files) && files_.size(file, size) == FileResult::Ok) take_back(game);
+            return Gone::No;
         }
-        if (game.kind == OnStick::Eboot && !(still_ours() && files_.remove_folder(game.path))) return;
+        if (game.kind == OnStick::Eboot && !(still_ours() && files_.remove_folder(game.path))) return Gone::Begun;
         forget(game.path);
         save();
+        return Gone::All;
+    }
+
+    // ---- Games that the player deletes, without a download that needs the space
+
+    // The next one. False when there is none. Called from going too, so it doesn't call that.
+    bool delete_next() {
+        GameToDelete game;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (toDelete_.empty()) return false;
+            game = toDelete_.front();
+        }
+        DeletedGame done{.rom = game.rom, .origin = game.origin};
+        done.gone.reserve(game.parts.size());
+        done.stays = delete_game(game, done.gone);
+        const std::lock_guard<Lock> guard(lock_);
+        if (done.stays == Stays::No) take_off_list(game);
+        deleted_.push_back(std::move(done));
+        toDelete_.erase(toDelete_.begin());
+        return true;
+    }
+    Stays delete_game(const GameToDelete& game, std::vector<std::string>& gone) {
+        std::vector<std::string> files;
+        // All of it has to be there before any of it goes.
+        if (game.parts.size() > 1)
+            for (const Deletion& part : game.parts)
+                if (const Stays why = why_it_stays(game, part, files); why != Stays::No) return why;
+        for (const Deletion& part : game.parts) {
+            if (const Stays why = why_it_stays(game, part, files); why != Stays::No) return why;
+            {
+                // Started, so that its rest goes after a power loss, and revoked, so that nothing goes later when it is still whole.
+                const std::lock_guard<Lock> guard(lock_);
+                if (const Stays why = why_not_now(game, part); why != Stays::No) return why;
+                deletions_.push_back(part);
+                deletions_.back().started = deletions_.back().revoked = true;
+            }
+            if (!save()) return driveGone_ ? Stays::Unread : Stays::Failed;
+            const Gone went = delete_files_of(part, files);
+            if (went != Gone::No) gone.push_back(part.path);
+            if (went == Gone::All) continue;
+            deletionsLeft_ = true;
+            return drive_reads(part.path) ? Stays::Failed : Stays::Unread;
+        }
+        return Stays::No;
+    }
+    bool drive_reads(const std::string& path) {
+        uint64_t free = 0;
+        return still_ours() && files_.free_bytes(path, free) == FileResult::Ok;
+    }
+    // Looks at it on the drive. files: as in look_again.
+    Stays why_it_stays(const GameToDelete& game, const Deletion& part, std::vector<std::string>& files) {
+        Deletion whole = part;
+        whole.started = false;
+        // Without the drive a file can seem to be missing.
+        if (!drive_reads(part.path)) return Stays::Unread;
+        const Look look = look_again(files_, whole, files);
+        if (look == Look::Unread || !drive_reads(part.path)) return Stays::Unread;
+        if (look == Look::Other) return Stays::Changed;
+        const std::lock_guard<Lock> guard(lock_);
+        return why_not_now(game, part);
+    }
+    // Needs lock_ held.
+    Stays why_not_now(const GameToDelete& game, const Deletion& part) const {
+        const std::string id = std::to_string(game.rom);
+        const bool queued = downloaded(part) || std::ranges::any_of(entries_, [&](const auto& entry) {
+            return entry->stage != Stage::Placed && game_id(entry->item) == id && (entry->item.origin.empty() || entry->item.origin == game.origin);
+        });
+        if (queued) return Stays::Download;
+        return std::ranges::any_of(deletions_, [&](const Deletion& one) { return same_name(one.path, part.path); }) ? Stays::Ticked : Stays::No;
+    }
+    // Its finished download, in one change that is saved with the next. Needs lock_ held.
+    void take_off_list(const GameToDelete& game) {
+        const std::string id = std::to_string(game.rom);
+        const bool listed = std::ranges::any_of(entries_, [&](const auto& entry) {
+            return !entry->removed && entry->item.id == id && entry->item.state == State::Ready && entry->item.origin == game.origin;
+        });
+        if (!listed) return;
+        changes_.push_back({Change::Clear, {}, {}, {id}});
+        apply(changes_.back());
+    }
+    // Nothing goes later than the player expects: what couldn't be deleted now stays.
+    void keep_games(Stays why) {
+        if constexpr (!canDeleteGames) return;
+        const std::lock_guard<Lock> guard(lock_);
+        while (!toDelete_.empty()) {
+            deleted_.push_back({.rom = toDelete_.front().rom, .origin = toDelete_.front().origin, .stays = why});
+            toDelete_.erase(toDelete_.begin());
+        }
     }
 
     // The game is still whole, so it is only ticked again, unless the player changed that meanwhile.
@@ -2202,6 +2329,9 @@ private:
     std::vector<Change> changes_;  // not in queue.tsv yet
     std::vector<Cleared> cleared_;  // in the order in which they finished, without those whose name another item has got since
     std::vector<Deletion> deletions_;  // the games that the player ticked, in their order. Empty without canMakeRoom
+    // With canDeleteGames: what the player deletes, in this order, and what became of those before.
+    std::vector<GameToDelete> toDelete_;
+    std::vector<DeletedGame> deleted_;
     bool changed_ = false;  // by the player, since the last run began
     // Whether the current item can have been paused or removed since dropped last looked. Set with lock_ held, read without it.
     std::atomic<bool> playerActed_ = true;
@@ -2258,6 +2388,11 @@ std::vector<Deletion> Queue::deletions() const { return ready() ? work_->deletio
 void Queue::add(std::vector<Item> items, std::vector<Deletion> deletions) {
     if (ready()) work_->add(std::move(items), std::move(deletions));
 }
+void Queue::delete_games(std::vector<GameToDelete> games) {
+    if (canDeleteGames && ready()) work_->delete_games(std::move(games));
+}
+std::vector<DeletedGame> Queue::take_deleted() { return ready() ? work_->take_deleted() : std::vector<DeletedGame>(); }
+std::vector<PlacedFile> Queue::placed() const { return ready() ? work_->placed() : std::vector<PlacedFile>(); }
 void Queue::pause(std::string_view id) {
     if (ready()) work_->change({Change::Pause, std::string(id), {}});
 }
