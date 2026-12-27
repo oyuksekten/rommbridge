@@ -47,8 +47,10 @@ GameStarter::Run run(const std::function<void()>& what, int milliseconds) {
 
 }  // namespace
 
+int ark_version() { return sctrlSEGetVersion(); }
+
 bool ark_is_here() {
-    const int version = sctrlSEGetVersion();
+    const int version = ark_version();
     return version == 4 || version == 5;
 }
 
