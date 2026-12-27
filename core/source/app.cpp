@@ -5694,7 +5694,7 @@ private:
         if (removal.stays == Stays::No) return ask_to_delete(question_for(found, gone, drive()), {found});
         // A message in Downloads would stand there for good.
         if (screen == Screen::Downloads) tell_about_deleting(why_it_stays(found, drive()));
-        else page(screen).message = stays_text(removal.stays, removal.file, drive());
+        else page(screen).message = stays_text(removal.stays, removal.path, drive());
         if (removal.stays == Stays::NotHere || removal.stays == Stays::Changed) later([this] { look_at_games_again(); });
     }
     bool any_ticked_here() const {

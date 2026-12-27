@@ -16,7 +16,7 @@ struct Removal {
     GameToDelete game = {};
     uint64_t bytes = 0;     // that it frees
     Stays stays = Stays::No;
-    std::string file = {};  // the one that the reason is about, by its name
+    std::string path = {};  // of what the reason is about: a file, or an EBOOT's folder
 };
 struct RemovalLook {
     const Folders& folders;
@@ -30,7 +30,7 @@ struct RemovalLook {
 Removal plan_removal(Files&, const Rom&, const std::string& origin, const RemovalLook&);
 
 // For a game's page: "It stays, because ...". drive: of the games.
-std::string stays_text(Stays, const std::string& file, std::string_view drive);
+std::string stays_text(Stays, std::string_view path, std::string_view drive);
 // The same in a few words, for a list.
 std::string stays_note(Stays);
 

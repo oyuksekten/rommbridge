@@ -949,6 +949,19 @@ inline std::vector<Shot> all_shots() {
         for (int i = 0; i < 20; ++i) psp.press(Key::Up);
         keep(psp, "question-delete-files-ticked-top");
     }
+    // Only its disc id says that the file is that of a second game too.
+    {
+        Sample psp;
+        psp.startsGames = true;
+        psp.add("Paper Harbour", 9 * MB);
+        Game& second = psp.add("Paper Harbour: The Long Way Home", 7 * MB);
+        second.files[0].name = second.fsName = "Paper Harbour The Long Way Home [ABCD-55555].iso";
+        psp.put("ms0:/ISO/CAT_PSP/Paper Harbour.iso", an_iso("ABCD-55555", 9 * MB));
+        psp.open();
+        for (const char* name : {"Paper Harbour", "Paper Harbour: The Long Way Home"}) psp.to_game(name).press(Key::Select);
+        psp.press(Key::Downloads).go_to("Delete from").press(Key::Ok);
+        keep(psp, "question-delete-goes-along");
+    }
     for (const int count : {3, 14}) {
         Sample psp;
         const auto name = [](int i) { return "Lantern Road Number " + std::to_string(10 + i); };

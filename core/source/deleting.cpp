@@ -48,7 +48,7 @@ DeleteQuestion question_for(const NamedRemoval& one, bool gone, std::string_view
 DeleteQuestion why_it_stays(const NamedRemoval& one, std::string_view drive) {
     DeleteQuestion question;
     question.title = "This game can't be deleted";
-    question.message = one.rom.name + "\n" + stays_text(one.removal.stays, one.removal.file, drive);
+    question.message = one.rom.name + "\n" + stays_text(one.removal.stays, one.removal.path, drive);
     return question;
 }
 
@@ -64,6 +64,9 @@ void count_files_once(std::vector<NamedRemoval>& games) {
         });
         if (removal.game.parts.empty()) removal.stays = Stays::SameFile;
     }
+    // Now all that goes is known. A file that keeps one game here can go with another one, which has its name.
+    for (NamedRemoval& one : games)
+        if (one.removal.stays != Stays::No && seen.contains(name_key(one.removal.path))) one.removal.stays = Stays::SameFile;
 }
 
 std::vector<NamedRemoval> that_go(std::vector<NamedRemoval> games) {
@@ -86,7 +89,8 @@ DeleteQuestion question_for(const std::vector<NamedRemoval>& games, size_t leftO
             files = true;
         } else if (removal.stays != Stays::No) {
             stay.push_back({.text = rom.name, .detail = stays_note(removal.stays)});
-            if (!removal.file.empty() && !is_named_like(rom, removal.file)) stay.push_back({.text = removal.file});
+            const std::string_view file = name_of(removal.path);
+            if (!file.empty() && !is_named_like(rom, file)) stay.push_back({.text = std::string(file)});
         } else {
             names.push_back(rom.name);
             bytes += removal.bytes;

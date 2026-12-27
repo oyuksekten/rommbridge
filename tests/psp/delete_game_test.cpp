@@ -54,7 +54,7 @@ struct Drive {
         const Removal found = look(rom);
         std::string text;
         for (const rb::Deletion& part : found.game.parts) text += (text.empty() ? "" : " ") + part.path;
-        return found.stays == Stays::No ? text : "stays: " + rb::stays_note(found.stays) + (found.file.empty() ? "" : ": " + found.file);
+        return found.stays == Stays::No ? text : "stays: " + rb::stays_note(found.stays) + (found.path.empty() ? "" : ": " + found.path.substr(found.path.rfind('/') + 1));
     }
 };
 
@@ -271,7 +271,8 @@ TEST(where_the_player_put_the_folder) {
 TEST(each_reason_has_a_text) {
     for (int i = 1; i <= static_cast<int>(Stays::Failed); ++i) {
         const auto why = static_cast<Stays>(i);
-        CHECK(!rb::stays_note(why).empty() && rb::stays_text(why, "Alpha.iso", "ms0:").ends_with('.'));
+        CHECK(!rb::stays_note(why).empty() && rb::stays_text(why, "ms0:/ISO/Alpha.iso", "ms0:").ends_with('.'));
+        CHECK(rb::stays_text(why, "ms0:/ISO/Alpha.iso", "ms0:").find("ISO") == std::string::npos);
         CHECK(rb::stays_text(why, "Alpha.iso", "ef0:").find("memory stick") == std::string::npos);
     }
 }
