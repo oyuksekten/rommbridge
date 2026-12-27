@@ -5774,6 +5774,38 @@ private:
         if (report->stayed.empty()) return;
         tell_about_deleting(stayed_question(*report, drive()));
     }
+    // For the Jobs thread, before the stick forgets the files. The other games in the list whose file went: RomM can have it twice, or
+    // only its disc id says that it is theirs too. Puts them with the roms to look at.
+    std::set<int> went_along(const std::vector<DeletedGame>& heard, std::vector<std::pair<std::string, std::vector<Rom>>>& roms) {
+        std::set<int> along;
+        std::vector<Rom> more;
+        const std::lock_guard<Lock> guard(lock_);
+        const std::string origin = account_now().origin;
+        std::vector<GameKey> keys;
+        for (const auto& [from, games] : roms)
+            for (const Rom& rom : games)
+                if (std::ranges::contains(heard, true, [&](const DeletedGame& one) { return one.rom == rom.id && one.origin == from && !one.gone.empty(); }))
+                    keys.push_back(key_of(rom));
+        const auto look = [&](const Game& game) {
+            if (!game.is_here() || along.contains(game.rom.id)) return;
+            if (std::ranges::any_of(heard, [&](const DeletedGame& one) { return one.rom == game.rom.id && one.origin == origin; })) return;
+            const Installed* file = stick_.find(game.rom);
+            const bool went = file && std::ranges::any_of(heard, [&](const DeletedGame& one) {
+                                  return std::ranges::any_of(one.gone, [&](const std::string& path) { return same_name(path, file->path); });
+                              });
+            if (!went && std::ranges::none_of(keys, [&](const GameKey& key) { return same_game(key, key_of(game.rom)); })) return;
+            along.insert(game.rom.id);
+            more.push_back(game.rom);
+        };
+        games_.each(look);
+        std::ranges::for_each(selected_, look);
+        look(library_.game);
+        if (more.empty()) return along;
+        auto of_it = std::ranges::find(roms, origin, &std::pair<std::string, std::vector<Rom>>::first);
+        if (of_it == roms.end()) of_it = roms.insert(roms.end(), {origin, {}});
+        std::ranges::move(more, std::back_inserter(of_it->second));
+        return along;
+    }
     // For the Jobs thread. Locks. Makes the marks, the filter and the free space right, with a look only at these games.
     bool next_deleted() {
         std::vector<DeletedGame> heard;
@@ -5787,6 +5819,7 @@ private:
                     roms.emplace_back(game.origin, deleting_.roms_heard(game.origin));
         }
         keep_new_records();
+        const std::set<int> along = went_along(heard, roms);
         for (const DeletedGame& game : heard) {
             for (const std::string& path : game.gone) {
                 stick_.forget(path);
@@ -5802,30 +5835,22 @@ private:
             const auto tell = [&](Game& game) {
                 const auto of_it = [&](const DeletedGame& one) { return one.rom == game.rom.id && one.origin == origin; };
                 const auto one = std::ranges::find_if(heard, of_it);
-                if (one == heard.end()) return;
+                if (one == heard.end() && !(here && along.contains(game.rom.id))) return;
                 if (looked.there) looked.tell(game, game.rom.id);
-                else if (one->stays == Stays::No) take_place(game, Game());
+                else if (one != heard.end() && one->stays == Stays::No) take_place(game, Game());
             };
             if (here) {
                 for (const DeletedGame& game : heard)
                     if (game.origin == origin && !game.gone.empty()) arrived_.erase(std::to_string(game.rom));
+                for (const int rom : along) arrived_.erase(std::to_string(rom));
                 games_.each(tell);
                 std::ranges::for_each(selected_, tell);
+                std::erase_if(selected_, [&](const Game& game) { return along.contains(game.rom.id) && !game.is_here(); });
                 tell(library_.game);
                 if (local_.used() && learn(looked)) show_matching();
             }
             if (queueGame_ && queueGame_->origin == origin) tell(queueGame_->game);
             if (looked.free) freeBytes_ = *looked.free;
-            // RomM can have the same file twice. Then the mark of the other game is wrong.
-            const auto alike = [&](const Game& game) {
-                return game.is_here() && std::ranges::any_of(heard, [&](const DeletedGame& one) {
-                           const auto rom = looked.games.find(one.rom);
-                           return !one.gone.empty() && one.rom != game.rom.id && rom != looked.games.end() && same_game(key_of(rom->second.rom), key_of(game.rom));
-                       });
-            };
-            bool again = std::ranges::any_of(selected_, alike);
-            games_.each([&](const Game& game) { again = again || alike(game); });
-            if (here && again) later([this] { look_at_games_again(false); });
         }
         const std::lock_guard<Lock> guard(lock_);
         if (!records_saved()) {
