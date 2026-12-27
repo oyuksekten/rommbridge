@@ -411,8 +411,9 @@ Api Romm::pair_start(PairCode& code) {
         add("platform", pairPlatform);
         add("client_version", appVersion);
         json_object* scopes = json_object_new_array();
-        json_object_array_add(scopes, json_object_new_string("platforms.read"));
-        json_object_array_add(scopes, json_object_new_string("roms.read"));
+        // The last two aren't used yet: a console that is paired now needn't be paired again for collections and BIOS files.
+        for (const char* scope : {"platforms.read", "roms.read", "collections.read", "firmware.read"})
+            json_object_array_add(scopes, json_object_new_string(scope));
         json_object_object_add(body.get(), "requested_scopes", scopes);
 
         Reply reply;

@@ -87,7 +87,7 @@ struct RomOrder {
     bool operator==(const RomOrder&) const = default;
 };
 
-// SignedOut also covers a missing permission: the player can allow fewer than the two that are asked for.
+// SignedOut also covers a missing permission: the player can allow fewer than are asked for.
 // NoMemory: the PS3 ran out of it, which says nothing about the server.
 enum class Api { Ok, Offline, BadCertificate, SignedOut, TooOld, Busy, BadReply, NoMemory };
 

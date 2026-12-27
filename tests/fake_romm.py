@@ -283,7 +283,7 @@ def send_json(answer, value, status=200):
 
 
 WHEN = "2026-01-02T03:04:05+00:00"
-SCOPES = {"platforms.read", "roms.read"}
+SCOPES = {"platforms.read", "roms.read", "collections.read", "firmware.read"}
 TOKEN_ID = 41
 WEBP = b"RIFF\x16\0\0\0WEBPmade-up picture"
 PNG = b"\x89PNG\r\n\x1a\n\0made-up picture"

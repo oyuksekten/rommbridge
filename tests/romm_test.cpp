@@ -189,9 +189,11 @@ TEST(pair_start_request) {
     CHECK(text("client_version") == rb::appVersion);
     CHECK(!text("name").empty());
     json_object* scopes = json_object_object_get(body, "requested_scopes");
-    CHECK(json_object_array_length(scopes) == 2);
-    CHECK(json_object_get_string(json_object_array_get_idx(scopes, 0)) == std::string("platforms.read"));
-    CHECK(json_object_get_string(json_object_array_get_idx(scopes, 1)) == std::string("roms.read"));
+    std::vector<std::string> asked;
+    for (size_t i = 0; i < json_object_array_length(scopes); ++i)
+        asked.push_back(json_object_get_string(json_object_array_get_idx(scopes, i)));
+    // Only to read: RomMBridge changes nothing on the server.
+    CHECK((asked == std::vector<std::string>{"platforms.read", "roms.read", "collections.read", "firmware.read"}));
     json_object_put(body);
 }
 
