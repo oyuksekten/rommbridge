@@ -227,6 +227,22 @@ TEST(paused_or_signed_out_it_goes_too) {
     }
 }
 
+TEST(the_download_of_another_game_with_the_same_file_leaves_the_list) {
+    Games stick;
+    const Item done = stick.psp(1, "a.iso", an_iso("ULUS-00001", 50000), false), other = stick.game(2, 1000);
+    stick->queue.add({done, other});
+    stick->run();
+    stick.tick(a);
+    const rb::Deletion file = stick.last();
+    // When it stays, so does the download.
+    const MemoryFiles::File whole = stick.world.files.files.at(a);
+    stick.world.put(a, "changed");
+    CHECK(stick.why(stick.one(7, {file})) == Stays::Changed && stick->queue.items().size() == 2);
+    stick.world.files.files.at(a) = whole;
+    CHECK(stick.why(stick.one(7, {file})) == Stays::No && !stick.world.has(a));
+    CHECK(stick->queue.items().size() == 1 && stick->state("2") == State::Ready);
+}
+
 TEST(its_finished_download_leaves_the_list) {
     Games stick;
     const Item done = stick.psp(1, "a.iso", an_iso("ULUS-00001", 50000), false), other = stick.game(2, 1000);

@@ -1397,7 +1397,7 @@ private:
         done.gone.reserve(game.parts.size());
         done.stays = delete_game(game, done.gone);
         const std::lock_guard<Lock> guard(lock_);
-        if (done.stays == Stays::No) take_off_list(game);
+        if (done.stays == Stays::No) take_off_list(game, done.gone);
         deleted_.push_back(std::move(done));
         toDelete_.erase(toDelete_.begin());
         return true;
@@ -1451,14 +1451,21 @@ private:
         if (queued) return Stays::Download;
         return std::ranges::any_of(deletions_, [&](const Deletion& one) { return same_name(one.path, part.path); }) ? Stays::Ticked : Stays::No;
     }
-    // Its finished download, in one change that is saved with the next. Needs lock_ held.
-    void take_off_list(const GameToDelete& game) {
-        const std::string id = std::to_string(game.rom);
-        const bool listed = std::ranges::any_of(entries_, [&](const auto& entry) {
-            return !entry->removed && entry->item.id == id && entry->item.state == State::Ready && entry->item.origin == game.origin;
-        });
-        if (!listed) return;
-        changes_.push_back({Change::Clear, {}, {}, {id}});
+    // Its finished download, and those of other games that had put the same file there, in one change that is saved with the next.
+    // Needs lock_ held.
+    void take_off_list(const GameToDelete& game, const std::vector<std::string>& gone) {
+        const auto went = [&](const std::string& path) {
+            return std::ranges::any_of(gone, [&](const std::string& one) { return same_name(path, one) || same_name(path, one + "/EBOOT.PBP"); });
+        };
+        std::set<std::string> ids;
+        for (const auto& entry : entries_) {
+            const Item& item = entry->item;
+            if (entry->removed || item.state != State::Ready) continue;
+            const bool its = item.id == std::to_string(game.rom) && item.origin == game.origin;
+            if (its || std::ranges::any_of(targets(*entry).files, [&](const auto& file) { return went(final_path(file.second)); })) ids.insert(item.id);
+        }
+        if (ids.empty()) return;
+        changes_.push_back({Change::Clear, {}, {}, std::move(ids)});
         apply(changes_.back());
     }
     // Nothing goes later than the player expects: what couldn't be deleted now stays.

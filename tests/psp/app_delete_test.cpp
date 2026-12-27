@@ -587,6 +587,8 @@ TEST(no_file_is_named_as_staying_that_goes) {
             psp.answer_delete();
             psp.download();
             CHECK(!psp.view().asks && !psp.holds(iso + "A001.iso") && psp.view().message == "Deleted A001, 39 KB is free again");
+            if (from_its_page) psp.press(Key::Back);
+            CHECK((psp.marked() == Strings{"A002", "A003", "A004"}) && psp.ticked().empty());
         }
     }
 }
@@ -604,6 +606,34 @@ TEST(a_file_that_stays_is_named_beside_one_that_goes) {
     psp.answer_delete();
     psp.download();
     CHECK(psp.holds(iso + "Cat/A001.iso") && (psp.ticked() == Strings{"A005"}));
+}
+
+TEST(what_goes_with_another_game_leaves_downloads_too) {
+    for (const bool fails : {false, true}) {
+        Owner psp;
+        psp.site.games[5].files[0].name = psp.site.games[5].fsName = "A001.iso";
+        psp.site.games[5].files[0].size = 40'000;
+        psp.serve();
+        psp.files.files.erase(iso + "A001.iso");
+        psp.start();
+        psp.open("A005").press(Key::Ok);
+        psp.download();
+        psp.to_tab("Downloads");
+        CHECK((psp.row_texts() == Strings{"A005"}) && psp.holds(iso + "A001.iso"));
+        for (int i = 0; i < 4 && psp.view().kind != Kind::Home; ++i) psp.press(Key::Back);
+        psp.open_library().select({"A001", "A005"}).press(Key::Downloads).go_to(button).press(Key::Ok);
+        CHECK((psp.names_in_question() == Strings{"A001: 39 KB", "A005: its file goes with another game"}));
+        if (fails) psp.put(iso + "A001.iso", an_iso("ABCD-00001", 41'000));
+        psp.answer_delete();
+        psp.download();
+        CHECK(psp.view().asks == fails && psp.holds(iso + "A001.iso") == fails);
+        if (fails) psp.press(Key::Ok);
+        CHECK(psp.ticked() == (fails ? Strings{"A005"} : Strings{}));
+        if (!fails) CHECK((psp.marked() == Strings{"A002", "A003", "A004"}));
+        psp.start();
+        psp.to_tab("Downloads");
+        CHECK(psp.view().rows.size() == (fails ? 1 : 0));
+    }
 }
 
 // ---- From Downloads
