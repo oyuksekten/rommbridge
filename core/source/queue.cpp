@@ -1272,14 +1272,20 @@ private:
         if (files_.free_bytes(path, free) != FileResult::Ok) return needs_attention(entry, cannotRead);
         if (has_room(free, needed)) return true;
         if constexpr (canMakeRoom) {
+            // going, which find_deletable calls too, can have deleted what the player chose. That can be enough.
+            const auto measured = [&] { return !canDeleteGames || files_.free_bytes(path, free) == FileResult::Ok; };
             std::vector<Deletion> games;
             if (!find_deletable(drive_of(path), games)) return false;
+            if (!measured()) return needs_attention(entry, cannotRead);
+            if (canDeleteGames && has_room(free, needed)) return true;
             for (;;) {
                 uint64_t most = free;
                 for (const Deletion& game : games) most += game.bytes;
                 if (games.empty() || !has_room(most, all)) break;
                 if (later) return *later = true;
                 if (!going()) return false;
+                if (!measured()) return needs_attention(entry, cannotRead);
+                if (canDeleteGames && has_room(free, needed)) return true;
                 const Went went = delete_first(entry, games);
                 if (went == Went::Stop) return false;
                 if (went == Went::ListChanged) {

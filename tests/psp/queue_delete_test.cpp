@@ -410,4 +410,29 @@ TEST(the_player_goes_on_while_games_go) {
     CHECK(told == games.size() && stick->all_ready() && stick.drive() == stick.after(before, gone, items));
 }
 
+// While a download is about to make room with a ticked game, the player deletes another one, and that frees enough.
+TEST(what_the_player_deletes_can_save_a_ticked_game) {
+    for (const bool before : {true, false}) {  // the look at the ticked game
+        for (const bool enough : {true, false}) {
+            Games stick(10000);
+            const GameToDelete mine = stick.a_disc(3, c, enough ? 80000 : 40000);
+            stick.disc(a, 50000, "ULUS-00001");
+            const std::vector<Deletion> ticked = {stick.last()};
+            const Item game = stick.game(5, enough ? 45000 : 58000);
+            bool asked = false;
+            stick.world.files.before = [&](std::string_view call, const std::string& path) {
+                stick.note(call, path);
+                if (asked || stick.world.http.fetches.empty() || (before ? call != "free_bytes" : path != a)) return;
+                asked = true;
+                stick->queue.delete_games({mine});
+                ++stick.world.clock;
+            };
+            stick->queue.add({game}, ticked);
+            stick->run();
+            CHECK(asked && stick->all_ready() && !stick.world.has(c) && stick.world.has(a) == enough);
+            CHECK(stick.removed == (enough ? Strings{c} : Strings{c, a}));
+        }
+    }
+}
+
 TEST_MAIN
