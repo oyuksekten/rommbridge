@@ -176,6 +176,9 @@ bool touches(const Place& place, std::string_view path) {
 bool in_download(const Item& item, std::string_view path, const GameKey& key) {
     if (std::ranges::any_of(item.place.files, [&](const auto& file) { return touches(file.second, path); })) return true;
     if (!of_psp(item.rom.platformSlug)) return false;
+    // Its names were lost, so it can be any game of its console. A folder doesn't say which of the two consoles its game is of.
+    if (item.rom.fsName.empty())
+        return may_be_deleted(OnStick::Eboot, path) || (item.rom.platformSlug == "psp" && may_be_deleted(OnStick::Disc, path));
     if (same_game(key_of_name(item.rom.fsName), key)) return true;
     return std::ranges::any_of(item.place.files, [&](const auto& one) {
         const auto& [file, place] = one;

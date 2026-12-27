@@ -759,18 +759,23 @@ struct Damaged : Psp {
         for (int i = 0; i < 6 && view().kind != Kind::Home; ++i) press(Key::Back);
         return *this;
     }
-    // The room page with the two games that Old isn't.
-    bool lists_the_others() const { return view().kind == Kind::Room && row_texts() == std::vector<std::string>{"Other", "Own"}; }
+    // The room page without any game: each of them can be Old.
+    bool lists_nothing() const { return view().kind == Kind::Room && row_texts().empty(); }
 };
 
 }  // namespace
 
-TEST(room_lists_the_other_games_when_a_record_is_damaged) {
+TEST(room_lists_no_game_of_a_console_whose_download_is_not_known) {
     for (const Left left : {Left::Failed, Left::Paused, Left::Waiting}) {
         Damaged psp(left);
         psp.files.space = rb::spareBytes + 100'000;
         psp.download_one("Large");
-        CHECK(psp.lists_the_others());
+        CHECK(psp.lists_nothing());
+        // Once that download is gone, all are there again.
+        psp.press(Key::Back);
+        psp.to_tab("Downloads").go_to("Old").press(Key::Ok).go_to("Remove from the list").press(Key::Ok).download();
+        psp.home().download_one("Large");
+        CHECK(psp.view().kind == Kind::Room && psp.row_texts() == std::vector<std::string>{"Other", "Own", "Old", "Old"});
     }
 }
 
@@ -778,25 +783,31 @@ TEST(confirmed_games_stay_when_a_record_is_damaged) {
     for (const Left left : {Left::Failed, Left::Paused, Left::Waiting}) {
         Damaged psp(left, true);
         CHECK(psp.ticked("Own.iso"));
+        psp.download();
+        CHECK(psp.holds("ms0:/ISO/Own.iso") && psp.ticked("Own.iso"));
         psp.files.space = rb::spareBytes + 600'000;
         psp.add("Huge", 20 * MB);
         psp.open_library().select({"Tiny", "Huge"}).press(Key::Downloads);
-        CHECK(psp.lists_the_others() && label(psp.view(), Key::Downloads) == "Download only what fits");
-        psp.press(Key::Downloads);
-        CHECK(psp.view().title == "Delete 1 game?");
-        psp.press({Key::Right, Key::Ok}).download();
-        CHECK(psp.holds("ms0:/ISO/Tiny.iso") && psp.holds("ms0:/ISO/Own.iso") && psp.ticked("Own.iso") && !psp.ticked("Other.iso"));
+        CHECK(psp.lists_nothing() && label(psp.view(), Key::Downloads) == "Download only what fits");
+        psp.press(Key::Downloads).download();
+        CHECK(!psp.view().asks && psp.holds("ms0:/ISO/Tiny.iso"));
+        for (const char* path : {"ms0:/ISO/Own.iso", "ms0:/ISO/Other.iso", "ms0:/ISO/Cat/Old.iso"}) CHECK(psp.holds(path));
     }
 }
 
-TEST(trying_again_works_when_a_record_is_damaged) {
+TEST(trying_again_deletes_nothing_when_a_record_is_damaged) {
     Damaged psp(Left::Failed);
     for (const char* copy : {"ms0:/ISO/Old.iso", "ms0:/ISO/Cat/Old.iso"}) psp.files.files.erase(copy);
     psp.files.space = rb::spareBytes + 100'000;
     psp.to_tab("Downloads").go_to("Old").press(Key::Ok).go_to("Try again").press(Key::Ok);
-    CHECK(psp.lists_the_others());
-    psp.go_to("Own").press({Key::Ok, Key::Downloads, Key::Right, Key::Ok}).download();
-    CHECK(psp.holds("ms0:/ISO/Old.iso") && !psp.holds("ms0:/ISO/Own.iso") && psp.holds("ms0:/ISO/Other.iso"));
+    CHECK(psp.lists_nothing());
+    psp.press(Key::Downloads).download();
+    CHECK(!psp.holds("ms0:/ISO/Old.iso") && psp.holds("ms0:/ISO/Own.iso") && psp.holds("ms0:/ISO/Other.iso"));
+    // With enough space it goes on.
+    psp.press(Key::Back);
+    psp.files.space = rb::spareBytes + 10 * MB;
+    psp.to_tab("Downloads").go_to("Old").press(Key::Ok).go_to("Try again").press(Key::Ok).download();
+    CHECK(psp.holds("ms0:/ISO/Old.iso") && psp.holds("ms0:/ISO/Own.iso") && psp.holds("ms0:/ISO/Other.iso"));
 }
 
 TEST_MAIN

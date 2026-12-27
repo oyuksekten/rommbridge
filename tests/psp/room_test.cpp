@@ -144,12 +144,16 @@ TEST(a_game_that_is_in_the_queue_is_not_listed) {
     CHECK(left_out(download(a_rom("psp", "Something [ABCD-12345].cso"))) == Strings{"ms0:/ISO/other name.iso"});
     CHECK(left_out(download(a_rom("psx", "Something.pbp", "SLUS00001"))) == Strings{"ms0:/PSP/GAME/SLUS00001"});
     CHECK(left_out(download(a_rom("gba", "Alpha.gba"))).empty());
-    // The queue doesn't keep all about a game after a restart.
+    // When the queue has lost its names, it can be any game of its console.
     Item old = download(a_rom("psx", "Something.pbp", "SLUS00001"));
     old.rom.files.clear();
     old.rom.fsName.clear();
     old.place.files[0].first.discId.clear();
-    CHECK(left_out(old) == Strings{"ms0:/PSP/GAME/SLUS00001"});
+    CHECK(left_out(old) == Strings{"ms0:/PSP/GAME/SLUS00001", "ms0:/PSP/GAME/Gamma"});
+    old.rom.platformSlug = "psp";
+    CHECK(left_out(old).size() == games.size());
+    old.rom.platformSlug = "gba";
+    CHECK(left_out(old) == Strings{"ms0:/PSP/GAME/SLUS00001"});  // only where its files go
 }
 
 TEST(what_was_ticked_before_is_shown_ticked) {

@@ -46,8 +46,8 @@ inline bool known_by_names([[maybe_unused]] const Item& item) {
     return !item.rom.fsName.empty();
 #endif
 }
-// Whether the download has a file there or is of the same game. On a PS3 also when it isn't known which game it is, for all of
-// its console: then the names are missing in queue.tsv.
+// Whether the download has a file there or is of the same game. Also when it isn't known which game it is, for all of its console:
+// then the names are missing in queue.tsv.
 bool in_download(const Item&, std::string_view gamePath, const GameKey&);
 
 // "ms0:" or "/dev_hdd0".

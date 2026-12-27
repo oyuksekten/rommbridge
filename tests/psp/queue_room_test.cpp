@@ -70,6 +70,7 @@ struct Stick {
     Item psp(int id, const std::string& name, const std::string& content, bool replace) {
         Item item = ::game(world.http, id, {{name, content}}, iso);
         item.rom.platformSlug = "psp";
+        item.rom.fsName = name;
         item.replace = replace;
         return item;
     }
@@ -1171,6 +1172,50 @@ TEST(after_a_restart_a_download_is_still_the_same_game) {
     }
 }
 
+TEST(a_download_whose_names_are_lost_keeps_its_console) {
+    for (const bool disc : {true, false})
+        for (const bool damaged : {true, false}) {
+            Stick stick(1000000);
+            // The stick has the same game under another name, which only the id in it tells.
+            if (disc) stick.disc(iso + "Another name.iso", 50000, "ULUS-00001");
+            else stick.eboot(eboots + "MINE", 50000, "SLUS00001");
+            const Item lost = new_copy(stick, disc), wants = stick.game(2, 45000);
+            stick.add({lost, wants});
+            stick->queue.pause("1");
+            stick.save();
+            std::string text = stick.world.content(queueFile);
+            const size_t at = text.find("\ngame\t1\t");
+            CHECK(at != text.npos && stick.saved().size() == 1);
+            if (at == text.npos) continue;
+            if (damaged) text[at + 9] ^= 1;
+            else text = without(text, "game");
+            stick.world.put(queueFile, text);
+            stick.world.files.space = rb::spareBytes + 5000;
+            const Drive before = stick.drive();
+            stick.world.start();
+            const auto listed = [&] {
+                rb::Stick now(stick.world.files);
+                const std::atomic<bool> never = false;
+                CHECK(now.scan({{}, "ms0:"}, never));
+                const rb::RoomPlan plan = rb::plan_room(now.games(), {}, stick->queue.items(), {}, 0);
+                // A disc is no PS1 game.
+                return std::ranges::count_if(plan.rows, [&](const rb::RoomRow& row) { return disc || row.game.kind == OnStick::Eboot; });
+            };
+            CHECK(stick->queue.items().size() == 2 && listed() == 0);
+            for (int i = 0; i < 3; ++i) stick->run();
+            CHECK(stick->state("2") == State::NeedsAttention && stick->reason("2") == noSpace && stick.removed.empty() && stick.drive() == before);
+            CHECK(stick.saved().size() == 1 && !stick.saved()[0].started);  // still ticked
+            stick.world.start();
+            CHECK(listed() == 0);
+            // With the download it ends.
+            stick->queue.remove("1");
+            CHECK(listed() > 0);
+            stick->queue.resume("2");
+            stick->run();
+            CHECK(stick->state("2") == State::Ready && !stick.removed.empty() && stick.removed[0].starts_with(disc ? iso + "Another" : eboots + "MINE"));
+        }
+}
+
 TEST(the_game_of_a_download_in_the_file) {
     Stick stick(100000);
     for (const bool disc : {true, false}) {
@@ -1188,19 +1233,19 @@ TEST(the_game_of_a_download_in_the_file) {
         CHECK(rb::from_text(text, read, paused) == rb::Loaded::All && read.size() == 2 && rb::to_text(read, false) == text);
         CHECK(rb::in_download(read[0]->item, path, same) && !rb::in_download(read[0]->item, path, other));
         CHECK(!rb::in_download(read[1]->item, path, same));
-        // Without it, or with a damaged one, only the names of its files tell which game it is.
-        const auto by_names = [&] {
+        // Without it, or with a damaged one, every game of its console can be this one. On the stick a PSP game's folder looks like a PS1
+        // game's, but a disc is always a PSP game.
+        const auto all_of_it = [&] {
             const Item& item = read.at(0)->item;
-            const std::string own = disc ? iso + "Alpha.iso" : eboots + "Alpha", copy = disc ? iso + "Cat/alpha.cso" : eboots + "Cat/ALPHA";
-            return rb::in_download(item, own, other) && rb::in_download(item, copy, {"", "alpha"}) && !rb::in_download(item, path, same) &&
-                   !rb::in_download(item, path, other);
+            return rb::in_download(item, path, same) && rb::in_download(item, path, other) && rb::in_download(item, eboots + "Cat/ANY", other) &&
+                   rb::in_download(item, iso + "Any.cso", other) == disc && !rb::in_download(item, retro + "any.sfc", {"", "any"});
         };
-        CHECK(rb::from_text(without(text, "game"), read, paused) == rb::Loaded::All && read.size() == 2 && by_names());
+        CHECK(rb::from_text(without(text, "game"), read, paused) == rb::Loaded::All && read.size() == 2 && all_of_it());
         for (size_t at = text.find("\ngame\t") + 1; text[at] != '\n'; ++at) {
             std::string damaged = text;
             damaged[at] ^= 1;
             CHECK(rb::from_text(damaged, read, paused) == rb::Loaded::SomeLost && read.size() == 2);
-            CHECK(by_names());
+            CHECK(all_of_it());
         }
         // When the item itself is damaged, it isn't taken for the one before it.
         std::swap(entries[0], entries[1]);
