@@ -49,6 +49,8 @@ public:
     bool scan(const Folders&, const std::atomic<bool>& stop);
     // Largest first. Empty before the first scan.
     const std::vector<Installed>& games() const { return games_; }
+    // Then games() has only the one at this path, if it is still there. Nothing else is looked at.
+    void look_at(const std::string& path);
     // This one was deleted since.
     void forget(std::string_view path);
     // Null when it isn't there.

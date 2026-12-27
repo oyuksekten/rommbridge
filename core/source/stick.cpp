@@ -314,6 +314,11 @@ bool Stick::scan(const Folders& folders, const std::atomic<bool>& stop) {
     return walk.whole && !stop;
 }
 
+void Stick::look_at(const std::string& path) {
+    games_.clear();
+    bool whole = false;
+    if (std::optional<Installed> game = find_game(files_, path, whole)) games_.push_back(std::move(*game));
+}
 void Stick::forget(std::string_view path) {
     std::erase_if(games_, [&](const Installed& game) { return same_name(game.path, path); });
 }

@@ -71,7 +71,7 @@ void game_page(const Game& game, const Placement& placed, const Item* queued, co
         how_to_start();
     } else if (here) {
         fact("On this " RB_DEVICE, Tone::Good);
-        if (game.hereBytes > 0) fact(size_text(game.hereBytes) + " in " + folder_text(game.hereIn));
+        if (game.hereBytes > 0) fact(size_text(game.hereBytes) + " in " + folder_text(game.herePath.substr(0, game.herePath.rfind('/'))));
         else if (!folder.empty()) fact("In " + folder_text(folder));
         how_to_start();
     } else if (!offered) {

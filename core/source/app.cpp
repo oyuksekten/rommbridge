@@ -4618,7 +4618,7 @@ private:
     // Where it is, from the same game after a look.
     static void take_place(Game& game, const Game& now) {
         game.onThisPs3 = now.onThisPs3;
-        game.hereIn = now.hereIn;
+        game.herePath = now.herePath;
         game.hereBytes = now.hereBytes;
         game.hereElsewhere = now.hereElsewhere;
         game.hereAsZip = now.hereAsZip;
@@ -5528,7 +5528,7 @@ private:
     // For jobs, after a look at the stick. plan: what that found.
     void find_on_stick(Game& game, const Stick* stick, const BatchPlan& plan) const {
         const Installed* found = stick && game.onThisPs3 ? stick->find(game.rom) : nullptr;
-        game.hereIn = found ? found->path.substr(0, found->path.rfind('/')) : "";
+        game.herePath = found ? found->path : "";
         const auto zip = plan.onlyZip.find(game.rom.id);
         game.hereAsZip = zip != plan.onlyZip.end() && can_start(game.rom.platformSlug);
         game.hereBytes = found ? found->bytes : game.hereAsZip ? zip->second.bytes : 0;
@@ -5589,7 +5589,13 @@ private:
         });
     }
     void play(const GamePage& shown) {
-        const auto look = [this, rom = shown.game.rom, placed = place(shown.game.rom, folders_)] {
+        const auto look = [this, rom = shown.game.rom, placed = place(shown.game.rom, folders_), path = shown.game.herePath] {
+            if (!stickScanned_ && stick_for_psp({rom})) {
+                // Where it was before is mostly enough, and to look through all of the stick takes long.
+                Stick one(files_);
+                if (!path.empty()) one.look_at(path);
+                if (GameFiles found = find_game_files(files_, rom, placed, one.find(rom)); !found.files.empty()) return found;
+            }
             const Stick* stick = stick_for({rom}, false);
             return find_game_files(files_, rom, placed, stick ? stick->find(rom) : nullptr);
         };

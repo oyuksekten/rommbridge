@@ -52,7 +52,7 @@ TEST(all_that_a_page_needs_is_there_after_a_restart) {
     Game game = a_game(7, "\u00c7ilek", "psx");
     game.rom.files.push_back({.id = 71, .name = "EBOOT.PBP", .folder = "disc 2", .category = "", .size = 5'000'000'000, .updatedAt = "", .sha1 = "", .md5 = "", .missing = true});
     game.rom.files.back().discId = "ABCD12345";
-    game.hereIn = "ms0:/PSP/GAME";
+    game.herePath = "ms0:/PSP/GAME/ABCD12345";
     game.hereBytes = 6'000'000'000;
     game.hereElsewhere = true;
     CHECK(games.put(game, "PlayStation") && games.changed());
@@ -70,7 +70,7 @@ TEST(all_that_a_page_needs_is_there_after_a_restart) {
     CHECK(found.rom.files[0].name == "\u00c7ilek.sfc" && found.rom.files[0].size == 1234 && found.rom.files[0].category == "game" && !found.rom.files[0].missing);
     CHECK(found.rom.files[1].id == 71 && found.rom.files[1].name == "EBOOT.PBP" && found.rom.files[1].folder == "disc 2" && found.rom.files[1].missing);
     CHECK(found.rom.files[1].size == 5'000'000'000 && found.rom.files[1].discId == "ABCD12345");
-    CHECK(found.onThisPs3 && found.hereIn == "ms0:/PSP/GAME" && found.hereBytes == 6'000'000'000 && found.hereElsewhere && !found.hereAsZip);
+    CHECK(found.onThisPs3 && found.herePath == "ms0:/PSP/GAME/ABCD12345" && found.hereBytes == 6'000'000'000 && found.hereElsewhere && !found.hereAsZip);
     const Game foundZip = *after.game(3);
     CHECK(!foundZip.onThisPs3 && foundZip.hereAsZip && foundZip.zipDiffers && foundZip.is_here() && !foundZip.hereElsewhere);
 }

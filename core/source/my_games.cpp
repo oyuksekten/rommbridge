@@ -50,14 +50,14 @@ void MyGames::begin(std::string server) {
     server_ = std::move(server);
 }
 
-// ---- One game: its name, the bytes and the folder that it has here, its cover, its name on the server, and its files.
+// ---- One game: its name, the bytes and the path that it has here, its cover, its name on the server, and its files.
 
 std::string MyGames::pack(const Game& game) const {
     const Rom& rom = game.rom;
     Writer to;
     to.text(rom.name);
     to.number(game.hereBytes, 8);
-    for (const std::string* text : {&game.hereIn, &rom.cover, &rom.fsName}) to.text(*text);
+    for (const std::string* text : {&game.herePath, &rom.cover, &rom.fsName}) to.text(*text);
     to.number(rom.files.size(), 2);
     for (const RomFile& file : rom.files) {
         const bool same = file.name == rom.fsName;  // most games are one file
@@ -80,7 +80,7 @@ std::optional<Game> MyGames::unpack(const One& one) const {
     rom.consoleFolder = console.folder;
     rom.name = from.text();
     game.hereBytes = from.number(8);
-    for (std::string* text : {&game.hereIn, &rom.cover, &rom.fsName}) *text = from.text();
+    for (std::string* text : {&game.herePath, &rom.cover, &rom.fsName}) *text = from.text();
     const uint64_t files = from.number(2);
     for (uint64_t i = 0; i < files && from.good(); ++i) {
         RomFile& file = rom.files.emplace_back();

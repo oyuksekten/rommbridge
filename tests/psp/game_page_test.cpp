@@ -43,7 +43,7 @@ struct Shown {
     }
     Shown& here() {
         game.onThisPs3 = true;
-        game.hereIn = "ms0:/ISO";
+        game.herePath = "ms0:/ISO/Alpha.iso";
         game.hereBytes = 8 * MB;
         return *this;
     }

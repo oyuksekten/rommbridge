@@ -258,6 +258,21 @@ TEST(a_scan_that_is_stopped_or_fails) {
     }
 }
 
+// Play knows where the game was.
+TEST(one_path_alone) {
+    Card card;
+    card.put("ISO/RPG/Alpha.iso", an_iso("ABCD-12345")).put("ISO/Beta.cso", "x").eboot("PSP/GAME/Gamma", "ME", "WXYZ12344").eboot("PSP/GAME/Other", "ME", "WXYZ12345");
+    Stick stick(card.files);
+    stick.look_at("ms0:/ISO/RPG/Alpha.iso");
+    CHECK(stick.games().size() == 1 && stick.has(rb::key_of_name("Other name [ABCD12345].iso")));
+    bool others = false;
+    card.files.before = [&](std::string_view, const std::string& path) { others = others || path.contains("Other"); };
+    stick.look_at("ms0:/PSP/GAME/Gamma");
+    CHECK(stick.games().size() == 1 && stick.games()[0].key.id == "WXYZ12344" && !others);
+    stick.look_at("ms0:/ISO/Alpha.iso");
+    CHECK(stick.games().empty());
+}
+
 TEST(nothing_there) {
     Card card;
     CHECK(card.paths().empty() && card.files.files.empty());

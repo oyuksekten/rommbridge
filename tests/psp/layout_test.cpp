@@ -591,7 +591,7 @@ TEST(every_row_of_a_game_can_be_seen) {
                         game.bytes = 9 * MB;
                         game.downloadable = state != "refused";
                         game.onThisPs3 = state.starts_with("here");
-                        game.hereIn = "ms0:/ISO/CAT_PSP";
+                        game.herePath = "ms0:/ISO/CAT_PSP/Alpha.iso";
                         game.hereBytes = game.onThisPs3 ? 8 * MB : 0;
                         game.hereAsZip = has(state, "zip");
                         game.zipDiffers = has(state, "other");
