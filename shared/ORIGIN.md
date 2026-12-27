@@ -63,6 +63,8 @@ From the branch `save-sharing`, commit `2ba2eb9c889847779481b6d4aa1b0df630e652c5
 | `psp/source/net_psp.cpp` | `psp/source/pspos/net.cpp` | new; only the order of the network's start and its numbers follow the original |
 | `shared/updates/feed.hpp`, `feed.cpp` | `common/updates/` | rewritten for RomMBridge's names, `core/source/json.hpp` and a base64 reader of its own; a file is hashed while it comes; no PS4 and Vita; the PSP's file is the EBOOT.PBP |
 | `shared/updates/monocypher/` (4.0.3), `licenses/Monocypher.txt` | `common/updates/monocypher/`, `licenses/Monocypher.txt` | no |
+| `tools/update_config.sh` | `scripts/console-update-config.sh` | reads a file, only the update's setting |
+| `psp/source/usb.hpp` | `usb_verdict` in `psp/source/usb_gate.cpp` | only the rule |
 | `psp/assets/ICON0.PNG` | none | `ps3/pkgfiles/ICON0.PNG`, made smaller |
 
 ## SaveBridge for Switch

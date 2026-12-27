@@ -17,7 +17,8 @@ COPIED := $(addprefix shared/psp/source/,dns.cpp dns_message.cpp clock.cpp entro
 objname = $(subst /,__,$(basename $(1))).o
 OBJS   := $(foreach f,$(OWN) $(COPIED),$(call objname,$(f)))
 
-INCDIR   := $(REPO)/core/include $(REPO)/psp/source
+# rb_updates.hpp, which psp/build.sh makes, is in the folder of the build.
+INCDIR   := $(REPO)/core/include $(REPO)/psp/source $(CURDIR)
 CFLAGS   := -O2 -G0 -DRB_PSP -ffile-prefix-map=$(REPO)/= -DPSP_CLOCK_HOOKS -DPSP_ENTROPY_HOOKS \
             $(addprefix -isystem $(REPO)/shared/,psp/include stb qrcodegen ui)
 CXXFLAGS := -std=gnu++23
@@ -25,7 +26,7 @@ CXXFLAGS := -std=gnu++23
 # its stubs together, and the PSP links them wrongly (tools/psp_imports.sh). psputility isn't here, because the C library calls it too and
 # psp-gcc adds it after that.
 LIBS     := -lcurl -ljson-c -lmbedtls -lmbedx509 -lmbedcrypto -lz -lstdc++ -lm -lpspgu -lpspge -lpspdmac -lpspdisplay -lpspctrl \
-            -lpspnet_apctl -lpspnet_resolver -lpspnet -lpspwlan -lpsppower -lpspkubridge -lpspsystemctrl_user
+            -lpspnet_apctl -lpspnet_resolver -lpspnet -lpspwlan -lpspusb -lpsppower -lpspkubridge -lpspsystemctrl_user
 # Name lookups go to shared/psp/source/dns.cpp, because the PSP's own can hang for good.
 LDFLAGS  := -Wl,-Map=$(TARGET).map -Wl,--wrap=gethostbyname -Wl,--cref
 
