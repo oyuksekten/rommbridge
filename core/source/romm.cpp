@@ -1,13 +1,11 @@
 #include "rb/romm.hpp"
 
 #include "ico.hpp"
-#include "lock.hpp"
+#include "json.hpp"
 #include "rb/console.hpp"
 #include "rb/name.hpp"
 #include "rb/url.hpp"
 #include "text.hpp"
-
-#include <json-c/json.h>
 
 #include <algorithm>
 #include <charconv>
@@ -22,55 +20,12 @@
 namespace rb {
 namespace {
 
-// RomM's own replies nest about 8 levels.
-constexpr int maxJsonDepth = 32;
 constexpr size_t maxPictureBytes = 1 << 20, maxIconBytes = 256 << 10;
 // A game without its files is a few KB, but each file adds about 1 KB and a PS3 game folder can hold thousands.
 // More would not fit in the PS3's memory together with the parsed copy.
 constexpr size_t maxRomsBytes = 16 << 20;
 constexpr size_t maxValuesBytes = 1 << 20;  // the names of all companies and series of a console come with them
 
-struct FreeJson {
-    void operator()(json_object* value) const { json_object_put(value); }
-    void operator()(json_tokener* tokener) const { json_tokener_free(tokener); }
-};
-using Json = std::unique_ptr<json_object, FreeJson>;
-
-#ifdef RB_PSP
-// json-c changes the locale while it reads, and there all threads have the same one.
-Lock parsing;
-#endif
-
-// Nothing for invalid JSON, and also for a lone null.
-Json parse(const std::string& text) {
-#ifdef RB_PSP
-    if (!parsing.ready()) throw std::bad_alloc();  // the PSP had no room for it
-    const std::lock_guard<Lock> guard(parsing);
-#endif
-    const std::unique_ptr<json_tokener, FreeJson> tokener(json_tokener_new_ex(maxJsonDepth));
-    if (!tokener) throw std::bad_alloc();
-    if (text.size() > INT_MAX) return {};
-    Json value(json_tokener_parse_ex(tokener.get(), text.data(), static_cast<int>(text.size())));
-    const json_tokener_error error = json_tokener_get_error(tokener.get());
-    if (error == json_tokener_error_memory) throw std::bad_alloc();
-    if (error != json_tokener_success) return {};
-    // Not JSON_TOKENER_STRICT, which would check this too: in json-c 0.18 it also refuses all non-ASCII text.
-    const size_t end = json_tokener_get_parse_end(tokener.get());
-    return text.find_first_not_of(" \t\r\n", end) == text.npos ? std::move(value) : nullptr;
-}
-
-json_object* member(json_object* object, const char* name, json_type type) {
-    json_object* value = nullptr;
-    if (!json_object_is_type(object, json_type_object) || !json_object_object_get_ex(object, name, &value)) return nullptr;
-    return json_object_is_type(value, type) ? value : nullptr;
-}
-
-// Empty also when the field is missing, null or not text. The view is into the object.
-std::string_view raw_text(json_object* object, const char* name) {
-    json_object* value = member(object, name, json_type_string);
-    if (!value) return {};
-    return {json_object_get_string(value), static_cast<size_t>(json_object_get_string_len(value))};
-}
 std::string optional_text(json_object* object, const char* name) { return clean(raw_text(object, name)); }
 bool text(json_object* object, const char* name, std::string& result) {
     result = optional_text(object, name);
@@ -390,7 +345,7 @@ Api Romm::version(std::string& found) {
         Reply reply;
         const Api api = send({"GET", account_.origin + "/api/heartbeat", "", ""}, reply);
         if (api != Api::Ok) return api;
-        const Json root = parse(reply.body);
+        const Json root = parse_json(reply.body);
         found = optional_text(member(root.get(), "SYSTEM", json_type_object), "VERSION");
         const std::optional<bool> supported = is_supported(found);
         if (!supported) return Api::BadReply;
@@ -419,7 +374,7 @@ Api Romm::pair_start(PairCode& code) {
         const Api api =
             send({"POST", account_.origin + "/api/auth/device/init", json_object_to_json_string(body.get()), ""}, reply);
         if (api != Api::Ok) return api;
-        const Json root = parse(reply.body);
+        const Json root = parse_json(reply.body);
         PairCode read;
         read.page = address_on(account_.origin, optional_text(root.get(), "verification_path"));
         read.pageWithCode = address_on(account_.origin, optional_text(root.get(), "verification_path_complete"));
@@ -441,7 +396,7 @@ PairState Romm::pair_poll(const PairCode& code, Account& account) {
         const Api api =
             send({"POST", account_.origin + "/api/auth/device/token", json_object_to_json_string(body.get()), ""}, reply);
         if (reply.status == 429) return PairState::SlowDown;
-        const Json root = parse(reply.body);
+        const Json root = parse_json(reply.body);
         if (reply.status == 400) {
             const std::string detail = optional_text(root.get(), "detail");
             if (detail == "authorization_pending") return PairState::Waiting;
@@ -465,7 +420,7 @@ Api Romm::platforms(std::vector<Platform>& result) {
         const Api api = send({"GET", account_.origin + "/api/platforms", "", account_.token}, reply);
         if (api != Api::Ok) return api;
         std::vector<Platform> read;
-        if (!items(parse(reply.body).get(), read, read_platform)) return Api::BadReply;
+        if (!items(parse_json(reply.body).get(), read, read_platform)) return Api::BadReply;
         result = std::move(read);
         return Api::Ok;
     });
@@ -476,7 +431,7 @@ Api Romm::read_page(const std::string& query, RomPage& page) {
     Reply reply;
     const Api api = send({"GET", account_.origin + "/api/roms?" + query, "", account_.token, maxRomsBytes}, reply);
     if (api != Api::Ok) return api;
-    const Json root = parse(reply.body);
+    const Json root = parse_json(reply.body);
     if (!number(root.get(), "total", 0, page.total) || !items(member(root.get(), "items", json_type_array), page.items, read_rom))
         return Api::BadReply;
     page.letters = read_letters(member(root.get(), "char_index", json_type_object), page.total, query.find("&order_by=name&order_dir=desc") != query.npos);
@@ -535,7 +490,7 @@ Api Romm::values(int platform, RomValues& values) {
         const std::string url = account_.origin + "/api/roms/filter-values?platform_ids=" + std::to_string(platform);
         const Api api = send({"GET", url, "", account_.token, maxValuesBytes}, reply);
         if (api != Api::Ok) return api;
-        const Json root = parse(reply.body);
+        const Json root = parse_json(reply.body);
         if (!json_object_is_type(root.get(), json_type_object)) return Api::BadReply;
         RomValues read;
         for (const auto& [name, all] : {std::pair("genres", &read.genres), std::pair("player_counts", &read.players), std::pair("regions", &read.regions)}) {
@@ -567,7 +522,7 @@ Api Romm::read_order(const std::string& query, bool letters, bool down, std::opt
             if (!read_ids(std::string_view(reply.body).substr(list->first, list->second - list->first), read.ids)) return Api::BadReply;
             reply.body.erase(list->first + 1, list->second - list->first - 2);
         }
-        const Json root = parse(reply.body);  // so that all else of the reply has to be right too
+        const Json root = parse_json(reply.body);  // so that all else of the reply has to be right too
         int total = 0;
         if (!number(root.get(), "total", 0, total)) return Api::BadReply;
         if (!list || (read.ids.empty() && total > 0)) return Api::Ok;
@@ -635,7 +590,7 @@ Api Romm::games(const std::vector<int>& ids, std::vector<Rom>& roms) {
         const Api api = send({"GET", url, "", account_.token, maxRomsBytes}, reply);
         if (api != Api::Ok) return api;
         std::vector<Rom> read;  // without a total
-        if (!items(member(parse(reply.body).get(), "items", json_type_array), read, read_rom)) return Api::BadReply;
+        if (!items(member(parse_json(reply.body).get(), "items", json_type_array), read, read_rom)) return Api::BadReply;
         // A server that doesn't know rom_ids gives any others.
         std::vector<int> found;
         for (const Rom& rom : read) {
@@ -657,7 +612,7 @@ Api Romm::rom(int id, Rom& rom, bool* gone) {
         if (gone) *gone = reply.status == 404 && !is_html(reply.body);  // a page is from something before RomM
         if (api != Api::Ok) return api;
         Rom read{};
-        if (!read_rom(parse(reply.body).get(), read)) return Api::BadReply;
+        if (!read_rom(parse_json(reply.body).get(), read)) return Api::BadReply;
         rom = std::move(read);
         return Api::Ok;
     });
