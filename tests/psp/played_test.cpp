@@ -1,0 +1,109 @@
+// What was played: the order of the starts, and its file.
+#include "../check.hpp"
+#include "../memory_files.hpp"
+#include "../../core/source/played.hpp"
+#include "rb/console.hpp"
+
+using rb::Played;
+using rb::PlayedGames;
+
+namespace {
+
+const std::string path = rb::data_folder() + "/played.dat";
+
+std::string order(const PlayedGames& games) {
+    std::string text;
+    for (const Played& one : games.games()) text += (text.empty() ? "" : " ") + one.game;
+    return text;
+}
+bool save(PlayedGames& games, MemoryFiles& files) {
+    const auto content = games.to_write();
+    return content && rb::write_played(files, *content);
+}
+PlayedGames read(MemoryFiles& files) {
+    PlayedGames games;
+    if (const auto content = rb::read_played(files)) games.take(*content);
+    return games;
+}
+
+}  // namespace
+
+TEST(the_last_one_is_first_whatever_the_clock_says) {
+    PlayedGames games;
+    games.take("");
+    games.started({.game = "a", .when = 5000});
+    games.started({.game = "b", .when = 10});  // the clock was set back
+    games.started({.game = "c", .when = 0});
+    CHECK(order(games) == "c b a");
+    games.started({.game = "a", .when = 3});
+    CHECK(order(games) == "a c b" && games.of("a")->times == 2 && games.of("a")->when == 3);
+    CHECK(games.turn_of("a") > games.turn_of("c") && games.turn_of("c") > games.turn_of("b") && games.turn_of("x") == 0);
+}
+
+TEST(it_is_there_after_a_restart) {
+    MemoryFiles files;
+    PlayedGames games = read(files);
+    CHECK(games.known() && games.games().empty() && !games.to_write());
+    games.started({.game = rb::game_key("0123456789abcdef", 7), .when = 1234, .file = "ms0:/ISO/\u00c7a.iso", .program = "gpsp"});
+    CHECK(save(games, files) && !games.changed());
+    const PlayedGames after = read(files);
+    CHECK(after.games() == games.games() && after.of("0123456789abcdef:7")->program == "gpsp");
+}
+
+TEST(a_damaged_file_counts_as_none) {
+    MemoryFiles files;
+    PlayedGames games = read(files);
+    games.started({.game = "a"});
+    CHECK(save(games, files));
+    const std::string good = files.files.at(path).data;
+    for (size_t at = 0; at < good.size(); ++at) {
+        files.files.at(path).data = good;
+        files.files.at(path).data[at] ^= 1;
+        CHECK(read(files).games().empty());
+        files.files.at(path).data = good.substr(0, at);
+        CHECK(read(files).games().empty() && read(files).known());
+    }
+}
+
+// What was started before the file could be read is the newest, and nothing in the file is lost.
+TEST(a_file_that_cannot_be_read_is_not_written_over) {
+    MemoryFiles files;
+    PlayedGames before = read(files);
+    for (const char* game : {"a", "b", "c"}) before.started({.game = game});
+    CHECK(save(before, files));
+
+    PlayedGames games;
+    files.failAt = files.calls + 1;
+    CHECK(!rb::read_played(files));
+    games.started({.game = "d"});
+    games.started({.game = "a", .when = 9});
+    CHECK(games.changed() && !games.to_write());
+    games.take(*rb::read_played(files));
+    CHECK(order(games) == "a d c b" && games.of("a")->times == 2 && games.of("a")->when == 9);
+    CHECK(save(games, files) && order(read(files)) == "a d c b");
+}
+
+TEST(a_failed_write_can_be_tried_again) {
+    PlayedGames games;
+    games.take("");
+    games.started({.game = "a"});
+    CHECK(games.to_write() && !games.to_write());
+    games.not_written();
+    CHECK(games.to_write());
+}
+
+TEST(only_the_oldest_go) {
+    PlayedGames games;
+    games.take("");
+    for (size_t i = 0; i < PlayedGames::most + 2; ++i) games.started({.game = std::to_string(i)});
+    CHECK(games.games().size() == PlayedGames::most && !games.of("1") && games.of("2"));
+}
+
+TEST(the_turns_of_one_server) {
+    PlayedGames games;
+    games.take("");
+    for (const auto& [server, id] : {std::pair{"one", 7}, {"two", 7}, {"one", 3}}) games.started({.game = rb::game_key(server, id)});
+    CHECK((games.turns("one") == std::map<int, uint32_t>{{7, 1}, {3, 3}}) && (games.turns("two") == std::map<int, uint32_t>{{7, 2}}));
+}
+
+TEST_MAIN
