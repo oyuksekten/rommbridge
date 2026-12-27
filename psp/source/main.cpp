@@ -12,10 +12,12 @@
 #include "osk_text.hpp"
 #include "pilot.hpp"
 #include "rb/worker_loop.hpp"
+#include "rb_updates.hpp"
 #include "screen_psp.hpp"
 #include "shell.hpp"
 #include "start_logo.hpp"
 #include "start_psp.hpp"
+#include "usb.hpp"
 #include "window_psp.hpp"
 
 #include <psp/dns.hpp>
@@ -27,6 +29,7 @@
 #include <pspdisplay.h>
 #include <pspkernel.h>
 #include <psppower.h>
+#include <pspusb.h>
 #include <psputility.h>
 #include <pthread.h>
 #include <unistd.h>
@@ -197,11 +200,20 @@ bool circle_is_ok() {
     return sceUtilityGetSystemParamInt(PSP_SYSTEMPARAM_ID_INT_BUTTON_SWAP, &cross) >= 0 && cross == 0;
 }
 
+// The build's setting, see docs/updates.md.
+constexpr bool hasUpdates = sizeof RB_UPDATE_KEY > 1;
+bool usb_is_on() {
+    if constexpr (!hasUpdates) return false;
+    else return usb_may_be_on({sceUsbGetState(), sceUsbGetDrvState(PSP_USBBUS_DRIVERNAME), sceUsbGetDrvState("USBStor_Driver")});
+}
+
 void full_speed() { scePowerSetClockFrequency(333, 333, 166); }
 
 class Program {
 public:
-    Program(std::string folder, const Callbacks& callbacks) : folder_(std::move(folder)), callbacks_(callbacks) {}
+    // place: where updates go, when there are any.
+    Program(std::string folder, std::optional<rb::UpdatePlace> place, const Callbacks& callbacks)
+        : folder_(std::move(folder)), place_(std::move(place)), callbacks_(callbacks) {}
 
     void run() {
         heap_.measure();
@@ -311,7 +323,14 @@ private:
             },
             .freeMemory = [this] { return uint64_t{heap_.free()}; },
             .startsGames = ark_is_here(),
-            .extraMemoryOff = extra_memory_is_off});
+            .extraMemoryOff = extra_memory_is_off,
+            .updates = !place_ ? rb::Updates{}
+                               : rb::Updates{.url = RB_UPDATE_URL,
+                                             .channel = RB_UPDATE_CHANNEL,
+                                             .key = RB_UPDATE_KEY,
+                                             .place = *place_,
+                                             .batteryLow = [this] { return batteryLow_.load(); },
+                                             .usbOn = usb_is_on}});
         app_->rejoin_with([this] {
             log_.add("Wi-Fi: leaving and joining again");
             pilot_.wifi().rejoin([] { sceKernelDelayThread(100'000); });
@@ -466,6 +485,7 @@ private:
         battery_ = scePowerIsBatteryExist() ? scePowerGetBatteryLifePercent() : -1;
         if (battery_ < 0 || battery_ > 100) battery_ = -1;
         charger_ = scePowerIsPowerOnline() != 0;
+        batteryLow_ = battery_ >= 0 && battery_ < lowBattery && !charger_;
         pilot_.step({.now = time,
                      .lastButton = buttons_.last_used(),
                      .battery = battery_,
@@ -669,6 +689,7 @@ private:
     }
 
     const std::string folder_;
+    const std::optional<rb::UpdatePlace> place_;
     const Callbacks& callbacks_;
     Heap heap_;
     Log log_{rb::data_folder() + "/app.log", rb::data_folder() + "/app.old.log", now};
@@ -735,6 +756,7 @@ private:
     bool switchLocked_ = false;
     int battery_ = -1;
     bool charger_ = false;
+    std::atomic<bool> batteryLow_{false};  // for an update
     int64_t nextPower_ = 0, nextView_ = 0, nextReport_ = reportEvery, slowestDrawing_ = 0;
 };
 
@@ -749,11 +771,17 @@ int main(int argc, char* argv[]) {
     // "ms0:/PSP/GAME/ROMMBRIDGE/EBOOT.PBP", or ef0: on a PSP Go.
     const std::string self = argc > 0 && argv[0] ? argv[0] : "";
     const size_t slash = self.rfind('/');
-    const std::string folder = slash == self.npos ? "ms0:/PSP/GAME/ROMMBRIDGE" : self.substr(0, slash);
+    std::string folder = slash == self.npos ? "ms0:/PSP/GAME/ROMMBRIDGE" : self.substr(0, slash);
+    std::optional<rb::UpdatePlace> place;
+    if constexpr (hasUpdates) {
+        PspFiles files;
+        // The version from before an update is in a folder of its own, and uses what is in the app's.
+        if ((place = rb::update_place(files, self))) folder = place->folder;
+    }
     rb::set_data_folder(folder + "/data");
     disk::make_folder(rb::data_folder());
 
     // Never deleted: a thread that didn't end in time still uses it.
-    (new Program(folder, callbacks))->run();
+    (new Program(folder, place, callbacks))->run();
     return 0;
 }
