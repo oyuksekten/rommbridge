@@ -123,11 +123,11 @@ OwnPage::Action FilterPage::leave() {
     return [use = use_, now = now_] { use(now); };
 }
 
-PickPage::PickPage(const FilterPage::Values& values, std::function<void(size_t)> pick) : pick_(std::move(pick)) {
-    page_.title = values.title;
+PickPage::PickPage(std::string title, const std::vector<std::string>& names, size_t chosen, std::function<void(size_t)> pick) : pick_(std::move(pick)) {
+    page_.title = std::move(title);
     std::vector<Row> rows;
-    for (size_t i = 0; i < values.names.size(); ++i) rows.push_back({.text = values.names[i], .tick = i == values.chosen ? Tick::On : Tick::Off});
-    page_.cursor = values.chosen;
+    for (size_t i = 0; i < names.size(); ++i) rows.push_back({.text = names[i], .tick = i == chosen ? Tick::On : Tick::Off});
+    page_.cursor = chosen;
     set_rows(page_, std::move(rows));
 }
 

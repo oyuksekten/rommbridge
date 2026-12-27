@@ -55,7 +55,8 @@ private:
 
 class PickPage final : public OwnPage {
 public:
-    PickPage(const FilterPage::Values&, std::function<void(size_t place)> pick);
+    PickPage(std::string title, const std::vector<std::string>& names, size_t chosen, std::function<void(size_t place)> pick);
+    PickPage(const FilterPage::Values& all, std::function<void(size_t place)> pick) : PickPage(all.title, all.names, all.chosen, std::move(pick)) {}
     Keys keys() const override;
     Action press(Key) override;
 
