@@ -24,6 +24,10 @@ struct Placement {
     std::vector<std::pair<RomFile, std::string>> refused;  // with the reason, to show the player
     std::string whenReady;  // what the player does next; empty when files is. Of the packages when there are some
 };
+#ifndef RB_PSP
+// The program that plays this console's games from where they are put. Empty when the PS3 does it itself, and for one that isn't known.
+std::string_view played_with(std::string_view slug);
+#endif
 // One for both consoles. The PS3 uses only retro.
 struct Folders {
     std::map<std::string, std::string> retro;  // slug -> folder chosen in Settings

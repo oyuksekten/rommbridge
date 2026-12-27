@@ -17,6 +17,7 @@
 #include "lock.hpp"
 #include "making_room.hpp"
 #include "moved_server.hpp"
+#include "noting_http.hpp"
 #include "options_card.hpp"
 #include "options_page.hpp"
 #include "play.hpp"
@@ -351,8 +352,8 @@ std::optional<Api> read_these(Romm& romm, const std::vector<int>& ids, const std
 class App::Work {
 public:
     explicit Work(Outside outside)
-        : files_(outside.files), seconds_(std::move(outside.seconds)), jobsHttp_(outside.http()),
-          coversHttp_(outside.http()), queueHttp_(outside.http()),
+        : files_(outside.files), seconds_(std::move(outside.seconds)), jobsHttp_(noting(outside.http())),
+          coversHttp_(noting(outside.http())), queueHttp_(noting(outside.http())),
 #ifdef RB_PSP
           log_(outside.log), filterLog_(outside.log, std::move(outside.freeMemory)),
 #endif
@@ -617,8 +618,21 @@ private:
     }
     void set_account(Account account) {
         const std::lock_guard<Lock> guard(accountLock_);
+        if (account.origin != account_.origin) connection_ = Connection::Unknown;
         account_ = std::move(account);
     }
+#ifdef RB_PSP
+    static std::unique_ptr<Http> noting(std::unique_ptr<Http> http) { return http; }
+#else
+    std::unique_ptr<Http> noting(std::unique_ptr<Http> http) {
+        return std::make_unique<NotingHttp>(std::move(http), [this](const std::string& url, bool answered) {
+            const std::lock_guard<Lock> guard(accountLock_);
+            // Not for a server that the player only tries.
+            const std::string& ours = account_.origin;
+            if (!ours.empty() && url.starts_with(ours) && url.substr(ours.size(), 1) == "/") connection_ = answered ? Connection::Good : Connection::Lost;
+        });
+    }
+#endif
     Account account_for_queue() {
         const std::lock_guard<Lock> guard(accountLock_);
         // Both or neither: a token that the queue didn't get must not count as refused.
@@ -3525,6 +3539,7 @@ private:
             account_ = std::move(account);
             queueToken_.clear();
             refusedToken_.clear();  // that was the old address
+            connection_ = Connection::Good;
         }
         askedAgainFor_.clear();
         // After the account, so that the queue never asks the old address for something of the new one.
@@ -4009,6 +4024,9 @@ private:
                                   .icon = none ? "" : console.icon(),
                                   .iconReady = here,
                                   .usable = console.why.empty()});
+#ifndef RB_PSP
+            if (console.why.empty()) view.tiles.back().program = played_with(console.platform.slug);
+#endif
         }
         if (!sideMenu) return;  // the free space is there
         view.detail = console_at_cursor()->why;
@@ -6596,6 +6614,7 @@ private:
             view.place = static_cast<int>(shows_room() ? MenuPlace::Downloads : place_);  // the page for making room is for those
             view.inMenu = in_menu();
             view.who = shown_server(origin);
+            view.connection = connection_;
         }
         view.title = page.title;
         view.message = screen == Screen::Downloads ? downloads_message() : page.message;
@@ -6886,6 +6905,7 @@ private:
 
     mutable Lock accountLock_;
     Account account_;
+    std::atomic<Connection> connection_ = Connection::Unknown;  // with that server; changes only under accountLock_
     std::string queueToken_, refusedToken_;  // the last one the queue got, and the last one of those that was refused
 
     const std::string installId_;

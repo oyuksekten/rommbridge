@@ -103,6 +103,7 @@ bool Shell::update(rb::View view, const std::string& notice, int64_t millisecond
 
     for (auto& [cover, picture] : decoder_.take()) {
         Shown shown{image_of(picture, cover.icon), picture.width, picture.height, nullptr};
+        if (!cover.icon) shown.tint = tint_of(picture);
         // Once here, because drawing the large one smaller in every frame takes long. Before the list is opened, too.
         if (!cover.icon && cover.width == layout::coverBoxWidth) {
             const Rect box = layout::game_line({}).cover;
@@ -128,15 +129,48 @@ bool Shell::update(rb::View view, const std::string& notice, int64_t millisecond
         if (tile.iconReady && !icons_.find(wanted_icon(tile))) wanted.push_back(wanted_icon(tile));
     }
     decoder_.want(std::move(wanted));
+    const uint32_t tint = wanted_tint();
+    changed |= tint != tint_;
+    tint_ = tint;
     drawn_ = true;
     return changed;
+}
+
+// Of the game under the cursor. While its cover is on its way, the one before stays.
+uint32_t Shell::wanted_tint() {
+    std::string cover, name;
+    bool ready = false;
+    const auto take = [&](const auto& entry, const std::string& text) {
+        cover = entry.cover;
+        name = text;
+        ready = true;
+    };
+    const auto at = static_cast<size_t>(std::max(view_.cursor, 0));
+    if (view_.kind == rb::Kind::Game && !view_.cells.empty()) take(view_.cells.front(), view_.cells.front().name);
+    else if (view_.kind == rb::Kind::Library && at < view_.cells.size() && view_.cells[at].loaded) take(view_.cells[at], view_.cells[at].name);
+    else if (view_.kind == rb::Kind::Library && at < view_.cells.size()) return tint_;
+    else if (view_.kind == rb::Kind::Downloads && at < view_.rows.size()) take(view_.rows[at], view_.rows[at].text);
+    if (!ready) return 0;
+    if (!cover.empty()) {
+        const Shown* shown = covers_.find(wanted_cover(view_, cover));
+        if (!shown) return tint_;
+        if (shown->image) return shown->tint;
+    }
+    return sbui::cover_color(name).rgba >> 8;  // as its place on the screen has
+}
+
+void Shell::draw_ground() {
+    if (tint_ == 0) return gfx::fill(0, 0, gfx::SCREEN_W, gfx::SCREEN_H, theme::GROUND);
+    constexpr int band = 15;  // so many lines have one colour. The next one is so near to it that nobody sees the step
+    static_assert(gfx::SCREEN_H % band == 0);
+    for (int y = 0; y < gfx::SCREEN_H; y += band) gfx::fill(0, y, gfx::SCREEN_W, band, look::ground(tint_, y * 1000 / gfx::SCREEN_H));
 }
 
 int Shell::page_left() const { return view_.menu.empty() ? layout::left : layout::mainLeft; }
 
 void Shell::draw() {
     SDL_RenderSetClipRect(ps::gfx::renderer(), nullptr);  // the last one may have ended halfway, for want of memory
-    gfx::fill(0, 0, gfx::SCREEN_W, gfx::SCREEN_H, theme::GROUND);
+    draw_ground();
     if (!view_.menu.empty()) draw_menu();
     const int left = page_left(), width = layout::right - left, detail = measure(layout::smallSize, view_.detail);
     line(left, layout::titleY, layout::titleSize, theme::TEXT,
@@ -200,8 +234,14 @@ void Shell::draw_menu() {
         sbui::fill_round(badge, height / 2, look::accent);
         centred_line(badge, text_y(badge.y, badge.h, size), size, look::onAccent, number);
     }
-    line(textLeft, layout::whoY, layout::smallSize, theme::QUIET,
-         layout::fit(measure, layout::smallSize, layout::sideWidth - 12 - textLeft, view_.who));
+    // A full dot, or a ring when the server doesn't answer: not only another colour, which not everybody can tell apart.
+    constexpr int dot = 12;
+    const Rect place = {textLeft, text_y(layout::whoY, layout::smallSize, dot) + 3, dot, dot};
+    if (view_.connection == rb::Connection::Lost) frame(place, 3, dot / 2, theme::WARN, theme::SIDE);
+    else sbui::fill_round(place, dot / 2, view_.connection == rb::Connection::Good ? look::accent : theme::EDGE);
+    constexpr int whoLeft = textLeft + dot + 10;
+    line(whoLeft, layout::whoY, layout::smallSize, theme::QUIET,
+         layout::fit(measure, layout::smallSize, layout::sideWidth - 12 - whoLeft, view_.who));
 }
 
 void Shell::draw_home() {
@@ -240,7 +280,9 @@ void Shell::draw_tile(const rb::Tile& tile, const Rect& box, bool chosen) {
         centred_line(box, y, name.size, nameColor, text);
         y += name.step;
     }
-    centred_line(box, y, countSize, detailColor, tile.detail);
+    // The number of games goes first, and the program only when both have room.
+    const std::string both = tile.program.empty() ? tile.detail : tile.detail + ", " + tile.program;
+    centred_line(box, y, countSize, detailColor, measure(countSize, both) <= box.w - 12 ? both : tile.detail);
 }
 
 std::string Shell::dots() const { return view_.waiting ? std::string(static_cast<size_t>(dotCount_), '.') : ""; }

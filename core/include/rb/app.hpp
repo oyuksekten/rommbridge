@@ -77,6 +77,7 @@ struct Tile {
     std::string icon = {};     // for App::icon; empty when there is none to wait for
     bool iconReady = false;    // App::icon has it now
     bool usable = true;        // false: the app can't download for this console
+    std::string program = {};  // that plays its games, such as "RetroArch"; empty when the console does it itself. Only on the PS3
     bool operator==(const Tile&) const = default;
 };
 struct MenuItem {
@@ -100,12 +101,16 @@ struct SpaceBar {
     bool operator==(const SpaceBar&) const = default;
 };
 // All there is to draw. It holds only what fits on the screen, and never the token or the device code.
+// Whether the player's server answered the last request.
+enum class Connection { Unknown, Good, Lost };
+
 struct View {
     Kind kind = Kind::Rows;
     std::vector<MenuItem> menu;  // empty: no menu, and the page has the whole width
     int place = -1;              // the menu's current item
     bool inMenu = false;         // the arrows move in the menu, so draw no cursor in the page
     std::string who;             // below the menu
+    Connection connection = Connection::Unknown;  // for the dot beside it; only on the PS3
     std::string title;
     std::string detail;  // at the right end of the title's line, such as "48 games"
     // A list, a grid of games or consoles, or on a game's own page a list and one cell, that game.

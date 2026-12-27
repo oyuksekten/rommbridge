@@ -1,7 +1,10 @@
 #include "check.hpp"
+#include "counting_http.hpp"
 #include "request_log.hpp"
 
 #include <array>
+#include <atomic>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -117,6 +120,23 @@ TEST(what_quitting_may_still_do) {
     told.activities[2].reach(rb::Step::Body);
     CHECK(!only_the_network_holds(told.activities, noJobs));
     CHECK(only_the_network_holds(told.activities, all));
+}
+
+TEST(bytes_of_downloads_are_counted) {
+    struct Two final : rb::Http {
+        rb::Net send(const rb::Request&, rb::Reply& reply) override { return reply.body = "answer", rb::Net::Ok; }
+        rb::FetchEnd fetch(const rb::Fetch&, const rb::Sink& sink) override {
+            return sink("abc", 3) && sink("de", 2) ? rb::FetchEnd::Complete : rb::FetchEnd::SinkFailed;
+        }
+    };
+    std::atomic<uint32_t> bytes = 0;
+    CountingHttp http(std::make_unique<Two>(), bytes);
+    std::string got;
+    CHECK(http.fetch({}, [&](const char* data, size_t size) { return got.append(data, size), true; }) == rb::FetchEnd::Complete);
+    CHECK(got == "abcde" && bytes == 5);
+    CHECK(http.fetch({}, [](const char*, size_t) { return false; }) == rb::FetchEnd::SinkFailed && bytes == 8);
+    rb::Reply reply;
+    CHECK(http.send({}, reply) == rb::Net::Ok && reply.body == "answer" && bytes == 8);
 }
 
 TEST_MAIN

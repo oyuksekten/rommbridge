@@ -1,6 +1,10 @@
 #include "../core/source/library.hpp"
 #include "check.hpp"
 #include "layout.hpp"
+#include "look.hpp"
+
+#include <algorithm>
+#include <cmath>
 
 using namespace layout;
 using rb::Row;
@@ -348,6 +352,29 @@ TEST(thumb) {
     CHECK(top.y == 0 && top.height == 50 && end.y == 450);
     const Thumb many = scroll_thumb(9990, 10, 10000, 500);
     CHECK(many.height >= 24 && many.y + many.height <= 500);
+}
+
+namespace {
+double light(sb::gfx::Color color) {
+    const auto part = [&](int shift) {
+        const double value = (color.rgba >> shift & 255) / 255.0;
+        return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * part(24) + 0.7152 * part(16) + 0.0722 * part(8);
+}
+double contrast(sb::gfx::Color a, sb::gfx::Color b) {
+    return (std::max(light(a), light(b)) + 0.05) / (std::min(light(a), light(b)) + 0.05);
+}
+}  // namespace
+
+TEST(texts_can_be_read_on_every_background) {
+    for (const uint32_t tint : {0xFFFFFFu, 0xFF0000u, 0x00FF00u, 0x0000FFu, 0xFFFF00u, 0x00FFFFu, 0xFF00FFu})
+        for (int place = 0; place <= 1000; place += 100)
+            for (const sb::gfx::Color text : {sbui::theme::TEXT, sbui::theme::QUIET, sbui::theme::INFO, look::accent})
+                CHECK(contrast(text, look::ground(tint, place)) >= 4.5);
+    CHECK(look::ground(0, 0).rgba == sbui::theme::GROUND.rgba);
+    // The colour can be seen at the top, and goes away towards the bottom.
+    CHECK((look::ground(0xFF0000, 0).rgba >> 24) > 50 && (look::ground(0xFF0000, 1000).rgba >> 24) < 30);
 }
 
 TEST_MAIN

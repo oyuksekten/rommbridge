@@ -1,4 +1,5 @@
 // RomMBridge for PS3: starts the console's parts, reads the pad, shows App's View and runs App's threads.
+#include "counting_http.hpp"
 #include "covers.hpp"
 #include "disk.hpp"
 #include "files_ps3.hpp"
@@ -496,7 +497,12 @@ private:
         log_.step("start, next are the account and the queue:");
         app_ = std::make_unique<rb::App>(rb::Outside{
             .files = files_,
-            .http = [this, next = size_t{0}]() mutable { return rb::curl_http(rootsPath, &stopping_, &activities_.at(next++)); },
+            .http = [this, next = size_t{0}]() mutable -> std::unique_ptr<rb::Http> {
+                const size_t thread = next++;
+                auto http = rb::curl_http(rootsPath, &stopping_, &activities_.at(thread));
+                if (thread != static_cast<size_t>(rb::Worker::Downloads)) return http;
+                return std::make_unique<CountingHttp>(std::move(http), downloaded_);
+            },
             .seconds =
                 [] {
                     u64 seconds = 0, nanoseconds = 0;
@@ -649,6 +655,9 @@ private:
         log_.add("slowest small write in ms:", static_cast<long long>(atomic));
         log_.add("slowest flush in ms:", static_cast<long long>(flush));
         log_.add("slowest frame in ms:", slowestFrame_);
+        // Together these two say whether drawing slows a download down.
+        if (const uint32_t bytes = downloaded_.exchange(0); bytes > 0) log_.add("downloaded in this minute, KB:", bytes >> 10);
+        log_.add("frames drawn:", drawn_);
         if (drawn_ > 0) log_.add("average frame in ms:", allFrames_ / drawn_);  // of those that were drawn
         log_.add("free memory in KB:", free_kilobytes());
         slowestFrame_ = allFrames_ = drawn_ = 0;
@@ -699,6 +708,7 @@ private:
     Log& log_;
     std::array<rb::Activity, 3> activities_;  // in the order of rb::Worker
     RequestLog requests_{activities_};
+    std::atomic<uint32_t> downloaded_{0};  // bytes since the last report
     Screen screen_{log_};
     StartLogo logo_{screen_, log_};
     Ps3Files files_;

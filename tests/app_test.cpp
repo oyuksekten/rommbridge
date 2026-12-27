@@ -767,6 +767,42 @@ TEST(a_power_loss_before_the_queue_has_the_new_address) {
     }
 }
 
+// ---- What the menu and the tiles say about the server and the consoles
+
+TEST(whether_the_server_answers) {
+    using rb::Connection;
+    Ps3 ps3;
+    ps3.make();
+    CHECK(ps3.view().connection == Connection::Unknown);
+    ps3.settle();
+    CHECK(ps3.view().connection == Connection::Good);
+    ps3.show_all_consoles();
+    ps3.site.nets[origin] = rb::Net::Offline;
+    ps3.open_platform("Super Nintendo");
+    CHECK(ps3.view().connection == Connection::Lost);
+    // Another server that answers says nothing about this one.
+    type_new_server(ps3.press(Key::Back), "new.example.com").press(Key::Ok);
+    CHECK(ps3.view().title == "RomM server" && ps3.view().connection == Connection::Lost);
+    ps3.site.nets.clear();
+    ps3.press({Key::Back, Key::Left, Key::Up, Key::Up, Key::Right});
+    ps3.open_platform("PlayStation 3");
+    CHECK(ps3.view().connection == Connection::Good);
+    ps3.site.replies["/api/roms?"] = {502, "bad gateway"};
+    ps3.press(Key::Back).open_platform("Super Nintendo");
+    CHECK(ps3.view().connection == Connection::Lost);
+    ps3.site.replies.clear();
+    if (ps3.view().kind != Kind::Home) ps3.press(Key::Back);
+    ps3.open_platform("Super Nintendo");
+    CHECK(ps3.view().connection == Connection::Good);
+}
+
+TEST(programs_on_tiles) {
+    Ps3 ps3;
+    ps3.start().show_all_consoles();
+    for (const Tile& tile : ps3.view().tiles)
+        CHECK(tile.program == (tile.name == "Super Nintendo" ? "RetroArch" : ""));
+}
+
 // ---- The problem report
 
 TEST(the_problem_report) {

@@ -224,6 +224,13 @@ bool game_ending(std::string_view ending) {
     });
 }
 
+std::string_view played_with(std::string_view slug) {
+    if (slug == "nds") return "SalsaDS";
+    for (const Row& row : rows)
+        if (!row.archives.empty() && has_word(row.slugs, slug)) return row.folder == ps3gbaGames ? "ps3gba" : "RetroArch";
+    return {};
+}
+
 std::string_view zip_endings(std::string_view slug) {
     const Row* row = row_for(slug, "zip");
     return row ? row->endings : std::string_view();
