@@ -5716,7 +5716,11 @@ private:
         std::vector<Rom> roms = roms_selected();
         std::erase_if(roms, [&](const Rom& rom) { return !std::ranges::contains(selected_, true, [&](const Game& game) { return game.rom.id == rom.id && game.is_here(); }); });
         const size_t ticked = selected_.size(), leftOut = ticked - roms.size();
-        look_for_play(Screen::Games, [this, roms = std::move(roms), origin = account_now().origin] { return plan_removals(roms, origin); },
+        look_for_play(Screen::Games, [this, roms = std::move(roms), origin = account_now().origin] {
+                          std::vector<NamedRemoval> found = plan_removals(roms, origin);
+                          count_files_once(found);
+                          return found;
+                      },
                       [this, ticked, leftOut](Screen at, const std::vector<NamedRemoval>& found) {
                           if (ticked == 1 && found.size() == 1) return ask_to_delete_one(at, found[0], false);
                           DeleteQuestion question = question_for(found, leftOut, drive());
@@ -5812,6 +5816,16 @@ private:
             }
             if (queueGame_ && queueGame_->origin == origin) tell(queueGame_->game);
             if (looked.free) freeBytes_ = *looked.free;
+            // RomM can have the same file twice. Then the mark of the other game is wrong.
+            const auto alike = [&](const Game& game) {
+                return game.is_here() && std::ranges::any_of(heard, [&](const DeletedGame& one) {
+                           const auto rom = looked.games.find(one.rom);
+                           return !one.gone.empty() && one.rom != game.rom.id && rom != looked.games.end() && same_game(key_of(rom->second.rom), key_of(game.rom));
+                       });
+            };
+            bool again = std::ranges::any_of(selected_, alike);
+            games_.each([&](const Game& game) { again = again || alike(game); });
+            if (here && again) later([this] { look_at_games_again(false); });
         }
         const std::lock_guard<Lock> guard(lock_);
         if (!records_saved()) {

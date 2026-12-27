@@ -24,6 +24,8 @@ DeleteQuestion question_for(const NamedRemoval&, bool gone, std::string_view dri
 DeleteQuestion question_for(const std::vector<NamedRemoval>&, size_t leftOut, std::string_view drive);
 // The same for one that can't be deleted.
 DeleteQuestion why_it_stays(const NamedRemoval&, std::string_view drive);
+// Two games of the server can have the same file here. It goes, and counts, only with the first of them.
+void count_files_once(std::vector<NamedRemoval>&);
 // Those that can be deleted.
 std::vector<NamedRemoval> that_go(std::vector<NamedRemoval>);
 

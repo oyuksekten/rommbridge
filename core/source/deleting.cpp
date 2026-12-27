@@ -3,10 +3,12 @@
 #ifdef RB_PSP
 #include "app_text.hpp"
 #include "making_room.hpp"
+#include "place_names.hpp"
 #include "psp_text.hpp"
 #include "rb/console.hpp"
 
 #include <algorithm>
+#include <set>
 
 namespace rb {
 namespace {
@@ -50,6 +52,20 @@ DeleteQuestion why_it_stays(const NamedRemoval& one, std::string_view drive) {
     return question;
 }
 
+void count_files_once(std::vector<NamedRemoval>& games) {
+    std::set<std::string> seen;
+    for (NamedRemoval& one : games) {
+        Removal& removal = one.removal;
+        if (removal.stays != Stays::No) continue;
+        std::erase_if(removal.game.parts, [&](const Deletion& part) {
+            if (seen.insert(name_key(part.path)).second) return false;
+            removal.bytes -= part.bytes;
+            return true;
+        });
+        if (removal.game.parts.empty()) removal.stays = Stays::SameFile;
+    }
+}
+
 std::vector<NamedRemoval> that_go(std::vector<NamedRemoval> games) {
     std::erase_if(games, [](const NamedRemoval& one) { return one.removal.stays != Stays::No; });
     return games;
@@ -60,11 +76,14 @@ DeleteQuestion question_for(const std::vector<NamedRemoval>& games, size_t leftO
     std::vector<std::string> names;
     std::vector<Row> stay;
     uint64_t bytes = 0;
-    bool psp = false, retro = false, files = false;
+    bool psp = false, retro = false, files = false;  // files: the list says more than the message
     for (const NamedRemoval& one : games) {
         const auto& [rom, removal] = one;
         if (removal.stays == Stays::NotHere) {
             ++leftOut;
+        } else if (removal.stays == Stays::SameFile) {
+            question.rows.push_back({.text = rom.name, .detail = stays_note(removal.stays)});
+            files = true;
         } else if (removal.stays != Stays::No) {
             stay.push_back({.text = rom.name, .detail = stays_note(removal.stays)});
             if (!removal.file.empty() && !is_named_like(rom, removal.file)) stay.push_back({.text = removal.file});

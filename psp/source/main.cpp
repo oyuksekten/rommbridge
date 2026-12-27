@@ -269,7 +269,7 @@ private:
         mbedtls_x509_crt_free(&certificates);
         log_.add("certificates read in ms:", now() - start);
         if (!read) return file_problem("assets/roots.pem");
-        if (getentropy(random_.data(), random_.size()) != 0) return "The PSP gave no random numbers. Start " + std::string(appName) + " again.";
+        if (getentropy(random_.data(), random_.size()) != 0) return random_problem();
         if (!decoder_.ready()) return no_room();
         return {};
     }

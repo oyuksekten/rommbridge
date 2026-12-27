@@ -179,6 +179,7 @@ std::string stays_text(Stays why, const std::string& file, std::string_view driv
         case Stays::Ticked: return "It stays, because it is ticked to make room for a download.";
         case Stays::OtherSize: return "It stays, because " + (file.empty() ? "its file" : file) + " may be something else: it doesn't match RomM's file.";
         case Stays::OtherName: return "It stays, because " + (file.empty() ? "its file" : file) + " has another name than RomM's file. It may be your own version.";
+        case Stays::SameFile: return "Its file is that of another game.";
         case Stays::OtherFiles: return "It stays, because its folder holds other files too.";
         case Stays::OtherFolder: return "It stays, because RomMBridge deletes nothing in its folder.";
         case Stays::Changed: return about_drive("It stays, because it has changed on the memory stick.", drive);
@@ -195,6 +196,7 @@ std::string stays_note(Stays why) {
         case Stays::Ticked: return "ticked to make room";
         case Stays::OtherSize: return "doesn't match RomM's";
         case Stays::OtherName: return "a file with another name";
+        case Stays::SameFile: return "the same file as another";
         case Stays::OtherFiles: return "other files in its folder";
         case Stays::OtherFolder: return "not in this folder";
         case Stays::Changed: return "it has changed";

@@ -59,6 +59,11 @@ TEST(models_that_can_not_run_it) {
     for (const int model : {1, 2, 3, modelGo, 6, 8, -1}) CHECK(model_problem(model).empty());
 }
 
+// Starting the app again wouldn't help.
+TEST(without_random_numbers_it_names_the_firmware) {
+    CHECK(random_problem().find("needs the custom firmware ARK") != std::string::npos && random_problem().find("again") == std::string::npos);
+}
+
 TEST(notices_fit_the_psp) {
     using Trouble = Joiner::Trouble;
     CHECK(wifi_notice(Trouble::None).empty());

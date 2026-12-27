@@ -4,6 +4,7 @@
 #include "app_tools_psp.hpp"
 #include "ending.hpp"
 #include "layout.hpp"
+#include "notices.hpp"
 #include "pictures.hpp"
 #include "rb/name.hpp"
 
@@ -565,6 +566,8 @@ inline std::vector<Shot> all_shots() {
         shots.push_back({"play-failed", end, {.wifi = {}}, {}});
         end.message = startHangs;
         shots.push_back({"play-hangs", end, {.wifi = {}}, {}});
+        end.message = random_problem();
+        shots.push_back({"start-without-ark", end, {.wifi = {}}, {}});
     }
 
     // ---- Play with

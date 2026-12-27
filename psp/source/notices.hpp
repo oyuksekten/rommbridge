@@ -18,6 +18,10 @@ inline std::string model_problem(int model) {
     if (model == modelStreet) return "This PSP has no Wi-Fi, and " + name + " needs it to reach your server.";
     return {};
 }
+// Only the custom firmware can give them.
+inline std::string random_problem() {
+    return "This PSP gives no random numbers for a safe connection. " + std::string(rb::appName) + " needs the custom firmware ARK for that.";
+}
 inline std::string file_problem(const std::string& file) {
     return std::string(rb::appName) + " can't read its file " + file + ". Copy the folder ROMMBRIDGE to the PSP again.";
 }

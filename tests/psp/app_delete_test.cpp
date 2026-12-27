@@ -534,6 +534,31 @@ TEST(the_question_shows_the_files) {
     CHECK(!psp.holds(iso + "A001.iso") && !psp.holds(iso + "Cat/a001.iso") && !psp.holds(iso + "A002.iso"));
 }
 
+// RomM can have a game twice.
+TEST(two_games_with_the_same_file) {
+    Owner psp;
+    psp.site.games[5].files[0].name = psp.site.games[5].fsName = "A001.iso";
+    psp.site.games[5].files[0].size = 40'000;
+    psp.serve();
+    psp.start();
+    psp.open_library();
+    CHECK((psp.marked() == Strings{"A001", "A002", "A003", "A004", "A005"}));
+    psp.select({"A001", "A002", "A005"}).press(Key::Downloads).go_to(button).press(Key::Ok);
+    CHECK(psp.view().title == "Delete 2 games?" && psp.view().detail == "frees 78 KB");
+    CHECK((psp.names_in_question() == Strings{"A001: 39 KB", "A002: 39 KB", "A005: the same file as another"}));
+    psp.answer_delete();
+    psp.download();
+    CHECK(!psp.view().asks && psp.view().message == "Deleted 2 games, 78 KB is free again");
+    CHECK((psp.marked() == Strings{"A003", "A004"}));
+    // Also after one was deleted from its page.
+    psp.put(iso + "A001.iso", an_iso("", 40'000));
+    psp.start();
+    psp.open("A005").press_delete().answer_delete();
+    psp.download();
+    psp.press(Key::Back);
+    CHECK((psp.marked() == Strings{"A003", "A004"}));
+}
+
 // ---- From Downloads
 
 TEST(a_finished_download_from_its_options) {

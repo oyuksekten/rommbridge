@@ -158,6 +158,7 @@ enum class Stays {
     Ticked,       // the queue may delete it to make room
     OtherSize,    // it isn't known to be RomM's or a download of this app
     OtherName,    // the same, but only its name says so: a changed copy often keeps the disc id and the size
+    SameFile,     // it goes with another game, because RomM has its file twice
     OtherFiles,   // its folder holds something else too
     OtherFolder,  // nothing is deleted in the folder that it is in
     Changed,      // since the player was asked
