@@ -227,6 +227,7 @@ struct GamePage {
     std::vector<GameRow> rows = {};  // one for each row of the page
     std::string note = {};           // its message, when it has no other
     bool moved = false;              // the player has moved the cursor since it was opened
+    std::optional<uint64_t> otherAction = {};  // only on a PSP: when another action came under the cursor by itself
 };
 // Only on a PS3: what was open under Home when a game's page was opened from Downloads. It comes back when that page closes, or
 // when the player goes to Home.
@@ -4348,6 +4349,9 @@ private:
         if (underGame_ && key == Key::Ok && at_row(shown) && shown.rows[page(shown.screen).cursor].kind == GameRow::Queued)
             if (const Item* queued = queued_game(shown)) return show_download(queued->id);
         if (is_busy(shown.screen)) return;
+#ifdef RB_PSP
+        if (key == Key::Ok && too_soon(shown)) return;
+#endif
         if (key == Key::Downloads) return press_button(shown, *button(shown));
         if (!at_row(shown) || (key != Key::Ok && key != Key::Select)) return;
         const GameRow row = shown.rows[page(shown.screen).cursor];
@@ -5463,8 +5467,14 @@ private:
         game.hereElsewhere = found ? is_elsewhere(*found, place(game.rom, folders_)) : plan.otherEnding.contains(game.rom.id);
     }
 
+    // A press that was meant for what was under the cursor until a moment ago does nothing.
+    bool too_soon(const GamePage& shown) const {
+        const uint64_t now = seconds_();
+        return shown.otherAction && now >= *shown.otherAction && now - *shown.otherAction < 2;
+    }
     void move_in_game(Screen screen, Key key) {
         game_page_of(screen).moved = true;
+        game_page_of(screen).otherAction.reset();
         move_on_game_page(page(screen), key);
     }
     RowRange shown_of_game(Screen screen) const {
@@ -5482,6 +5492,7 @@ private:
                   deleting_.has(shown.game.rom.id, origin_of_page(shown)), rows, gameRows);
         Page& on = page(shown.screen);
         const KeptCursor kept = keep_cursor(shown.rows, on.cursor, shown.moved, gameRows);
+        if (kept.other) shown.otherAction = seconds_();
         shown.rows = std::move(gameRows);
         shown.note = own ? missing_text(queueGame_->says, queueGame_->origin) : "";
         on.cursor = kept.row;

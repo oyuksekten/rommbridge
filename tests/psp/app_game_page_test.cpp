@@ -1,4 +1,4 @@
-// The buttons of a game's page in the app: the arrows, the footer, and many files.
+// The buttons of a game's page in the app: the arrows, the footer, and a page whose buttons change while it is open.
 #include "app_tools_psp.hpp"
 
 namespace {
@@ -17,6 +17,12 @@ struct Player : Psp {
     }
     bool on_page() const { return view().kind == Kind::Game && view().title == "Alpha"; }
     std::string ok() const { return label(view(), Key::Ok); }
+    // Until the page shows it, and no longer.
+    void downloads_end() {
+        app->work(Worker::Downloads);
+        pass(1);
+    }
+    bool has_row(const std::string& text) const { return std::ranges::contains(view().rows, text, &Row::text); }
 };
 
 }  // namespace
@@ -52,6 +58,51 @@ TEST(the_tiles_from_the_library) {
     CHECK(psp.on_page() && psp.row_at_cursor() == "Delete");
     psp.press(Key::Previous);
     CHECK(psp.row_at_cursor() == "Play");
+}
+
+// The player was about to open Downloads.
+TEST(a_press_just_after_a_download_has_ended_does_not_play) {
+    Player psp;
+    psp.start();
+    psp.download_one("Alpha").press(Key::Ok).go_to("Game page").press(Key::Ok);
+    CHECK(psp.on_page() && psp.ok() == "Open Downloads");
+    psp.downloads_end();
+    CHECK(psp.on_page() && psp.row_at_cursor() == "Play");
+    psp.press(Key::Ok);
+    CHECK(!psp.app->take_start() && psp.view().message.empty() && psp.row_at_cursor() == "Play");
+    psp.pass(2).press(Key::Ok);
+    CHECK(psp.app->take_start());
+}
+
+// It was deleted with this app, or it was gone already when the player wanted that.
+TEST(a_press_just_after_the_game_is_gone_does_not_download) {
+    for (const bool there : {true, false}) {
+        Player psp;
+        psp.on_alpha();
+        if (!there) psp.files.files.erase(iso);
+        psp.go_to("Delete").press(Key::Ok);
+        if (there) {
+            psp.press({Key::Right, Key::Ok});
+            CHECK(psp.has_row("Being deleted from this PSP") && psp.ok().empty());
+            psp.downloads_end();
+        }
+        CHECK(psp.on_page() && psp.row_at_cursor() == "Download" && !psp.app->take_start());
+        const std::string message = psp.view().message;
+        psp.press(Key::Ok);
+        CHECK(psp.on_page() && psp.row_at_cursor() == "Download" && psp.view().message == message);
+        psp.pass(2).press(Key::Ok);
+        CHECK(psp.view().title == "Downloads");
+    }
+}
+
+// An arrow shows that the player has seen it.
+TEST(after_an_arrow_a_press_counts_at_once) {
+    Player psp;
+    psp.start();
+    psp.download_one("Alpha").press(Key::Ok).go_to("Game page").press(Key::Ok);
+    psp.downloads_end();
+    psp.press({Key::Down, Key::Up, Key::Ok});
+    CHECK(psp.app->take_start());
 }
 
 TEST(many_files_scroll) {
