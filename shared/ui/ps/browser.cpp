@@ -169,6 +169,82 @@ void Browser::favorites(int index) {
     browse(q);
 }
 
+void Browser::transfers(const char* action) {
+    if (!storage_.transfer) return;
+    auto previous = progress_;
+    if (!storage_.transfer(storage_.context, origin_.host, local_.revision, action, progress_)) {
+        panel_.message = "Transfer service unavailable. Press Circle to go back.";
+        return;
+    }
+    if (!monitor_) {
+        monitor_ = true;
+        lastProgress_ = 0;
+        reviewIndex_ = std::max(0, panel_.first + panel_.cursor);
+        previous = {};
+    }
+    panel_ = blankPanel;
+    panel_.kind = Kind::Card;
+    panel_.title = "Transfers";
+    panel_.who = home_.who;
+    panel_.hint(Key::Back, "Back");
+    const std::string_view state = progress_.state;
+    const bool active = state == "RUNNING" || state == "PAUSED";
+    FileRow status;
+    status.text = "Queue status";
+    status.detail = progress_.state.c_str();
+    panel_.rows.add(status);
+    if (progress_.total) {
+        FileRow file, amount, speed;
+        file.text = "File";
+        file.detail.format("%d of %d", progress_.file, progress_.count);
+        panel_.rows.add(file);
+        Label<40> sent, total;
+        size_text(sent, progress_.bytes);
+        size_text(total, progress_.total);
+        amount.text = "Received";
+        amount.detail.format("%s of %s", sent.c_str(), total.c_str());
+        panel_.rows.add(amount);
+        panel_.percent = int(100.0 * double(progress_.bytes) / double(progress_.total));
+        if (state == "RUNNING" && lastProgress_ && progressTime_ > lastProgress_ &&
+            progress_.bytes > previous.bytes && std::string_view(previous.state) == "RUNNING") {
+            const auto rate = (progress_.bytes - previous.bytes) / (progressTime_ - lastProgress_);
+            if (rate) {
+                size_text(sent, rate);
+                speed.text = "Speed and estimated time left";
+                const auto seconds = (progress_.total - progress_.bytes) / rate;
+                speed.detail.format("%s/s   /   %llu min %llu s", sent.c_str(),
+                    static_cast<unsigned long long>(seconds / 60), static_cast<unsigned long long>(seconds % 60));
+                panel_.rows.add(speed);
+            }
+        }
+    }
+    lastProgress_ = progressTime_;
+    if (active) {
+        panel_.hint(Key::Ok, state == "RUNNING" ? "Pause" : progress_.bytes ? "Resume" : "Start");
+        panel_.hint(Key::Select, "Cancel transfer");
+        panel_.message = "The PC service keeps working when you leave this screen.";
+    } else if (state == "DONE") {
+        panel_.message = "Transfer complete. No installation requested.";
+        if (!local_.pending.empty()) panel_.hint(Key::Ok, "Prepare saved queue");
+    } else if (local_.pending.empty()) panel_.message = "Check files and save your queue first.";
+    else {
+        panel_.hint(Key::Ok, "Prepare saved queue");
+        panel_.message.format("Prepare the saved queue (%d files). Press Cross again to start.", local_.pending.size());
+    }
+}
+
+void Browser::transferKey(Button key) {
+    if (key == Button::Circle || key == Button::Options) {
+        monitor_ = false;
+        return review(reviewIndex_);
+    }
+    const std::string_view state = progress_.state;
+    if (state == "RUNNING" || state == "PAUSED") {
+        if (key == Button::Square) return transfers("CANCEL");
+        if (key == Button::Cross) return transfers(state == "RUNNING" ? "PAUSE" : "RESUME");
+    } else if (key == Button::Cross && !local_.pending.empty()) transfers("PREPARE");
+}
+
 void Browser::savePending() {
     LocalLists next = local_;
     next.pending = {};
@@ -309,6 +385,7 @@ void Browser::review(int index) {
         panel_.hint(Key::Ok, "Check files");
     }
     if (panel_.total > 8) panel_.hint(Key::Next, "Page");
+    if (durable_ && storage_.transfer) panel_.hint(Key::ChangeView, "Transfers");
     if (durable_) panel_.hint(Key::Search, panel_.total ? "Save queue" : "Clear saved queue");
 }
 
@@ -318,6 +395,7 @@ void Browser::reviewKey(Button key) {
         mark();
         return;
     }
+    if (durable_ && key == Button::View) return transfers("STATUS");
     if (durable_ && key == Button::Triangle) return savePending();
     if (!panel_.total) return;
     if (key == Button::Cross) {
@@ -378,6 +456,11 @@ void Browser::files(int first) {
 }
 
 bool Browser::tick(uint64_t now) {
+    if (monitor_ && now != progressTime_) {
+        progressTime_ = now;
+        transfers("STATUS");
+        return true;
+    }
     if (!active_ || panel_.kind != Kind::Pairing) return false;
     if (now >= expires_) {
         expired_ = true;
@@ -628,6 +711,7 @@ void Browser::press(Button button) {
         }
         return;
     }
+    if (monitor_) return transferKey(button);
     if (panel_.kind == Kind::Card) return settingsKey(button);
     if (panel_.kind == Kind::Downloads) return reviewKey(button);
     if (confirm_) {

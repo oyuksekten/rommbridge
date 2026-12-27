@@ -16,7 +16,7 @@ class RemotePreferences {
     const int profile_ = current();
     preview::ServerAddress saved_{};
     const char* message_ = nullptr;
-    bool request(std::string_view command, LocalLists* read = nullptr) {
+    bool request(std::string_view command, LocalLists* read = nullptr, Progress* progress = nullptr) {
         using namespace rb::host;
         message_ = "Active user changed. Reopen RomMBridge.";
         if (profile_ <= 0 || current() != profile_) return false;
@@ -33,7 +33,29 @@ class RemotePreferences {
         auto response = client.get(buffer);
         if (response.empty()) return false;
         message_ = "Settings request failed.";
-        if (read) {
+        if (progress) {
+            if (!response.starts_with("RB3 ")) return false;
+            response.remove_prefix(4);
+            const auto at = response.find(' ');
+            if (!at || at >= sizeof progress->state.value) return false;
+            Progress next{};
+            std::memcpy(next.state.value, response.data(), at);
+            response.remove_prefix(at + 1);
+            auto number = [&](auto& n, bool last = false) {
+                const auto end = response.data() + response.size();
+                const auto parsed = std::from_chars(response.data(), end, n);
+                if (parsed.ec != std::errc{}) return false;
+                if (last) return parsed.ptr == end;
+                if (parsed.ptr == end || *parsed.ptr != ' ') return false;
+                response.remove_prefix(size_t(parsed.ptr - response.data()) + 1);
+                return true;
+            };
+            if (!number(next.file) || !number(next.count) || !number(next.bytes) || !number(next.total, true) ||
+                next.file < 0 || next.count < next.file || next.count > 64 || next.bytes > next.total) return false;
+            *progress = next;
+        } else if (command.starts_with("RB3 ")) {
+            if (response != "RB3 OK") return false;
+        } else if (read) {
             if (!response.starts_with("RB2 LISTS ") || !rb::host::decode(response.substr(10), *read)) return false;
         } else if (command.starts_with("RB2 SET ")) {
             if (response != "RB2 OK") return false;
@@ -62,6 +84,18 @@ public:
                     !prefs.request(std::string("RB2 SET ") + host + " " + rb::host::encode(data))) return false;
                 ++data.revision;
                 return true;
+            },
+            [](void* context, const char* host, uint64_t version, const char* action, Progress& progress) {
+                auto& prefs = *static_cast<RemotePreferences*>(context);
+                if (std::string_view(host) != prefs.saved_.host) return false;
+                const auto prefix = std::string("RB3 ") + host + " ";
+                if (std::string_view(action) != "STATUS") {
+                    auto request = prefix + action;
+                    if (std::string_view(action) == "PREPARE")
+                        request += " " + std::to_string(version);
+                    if (!prefs.request(request)) return false;
+                }
+                return prefs.request(prefix + "STATUS", nullptr, &progress);
             }};
     }
     const preview::ServerAddress& saved() const { return saved_; }

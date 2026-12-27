@@ -2,6 +2,10 @@
 // working directory. A client cannot name another profile, path or URL.
 #include "channel.hpp"
 #include "lists_db.hpp"
+#include "transfers.hpp"
+#ifdef RB_TV_TEST_SOURCE
+#include "tv_fixture_source.hpp"
+#endif
 #include "shared/ui/ps/address_store.hpp"
 #include <charconv>
 #include <csignal>
@@ -55,6 +59,11 @@ int main(int argc, char** argv) {
     rb::tv::AddressStore store(".", profile);
     ListDatabase db;
     const bool available = db.open(profile);
+    Transfers transfers;
+    Transfers::Resolve resolve;
+#ifdef RB_TV_TEST_SOURCE
+    resolve = fixture_source;
+#endif
     std::puts("ready");
     std::fflush(stdout);
     while (!done) {
@@ -71,7 +80,30 @@ int main(int argc, char** argv) {
             continue;
         }
         packet.remove_prefix(prefix.size());
-        if (packet.starts_with("RB2 ")) {
+        if (packet.starts_with("RB3 ")) {
+            packet.remove_prefix(4);
+            const std::string host = store.saved().host;
+            if (!resolve || !available || !store.readable() || host.empty() ||
+                !packet.starts_with(host + " ")) {
+                client.put("RB3 ERROR");
+                continue;
+            }
+            packet.remove_prefix(host.size() + 1);
+            if (packet == "STATUS" && !transfers.busy() && transfers.control(host, packet) == "RB3 ERROR")
+                client.put("RB3 IDLE 0 0 0 0");
+            else if (packet.starts_with("PREPARE ")) {
+                const auto snapshot = db.request(host.c_str(), "RB2 GET " + host);
+                rb::tv::LocalLists batch;
+                const bool ok = snapshot.starts_with("RB2 LISTS ") &&
+                    decode(std::string_view(snapshot).substr(10), batch) &&
+                    packet == "PREPARE " + std::to_string(batch.revision) &&
+                    transfers.prepare(host, batch, resolve);
+                client.put(ok ? "RB3 OK" : "RB3 ERROR");
+            } else client.put(transfers.control(host, packet));
+        } else if (transfers.busy() && (packet.starts_with("RB2 SET ") ||
+                   packet.starts_with("RB1 PUT ") || packet == "RB1 FORGET")) {
+            client.put("RB3 BUSY");
+        } else if (packet.starts_with("RB2 ")) {
             if (!available || !store.readable() || !*store.saved().host) client.put("RB2 ERROR");
             else client.put(db.request(store.saved().host, packet));
         } else client.put(handle(store, packet));

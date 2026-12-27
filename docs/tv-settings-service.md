@@ -19,9 +19,9 @@ write as the standalone build.
 Use the offline Linux host test image and mounts used by
 `tests/ps_sdl_library.sh`. Run `tests/ps_sdl_frames.sh` first to prepare the
 SDL library and fonts under `/out`. Then run `bash /work/tests/tv_service.sh`.
-The harness compiles with ASan and UBSan and uses disposable directories.
+The harness compiles with ASan and UBSan and uses temporary directories.
 Each UI command starts a fresh SDL App with simulated controller actions
-and a synthetic version result. It never contacts RomM.
+and a synthetic version result. Transfers use the local fake RomM server.
 
 A launcher starts `service PROFILE` in a dedicated directory owned by the
 current user with mode 0700. PROFILE is a positive decimal user ID. The
@@ -71,10 +71,37 @@ without replacing another UI's changes. Restart the UI to reload if a
 response is lost. An idle sender has 300 ms to supply its packet. A caller
 waits up to two seconds for a disk commit.
 
+## Background transfer test
+
+The Linux worker consumes a snapshot of the saved queue. The normal build
+has no source provider and rejects transfer requests. Only the offline test
+build defines `RB_TV_TEST_SOURCE`. Its provider is restricted to two generated
+files at the loopback HTTPS fixture. No device credential crosses the local
+socket. There is no installation step.
+
+From Selected packages, L3 opens Transfers. Cross prepares the saved queue
+and a second Cross starts it. Cross then toggles pause and resume. Square
+cancels the batch. Circle returns to the selection without stopping the
+worker. The display polls for file count, byte count and progress once a
+second and estimates speed and remaining time from successive samples.
+
+After the profile prefix, requests use `RB3 host` followed by `PREPARE revision`,
+`STATUS`, `PAUSE`, `RESUME` or `CANCEL`. While a batch is active the service
+rejects changes to the saved lists or address. It checks each source size,
+pins the HTTP version tag and retrieves ranges of up to 1 MiB. A pause takes
+effect at a range boundary. A complete, synced file is linked into its own
+private batch directory as a numeric .bin without replacing existing files.
+On cancellation the partial file is removed. Earlier completed files stay.
+
+Tests start and close independent UI processes and check every generated
+byte. The queue survives a service restart. In-flight byte offsets do not.
+An abrupt service kill can leave an unpublished .part file. There is no
+automatic retry, cleanup of prior batches or live-server transfer provider.
+
 ## Console boundary
 
 This proves process separation on Linux. It does not give a PS5 application
 permission to write, establish a supported service lifetime on the console,
 or provide authenticated console IPC. Those need independent verification
 before enabling a console backend. Pairing stays in the UI session. The
-service has no download or installation commands.
+console build does not include the Linux worker.

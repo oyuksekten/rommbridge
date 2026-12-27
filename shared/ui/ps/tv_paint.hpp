@@ -102,6 +102,8 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
         ui.round(0, 126, 396, 63, 9, ui.raised);
         const char* section = view.kind == Kind::Game ? "Game details" : view.kind == Kind::Library ? "Library" :
                               view.kind == Kind::Downloads ? "Selection" : view.kind == Kind::Card ? "Settings" : "Home";
+        if constexpr (requires { view.percent; })
+            if (view.kind == Kind::Card && std::string_view(view.title) == "Transfers") section = "Transfers";
         ui.text(72, 136, section, ui.normal, white, ui.raised);
         line(72, 892, 315, view.who, ui.small, quiet, side);
         if constexpr (requires { view.selected; }) {
@@ -145,6 +147,14 @@ void draw_library(Canvas& canvas, const View& view, const Controller& pad) {
                 line(x + 38, 377, w - 76, tile.detail, ui.small, white, bg);
             }
         } else if (view.kind == Kind::Card) {
+            if constexpr (requires { view.percent; }) {
+                if (view.percent >= 0) {
+                    ui.round(ui.left, 603, ui.width - 150, 16, 8, ui.raised);
+                    const int filled = (ui.width - 150) * view.percent / 100;
+                    if (filled) canvas.fill(ui.left, 603, filled, 16, mint);
+                    ui.end(ui.right, 590, ui.format("%d%%", view.percent), ui.small, mint);
+                }
+            }
             for (int i = 0; i < int(view.rows.size()); ++i) {
                 const auto& row = view.rows[i];
                 const int y = 152 + i * 105;

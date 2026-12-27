@@ -9,7 +9,8 @@ int main(int argc, char** argv) {
     auto status = [&] { return std::string_view(app.preferences.status()); };
     assert(!app.screens.can_pair() && !app.screens.checking());
     assert(saved() == app.screens.server().host);
-    if (action == "queue" || action == "restore" || action == "clear") {
+    if (action == "queue" || action == "restore" || action == "clear" ||
+        action == "prepare" || action == "resume" || action == "paused" || action == "complete") {
         assert(saved() == expected);
         app.screens.press(Key::Cross);
         app.screens.press(Key::Options);
@@ -72,6 +73,32 @@ int main(int argc, char** argv) {
             app.dispatch(Key::Triangle);
             assert(std::string_view(view.message).starts_with("Queue saved"));
         } else {
+            if (action == "prepare" || action == "resume" || action == "paused" || action == "complete") {
+                assert(view.selected == 2);
+                app.dispatch(Key::Options);
+                app.dispatch(Key::View);
+                assert(view.kind == Kind::Card && std::string_view(view.title) == "Transfers");
+                if (action == "paused" || action == "complete") {
+                    static uint32_t pixels[width * height];
+                    Canvas<Surface> canvas{{pixels, width}};
+                    rb::tv::draw_library(canvas, view, browser);
+                    const char* path = action == "paused" ? "/out/browser/library-paused.rgba" : "/out/browser/library-done.rgba";
+                    auto* file = std::fopen(path, "wb");
+                    assert(file && std::fwrite(pixels, sizeof pixels, 1, file) == 1);
+                    assert(!std::fclose(file));
+                }
+                if (action == "paused") {
+                    assert(view.percent > 0 && view.percent < 100);
+                } else if (action == "complete") {
+                    assert(view.percent == 100 && std::string_view(view.rows[0].detail) == "DONE");
+                } else {
+                    app.dispatch(Key::Cross);
+                    if (action == "prepare") assert(std::string_view(view.rows[0].detail) == "PAUSED");
+                }
+                app.dispatch(Key::Circle);
+                assert(view.kind == Kind::Downloads && view.total == 2);
+                return 0;
+            }
             assert(view.selected == 1 && view.favorites == 1);
             app.dispatch(Key::Options);
             assert(std::string_view(view.rows[0].detail).find("File 800") != std::string::npos);

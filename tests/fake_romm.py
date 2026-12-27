@@ -476,6 +476,9 @@ def api(answer, *parts):
     request = answer.request
     tv = request.server.name == "tv"
     roms = ROMS + TV_ROMS if tv else ROMS
+    if tv and os.environ.get("RB_TV_SMALL_FILES") == "1":
+        roms = [a_rom(400, "Fixture", "base.pkg", [
+            a_file(800, "base.pkg", 3145759), a_file(801, "extra.pkg", 4097)], platform=(44, "ps4"))]
     address = urlsplit("/".join(parts))
     query = {name: values[-1] for name, values in parse_qs(address.query).items()}
     path = tuple(unquote(part) for part in address.path.split("/"))

@@ -54,10 +54,16 @@ struct LocalLists {
     Lines<SavedPackage, 64> pending;
     uint64_t revision = 0;
 };
+struct Progress {
+    Label<24> state;
+    int file = 0, count = 0;
+    uint64_t bytes = 0, total = 0;
+};
 struct ListStorage {
     void* context = nullptr;
     bool (*read)(void*, const char*, LocalLists&) = nullptr;
     bool (*write)(void*, const char*, LocalLists&) = nullptr;
+    bool (*transfer)(void*, const char*, uint64_t, const char*, Progress&) = nullptr;
 };
 enum class FileState { Unchecked, Available, Changed, Retry };
 struct Choice {
@@ -99,6 +105,7 @@ struct Panel {
     const char* sortName(int index) const { return orders[index].label; }
     bool grid = false;
     int selected = 0;
+    int percent = -1;
     enum class HomeRow { Consoles, Recent, Selection, Favorites };
     int favorites = 0;
     bool favorite = false, favoritesPage = false, durable = false;
@@ -211,6 +218,12 @@ private:
     void restoreLists();
     bool saveLists(LocalLists&);
     void savePending();
+    bool monitor_ = false;
+    int reviewIndex_ = 0;
+    Progress progress_{};
+    uint64_t lastProgress_ = 0, progressTime_ = 0;
+    void transfers(const char* action);
+    void transferKey(preview::Key);
     ListStorage storage_{};
     LocalLists local_{};
     preview::ServerAddress origin_{};
