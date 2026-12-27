@@ -103,7 +103,8 @@ struct SpaceBar {
     bool enough = false;
     bool operator==(const SpaceBar&) const = default;
 };
-// All there is to draw. It holds only what fits on the screen, and never the token or the device code.
+// All there is to draw. It holds only what fits on the screen, and never the token or the device code. Only a game's page on a PSP can
+// have more rows: the shell draws those around the cursor that fit.
 struct View {
     Kind kind = Kind::Rows;
     std::vector<MenuItem> menu;  // empty: no menu, and the page has the whole width

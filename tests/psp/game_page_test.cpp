@@ -1,4 +1,4 @@
-// A game's page: what it offers in each state, how the cursor moves on it, and which part of it is on the screen.
+// A game's page: what it offers in each state, and how the cursor moves on it.
 #include "../../core/source/game_page.hpp"
 #include "../check.hpp"
 
@@ -19,7 +19,7 @@ namespace {
 constexpr uint64_t MB = 1 << 20;
 
 rb::RomFile rom_file(int id, const std::string& name, uint64_t size) {
-    rb::RomFile file;
+    rb::RomFile file{};
     file.id = id;
     file.name = name;
     file.size = size;
@@ -77,12 +77,8 @@ struct Shown {
 
 Row button() { return {.text = "Play", .kind = RowKind::Button}; }
 Row tile() { return {.text = "Get again", .kind = RowKind::Tile}; }
-Row fact(const std::string& text = "Goes to ISO") { return {.text = text, .kind = RowKind::Fact}; }
+Row fact() { return {.text = "Goes to ISO", .kind = RowKind::Fact}; }
 Row file() { return {.text = "Alpha.iso", .detail = "1 KB"}; }
-std::vector<Row> with_files(std::vector<Row> rows, int files) {
-    for (int i = 0; i < files; ++i) rows.push_back(file());
-    return rows;
-}
 
 }  // namespace
 
@@ -125,8 +121,6 @@ TEST(only_its_zip_is_here) {
     CHECK(one.list().buttons() == "=Play#Download#Delete");
     CHECK((one.facts() == Strings{"Its zip is on this PSP", "It has another size than RomM's", "9 MB, less than a minute to download",
                                   "Unpacked into ROMs / snes", "Play opens it in RetroArch", "SNES games can run slowly on a PSP."}));
-    // All of it is on the screen at once.
-    CHECK(rb::shown_on_game_page(one.rows, 0, "").count == one.rows.size());
     one.plays = false;
     CHECK(one.list().buttons() == "=Download#Delete");
     one.offered = false;
@@ -202,48 +196,6 @@ TEST(the_cursor_when_the_rows_change) {
     const Rows files = {{GameRow::Download}, {GameRow::Fact}, {GameRow::File, 7}, {GameRow::File, 8}};
     const Rows less = {{GameRow::Play}, {GameRow::Download}, {GameRow::Delete}, {GameRow::Fact}, {GameRow::File, 8}};
     CHECK(kept(files, 3, true, less) == "4" && kept(files, 2, true, less) == "0 other" && kept(files, 2, true, none) == "0");
-}
-
-// ---- What is on the screen
-
-TEST(everything_on_the_page_can_be_seen) {
-    const std::string longMessage = "Neither GBAdhoc nor RetroArch is on this memory stick. This game needs one of them in PSP/GAME.";
-    const std::string longFact = "Another game on this PSP has a file with the name of one of this disc's tracks";
-    std::vector<std::vector<Row>> pages;
-    for (const int facts : {1, 3, 6})
-        for (const int files : {0, 1, 3, 20})
-            for (const auto& buttons : {std::vector<Row>{}, {button()}, {tile()}, {button(), tile()}, {button(), tile(), tile(), tile()}}) {
-                std::vector<Row> rows = buttons;
-                for (int i = 0; i < facts; ++i) rows.push_back(fact(i % 3 == 1 ? longFact : "Goes to ISO"));
-                pages.push_back(with_files(rows, files));
-            }
-    // A page without a button has only few facts.
-    std::erase_if(pages, [](const std::vector<Row>& rows) { return rows[0].kind == RowKind::Fact && rows.size() > 5 && rows[5].kind == RowKind::Fact; });
-    CHECK(pages.size() == 56);
-    for (const std::vector<Row>& rows : pages)
-        for (const std::string& message : {std::string(), std::string("Starting Alpha"), longMessage}) {
-            Page page{"", "", rows};
-            set_rows(page, rows);
-            std::vector<bool> seen(rows.size());
-            for (int step = 0; step < 40; ++step) {
-                const rb::RowRange shown = rb::shown_on_game_page(rows, page.cursor, message);
-                CHECK(shown.count > 0 && shown.first + shown.count <= rows.size() && page.cursor >= shown.first && page.cursor < shown.first + shown.count);
-                // Tiles stay together.
-                for (const size_t edge : {shown.first, shown.first + shown.count})
-                    CHECK(edge == 0 || edge == rows.size() || rows[edge].kind != RowKind::Tile || rows[edge - 1].kind != RowKind::Tile);
-                for (size_t i = 0; i < shown.count; ++i) seen[shown.first + i] = true;
-                rb::move_on_game_page(page, Key::Down);
-            }
-            CHECK(std::ranges::count(seen, false) == 0);
-        }
-    CHECK(rb::shown_on_game_page({}, 0, "x").count == 0);
-}
-
-TEST(a_short_page_does_not_scroll) {
-    for (const size_t cursor : {0, 1, 2}) {
-        const rb::RowRange shown = rb::shown_on_game_page({button(), tile(), tile(), fact(), fact(), fact()}, cursor, "Starting Alpha");
-        CHECK(shown.first == 0 && shown.count == 6);
-    }
 }
 
 TEST_MAIN

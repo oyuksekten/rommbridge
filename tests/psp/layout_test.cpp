@@ -5,6 +5,7 @@
 #include "pages.hpp"
 #include "shell.hpp"
 #include "../short_memory.hpp"
+#include "../../core/source/game_page.hpp"
 
 using layout::Around;
 using layout::Piece;
@@ -163,7 +164,7 @@ TEST(no_row_is_left_out) {
     for (const Shot& one : shots())
         for (const bool longMessage : {false, true}) {
             View view = one.view;
-            if (view.kind == Kind::Card || !view.qr.empty()) continue;
+            if (view.kind == Kind::Card || view.kind == Kind::Game || !view.qr.empty()) continue;  // a game's page scrolls, see below
             if (longMessage && !view.message.empty()) view.message = "Message " + repeated("which goes on and on ", 300);
             for (size_t i = 0; i < view.rows.size(); ++i) view.rows[i].text = "Row" + std::to_string(i) + " " + view.rows[i].text;
             for (size_t i = 0; i < view.cells.size() && view.kind == Kind::Library; ++i) view.cells[i].name = "Cell" + std::to_string(i);
@@ -244,7 +245,8 @@ TEST(full_lists) {
                 View one = view;
                 one.cursor = cursor;
                 check_page("a full list", one, {});
-                for (size_t i = 0; i < one.rows.size(); ++i) CHECK(shows(laid_out(one), "Row" + std::to_string(i)));
+                for (size_t i = 0; i < one.rows.size(); ++i)
+                    CHECK(shows(laid_out(one), "Row" + std::to_string(i)) || (view.kind == Kind::Game && static_cast<int>(i) != cursor));
             }
 }
 
@@ -305,6 +307,7 @@ TEST(hints_are_whole_and_in_their_order) {
             size_t at = 0;
             for (const std::string& hint : shown) {
                 if (hint == "Screen off" || hint.starts_with("hold: ")) continue;
+                if (view.kind == Kind::Game && at < all.size() && all[at] == "Page" && hint != "Page") ++at;  // only when it scrolls
                 CHECK(at < all.size() && hint == all[at]);
                 ++at;
             }
@@ -361,8 +364,8 @@ TEST(the_notice_about_the_drive_is_whole_on_all_pages) {
             const bool whole = shows(laid_out(one.view, {.notice = drive_notice()}), drive_notice());
             if (!whole) std::printf("  %s: %s\n", one.name.c_str(), drive_notice().c_str());
             CHECK(whole);
-            const Strings hints = hints_of(laid_out(one.view, {.notice = drive_notice()}));
-            CHECK(hints.empty() || one.view.keys.empty() || hints[0] == one.view.keys[0].second || hints[0] == "Screen off");
+            const Strings hints = hints_of(laid_out(one.view, {.notice = drive_notice()})), without = hints_of(laid_out(one.view));
+            CHECK(hints.empty() || hints[0] == without.at(0));
             CHECK(!hints.empty() || label(one.view, Key::Ok) == "Delete from this PSP" || one.view.keys.empty());
         }
     }
@@ -427,7 +430,7 @@ std::vector<Rect> buttons_of(const std::vector<Piece>& pieces) {
 TEST(the_buttons_of_a_game) {
     int pages = 0, crowded = 0;
     for (const Shot& one : shots()) {
-        if (one.view.kind != Kind::Game) continue;
+        if (one.view.kind != Kind::Game || one.view.cursor > 2) continue;
         ++pages;
         const std::vector<Rect> boxes = buttons_of(laid_out(one.view, one.around));
         CHECK(static_cast<int>(boxes.size()) == std::ranges::count_if(one.view.rows, is_button));
@@ -451,10 +454,10 @@ TEST(the_buttons_of_a_game) {
     CHECK(buttons_of(laid_out(view)).size() == 4 && buttons_of(laid_out(view)).back().right() == 466);
 }
 
-// Nothing of what a game's page says is cut off.
+// Nothing of what a game's page says is cut off. Those that scroll are looked at below.
 TEST(a_game_shows_all_its_words) {
     for (const Shot& one : shots()) {
-        if (one.view.kind != Kind::Game) continue;
+        if (one.view.kind != Kind::Game || one.name.starts_with("game-files") || one.name.starts_with("game-many")) continue;
         const std::string shown = all_words(laid_out(one.view, one.around));
         std::string wanted = one.view.message;
         for (const Row& row : one.view.rows) wanted += " " + row.text + " " + row.detail + " " + row.note;
@@ -465,6 +468,171 @@ TEST(a_game_shows_all_its_words) {
             at = end + 1;
         }
     }
+}
+
+namespace {
+
+// All spaces are out, because a text can be broken anywhere.
+std::string joined(std::string_view text) {
+    std::string all;
+    for (const char c : text)
+        if (c != ' ') all += c;
+    return all;
+}
+// What is wrong on a game's page with what is drawn of its rows. seen: gets those that are there, by their places in the whole list.
+std::string wrong_rows(const View& view, std::vector<bool>& seen) {
+    const std::vector<Piece> pieces = laid_out(view);
+    std::string column, facts;  // the facts and the message stand at the left edge, the files a little further in
+    bool ring = false, bar = false;
+    for (const Piece& piece : pieces) {
+        const bool inPage = piece.box.y >= layout::headerHeight && piece.box.bottom() <= layout::barTop;
+        if (piece.kind == PieceKind::Text && inPage && piece.box.x >= 154) (piece.box.x == 154 ? facts : column) += joined(piece.text);
+        ring |= piece.kind == PieceKind::Round && inPage && piece.box.h > 20 && (piece.color == layout::text || piece.color == layout::accent) &&
+                (piece.box.x == 150 || piece.box.x == 152 || (piece.box.x > 200 && piece.box.w == 106));
+        bar |= piece.box.x == 475;
+    }
+    if (!has(facts, joined(view.message))) return "no message: " + facts;
+    size_t first = view.rows.size(), last = 0, count = 0;
+    for (size_t i = 0; i < view.rows.size(); ++i) {
+        const Row& row = view.rows[i];
+        // The words of a button are in other texts too.
+        const bool there = is_button(row) ? std::ranges::any_of(pieces, [&](const Piece& piece) {
+            return piece.kind == PieceKind::Text && piece.text == row.text && piece.box.x > 154 && piece.box.bottom() < layout::barTop;
+        }) : row.kind == RowKind::Fact ? has(facts, joined(row.text)) : has(column, joined(row.text)) && has(column, joined(row.note)) &&
+             // A long reason beside a file's name is only whole when the cursor is there.
+             has(column, joined(row.detail).substr(0, row.kind == RowKind::Plain && static_cast<int>(i) != view.cursor ? 9 : std::string::npos));
+        if (!there) continue;
+        first = std::min(first, i);
+        last = i;
+        ++count;
+        seen.at(static_cast<size_t>(view.first) + i) = true;
+    }
+    if (count == 0 || last - first + 1 != count) return "rows are missing between others";
+    if (view.cursor < 0 && std::ranges::any_of(view.rows, rb::takes_cursor)) return "no cursor";
+    if (view.cursor >= 0 && (static_cast<size_t>(view.cursor) < first || static_cast<size_t>(view.cursor) > last)) return "the row with the cursor is missing";
+    if (view.cursor >= 0 && !ring) return "no frame around the row with the cursor";
+    const bool all = static_cast<int>(count) == view.total;
+    if (bar == all) return all ? "a bar beside a whole page" : "no bar beside a part of the page";
+    const Strings hints = hints_of(pieces);
+    if (!view.keys.empty() && std::ranges::contains(hints, "Page") == all) return "the hint for L and R";
+    return wrong_with(pieces);
+}
+
+}  // namespace
+
+// The real app, page after page: down to the end, a wait, and up again. After each press the row with the cursor is there.
+TEST(a_game_with_many_files_scrolls) {
+    int views = 0;
+    for (const char* console : {"PSP", "Super Nintendo"})
+        for (const bool here : {false, true})
+            for (const int files : {0, 1, 2, 3, 4, 7, 12, 40}) {
+                Psp psp;
+                psp.startsGames = true;
+                const bool disc = std::string(console) == "PSP";
+                psp.site.games.clear();
+                psp.add("Alpha", 1000, disc ? "psp" : "snes", disc ? ".iso" : ".sfc");
+                for (int i = 0; i < files; ++i) psp.site.games[0].files.push_back({900 + i, "Extra " + std::to_string(i) + ".bin", 40000});
+                psp.serve();
+                if (here) psp.put(disc ? "ms0:/ISO/Alpha.iso" : "ms0:/ROMs/snes/Alpha.sfc", disc ? an_iso("") : "game");
+                psp.start();
+                psp.open_library(console).press(Key::Ok);
+                CHECK(psp.view().kind == Kind::Game && psp.view().total >= files + 3);
+                std::vector<bool> seen(static_cast<size_t>(psp.view().total));
+                const auto look = [&](const char* when) {
+                    const std::string wrong = wrong_rows(psp.view(), seen);
+                    if (!wrong.empty())
+                        std::printf("  %s, here %d, %d files, %s, row %d: %s\n", console, here, files, when, psp.view().first + psp.view().cursor, wrong.c_str());
+                    CHECK(wrong.empty());
+                    ++views;
+                };
+                look("open");
+                for (int i = 0; i < files + 3; ++i) {
+                    psp.app->key(Key::Down);
+                    look("down");
+                }
+                psp.pass(2);
+                look("listed again");
+                CHECK(std::ranges::count(seen, false) == 0);
+                for (int i = 0; i < files + 3; ++i) {
+                    psp.app->key(Key::Up);
+                    look("up");
+                }
+                psp.app->key(Key::Next);
+                look("page down");
+                psp.pass(1);
+                psp.app->key(Key::Previous);
+                look("page up");
+            }
+    std::printf("  %d views\n", views);
+}
+
+// Each state of a page with each message, for each place of the cursor.
+TEST(every_row_of_a_game_can_be_seen) {
+    const Strings messages = {"", "Looking at the memory stick", "The server can't be reached. This is from the saved list.",
+                              "It stays, because Silver Tram translated by me.iso has another name than RomM's file. It may be your own version.",
+                              "Neither GBAdhoc nor RetroArch is on this memory stick. This game needs one of them in PSP/GAME.",
+                              "WWWWW MMMMM WWWWW MMMMM WWWWW MMMMM WWWWW MMMMM"};
+    int views = 0;
+    for (const char* slug : {"psp", "snes", "gba", "psx"})
+        for (const char* ending : {".iso", ".zip", ".pbp"})
+            for (const std::string state : {"away", "here", "here plays", "zip plays", "other zip plays", "refused", "queued"})
+                for (const int files : {0, 1, 2, 3, 6, 30})
+                    for (const std::string& message : messages) {
+                        rb::Game game{};
+                        game.rom.platformSlug = slug;
+                        game.rom.name = "Alpha";
+                        for (int i = 0; i <= files; ++i) {
+                            rb::RomFile file{};
+                            file.id = i + 1;
+                            file.name = i == 0 ? std::string("Alpha") + ending : "Extra " + std::to_string(i) + ".bin";
+                            file.size = i == 0 ? 9 * MB : 1000 + static_cast<uint64_t>(i);
+                            game.rom.files.push_back(file);
+                        }
+                        game.bytes = 9 * MB;
+                        game.downloadable = state != "refused";
+                        game.onThisPs3 = state.starts_with("here");
+                        game.hereIn = "ms0:/ISO/CAT_PSP";
+                        game.hereBytes = game.onThisPs3 ? 8 * MB : 0;
+                        game.hereAsZip = has(state, "zip");
+                        game.zipDiffers = has(state, "other");
+                        const rb::Item item{.id = "1", .rom = game.rom, .place = {}, .state = rb::State::NeedsAttention,
+                                            .reason = "another game on this PSP has a file with the name of one of this disc's tracks", .done = 4 * MB,
+                                            .total = 9 * MB, .origin = ""};
+                        rb::Page page{"", "", {}};
+                        std::vector<rb::GameRow> kinds;
+                        rb::game_page(game, rb::place(game.rom, {}), state == "queued" ? &item : nullptr, {}, MB, true, has(state, "plays"), false,
+                                      page.rows, kinds);
+                        rb::Cell cell{};
+                        cell.onThisPs3 = game.onThisPs3;
+                        std::vector<bool> seen(page.rows.size());
+                        for (size_t at = 0; at < page.rows.size(); ++at) {
+                            const bool takes = takes_cursor(page.rows[at]);
+                            if (!takes && (at > 0 || std::ranges::any_of(page.rows, rb::takes_cursor))) continue;
+                            View view;
+                            view.kind = Kind::Game;
+                            view.title = "Alpha";
+                            view.message = message;
+                            view.cells = {cell};
+                            view.rows = page.rows;
+                            view.total = static_cast<int>(page.rows.size());
+                            view.cursor = takes ? static_cast<int>(at) : -1;
+                            view.keys = {{Key::Next, "Page"}};
+                            const std::string wrong = wrong_rows(view, seen);
+                            if (!wrong.empty())
+                                std::printf("  %s %s %s, %d files, \"%s\", row %zu: %s\n", slug, ending, state.c_str(), files, message.c_str(), at, wrong.c_str());
+                            CHECK(wrong.empty());
+                            ++views;
+                            // App gives only the rows around the cursor.
+                            if (at <= rb::rowsAround) continue;
+                            const std::vector<Piece> whole = laid_out(view);
+                            view.first = static_cast<int>(at - rb::rowsAround);
+                            view.rows.erase(view.rows.begin(), view.rows.begin() + view.first);
+                            view.cursor = static_cast<int>(rb::rowsAround);
+                            CHECK(laid_out(view) == whole);
+                        }
+                        CHECK(std::ranges::count(seen, false) == 0);
+                    }
+    std::printf("  %d views\n", views);
 }
 
 // A message comes and goes while a button is pressed.
