@@ -81,6 +81,7 @@ struct Tile {
     std::string icon = {};     // for App::icon; empty when there is none to wait for
     bool iconReady = false;    // App::icon has it now
     bool usable = true;        // false: the app can't download for this console
+    RowIcon symbol = RowIcon::None;  // of a tile that isn't a console's, only on a PSP
     bool operator==(const Tile&) const = default;
 };
 struct MenuItem {

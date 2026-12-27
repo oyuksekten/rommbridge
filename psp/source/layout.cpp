@@ -286,7 +286,10 @@ private:
 
     void draw_home(const View& view) {
         constexpr int across = 116, high = 86, messageLine = 15;
-        const std::vector<std::string> message = wrap(Style::Small, 450, 2, view.message);
+        // Without consoles there is room below the app's own tiles, and the message says why there are none.
+        const bool alone = view.total <= rb::tileColumns && !view.message.empty();
+        if (alone) draw_home_message(view, 46 + high + 10);
+        const std::vector<std::string> message = alone ? std::vector<std::string>() : wrap(Style::Small, 450, 2, view.message);
         const int lines = static_cast<int>(message.size());
         const int top = lines == 0 ? 46 : 34 + lines * messageLine, step = std::min(97, listBottom - 1 - high - top);
         write_lines(left, 32, messageLine, Style::Small, view.warns ? warning : quiet, message, dots(view));
@@ -296,6 +299,16 @@ private:
         }
         const auto rows = [](int tiles) { return (tiles + rb::tileColumns - 1) / rb::tileColumns; };
         draw_scroll_bar(view.first / rb::tileColumns, rb::tilesShown / rb::tileColumns, rows(view.total));
+    }
+    void draw_home_message(const View& view, int top) {
+        constexpr int step = 18, widest = 440;
+        const int room = barTop - 6 - top;
+        std::vector<std::string> lines = wrap(Style::Body, widest, 20, view.message);
+        const bool small = static_cast<int>(lines.size()) * step > room;
+        const Style style = small ? Style::Small : Style::Body;
+        const int height = small ? lineLeast : step;
+        if (small) lines = wrap(style, widest, static_cast<size_t>(room / height), view.message);
+        write_lines(left, top + (room - static_cast<int>(lines.size()) * height) / 2, height, style, view.warns ? warning : text, lines, dots(view));
     }
     void draw_tile(const rb::Tile& tile, Rect at, bool chosen) {
         constexpr int padding = 8, step = 14;
@@ -308,6 +321,11 @@ private:
                             .box = {at.x + padding, at.y + 6 + (iconBox.h - picture.height) / 2, picture.width, picture.height},
                             .faint = !tile.usable,
                             .text = tile.icon});
+        }
+        if (tile.symbol != rb::RowIcon::None) {
+            const Rect box = {at.x + padding, at.y + 8, 30, 30};
+            round(box, 7, accent);
+            mark(box, symbol_of(tile.symbol), onAccent);
         }
         const std::vector<std::string> name = wrap(Style::SmallBold, at.w - 2 * padding + 4, 2, tile.name);
         const int y = at.bottom() - 6 - step * (static_cast<int>(name.size()) + 1);

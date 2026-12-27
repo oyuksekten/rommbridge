@@ -118,7 +118,7 @@ TEST(the_app_hears_once_that_wifi_is_there) {
     machine.psp.site.nets.clear();
     machine.run(5000);
     machine.psp.settle();
-    CHECK(machine.online() && machine.joins == 1 && machine.psp.view().tiles.size() == 3 && machine.ticks == 0);
+    CHECK(machine.online() && machine.joins == 1 && machine.psp.view().tiles.size() == 4 && machine.ticks == 0);
 }
 
 TEST(the_switch_saves_first_then_sleeps_once) {

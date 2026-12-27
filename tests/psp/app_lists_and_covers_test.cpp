@@ -75,7 +75,7 @@ struct Shelves : Psp {
     }
     size_t consoles_without_the_server() {
         site.nets[origin] = rb::Net::Offline;
-        return restart().view().tiles.size();
+        return restart().view().tiles.size() - 1;  // the first is My games
     }
     // The covers of all games are there.
     bool has_covers() {
@@ -215,7 +215,7 @@ TEST(each_switch_alone) {
         CHECK(psp.site.count(pictures) == asked + (lists ? 6 : 0));
         psp.site.nets[origin] = rb::Net::Offline;
         psp.restart();
-        CHECK(!psp.view().tiles.empty());
+        CHECK(psp.view().tiles.size() > 1);
     }
 }
 
@@ -325,7 +325,7 @@ TEST(all_lists_bring_a_new_console_with_the_switch_off) {
     psp.with_a_new_console().choose(allLists).agree();
     psp.settle();
     CHECK(psp.consoles_without_the_server() == 3);
-    for (const rb::Tile& tile : psp.view().tiles) CHECK(psp.app->icon(tile.icon).starts_with(png));
+    for (const rb::Tile& tile : psp.view().tiles) CHECK(tile.symbol != rb::RowIcon::None || psp.app->icon(tile.icon).starts_with(png));
     psp.open_platform("PlayStation");
     CHECK(psp.view().cells.size() == 1);
 }
@@ -435,8 +435,8 @@ TEST(all_lists_brings_the_consoles_and_their_icons) {
     psp.settle();
     psp.site.nets[origin] = rb::Net::Offline;
     psp.restart();
-    CHECK(psp.view().tiles.size() == 2);
-    for (const rb::Tile& tile : psp.view().tiles) CHECK(psp.app->icon(tile.icon).starts_with(png));
+    CHECK(psp.view().tiles.size() == 3);
+    for (const rb::Tile& tile : psp.view().tiles) CHECK(tile.symbol != rb::RowIcon::None || psp.app->icon(tile.icon).starts_with(png));
 }
 
 // ---- Both

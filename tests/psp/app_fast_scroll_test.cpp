@@ -207,6 +207,7 @@ TEST(the_first_look_at_a_console) {
     psp.log = [&](const char* text, long long number) { log.emplace_back(text, number); };
     psp.start();
     psp.reads = 0;
+    psp.app->key(Key::Right);
     psp.app->key(Key::Ok);  // the only console
     for (int i = 0; i < 500 && (psp.view().cells.empty() || !psp.shows()); ++i) psp.app->work(Worker::Jobs) || psp.app->work(Worker::Covers);
     std::printf("  the first cover after %d reads", psp.reads);

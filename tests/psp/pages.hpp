@@ -210,6 +210,7 @@ inline std::vector<Shot> all_shots() {
         psp.app.reset();
         psp.start();
         psp.site.nets[origin] = rb::Net::Offline;
+        psp.app->key(Key::Right);
         psp.app->key(Key::Ok);
         psp.settle();
         keep(psp, "library-problem");
@@ -224,6 +225,7 @@ inline std::vector<Shot> all_shots() {
     {
         Sample psp;
         psp.start();
+        psp.app->key(Key::Right);
         psp.app->key(Key::Ok);
         keep(psp, "library-opening");
         psp.settle();
@@ -252,6 +254,71 @@ inline std::vector<Shot> all_shots() {
         };
         psp.download();
         CHECK(seen);
+    }
+
+    // ---- My games
+    {
+        Sample psp;
+        psp.startsGames = true;
+        psp.start().open_platform("My games");
+        keep(psp, "my-games-none");
+        psp.press(Key::Back);
+        psp.put("ms0:/ROMs/snes/Copper Kid.zip", std::string(MB, 'k'));
+        psp.put("ms0:/ISO/CAT_PSP/Desert Post: The Very Long Road Home and Back.iso", an_iso("", 1 * MB));
+        for (const char* name : {"Glass Canyon", "Quiet Highway", "Silver Bakery", "Little Foundry", "Fallen Airfield"}) psp.put(std::string("ms0:/ISO/CAT_PSP/") + name + ".iso", an_iso("", 40'000));
+        psp.app->stop();
+        psp.settle();
+        psp.start().open_platform("Super Nintendo").press(Key::Back).open_platform("PSP");
+        while (psp.view().first + psp.view().cursor + 1 < psp.view().total) psp.press(Key::Next);
+        psp.home();
+        for (int i = 0; i < 5; ++i) psp.press(Key::Up).press(Key::Left);
+        keep(psp, "my-games-tile");
+        psp.press(Key::Ok);
+        psp.to_game("Quiet Highway");
+        keep(psp, "my-games-cover");
+        psp.press(Key::ChangeView);
+        keep(psp, "my-games-list", {.wifi = Wifi::Off});
+        psp.press(Key::Ok);
+        keep(psp, "my-games-game", {.wifi = Wifi::Off});
+        psp.press({Key::Back, Key::Sort});
+        keep(psp, "my-games-sort-and-filter");
+        psp.press(Key::Ok);
+        keep(psp, "my-games-sort-by");
+        psp.press({Key::Back, Key::Down, Key::Ok});
+        keep(psp, "my-games-consoles");
+        psp.press({Key::Down, Key::Down, Key::Ok, Key::Back});
+        keep(psp, "my-games-filtered");
+        psp.press(Key::ChangeView).press(Key::Search).type("canyon");
+        keep(psp, "my-games-nothing-found");
+        psp.press(Key::Sort).go_to("Clear filters").press({Key::Ok, Key::Back});
+        keep(psp, "my-games-search");
+        psp.press(Key::Back);
+        psp.to_game("Glass Canyon").press(Key::Ok);
+        psp.files.files.erase("ms0:/ISO/CAT_PSP/Glass Canyon.iso");
+        psp.press(Key::Ok);
+        keep(psp, "my-games-gone");
+        psp.press(Key::Back);
+        psp.files.before = [&](std::string_view call, const std::string& path) {
+            if (call == "list" && has(path, "ISO")) psp.files.noDrives.insert("ms0:");
+        };
+        psp.app->hold("sleep");
+        psp.app->hold("");
+        psp.settle();
+        psp.files.before = nullptr;
+        keep(psp, "my-games-no-stick");
+        psp.home();
+        keep(psp, "my-games-tile-no-stick");
+        psp.files.noDrives.clear();
+        psp.pass(12);
+        psp.app->stop();
+        psp.settle();
+        std::erase_if(psp.files.files, [](const auto& file) { return has(file.first, "/lists/"); });
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.start();
+        keep(psp, "home-no-consoles", {.wifi = Wifi::Off});
+        psp.make();
+        psp.app->key(Key::Ok);
+        keep(psp, "my-games-loading");
     }
     {
         Sample psp;

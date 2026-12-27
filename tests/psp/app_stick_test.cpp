@@ -156,9 +156,10 @@ TEST(a_search_shows_what_is_on_the_stick) {
     psp.site.nets[origin] = rb::Net::Offline;
     psp.press(Key::Search).type("Alpha");
     CHECK(has(psp.view().message, "can't be reached"));
-    psp.download().pass(1);
+    psp.app->work(Worker::Downloads);
     CHECK(psp.holds("ms0:/ISO/Alpha.iso"));
     psp.files.files.erase("ms0:/ISO/Alpha.iso");
+    psp.pass(2);
     psp.site.nets.clear();
     psp.app->network_back();
     psp.settle().pass(3);
@@ -215,7 +216,7 @@ TEST(folders_that_can_not_be_read_are_not_asked_for_again) {
     psp.put("ms0:/ISO/CAT_PSP/Own.iso", an_iso(""));
     fail_on(psp, "read", foldersFile);
     psp.start();
-    CHECK(psp.view().title == "RomMBridge" && psp.view().tiles.size() == 3);
+    CHECK(psp.view().title == "RomMBridge" && psp.view().tiles.size() == 4);
     psp.open_library().press(Key::Ok);
     CHECK(row(psp.view(), "Goes to").text == "Goes to ISO");
     CHECK(psp.files.files.at(foldersFile).data == chosen);
@@ -408,7 +409,7 @@ TEST(old_answers_are_not_shown_without_consoles) {
     psp.site.nets[origin + "/api/platforms"] = rb::Net::Offline;
     psp.site.polls = {"approved"};
     psp.pair_with("romm.example.com").pass(6);
-    CHECK(psp.view().kind == Kind::Home && psp.view().tiles.empty());
+    CHECK(psp.view().kind == Kind::Home && psp.view().tiles.size() == 1);
     psp.clock += 7200;
     psp.app->tick();
     try_again(psp, "Large");
@@ -666,25 +667,25 @@ TEST(home_loads_again_when_the_network_came_back_during_the_load) {
     Psp psp;
     psp.site.nets[origin] = rb::Net::Offline;
     psp.start();
-    psp.app->key(Key::Ok);
+    psp.app->key(Key::Select);
     Held held(psp);
     psp.app->network_back();
     held.release();
-    CHECK(psp.view().waiting && psp.view().tiles.empty());
+    CHECK(psp.view().waiting && psp.view().tiles.size() == 1);
     psp.site.nets.clear();
-    CHECK(psp.settle().view().tiles.size() == 3);
+    CHECK(psp.settle().view().tiles.size() == 4);
 }
 
 TEST(home_loads_again_when_the_network_is_back) {
     Psp psp;
     psp.site.nets[origin] = rb::Net::Offline;
     psp.start();
-    CHECK(psp.view().tiles.empty());
+    CHECK(psp.view().tiles.size() == 1);
     psp.site.nets.clear();
     psp.to_tab("Settings");
     psp.app->network_back();
     CHECK(psp.settle().view().title == "Settings");
-    CHECK(psp.press(Key::Back).view().tiles.size() == 3);
+    CHECK(psp.press(Key::Back).view().tiles.size() == 4);
     const int asked = psp.site.count("/api/platforms");
     psp.app->network_back();
     psp.settle();

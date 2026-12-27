@@ -183,7 +183,7 @@ TEST(home_has_eight_tiles_the_free_space_and_a_search) {
     psp.site.platforms = "[" + platforms + "]";
     psp.files.space = 640 * MB;
     psp.start();
-    CHECK(psp.view().kind == Kind::Home && psp.view().tiles.size() == 8 && psp.view().total == 10);
+    CHECK(psp.view().kind == Kind::Home && psp.view().tiles.size() == 8 && psp.view().total == 11);
     CHECK(psp.view().detail == "640 MB free" && psp.view().bar.empty());
     CHECK(label(psp.view(), Key::Search) == "Search all");
     psp.press(Key::Search).type("eta");
@@ -1016,7 +1016,7 @@ TEST(all_threads_on_a_psp) {
         }
     };
     const auto titled = [](const char* title) { return [title](const View& view) { return view.title == title && !view.waiting; }; };
-    psp.app->key(Key::Ok);
+    for (const Key key : {Key::Right, Key::Ok}) psp.app->key(key);
     until([](const View& view) { return view.cells.size() == 4 && std::ranges::all_of(view.cells, &Cell::loaded); });
     for (int i = 0; i < 3; ++i) psp.app->key(Key::Down);
     psp.app->key(Key::Ok);
@@ -1082,15 +1082,15 @@ TEST(short_memory_on_the_way_to_the_question) {
 TEST(the_psp_has_its_short_name) {
     Psp psp;
     psp.start();
-    CHECK(psp.view().tiles.at(0).name == "PSP");
+    CHECK(psp.view().tiles.at(1).name == "PSP");
     psp.go_to_tile("PSP").press(Key::Ok);
     CHECK(psp.view().kind == Kind::Library && psp.view().title == "PSP");
     // A name that the player gave it stays.
     Psp other;
     other.site.platforms = R"([{"id":10,"slug":"psp","name":"My PlayStation Portable","rom_count":9}])";
     other.start();
-    CHECK(other.view().tiles.at(0).name == "My PlayStation Portable");
-    other.press(Key::Ok);
+    CHECK(other.view().tiles.at(1).name == "My PlayStation Portable");
+    other.press({Key::Right, Key::Ok});
     CHECK(other.view().title == "My PlayStation Portable");
 }
 

@@ -28,6 +28,7 @@ struct GameStart {
     int discType = 0;            // 0: isn't told
     std::string game = {};       // its name, only for the screen
     GameFile from = {};          // the game's own file. It has to be the same right before the start
+    std::string program = {};    // Program::id, when the player or a setting has chosen one. Only for the app's own notes
 };
 
 }  // namespace rb

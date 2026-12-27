@@ -140,13 +140,13 @@ TEST(home_without_a_connection) {
     psp.site.nets[origin] = rb::Net::Offline;
     psp.start();
     const View view = psp.view();
-    CHECK(view.kind == Kind::Home && view.tiles.empty() && !view.waiting);
+    CHECK(view.kind == Kind::Home && view.tiles.size() == 1 && !view.waiting);
     CHECK(view.message == "The server can't be reached. Check the network and the server.");
-    CHECK(label(view, Key::Ok) == "Try again" && label(view, Key::Search).empty() && label(view, Key::NextTab) == "Menu");
-    psp.press(Key::Ok);
-    CHECK(psp.view().tiles.empty());
+    CHECK(label(view, Key::Select) == "Try again" && label(view, Key::Search).empty() && label(view, Key::NextTab) == "Menu");
+    psp.press(Key::Select);
+    CHECK(psp.view().tiles.size() == 1);
     psp.site.nets.clear();
-    CHECK(psp.press(Key::Ok).view().tiles.size() == 3);
+    CHECK(psp.press(Key::Select).view().tiles.size() == 4);
 }
 
 TEST(an_empty_library_and_an_empty_search) {

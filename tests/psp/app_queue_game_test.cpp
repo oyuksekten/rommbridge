@@ -133,7 +133,7 @@ TEST(what_home_waits_for_is_not_lost) {
     psp.settle();
     CHECK(on_page(psp, "Alpha") && psp.view().message.empty());
     psp.press({Key::Back, Key::Back});
-    CHECK(psp.view().kind == Kind::Home && psp.view().tiles.size() == 3 && !psp.view().waiting);
+    CHECK(psp.view().kind == Kind::Home && psp.view().tiles.size() == 4 && !psp.view().waiting);
 }
 
 // ---- While it downloads
@@ -213,9 +213,10 @@ TEST(finished_under_home_and_gone_from_the_stick) {
     psp.start();
     psp.download_one("Alpha").press({Key::Back, Key::Back, Key::Back});
     CHECK(psp.view().kind == Kind::Home);
-    psp.download().pass(3);
+    psp.app->work(Worker::Downloads);
     CHECK(psp.holds("ms0:/ISO/Alpha.iso"));
     psp.files.files.erase("ms0:/ISO/Alpha.iso");
+    psp.pass(4);
     psp.to_tab("Downloads");
     open(psp, "Alpha");
     CHECK(!shows(psp, "On this PSP"));

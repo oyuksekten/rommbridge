@@ -352,7 +352,7 @@ TEST(decoder_from_two_threads) {
 TEST(no_picture_is_decoded_after_the_end_was_asked_for) {
     Sample psp;
     psp.start();
-    psp.app->key(Key::Ok);
+    for (const Key key : {Key::Right, Key::Ok}) psp.app->key(key);
     while (psp.app->work(Worker::Jobs)) {}
     int decoded = 0;
     Decoder decoder([&](const std::string&) { return ++decoded, std::string(); });

@@ -483,7 +483,8 @@ TEST(the_marks_stay_with_their_games_in_another_order) {
 
 TEST(the_stick_is_scanned_only_for_its_games) {
     Ps3 psp;
-    psp.site.platforms = R"([{"id":5,"slug":"psx","name":"PlayStation","rom_count":1},{"id":7,"slug":"gba","name":"Game Boy Advance","rom_count":1}])";
+    const std::string gba = R"({"id":7,"slug":"gba","name":"Game Boy Advance","rom_count":1}])";
+    psp.site.platforms = "[" + gba;
     psp.site.games = {{11, "Alpha", "psx", {{111, "alpha.pbp", 1000}}}, {12, "Beta", "gba", {{121, "beta.gba", 1000}}}};
     int scans = 0, told = 0;
     bool broken = true;
@@ -496,15 +497,17 @@ TEST(the_stick_is_scanned_only_for_its_games) {
     psp.files.files["ms0:/ISO/a.cso"].data = "x";
     psp.start().open_platform("Game Boy Advance").press({Key::Ok, Key::Ok});
     CHECK(scans == 0 && psp.view().title == "Downloads");
-    // Until it was read whole, each part of a list tries again.
+    // Until it was read whole, each part of a list tries again. The first look is for My games.
+    psp.site.platforms = R"([{"id":5,"slug":"psx","name":"PlayStation","rom_count":1},)" + gba;
     psp.start();
-    for (const int wanted : {1, 2}) {
+    CHECK(scans == 1 && told == 1);
+    for (const int wanted : {2, 3}) {
         psp.open_platform("PlayStation").press(Key::Back);
         CHECK(scans == wanted && told == wanted);
     }
     broken = false;
     for (int i = 0; i < 2; ++i) psp.open_platform("PlayStation").press(Key::Back);
-    CHECK(scans == 3 && told == 2);
+    CHECK(scans == 4 && told == 3);
 }
 
 TEST(a_server_that_fails_is_asked_for_one_id) {

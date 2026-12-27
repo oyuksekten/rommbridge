@@ -103,7 +103,7 @@ TEST(the_copy_shows_without_the_server) {
     CHECK(psp.name() == "Game 1000" && psp.view().bar.empty());
     psp.go_offline();
     psp.restart();
-    CHECK(psp.view().kind == Kind::Home && psp.view().tiles.size() == 2 && psp.view().bar == noAnswer);
+    CHECK(psp.view().kind == Kind::Home && psp.view().tiles.size() == 3 && psp.view().bar == noAnswer);
     psp.open_library();
     CHECK(psp.name() == "Game 1000" && psp.view().total == 60 && psp.view().bar == noAnswer && psp.view().message.empty());
     // A game that was never loaded.
@@ -124,10 +124,11 @@ TEST(the_copy_does_not_wait_for_the_server) {
     bool seen = false;
     psp.app->tick();
     const auto net = [&] { return psp.site.asked.size() - before; };
-    while (net() == 0 && psp.app->work(Worker::Jobs)) seen = seen || (psp.view().kind == Kind::Home && !psp.view().tiles.empty());
-    CHECK(seen && psp.view().tiles.size() == 2);
+    while (net() == 0 && psp.app->work(Worker::Jobs)) seen = seen || (psp.view().kind == Kind::Home && psp.view().tiles.size() > 1);
+    CHECK(seen && psp.view().tiles.size() == 3);
     psp.settle();
     const size_t opened = psp.site.asked.size();
+    psp.app->key(Key::Right);
     psp.app->key(Key::Ok);
     while (psp.site.asked.size() == opened && psp.app->work(Worker::Jobs))
         if (psp.site.asked.size() == opened && !psp.view().cells.empty() && psp.name() == "Game 1000") seen = false;
@@ -143,7 +144,7 @@ TEST(the_covers_thread_reads_the_copy_while_the_server_is_silent) {
     CHECK(psp.view().kind == Kind::Home);
     bool shown = false;
     const auto look = [&] {
-        psp.app->key(Key::Ok);
+        for (const Key key : {Key::Right, Key::Ok}) psp.app->key(key);
         for (int i = 0; i < 20; ++i) psp.app->work(Worker::Covers);
         shown = psp.view().kind == Kind::Library && psp.name() == "Game 1000";
     };
@@ -615,11 +616,11 @@ TEST(another_choice_of_consoles_on_the_server) {
     // The new ones are here, and aren't shown yet.
     psp.files.before = [&](std::string_view call, const std::string& path) {
         if (call != "write_atomic" || !path.ends_with("/consoles")) return;
-        CHECK(psp.view().tiles.size() == 2 && psp.view().cursor == 0);
-        psp.app->key(Key::Right);
+        CHECK(psp.view().tiles.size() == 3 && psp.view().cursor == 0);
+        for (int i = 0; i < 2; ++i) psp.app->key(Key::Right);
     };
     psp.settle();
-    CHECK(psp.view().tiles.size() == 3 && psp.view().tiles.at(static_cast<size_t>(psp.view().cursor)).name == "Super Nintendo");
+    CHECK(psp.view().tiles.size() == 4 && psp.view().tiles.at(static_cast<size_t>(psp.view().cursor)).name == "Super Nintendo");
 }
 
 // Nobody says that it is back: the Wi-Fi was there all the time.
@@ -634,7 +635,7 @@ TEST(a_server_that_is_back_is_noticed_with_the_next_list) {
     psp.open_library();
     CHECK(psp.view().bar.empty() && psp.site.count("/api/platforms") == asked + 1);
     psp.press(Key::Back);
-    CHECK(psp.view().bar.empty() && psp.view().tiles.size() == 2);
+    CHECK(psp.view().bar.empty() && psp.view().tiles.size() == 3);
 }
 
 // Whatever the server answers says that it is back.
@@ -988,7 +989,7 @@ TEST(a_list_that_is_short_of_memory) {
         psp.add("Game 0999", 1000);
         std::ranges::stable_sort(psp.site.games, {}, &Game::name);
         psp.restart();
-        psp.app->key(Key::Ok);
+        for (const Key key : {Key::Right, Key::Ok}) psp.app->key(key);
         {
             const ShortMemory memory(good, 2000);
             for (int i = 0; i < 60; ++i) {
@@ -1042,7 +1043,7 @@ TEST(all_threads_with_lists) {
         ++psp.clock;
         psp.app->tick();
         const View now = psp.view();
-        if (now.kind == Kind::Home) psp.app->key(Key::Ok);
+        if (now.kind == Kind::Home) psp.app->key(i % 2 ? Key::Right : Key::Ok);
         else if (i % 40 == 39) psp.app->key(Key::Back);
         else if (i % 3 == 0) psp.app->key(Key::Down);
         if (i % 50 == 0) psp.app->network_back();

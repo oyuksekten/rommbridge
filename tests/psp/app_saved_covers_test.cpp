@@ -298,7 +298,7 @@ TEST(who_unpacks_covers) {
     Library psp;
     psp.restart().open_library();
     psp.restart();
-    psp.app->key(Key::Ok);
+    for (const Key key : {Key::Right, Key::Ok}) psp.app->key(key);
     while (psp.view().kind != Kind::Library || psp.view().cells.empty()) psp.app->work(Worker::Jobs);
     while (psp.app->work(Worker::Jobs)) {}
     CHECK(psp.shown().empty());
@@ -545,7 +545,7 @@ TEST(a_slow_page_of_all_keeps_nobody_waiting) {
                 if (!psp.app->work(worker)) std::this_thread::yield();
         });
     CHECK(held(1) && psp.site.count("with_files=false") == 1);
-    for (const Key key : {Key::Back, Key::Back, Key::Back, Key::Ok}) psp.app->key(key);
+    for (const Key key : {Key::Back, Key::Back, Key::Back, Key::Right, Key::Ok}) psp.app->key(key);
     CHECK(held(2) && psp.site.count("with_rom_id_index=true") == 1);
     {
         const std::lock_guard lock(psp.site.mutex);
@@ -600,7 +600,7 @@ TEST(the_player_s_own_cover_comes_first) {
     psp.restart().start_all().load(2);
     for (int i = 0; i < 3; ++i) psp.app->key(Key::Back);
     while (psp.view().kind != Kind::Home || psp.view().waiting) psp.app->work(Worker::Jobs);
-    psp.app->key(Key::Ok);
+    for (const Key key : {Key::Right, Key::Ok}) psp.app->key(key);
     while (psp.app->work(Worker::Jobs) && (psp.view().cells.empty() || psp.view().cells[0].cover.empty())) {}
     for (int i = 0; i < 5; ++i) psp.app->key(Key::Down);
     const std::string name = psp.view().cells.at(static_cast<size_t>(psp.view().cursor)).cover;
@@ -628,7 +628,7 @@ TEST(a_game_that_comes_later_stops_the_covers) {
     psp.restart().open_library();
     psp.to_game("Game 12").press(Key::Ok);
     psp.start_all().load(3);
-    for (const Key key : {Key::Back, Key::Back, Key::Back, Key::Ok}) psp.app->key(key);
+    for (const Key key : {Key::Back, Key::Back, Key::Back, Key::Right, Key::Ok}) psp.app->key(key);
     CHECK(psp.view().kind == Kind::Game);
     const int asked = psp.asked();
     while (psp.files.files[queueFile].data.empty() && psp.app->work(Worker::Jobs)) {}

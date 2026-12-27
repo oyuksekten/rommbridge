@@ -493,13 +493,13 @@ TEST(right_before_the_start) {
     }
 }
 
-// Nothing of the app's own files changes, and none of the game's.
-TEST(play_writes_nothing) {
+// None of the app's other files changes, and none of the game's.
+TEST(play_only_writes_what_was_played) {
     Player psp;
     psp.on_alpha();
     const auto before = psp.files.files;
     psp.press(Key::Ok);
-    CHECK(psp.wanted().has_value() && before.size() == psp.files.files.size());
+    CHECK(psp.wanted().has_value() && before.size() + 1 == psp.files.files.size() && psp.holds(data + "/played.dat"));
     for (const auto& [path, file] : before) CHECK(psp.files.files.at(path).data == file.data);
 }
 
