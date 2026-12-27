@@ -1,0 +1,331 @@
+// The updater on a real folder: with the real Http and a local server with TLS, everything that is refused, and what the player hears.
+#include "../../core/source/updater.hpp"
+#include "rb/http.hpp"
+#include "update_stick.hpp"
+
+#include <cstdlib>
+#include <stdexcept>
+
+using rb::Updater;
+using Stage = Updater::Stage;
+
+namespace {
+
+std::string port(const char* server) {
+    const char* value = std::getenv((std::string("RB_PORT_") + server).c_str());
+    if (!value) throw std::runtime_error("run the tests with tests/run.sh");
+    return value;
+}
+std::string certificate(const std::string& name) { return std::string(std::getenv("RB_CERTIFICATES")) + "/" + name + ".pem"; }
+
+// An app that updates itself from a local server. Each has a place of its own there.
+struct Updating : Stick {
+    static inline int number = 0;
+    const std::string at = "update" + std::to_string(++number);
+    rb::Updates setting;
+    std::unique_ptr<rb::Http> real = rb::curl_http(certificate("tls_good"));
+    std::unique_ptr<Updater> updater;
+    std::atomic<bool> hold = false;
+    std::string held;
+    uint64_t clock = 1000;
+    bool batteryLow = false, usbOn = false;
+    int offers = 0;
+
+    // faults: see fake_romm.py, such as "/drop/40000".
+    explicit Updating(const std::string& faults = "", const char* tls = "TLS_GOOD") {
+        setting = {.url = "https://localhost:" + port(tls) + faults + "/kept/" + at, .channel = "stable", .key = Signer().key(),
+                   .place = {appFolder, spareFolder, false}, .batteryLow = [this] { return batteryLow; }, .usbOn = [this] { return usbOn; }};
+        make();
+    }
+    void make() { updater = std::make_unique<Updater>(*files, setting, "0.1", [this] { return clock; }, nullptr); }
+    rb::updates::Feed feed() const { return {.base = setting.url, .channel = setting.channel, .key = setting.key, .current = "0.1"}; }
+    Release a_release(const std::string& version = "0.2.0", const std::string& file = newProgram) const { return {feed(), version, file}; }
+
+    void upload(const std::string& path, const std::string& content) {
+        rb::Reply reply;
+        CHECK(rb::curl_http("")->send({"POST", "http://127.0.0.1:" + port("MAIN") + "/put/" + at + "/" + path, content, ""}, reply) == rb::Net::Ok && reply.status == 200);
+    }
+    void put_file(const Release& release, const std::string& content) {
+        upload("stable/" + release.version + "/" + release.feed.filename(release.version), content);
+    }
+    void publish(const Release& release) {
+        upload("stable/psp.json", release.envelope());
+        put_file(release, release.file);
+    }
+    Updater::State check() {
+        updater->check(false);
+        CHECK(updater->state().stage == Stage::Checking);
+        CHECK(updater->ask_server(*real));
+        return updater->state();
+    }
+    Updater::State install() {
+        updater->install();
+        CHECK(updater->state().stage == Stage::Working && updater->state().canStop);
+        (void)updater->work(*real, hold, [this] { return held; });
+        return updater->state();
+    }
+    bool untouched() const { return clean() && disk.content(appProgram) == oldProgram && data_is_untouched(); }
+    // The feed is refused with this text, and nothing on the stick changes.
+    bool refused(const std::string& text) {
+        const Updater::State state = check();
+        updater->install();
+        if (state.message != text) std::printf("  %s\n", state.message.c_str());
+        return state.stage == Stage::Idle && state.message == text && state.warns && !state.newest && updater->state().stage == Stage::Idle && untouched();
+    }
+    // The same for the file.
+    bool file_refused(const std::string& text) {
+        CHECK(check().stage == Stage::Available);
+        const Updater::State state = install();
+        if (state.message != text) std::printf("  %s\n", state.message.c_str());
+        return state.stage == Stage::Available && state.message == text && state.warns && untouched();
+    }
+};
+
+const std::string wrongAnswer = "The update server's answer can't be used. Try again later.", notTrusted = "The update server's answer can't be trusted. Nothing was changed.",
+                  wrongFile = "The update's file isn't right. Nothing was changed. Try again later.", cutOff = "The download was cut off. Try again.",
+                  wrongCertificate = "The update server's certificate isn't right. Check the PSP's date and time.",
+                  noAnswer = "The update server doesn't answer. Try again later.";
+
+}  // namespace
+
+TEST(an_update_from_the_question_to_the_next_start) {
+    Updating one;
+    one.publish(one.a_release());
+    CHECK(one.updater->on() && one.updater->state() == Updater::State{});
+    const Updater::State found = one.check();
+    CHECK(found.stage == Stage::Available && found.version == "0.2.0" && found.notes == "Games start faster." && found.size == newProgram.size() && found.message.empty());
+    CHECK(one.untouched());
+    CHECK(one.install().stage == Stage::Installed && one.updater->state().message.empty());
+    CHECK(one.disk.content(appProgram) == newProgram && one.disk.content(spareProgram) == oldProgram && one.data_is_untouched());
+    // The one that runs is still the old one, so its copy stays.
+    one.updater->tidy();
+    CHECK(one.disk.content(spareProgram) == oldProgram);
+    one.updater->check(false);
+    CHECK(one.updater->state().stage == Stage::Installed);
+    one.restart();
+    one.make();
+    CHECK(!one.updater->work(*one.real, one.hold, nullptr) && one.updater->state().stage == Stage::Idle);
+    CHECK(one.disk.content(spareProgram) == oldProgram);  // until it has run for a while
+    one.updater->tidy();
+    CHECK(one.clean() && one.disk.content(appProgram) == newProgram && one.data_is_untouched());
+}
+
+TEST(without_the_setting_nothing_happens) {
+    Updating one;
+    one.publish(one.a_release());
+    const auto off = [&] {
+        one.make();
+        one.updater->check(false);
+        const int calls = one.disk.calls;
+        CHECK(!one.updater->on() && !one.updater->ask_server(*one.real) && !one.updater->work(*one.real, one.hold, nullptr));
+        one.updater->tidy();
+        CHECK(one.updater->state().stage == Stage::Idle && one.disk.calls == calls);
+    };
+    const rb::Updates whole = one.setting;
+    one.setting = {};
+    off();
+    one.setting = whole;
+    one.setting.key.clear();
+    off();
+    one.setting = whole;
+    one.setting.place = {};
+    off();
+}
+
+TEST(nothing_newer) {
+    for (const char* version : {"0.1.0", "0.0.9"}) {
+        Updating one;
+        one.publish(one.a_release(version));
+        const Updater::State state = one.check();
+        CHECK(state.stage == Stage::Idle && state.newest && state.message.empty() && !state.warns && one.untouched());
+    }
+}
+
+TEST(feeds_that_are_refused) {
+    const auto feed = [](const std::string& text, auto change) {
+        Updating one;
+        const std::string envelope = change(one);
+        one.upload("stable/psp.json", envelope);
+        return one.refused(text);
+    };
+    CHECK(feed(notTrusted, [](Updating& one) { return Release(one.feed(), "0.2.0", newProgram, Signer(2)).envelope(); }));
+    CHECK(feed(notTrusted, [](Updating& one) { return one.a_release().with("target", in_quotes("ps3")).envelope(); }));
+    CHECK(feed(notTrusted, [](Updating& one) { return one.a_release().with("channel", in_quotes("beta")).envelope(); }));
+    CHECK(feed(notTrusted, [](Updating& one) { return one.a_release().with("product", in_quotes("savebridge")).envelope(); }));
+    CHECK(feed(notTrusted, [](Updating& one) { return one.a_release().with("layout", in_quotes("psp-eboot-2")).envelope(); }));
+    CHECK(feed(notTrusted, [](Updating& one) { return one.a_release("0.2.0-beta.1").envelope(); }));
+    CHECK(feed(notTrusted, [](Updating& one) { return one.a_release().envelope().replace(40, 1, "~"); }));
+    CHECK(feed(notTrusted, [](Updating& one) { return one.a_release().envelope().substr(0, 900); }));
+    CHECK(feed(notTrusted, [](Updating&) { return std::string("<html>Sign in</html>"); }));
+    CHECK(feed(notTrusted, [](Updating&) { return std::string(); }));
+    CHECK(feed(wrongAnswer, [](Updating&) { return std::string(rb::updates::maxFeedBytes + 1, ' '); }));
+    CHECK(feed(wrongAnswer, [](Updating&) { return std::string("redirect"); }));
+}
+
+TEST(servers_that_are_refused) {
+    CHECK(Updating().refused(wrongAnswer));  // it has nothing there
+    for (const char* faults : {"/away", "/status/500", "/busy"}) {
+        Updating one(faults);
+        one.publish(one.a_release());
+        CHECK(one.refused(wrongAnswer));
+    }
+    Updating cut("/drop/300");
+    cut.publish(cut.a_release());
+    CHECK(cut.refused(noAnswer));
+    // Another certificate than the one that the app knows.
+    Updating other("", "TLS_OTHER_HOST");
+    CHECK(other.refused(wrongCertificate));
+    Updating expired("", "TLS_EXPIRED");
+    expired.real = rb::curl_http(certificate("tls_expired"));
+    CHECK(expired.refused(wrongCertificate));
+    Updating away;
+    away.setting.url = "https://localhost:1/nobody";
+    away.make();
+    CHECK(away.refused(noAnswer));
+}
+
+TEST(files_that_are_refused) {
+    const auto file = [](const std::string& text, const std::string& content, const std::string& faults = "") {
+        Updating one(faults);
+        const Release release = one.a_release();
+        one.publish(release);
+        one.put_file(release, content);
+        return one.file_refused(text);
+    };
+    std::string changed = newProgram;
+    changed[50'000] ^= 1;
+    CHECK(file(wrongFile, changed));
+    CHECK(file(wrongFile, newProgram.substr(0, 70'000)));
+    CHECK(file(wrongFile, newProgram + "more"));
+    CHECK(file(wrongFile, "redirect"));
+    CHECK(file(cutOff, newProgram, "/drop/40000"));
+    Updating missing;
+    missing.upload("stable/psp.json", missing.a_release().envelope());
+    CHECK(missing.file_refused(wrongFile));
+    // Signed, but nothing that a PSP starts.
+    Updating text;
+    text.publish(text.a_release("0.2.0", "not a program"));
+    CHECK(text.file_refused(wrongFile));
+}
+
+TEST(another_update_than_the_one_that_was_shown) {
+    Updating one;
+    one.publish(one.a_release());
+    CHECK(one.check().stage == Stage::Available);
+    one.publish(one.a_release("0.3.0"));
+    const Updater::State state = one.install();
+    CHECK(state.stage == Stage::Idle && state.message == "The update has changed on the server. Check again." && one.untouched());
+    CHECK(one.check().version == "0.3.0" && one.install().stage == Stage::Installed);
+}
+
+TEST(battery_usb_and_a_hold_stop_it) {
+    Updating one;
+    one.publish(one.a_release());
+    CHECK(one.updater->why_not().empty() && one.check().stage == Stage::Available);
+    one.batteryLow = true;
+    CHECK(one.updater->why_not() == "Battery is low. Connect the charger.");
+    CHECK(one.install().message == "Battery is low. Connect the charger." && one.untouched());
+    one.batteryLow = false;
+    one.usbOn = true;
+    CHECK(one.install().message == "Turn off the USB connection first." && one.untouched());
+    one.usbOn = false;
+    one.hold = true;
+    one.held = "The PSP is going to sleep.";
+    CHECK(one.install().message == "The update was stopped. The PSP is going to sleep." && one.updater->state().stage == Stage::Available && one.untouched());
+    one.hold = false;
+    CHECK(one.install().stage == Stage::Installed);
+}
+
+TEST(the_player_stops_it) {
+    Updating one("/pause/40000/300");
+    one.publish(one.a_release());
+    CHECK(one.check().stage == Stage::Available);
+    one.updater->install();
+    one.disk.before = [&](const char* call) {
+        if (std::string_view(call) == "write") one.updater->cancel();
+    };
+    (void)one.updater->work(*one.real, one.hold, [] { return std::string("not this"); });
+    one.disk.before = {};
+    const Updater::State state = one.updater->state();
+    CHECK(state.stage == Stage::Available && state.message == "The update was stopped." && !state.warns && one.untouched());
+    CHECK(one.install().stage == Stage::Installed);
+}
+
+TEST(room_and_the_players_own_folder) {
+    Updating one;
+    one.publish(one.a_release());
+    one.disk.space = 4 << 20;
+    CHECK(one.file_refused("There isn't enough room on the memory stick. Nothing was changed."));
+    one.disk.space = 1 << 30;
+    one.disk.put(spareFolder + "/notes.txt", "mine");
+    CHECK(one.install().message == "The old version can't be kept: rename or move the folder ROMMBRIDGE-SPARE." && one.disk.content(appProgram) == oldProgram);
+}
+
+TEST(a_quiet_check_says_nothing_when_it_fails) {
+    Updating one;
+    one.updater->check(true);
+    CHECK(one.updater->ask_server(*one.real) && one.updater->state().stage == Stage::Idle && one.updater->state().message.empty());
+    // The player opens the page while it goes on.
+    one.updater->check(true);
+    one.updater->check(false);
+    CHECK(one.updater->ask_server(*one.real) && one.updater->state().message == wrongAnswer);
+    one.publish(one.a_release());
+    one.updater->check(true);
+    CHECK(one.updater->ask_server(*one.real) && one.updater->state().stage == Stage::Available);
+    // Nobody asked for it, so a silent server doesn't hold up the Jobs thread.
+    Updating silent;
+    std::function<bool()> goesOn;
+    FakeHttp nobody;
+    nobody.onSend = [&](const rb::Request& request, rb::Reply&) {
+        CHECK(request.keepGoing() && request.bearer.empty() && request.maxBytes == rb::updates::maxFeedBytes);
+        silent.clock += 10;
+        return request.keepGoing() ? rb::Net::Offline : rb::Net::Stopped;
+    };
+    silent.updater->check(true);
+    CHECK(silent.updater->ask_server(nobody) && silent.updater->state().stage == Stage::Idle);
+}
+
+TEST(the_stick_comes_out_during_the_last_step) {
+    for (const bool other : {false, true}) {
+        Updating one;
+        one.publish(one.a_release());
+        CHECK(one.check().stage == Stage::Available);
+        one.updater->install();
+        one.disk.before = [&](const char* call) {
+            if (std::string_view(call) == "rename" && one.disk.content(appProgram) == "nothing there" && one.disk.powered()) one.disk.take_out();
+        };
+        CHECK(one.updater->work(*one.real, one.hold, nullptr));  // the queue waits
+        CHECK(one.updater->state().stage == Stage::Unfinished && one.updater->state().warns);
+        CHECK(one.updater->work(*one.real, one.hold, nullptr) && one.updater->state().stage == Stage::Unfinished);
+        one.disk.before = {};
+        if (other) {
+            one.disk.exchange("other");
+            CHECK(one.updater->work(*one.real, one.hold, nullptr) && !one.disk.has(appFolder));
+            one.disk.exchange("own");
+        } else {
+            one.disk.put_in();
+        }
+        CHECK(!one.updater->work(*one.real, one.hold, nullptr) && one.updater->state().stage == Stage::Installed);
+        CHECK(one.disk.content(appProgram) == newProgram && one.data_is_untouched());
+    }
+}
+
+TEST(a_program_that_was_cut_off_is_repaired_by_the_older_one) {
+    for (const bool ready : {true, false}) {
+        Updating one;
+        one.disk.put(spareProgram, oldProgram);
+        if (ready) one.disk.put(appProgram + ".new", newProgram);
+        std::filesystem::remove(one.disk.real(appProgram));
+        one.restart();
+        one.setting.place.fromSpare = true;
+        one.make();
+        CHECK(one.updater->state().fromSpare);
+        one.disk.failAt = 3;  // the first try doesn't work
+        CHECK(!one.updater->work(*one.real, one.hold, nullptr) && one.updater->state().stage == Stage::Idle);
+        CHECK(!one.updater->work(*one.real, one.hold, nullptr) && one.updater->state().stage == Stage::Installed);
+        CHECK(one.updater->state().message == "An update was cut off, and is repaired now." && one.data_is_untouched());
+        CHECK(one.disk.content(appProgram) == (ready ? newProgram : oldProgram) && one.disk.content(spareProgram) == oldProgram);
+    }
+}
+
+TEST_MAIN
