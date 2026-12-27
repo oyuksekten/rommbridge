@@ -278,6 +278,28 @@ def connection(answer, *_):
     answer.page(200, str(answer.request.client_address[1]).encode(), "text/plain")
 
 
+stored = {}
+
+
+@resource
+def put(answer, *parts):
+    """Keeps what a test sends, for `kept`. The word "redirect" stands for a file that has moved to another server."""
+    stored["/".join(parts)] = answer.request.received
+    answer.page(200, b"", "text/plain")
+
+
+@resource
+def kept(answer, *parts):
+    body = stored.get("/".join(parts))
+    if body == b"redirect":
+        answer.page(302, b"moved", "text/plain")
+        answer.headers["Location"] = f"http://127.0.0.1:{ports['away']}/echo/kept"
+    elif body is None:
+        answer.page(404, b"not found", "text/plain")
+    else:
+        answer.page(200, body, "application/octet-stream")
+
+
 def send_json(answer, value, status=200):
     answer.page(status, json.dumps(value, ensure_ascii=False).encode(), "application/json")
 

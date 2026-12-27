@@ -1,0 +1,242 @@
+#ifdef RB_PSP
+#include "updater.hpp"
+
+#include "psp_text.hpp"
+#include "rb/console.hpp"
+#include "rb/name.hpp"
+#include "text.hpp"
+
+#include <algorithm>
+#include <mutex>
+#include <utility>
+
+namespace rb {
+namespace {
+
+using Verdict = updates::Check;
+using updates::Offer;
+
+constexpr uint64_t quietSeconds = 10;  // so long the Jobs thread may wait for an answer that nobody asked for
+constexpr char noMemory[] = "Not enough memory. Try again.", changed[] = "The update has changed on the server. Check again.",
+               usbText[] = "Turn off the USB connection first.", batteryText[] = "Battery is low. Connect the charger.";
+
+updates::Feed feed_of(const Updates& setting, std::string version) {
+    return {.base = setting.url, .channel = setting.channel, .key = setting.key, .current = std::move(version)};
+}
+std::string on_stick(std::string text) { return about_drive(std::move(text), games_drive()); }
+
+}  // namespace
+
+Updater::Updater(Files& files, Updates setting, std::string version, std::function<uint64_t()> seconds, Log log)
+    : feed_(feed_of(setting, std::move(version))), setting_(std::move(setting)), on_(feed_.on() && !setting_.place.folder.empty()),
+      seconds_(std::move(seconds)), log_(std::move(log)), files_(files, setting_.place) {
+    state_.fromSpare = setting_.place.fromSpare;
+}
+
+Updater::State Updater::state() const {
+    const std::lock_guard<Lock> guard(lock_);
+    State state = state_;
+    state.percent = percent_;
+    return state;
+}
+void Updater::set(Stage stage, std::string message, bool warns) {
+    const std::lock_guard<Lock> guard(lock_);
+    state_.stage = stage;
+    state_.message = std::move(message);
+    state_.warns = warns;
+}
+void Updater::step(const char* name, bool canStop) {
+    log("update, next step, 1 can still be stopped:", canStop);
+    percent_ = 0;
+    const std::lock_guard<Lock> guard(lock_);
+    state_.step = name;
+    state_.canStop = canStop;
+}
+
+std::string Updater::why_not() const {
+    if (setting_.batteryLow && setting_.batteryLow()) return batteryText;
+    if (setting_.usbOn && setting_.usbOn()) return usbText;
+    return {};
+}
+
+// ---- What the player wants
+
+void Updater::check(bool quiet) {
+    if (!on_) return;
+    const std::lock_guard<Lock> guard(lock_);
+    if (state_.stage == Stage::Checking && !quiet) quiet_ = false;
+    if (state_.stage != Stage::Idle) return;
+    quiet_ = quiet;
+    state_.stage = Stage::Checking;
+    state_.message.clear();
+    state_.warns = false;
+}
+void Updater::install() {
+    const std::lock_guard<Lock> guard(lock_);
+    if (state_.stage != Stage::Available) return;
+    cancel_ = false;
+    percent_ = 0;
+    state_.stage = Stage::Working;
+    state_.step = "Starting";
+    state_.canStop = true;
+    state_.message.clear();
+    state_.warns = false;
+}
+void Updater::cancel() { cancel_ = true; }
+
+// ---- The server
+
+Verdict Updater::fetch(Http& http, const std::function<bool()>& go, Offer& offer, std::string& problem) {
+    Reply reply;
+    const Net net = http.send({.method = "GET", .url = feed_.endpoint(), .body = "", .bearer = "", .maxBytes = updates::maxFeedBytes, .keepGoing = go}, reply);
+    log("updates asked for, 0 is an answer:", static_cast<int>(net));
+    if (net == Net::NoMemory) problem = noMemory;
+    else if (net == Net::BadCertificate) problem = "The update server's certificate isn't right. Check the PSP's date and time.";
+    else if (net == Net::Offline || net == Net::Stopped) problem = "The update server doesn't answer. Try again later.";
+    else if (net != Net::Ok || reply.status != 200) problem = "The update server's answer can't be used. Try again later.";
+    if (!problem.empty()) return Verdict::Invalid;
+    const Verdict verdict = review(feed_, reply.body, offer);
+    log("updates, 0 is a wrong answer, 1 nothing newer, 2 a new version:", static_cast<int>(verdict));
+    if (verdict == Verdict::Invalid) problem = "The update server's answer can't be trusted. Nothing was changed.";
+    return verdict;
+}
+
+bool Updater::ask_server(Http& http) {
+    {
+        const std::lock_guard<Lock> guard(lock_);
+        if (state_.stage != Stage::Checking) return false;
+    }
+    Verdict verdict = Verdict::Invalid;
+    Offer offer;
+    std::string problem;
+    try {
+        const uint64_t start = seconds_();
+        verdict = fetch(http, [&] { return !quiet_ || seconds_() - start < quietSeconds; }, offer, problem);
+    } catch (const std::exception&) {
+        problem = noMemory;
+    }
+    const std::lock_guard<Lock> guard(lock_);
+    state_.stage = verdict == Verdict::Available ? Stage::Available : Stage::Idle;
+    state_.newest = verdict == Verdict::Current;
+    if (verdict == Verdict::Invalid && !quiet_) {
+        state_.message = std::move(problem);
+        state_.warns = true;
+    }
+    if (verdict != Verdict::Available) return true;
+    state_.version = offer.version;
+    state_.notes = clean(offer.notes);
+    state_.size = offer.size;
+    offer_ = std::move(offer);
+    return true;
+}
+
+// ---- The files
+
+void Updater::tidy() {
+    if (!on_) return;
+    {
+        // An update that is on its way has files of its own, and the program that has just come hasn't started yet.
+        const std::lock_guard<Lock> guard(lock_);
+        if (state_.stage == Stage::Working || state_.stage == Stage::Unfinished || state_.stage == Stage::Installed) return;
+    }
+    const std::lock_guard<Lock> files(filesLock_);
+    if (!tidied_ && !setting_.place.fromSpare) tidied_ = files_.tidy();
+}
+
+bool Updater::work(Http& http, const std::atomic<bool>& hold, const std::function<std::string()>& why) {
+    if (!on_) return false;
+    const std::lock_guard<Lock> files(filesLock_);
+    try {
+        next_step(http, hold, why);
+    } catch (const std::exception&) {
+        // Out of memory: the next round does it.
+    }
+    const std::lock_guard<Lock> guard(lock_);
+    return state_.stage == Stage::Unfinished;
+}
+void Updater::next_step(Http& http, const std::atomic<bool>& hold, const std::function<std::string()>& why) {
+    if (!looked_) {
+        const UpdateFiles::Found found = files_.restore();
+        looked_ = found != UpdateFiles::Found::Unknown;
+        if (found == UpdateFiles::Found::Restored) {
+            log("the app's program was missing and is back:", 1);
+            set(Stage::Installed, "An update was cut off, and is repaired now.", false);
+        }
+    }
+    Stage stage = Stage::Idle;
+    {
+        const std::lock_guard<Lock> guard(lock_);
+        stage = state_.stage;
+    }
+    if (stage == Stage::Working) {
+        tidied_ = true;  // from here on the files are the update's own
+        run(http, hold, why);
+    } else if (stage == Stage::Unfinished) {
+        end(files_.finish(), why);
+    }
+}
+
+void Updater::run(Http& http, const std::atomic<bool>& hold, const std::function<std::string()>& why) {
+    bool swaps = false;
+    try {
+        const auto go = [&] { return !hold && !cancel_; };
+        const auto progress = [this](int percent) { percent_ = percent; };
+        Offer offer;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            offer = offer_;
+        }
+        if (std::string problem = why_not(); !problem.empty()) return set(Stage::Available, std::move(problem), true);
+        step("Checking", true);
+        Offer now;
+        std::string problem;
+        const Verdict verdict = fetch(http, go, now, problem);
+        if (!go()) return end(UpdateEnd::Stopped, why);
+        if (verdict == Verdict::Invalid) return set(Stage::Available, std::move(problem), true);
+        if (verdict != Verdict::Available || now != offer) return set(Stage::Idle, changed, true);
+
+        step("Downloading", true);
+        UpdateEnd result = files_.load(http, feed_, offer, go, progress);
+        if (result == UpdateEnd::Done) {
+            step("Keeping the old version", true);
+            result = files_.keep_old(go, progress);
+        }
+        if (result == UpdateEnd::Done && !go()) result = UpdateEnd::Stopped;
+        if (result == UpdateEnd::Done) {
+            step("Installing", false);
+            swaps = true;
+            result = files_.swap(offer);
+        }
+        end(result, why);
+    } catch (const std::exception&) {
+        // Out of memory. The next round looks what is there.
+        const std::lock_guard<Lock> guard(lock_);
+        state_.stage = swaps ? Stage::Unfinished : Stage::Available;
+        state_.message = noMemory;
+        state_.warns = true;
+    }
+}
+
+void Updater::end(UpdateEnd result, const std::function<std::string()>& why) {
+    if (result != UpdateEnd::Unfinished || lastEnd_ != result) log("update ended, 0 is good, 8 isn't finished:", static_cast<int>(result));
+    lastEnd_ = result;
+    switch (result) {
+        case UpdateEnd::Done: return set(Stage::Installed, "", false);
+        case UpdateEnd::Stopped: {
+            const std::string reason = cancel_ ? "" : why();
+            return set(Stage::Available, "The update was stopped." + (reason.empty() ? "" : " " + reason), !reason.empty());
+        }
+        case UpdateEnd::Offline: return set(Stage::Available, "The download was cut off. Try again.", true);
+        case UpdateEnd::BadCertificate: return set(Stage::Available, "The update server's certificate isn't right. Check the PSP's date and time.", true);
+        case UpdateEnd::BadReply: return set(Stage::Available, "The update's file isn't right. Nothing was changed. Try again later.", true);
+        case UpdateEnd::NoRoom: return set(Stage::Available, on_stick("There isn't enough room on the memory stick. Nothing was changed."), true);
+        case UpdateEnd::SpareTaken:
+            return set(Stage::Available, "The old version can't be kept: rename or move the folder " + setting_.place.spare.substr(setting_.place.spare.rfind('/') + 1) + ".", true);
+        case UpdateEnd::Drive: return set(Stage::Available, on_stick("The memory stick can't be read or written. Nothing was changed."), true);
+        case UpdateEnd::Unfinished:
+            return set(Stage::Unfinished, on_stick("The update isn't finished. Leave the memory stick in and ") + appName + " open.", true);
+    }
+}
+
+}  // namespace rb
+#endif
