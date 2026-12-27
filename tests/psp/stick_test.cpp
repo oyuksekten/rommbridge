@@ -427,10 +427,15 @@ TEST(a_game_elsewhere_on_the_stick_is_not_downloaded_twice) {
     // Its id on the server is read only when it is chosen. Then its page offers no second one.
     const auto stays = [](WithPs1& mine) {
         CHECK(mine.view().title == "Alpha" && mine.view().message == "This game is already on this PSP.");
-        CHECK(has(all_text(mine.view()), "PSP / GAME / CAT_PSX") && label(mine.view(), Key::Ok).empty());
+        CHECK(has(all_text(mine.view()), "PSP / GAME / CAT_PSX") && label(mine.view(), Key::Ok) == "Delete");
         for (const Row& row : mine.view().rows) CHECK(!has(row.text, "Download"));
-        mine.press({Key::Ok, Key::Downloads}).download();
-        CHECK(mine.view().title == "Downloads" && mine.view().rows.empty());
+        // X again, for the button that was there before, deletes nothing either: at most it asks, and then "Keep" is chosen.
+        const auto games = [&] { return std::ranges::count_if(mine.files.files, [](const auto& file) { return file.first.ends_with("/EBOOT.PBP"); }); };
+        CHECK(games() == 1);
+        mine.press(Key::Ok);
+        if (mine.view().asks) mine.press(Key::Ok);
+        mine.press(Key::Downloads).download();
+        CHECK(mine.view().title == "Downloads" && mine.view().rows.empty() && games() == 1);
     };
     psp.open_game().press(Key::Ok);
     stays(psp);
