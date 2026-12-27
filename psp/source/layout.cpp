@@ -13,6 +13,7 @@ namespace {
 using rb::Key;
 using rb::Kind;
 using rb::Row;
+using rb::RowIcon;
 using rb::RowKind;
 using rb::Tick;
 using rb::Tone;
@@ -226,9 +227,12 @@ private:
         constexpr int start = 12, end = 468, gap = 11, y = barTop + 5;
         fill({0, barTop, screenWidth, screenHeight - barTop}, ground);
         fill({0, barTop, screenWidth, 1}, line);
-        const std::vector<Hint> all = hints(view);
-        // The first hint is always there. The others, whole and in their order, as far as the text on the left leaves room.
+        std::vector<Hint> all = hints(view);
+        // The first hint is always there, but not beside a notice that is only whole without it: that one goes after a few seconds. The
+        // others, whole and in their order, as far as the text on the left leaves room.
         const std::string left = bar_text(view);
+        if (const int wide = width(Style::Small, left); !around_.notice.empty() && !all.empty() && wide <= end - start && wide > end - start - gap - width_of(all[0]))
+            all.clear();
         int room = end - start;
         if (!all.empty()) room -= width_of(all[0]);
         const int widest = room - gap;
@@ -483,19 +487,70 @@ private:
         if (progress) draw_progress(at, row.percent);
     }
 
-    // y: with the frame around it.
-    void draw_button(const Row& row, Rect at, bool chosen, bool main) {
-        if (chosen) {
-            round(grown(at, 4), 8, text);
-            round(grown(at, 2), 6, ground);
+    // ---- Buttons. The frame of the chosen one is around its box.
+
+    static constexpr int buttonFrame = 4, iconSide = 16;
+
+    static Symbol symbol_of(RowIcon icon) {
+        switch (icon) {
+            case RowIcon::None:
+            case RowIcon::Play: break;
+            case RowIcon::Download: return Symbol::Download;
+            case RowIcon::Delete: return Symbol::Delete;
+            case RowIcon::List: return Symbol::List;
         }
-        round(at, 5, main ? accent : raised);
-        const std::string what = row.text + (row.detail.empty() ? "" : ", " + row.detail);
-        write_centred({at.x + 8, at.y, at.w - 16, at.h}, Style::Bold, main ? onAccent : text, what);
+        return Symbol::Play;
+    }
+    void button_box(Rect at, bool chosen, bool main) {
+        if (chosen) {
+            round(grown(at, buttonFrame), 10, text);
+            round(grown(at, 2), 8, ground);
+        }
+        round(at, 7, main ? accent : raised);
+    }
+    // One with an icon has its text beside that and its detail at the right end, else the text is in the middle.
+    void draw_button(const Row& row, Rect at, bool chosen, bool main) {
+        button_box(at, chosen, main);
+        const Pixel strong = main ? onAccent : text;
+        if (row.icon == RowIcon::None)
+            return write_centred({at.x + 8, at.y, at.w - 16, at.h}, Style::Bold, strong, row.text + (row.detail.empty() ? "" : ", " + row.detail));
+        const int x = at.x + noteInset, right = at.right() - noteEnd;
+        mark({at.x + 16, at.y + (at.h - iconSide) / 2, iconSide, iconSide}, symbol_of(row.icon), strong);
+        // The text is shortened last.
+        const int widest = std::max(right - x - 12 - width(Style::Cover, row.text), (right - x - 12) / 3);
+        const int end = row.detail.empty() ? right : write_to(right, at.y, at.h, Style::Small, main ? onAccentQuiet : quiet, widest, row.detail) - 12;
+        write(x, at.y, at.h, Style::Cover, strong, end - x, row.text);
+    }
+    static constexpr int noteInset = 44, noteEnd = 14;
+    // One that says how far something is, in lines below its text.
+    void draw_noted_button(const Row& row, Rect at, bool chosen, const std::vector<std::string>& note) {
+        button_box(at, chosen, false);
+        const bool progress = row.percent >= 0;
+        const int x = at.x + noteInset, right = at.right() - noteEnd, lines = static_cast<int>(note.size());
+        const int h = at.h - (progress ? 5 : 0), step = std::min(lineWish - 2, (h - 19) / lines), top = at.y + (h - 19 - lines * step + 1) / 2;
+        mark({at.x + 16, at.y + (h - iconSide) / 2, iconSide, iconSide}, symbol_of(row.icon), text);
+        const int end = write_to(right, top, 19, Style::Small, quiet, 110, row.detail) - 12;
+        write(x, top, 19, Style::Bold, text, end - x, row.text);
+        write_lines(x, top + 19, step, Style::Small, color_of(row.tone, quiet), note);
+        if (progress) draw_progress({at.x + 6, at.y, at.w - 12, at.h - 2}, row.percent);
+    }
+    // Beside each other, three of them over the whole width.
+    void draw_tiles(const View& view, size_t from, size_t count, Rect at) {
+        constexpr int across = 3, gap = 9;
+        const int w = (at.w - (across - 1) * gap) / across;
+        for (size_t i = 0; i < count; ++i) {
+            const Row& row = view.rows[from + i];
+            const Rect tile = {at.x + static_cast<int>(i) * (w + gap), at.y, w, at.h};
+            button_box(tile, static_cast<int>(from + i) == view.cursor, false);
+            const int top = tile.y + (tile.h - iconSide - 3 - lineLeast) / 2;
+            mark({tile.x + (w - iconSide) / 2, top, iconSide, iconSide}, symbol_of(row.icon), text);
+            write_centred({tile.x + 6, top + iconSide + 3, w - 12, lineLeast}, Style::Small, text, row.text);
+        }
     }
 
     // The rows of a page, or of the right side of a game's page. most: of lines in one text.
-    std::vector<Block> blocks_of(const View& view, int x, int w, int room, size_t most) {
+    // firm: a game's buttons keep their size, and only what is below them gives way.
+    std::vector<Block> blocks_of(const View& view, int x, int w, int room, size_t most, bool firm) {
         std::vector<Block> blocks;
         const bool game = view.kind == Kind::Game, downloads = view.kind == Kind::Downloads;
         const int inset = game ? 0 : left - listLeft;
@@ -511,10 +566,13 @@ private:
                               }});
         };
 
+        // On a game's page below the buttons, which stay where they are when it comes and goes.
+        const auto is_button = [](const Row& row) { return row.kind == RowKind::Button || row.kind == RowKind::Tile; };
+        const auto say = [&] { add_text(view.message, Style::Small, view.warns ? warning : text, 18, 15, 0, 6); };
         if (view.asks) {
             add_text(view.message, Style::Body, text, 18, 16, 0, 22);
         } else if (game) {
-            add_text(view.message, Style::Small, view.warns ? warning : quiet, 18, 15, 0, 6);
+            if (view.rows.empty() || !is_button(view.rows[0])) say();
         } else {
             add_message(blocks, view, w - 8, room, most);
         }
@@ -526,32 +584,59 @@ private:
             const bool chosen = static_cast<int>(i) == view.cursor;
             const bool itemNext = i + 1 < view.rows.size() && view.rows[i + 1].kind != RowKind::Button && !view.rows[i + 1].detail.empty();
             const bool named = row.kind == RowKind::Fact && row.detail.empty();  // only words
+            const Row* const above = i > 0 ? &view.rows[i - 1] : nullptr;
+            const bool head = named && game && (above ? is_button(*above) && above->note.empty() : view.first == 0);
             if (row.kind == RowKind::Heading) {
                 const int before = i == 0 ? 0 : 6;
                 add_text(row.text, Style::Small, quiet, 18, 15, before, 4);
-            } else if (named && game && i == 0) {
+            } else if (head) {
                 add_text(row.text, Style::Body, color_of(row.tone, text), 20, 17, 0, 2);
             } else if (named) {
-                add_text(row.text, Style::Small, color_of(row.tone, quiet), 18, 15, game && row.tone == Tone::Warning ? 6 : 0, game && !itemNext ? 2 : 6);
+                add_text(row.text, Style::Small, color_of(row.tone, quiet), 18, 15, game && row.tone == Tone::Warning && i > 0 ? 4 : 0, game && !itemNext ? 2 : 6);
+            } else if (game && is_button(row)) {
+                size_t count = 1;
+                if (row.kind == RowKind::Tile)
+                    while (i + count < view.rows.size() && view.rows[i + count].kind == RowKind::Tile) ++count;
+                const bool last = i + count == view.rows.size() || !is_button(view.rows[i + count]);
+                const int below = last ? 12 : 0;
+                if (row.kind == RowKind::Tile) {
+                    const int top = i > 0 ? 2 : 0;  // more, to the button above
+                    blocks.push_back({top + 58 + below, firm ? top + 58 : 48, [=, this, &view](int y, int height) {
+                                          const int spare = std::max(0, height - 48), h = 40 + std::min(10, spare);
+                                          draw_tiles(view, i, count, {x, y + buttonFrame + std::min(top, std::max(0, spare - 10)), w, h});
+                                      }});
+                } else if (!row.note.empty()) {
+                    const std::vector<std::string> note = wrap(Style::Small, w - noteInset - noteEnd, most, row.note);
+                    const int lines = static_cast<int>(note.size()), extra = row.percent >= 0 ? 5 : 0, least = 19 + lines * lineLeast + extra;
+                    const int wish = std::max(44, 19 + lines * (lineWish - 2) + extra + 6);
+                    blocks.push_back({wish + 2 * buttonFrame + below, (firm ? wish : least) + 2 * buttonFrame, [=, this, &row](int y, int height) {
+                                          draw_noted_button(row, {x, y + buttonFrame, w, std::min(wish, height - 2 * buttonFrame)}, chosen, note);
+                                      }});
+                } else {
+                    const bool main = row.icon == RowIcon::Play || !view.cells.front().onThisPs3;
+                    blocks.push_back({44 + 2 * buttonFrame + below, firm ? 44 + 2 * buttonFrame : 44, [=, this, &row](int y, int height) {
+                                          draw_button(row, {x, y + buttonFrame, w, std::min(44, height - 2 * buttonFrame)}, chosen, main);
+                                      }});
+                }
+                if (last) say();
+                i += count - 1;
             } else if (row.kind == RowKind::Button) {
                 // Two answers stand beside each other. The list can end between them.
                 const bool second = view.asks && i + 1 == view.rows.size() && view.first + static_cast<int>(view.rows.size()) == view.total &&
                                     (i == 0 || view.rows[i - 1].kind != RowKind::Button);
                 const Row* next = view.asks && i + 1 < view.rows.size() ? &view.rows[i + 1] : nullptr;
                 const bool alone = !std::ranges::any_of(view.rows, [](const Row& one) { return one.kind != RowKind::Button; });
-                const int before = view.asks ? (alone ? 40 : 14) : i == 0 ? 0 : !game ? 11 : i == 1 ? 2 : 10, below = game ? 10 : 0;
-                const bool here = game && view.cells.front().onThisPs3, first = i == 0 && view.first == 0;
-                const bool under = game && i > 0 && view.first == 0 && view.rows[0].kind == RowKind::Button;  // Play is above it
-                const bool main = !view.asks && (first || (!here && !under)), nextChosen = static_cast<int>(i) + 1 == view.cursor;
-                const bool wide = !view.asks && !game && i == 0;
-                blocks.push_back({before + 40 + below, 33, [=, this, &row](int y, int height) {
-                                      const int spare = std::max(0, height - 40), top = y + 4 + (before + below > 0 ? spare * before / (before + below) : 0);
-                                      const int h = std::min(32, height - 8);
+                const int before = view.asks ? (alone ? 40 : 14) : i == 0 ? 0 : 11;
+                const bool nextChosen = static_cast<int>(i) + 1 == view.cursor, wide = !view.asks && i == 0;
+                const int high = wide ? 40 : 34;
+                blocks.push_back({before + high + 2 * buttonFrame, 33, [=, this, &row](int y, int height) {
+                                      const int h = std::min(high, height - 2 * buttonFrame);
+                                      const int top = y + buttonFrame + std::min(before, height - 2 * buttonFrame - h);
                                       if (view_.asks) {
                                           draw_button(row, {second ? 248 : left, top, 218, h}, chosen, false);
                                           if (next) draw_button(*next, {248, top, 218, h}, nextChosen, false);
                                       } else {
-                                          draw_button(row, {game ? x : wide ? x : 140, top, wide ? w : 200, h}, chosen, main);
+                                          draw_button(row, {wide ? x : 140, top, wide ? w : 200, h}, chosen, true);
                                       }
                                   }});
                 if (next) ++i;
@@ -586,11 +671,9 @@ private:
 
     void draw_column(const View& view, int x, int w, int top, int bottom) {
         const int room = bottom - top;
-        std::vector<Block> blocks;
-        for (size_t most = 9; most > 0; --most) {
-            blocks = blocks_of(view, x, w, room, most);
-            if (sum(blocks, &Block::least) <= room) break;
-        }
+        constexpr size_t all = 9;
+        std::vector<Block> blocks = blocks_of(view, x, w, room, all, true);
+        for (size_t most = all; most > 0 && sum(blocks, &Block::least) > room; --most) blocks = blocks_of(view, x, w, room, most, false);
         stack(top, bottom, blocks);
     }
     void draw_list(const View& view) {
@@ -601,7 +684,7 @@ private:
     }
     void draw_game(const View& view) {
         draw_cover(view.cells.front(), {left, 42, largeCover.w, largeCover.h}, false);
-        draw_column(view, 156, 310, 40, listBottom);
+        draw_column(view, 154, 312, 42, listBottom);
         draw_scroll_bar(view.first, static_cast<int>(view.rows.size()), view.total);
     }
 

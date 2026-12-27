@@ -3181,10 +3181,16 @@ private:
                 return move_in_games(key == Key::Left ? Key::PreviousLetter : Key::NextLetter);
             if (screen == Screen::Games) return move_in_games(key);
             if (screen == Screen::Home) return move_in_home(key);
+#ifdef RB_PSP
+            if (screen == Screen::Game || screen == Screen::QueueGame) return move_in_game(screen, key);
+#endif
             if (key == Key::Left) return open_menu();
             if (key != Key::Right) move_in_page(screen, key == Key::Up ? -1 : 1);
             return;
         }
+#ifdef RB_PSP
+        if ((key == Key::Previous || key == Key::Next) && (screen == Screen::Game || screen == Screen::QueueGame)) return move_in_game(screen, key);
+#endif
         if ((key == Key::Previous || key == Key::Next) && screen != Screen::Games && screen != Screen::Home)
             return move_in_page(screen, key == Key::Previous ? -listStep : listStep);
         switch (screen) {
@@ -4246,6 +4252,7 @@ private:
         show_game_rows(shown, std::move(rows), std::move(gameRows), std::move(note));
 #endif
     }
+#ifndef RB_PSP
     // gameRows: one for each row.
     void show_game_rows(GamePage& shown, std::vector<Row> rows, std::vector<GameRow> gameRows, std::string note) {
         Page& on = page(shown.screen);
@@ -4261,11 +4268,10 @@ private:
             });
             if (same != shown.rows.end()) on.cursor = static_cast<size_t>(same - shown.rows.begin());
             else if (before.file == 0) on.cursor = 0;
-            // It is what the page is for, but it can come only after the look at the drive.
-            if (!shown.moved && !shown.rows.empty() && shown.rows[0].kind == GameRow::Play) on.cursor = 0;
         }
         set_rows(on, std::move(rows));
     }
+#endif
 
     // Whether the page's cursor is on a row.
     bool at_row(const GamePage& shown) const { return page_of(shown.screen).cursor < shown.rows.size(); }
@@ -5281,6 +5287,14 @@ private:
         if (screen == Screen::Game) view.detail = short_console(library_.game.rom.console.empty() ? platform_.name : library_.game.rom.console);
         if (screen == Screen::QueueGame) view.detail = short_console(console_of(queueGame_->game.rom));
         if (screen == Screen::Games) view.title = short_console(view.title);
+        if (screen == Screen::Game || screen == Screen::QueueGame) {
+            const Page& page = page_of(screen);
+            const RowRange shown = shown_of_game(screen);
+            const auto first = page.rows.begin() + static_cast<std::ptrdiff_t>(shown.first);
+            view.rows.assign(first, first + static_cast<std::ptrdiff_t>(shown.count));
+            view.first = static_cast<int>(shown.first);
+            if (view.cursor >= 0) view.cursor = static_cast<int>(page.cursor - shown.first);
+        }
         for (Tile& tile : view.tiles) tile.name = short_console(tile.name);
         if (screen == Screen::Downloads) {
             view.detail = downloads_text(items_, progress());
@@ -5373,10 +5387,10 @@ private:
                     const GameRow::Kind kind = shown.rows[page.cursor].kind;
                     if (kind == GameRow::Play) add(Key::Ok, "Play");
                     if (kind == GameRow::Queued) add(Key::Ok, "Open Downloads");
-                    if (kind == GameRow::Delete) add(Key::Ok, "Delete");
+                    if (kind == GameRow::Delete) add(Key::Ok, "Delete from this " RB_DEVICE);
                     if (kind == GameRow::Download) add(Key::Ok, shown.game.onThisPs3 ? "Download again" : "Download");
                 }
-                if (pages) add(Key::Next, "Page");
+                if (shown_of_game(screen).count < page.rows.size()) add(Key::Next, "Page");
                 add(Key::Back, "Back");
                 add(Key::Downloads, "Downloads");
                 break;
@@ -5449,6 +5463,15 @@ private:
         game.hereElsewhere = found ? is_elsewhere(*found, place(game.rom, folders_)) : plan.otherEnding.contains(game.rom.id);
     }
 
+    void move_in_game(Screen screen, Key key) {
+        game_page_of(screen).moved = true;
+        move_on_game_page(page(screen), key);
+    }
+    RowRange shown_of_game(Screen screen) const {
+        const Page& page = page_of(screen);
+        return shown_on_game_page(page.rows, page.cursor, page.message.empty() ? game_page_of(screen).note : page.message);
+    }
+
     void list_game(GamePage& shown) {
         std::vector<Row> rows;
         std::vector<GameRow> gameRows;
@@ -5457,7 +5480,12 @@ private:
         const bool offered = !own || queueGame_->says.offered();
         game_page(shown.game, place(shown.game.rom, folders_), queued, progress(), expected_speed(), offered, can_play(shown, queued),
                   deleting_.has(shown.game.rom.id, origin_of_page(shown)), rows, gameRows);
-        show_game_rows(shown, std::move(rows), std::move(gameRows), own ? missing_text(queueGame_->says, queueGame_->origin) : "");
+        Page& on = page(shown.screen);
+        const KeptCursor kept = keep_cursor(shown.rows, on.cursor, shown.moved, gameRows);
+        shown.rows = std::move(gameRows);
+        shown.note = own ? missing_text(queueGame_->says, queueGame_->origin) : "";
+        on.cursor = kept.row;
+        set_rows(on, std::move(rows));
     }
 
     // ---- Play, see play.hpp. The app only says what it wants to start: the shell ends the app and does it.

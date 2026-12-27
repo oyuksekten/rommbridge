@@ -25,7 +25,10 @@ enum class Key { Up, Down, Left, Right, Ok, Back, Select, Search, Downloads, Pre
                  ChangeView, Sort, PreviousTab, NextTab };
 
 enum class Tick { None, Off, On };
-enum class RowKind { Plain, Heading, Fact, Button };  // the cursor is never on a Heading or Fact
+// The cursor is never on a Heading or Fact. Tile: a small button, only on a game's page on a PSP, where all of them stand beside each
+// other. Left and Right go from one to the next.
+enum class RowKind { Plain, Heading, Fact, Button, Tile };
+enum class RowIcon { None, Play, Download, Delete, List };  // of a Button or Tile, only on a PSP
 enum class Tone { Plain, Good, Warning };  // for the colour of a row's text; of its note or `before` when it has one
 // One file of a download, such as "Main.pkg" and "7.8 GB, checking, 45%".
 struct FileLine {
@@ -52,12 +55,13 @@ struct Row {
     std::vector<FileLine> files = {};  // only of the chosen download, when it has several
     Tone tone = Tone::Plain;           // only on a PSP, and in what asks before files are deleted
     bool opens = false;                // it has an arrow at its right, as it opens a page. Only on a PSP
+    RowIcon icon = RowIcon::None;
     // Only of a download on its way, and only on the PS3: percent is then of all of it, with its bar above the step's, and
     // detail is the time that is left, or empty. Its text is empty for all others, which have at most one bar.
     JobStep step = {};
     bool operator==(const Row&) const = default;
 };
-inline bool takes_cursor(const Row& row) { return row.kind == RowKind::Plain || row.kind == RowKind::Button; }
+inline bool takes_cursor(const Row& row) { return row.kind != RowKind::Heading && row.kind != RowKind::Fact; }
 struct Cell {
     int id = 0;  // the game's id in RomM
     std::string name = {}, size = {};

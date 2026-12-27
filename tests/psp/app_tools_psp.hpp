@@ -76,7 +76,10 @@ struct Psp : Ps3 {
     // Only keys, and no worker does anything.
     void keys_to(const std::string& text) const {
         for (int i = 0; i < 20; ++i) app->key(Key::Up);
-        for (int i = 0; i < 20 && row_at_cursor() != text; ++i) app->key(Key::Down);
+        for (int i = 0; i < 20 && row_at_cursor() != text; ++i) {
+            app->key(Key::Down);
+            for (int j = 0; j < 3 && row_at_cursor() != text; ++j) app->key(Key::Right);
+        }
         CHECK(row_at_cursor() == text);
     }
     bool about_saved() const {

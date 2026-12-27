@@ -15,7 +15,7 @@ namespace layout {
 
 // The colours of the approved pictures.
 inline constexpr Pixel ground = solid(0x11151B), side = solid(0x171C24), panel = solid(0x1B212A), raised = solid(0x232B36), line = solid(0x2A3340),
-                       edge = solid(0x3A4553), text = solid(0xE8ECF1), quiet = solid(0xAEB7C2), accent = solid(0x7FE3D4), onAccent = solid(0x0E2522),
+                       edge = solid(0x3A4553), text = solid(0xE8ECF1), quiet = solid(0xAEB7C2), accent = solid(0x7FE3D4), onAccent = solid(0x0E2522), onAccentQuiet = solid(0x1E504A),
                        info = solid(0x8FC1FF), warning = solid(0xF2B84B), tile = solid(0x3B4656), tileChosen = solid(0x50607A),
                        tileFaint = solid(0x222933), white = solid(0xFFFFFF);
 

@@ -89,7 +89,7 @@ bool holds_row(const View& view, const std::string& text) { return std::ranges::
 TEST(play_is_first_and_chosen) {
     Player psp;
     psp.on_alpha();
-    CHECK(psp.chosen() && holds_row(psp.view(), "Download again") && !psp.wanted());
+    CHECK(psp.chosen() && holds_row(psp.view(), "Get again") && !psp.wanted());
     CHECK(holds_row(psp.view(), "Or start it from Game > Memory Stick"));
     psp.press(Key::Ok);
     CHECK(psp.message() == "Starting Alpha");
@@ -268,9 +268,9 @@ TEST(the_cursor_stays_where_the_player_moved_it) {
     Player psp;
     psp.on_alpha();
     psp.press(Key::Down);
-    CHECK(psp.row_at_cursor() == "Download again");
+    CHECK(psp.row_at_cursor() == "Get again");
     psp.pass(5);
-    CHECK(psp.row_at_cursor() == "Download again");
+    CHECK(psp.row_at_cursor() == "Get again");
 }
 
 TEST(downloads_wait) {

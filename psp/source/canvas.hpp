@@ -36,8 +36,8 @@ inline Pixel mix(Pixel under, Pixel over, uint32_t part) {
     return 0xFF000000 | redBlue | green;
 }
 
-// The symbols on the buttons, and the tick in a box.
-enum class Symbol : uint8_t { Cross, Circle, Square, Triangle, Arrows, Tick };
+// The symbols on the PSP's buttons, the tick in a box, and what the buttons of a game's page do.
+enum class Symbol : uint8_t { Cross, Circle, Square, Triangle, Arrows, Tick, Play, Download, Delete, List };
 
 class Canvas {
 public:
@@ -48,14 +48,14 @@ public:
     void clip(const Rect& area) { clip_ = both(area, {0, 0, screenWidth, screenHeight}); }
 
     void fill(const Rect& box, Pixel color);
-    void round(const Rect& box, int radius, Pixel color);  // radius: at most 8
+    void round(const Rect& box, int radius, Pixel color);  // radius: at most 10
     // Mixes everything there with this color.
     void dim(const Rect& box, Pixel color, uint32_t part);
     // coverage: one byte for each pixel, row by row.
     void mask(int x, int y, int w, int h, const uint8_t* coverage, Pixel color);
     // transparent: by the pixels' own alpha.
     void picture(int x, int y, int w, int h, const Pixel* source, bool transparent, bool faint = false);
-    // In the middle of the box, 10 pixels large, or 14 for a tick.
+    // In the middle of the box, 10 pixels large, 14 for a tick, and 16 from Play on.
     void symbol(const Rect& box, Symbol symbol, Pixel color);
 
 private:
