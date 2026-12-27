@@ -6,7 +6,7 @@
 
 namespace {
 
-constexpr int largestRadius = 8;
+constexpr int largestRadius = 10;
 
 uint8_t part_of(float coverage) { return static_cast<uint8_t>(std::clamp(coverage, 0.0f, 1.0f) * 255 + 0.5f); }
 
@@ -44,9 +44,9 @@ float away(Point at, const std::array<Point, count>& points) {
     return least;
 }
 
-// at: from the top left of a symbol of 10 x 10, or 14 x 14 for the tick.
+// at: from the top left of a symbol of 10 x 10, 14 x 14 for the tick, and 16 x 16 from Play on.
 float coverage(Symbol symbol, Point at) {
-    constexpr float half = 0.75f;  // of a line's width
+    constexpr float half = 0.75f, thick = 0.85f, thin = 0.6f;  // of a line's width
     switch (symbol) {
         case Symbol::Cross: return half + 0.5f - std::min(away(at, {2, 2}, {8, 8}), away(at, {8, 2}, {2, 8}));
         case Symbol::Circle: return half + 0.5f - std::fabs(std::hypot(at.x - 5, at.y - 5) - 3.4f);
@@ -57,6 +57,22 @@ float coverage(Symbol symbol, Point at) {
             // Two filled ones that point away from the middle, each 5 wide and 8 high.
             const float x = std::fabs(at.x - 5) - 1.2f, y = std::fabs(at.y - 5);
             return std::min(x + 0.5f, (5 - x) * 0.62f - y * 0.78f + 0.5f);
+        }
+        case Symbol::Play: return std::min(at.x - 3, (15 - at.x) * 0.504f - std::fabs(at.y - 8) * 0.864f) + 0.5f;
+        case Symbol::Download: {
+            const float arrow = std::min(away(at, {8, 1}, {8, 11}), away(at, std::array<Point, 3>{{{4, 7}, {8, 11}, {12, 7}}}));
+            return thick + 0.5f - std::min(arrow, away(at, std::array<Point, 4>{{{1.5f, 11}, {1.5f, 15}, {14.5f, 15}, {14.5f, 11}}}));
+        }
+        case Symbol::Delete: {
+            const float can = std::min({away(at, {1.5f, 3.2f}, {14.5f, 3.2f}), away(at, {6, 1.2f}, {10, 1.2f}),
+                                        away(at, std::array<Point, 4>{{{3, 3.2f}, {4, 15}, {12, 15}, {13, 3.2f}}})});
+            const float ribs = std::min(away(at, {6.5f, 6}, {6.5f, 12}), away(at, {9.5f, 6}, {9.5f, 12}));
+            return std::max(thick - can, thin - ribs) + 0.5f;
+        }
+        case Symbol::List: {
+            float line = 1000;
+            for (const float y : {3.5f, 8.5f, 13.5f}) line = std::min({line, away(at, {5.5f, y}, {14.5f, y}), away(at, {1.5f, y}, {1.7f, y})});
+            return thick + 0.5f - line;
         }
     }
     return 0;
@@ -126,8 +142,8 @@ void Canvas::picture(int x, int y, int w, int h, const Pixel* source, bool trans
 }
 
 void Canvas::symbol(const Rect& box, Symbol symbol, Pixel color) {
-    const int side = symbol == Symbol::Tick ? 14 : 10, wide = symbol == Symbol::Arrows ? 14 : side;
-    uint8_t parts[14 * 14];
+    const int side = symbol >= Symbol::Play ? 16 : symbol == Symbol::Tick ? 14 : 10, wide = symbol == Symbol::Arrows ? 14 : side;
+    uint8_t parts[16 * 16];
     for (int y = 0; y < side; ++y)
         for (int x = 0; x < wide; ++x)
             parts[y * wide + x] = part_of(::coverage(symbol, {static_cast<float>(x - (wide - side) / 2) + 0.5f, static_cast<float>(y) + 0.5f}));

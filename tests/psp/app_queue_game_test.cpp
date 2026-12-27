@@ -343,7 +343,7 @@ TEST(no_longer_on_the_server) {
         open(psp, "Alpha");
         CHECK(psp.view().message == gone && !psp.view().waiting && !shows(psp, "Download again"));
         CHECK(finished ? shows(psp, "On this PSP") : shows(psp, queued));
-        CHECK(label(psp.view(), Key::Ok) == (finished ? "Delete" : "Open Downloads"));
+        CHECK(label(psp.view(), Key::Ok) == (finished ? "Delete from this PSP" : "Open Downloads"));
     }
 }
 
@@ -358,7 +358,7 @@ TEST(gone_from_the_server_and_from_the_stick) {
     open(psp, "Alpha");
     for (int i = 0; i < 2; ++i) {
         CHECK(psp.view().message == gone && !psp.view().rows.empty() && !shows(psp, "On this PSP"));
-        for (const Row& one : psp.view().rows) CHECK(one.kind != rb::RowKind::Button);
+        for (const Row& one : psp.view().rows) CHECK(!takes_cursor(one));
         psp.pass(3);
     }
 }
@@ -421,7 +421,7 @@ TEST(the_newest_state_of_the_server) {
     psp.site.games[0].files[0].updated = "2027-01-01";
     psp.start().press(Key::NextTab);
     open(psp, "Alpha");
-    CHECK(has(psp.view().rows.at(0).text, "2.9 KB"));
+    CHECK(psp.view().rows.at(0).text == "Download" && psp.view().rows.at(0).detail == "2.9 KB");
 }
 
 TEST(short_of_memory) {

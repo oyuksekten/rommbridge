@@ -5,7 +5,7 @@
 
 namespace {
 
-const std::string button = "Delete from this PSP", away = "The memory stick can't be read now.";
+const std::string button = "Delete", inList = "Delete from this PSP", away = "The memory stick can't be read now.";
 const std::string iso = "ms0:/ISO/", snes = "ms0:/ROMs/snes/", placedFile = data + "/placed.tsv";
 
 struct Owner : Shelf {
@@ -21,7 +21,7 @@ struct Owner : Shelf {
         files.space = 100 * MB;
     }
     bool has_row(const std::string& text) const { return std::ranges::contains(view().rows, text, &Row::text); }
-    bool offers() const { return has_row(button); }
+    bool offers() const { return view().kind == Kind::Game && has_row(button); }
     Owner& open(const std::string& name) {
         if (view().kind == Kind::Home) open_library();
         to_game(name).press(Key::Ok);
@@ -83,9 +83,9 @@ TEST(it_always_asks_and_keep_is_chosen) {
     Owner psp;
     psp.start();
     psp.open("A001");
-    CHECK(row(psp.view(), button).detail == "39 KB" && psp.row_at_cursor() == "Play");
+    CHECK(psp.has_row("39 KB in ISO") && psp.row_at_cursor() == "Play");
     psp.go_to(button);
-    CHECK(label(psp.view(), Key::Ok) == "Delete");
+    CHECK(label(psp.view(), Key::Ok) == inList);
     psp.press(Key::Ok);
     CHECK(psp.asks_about("A001") && psp.view().detail == "frees 39 KB" && psp.row_at_cursor() == "Keep");
     CHECK(has(psp.view().message, "Your saves stay") && has(psp.view().message, "updates and add-ons") && has(psp.view().message, "download it again"));
@@ -195,8 +195,9 @@ TEST(a_zip_that_is_the_game_goes) {
     psp.open_retro(".zip", 1000);
     CHECK(psp.has_row("Its zip is on this PSP") && psp.has_row("Download"));
     psp.go_to(button);
-    CHECK(row(psp.view(), button).detail == "1000 B");
-    psp.press_delete().answer_delete();
+    psp.press_delete();
+    CHECK(psp.view().detail == "frees 1000 B");
+    psp.answer_delete();
     psp.download();
     CHECK(!psp.holds(snes + "Retro.zip") && !psp.offers() && psp.has_row("Download"));
 }
@@ -249,8 +250,7 @@ TEST(not_under_a_download_or_what_makes_room) {
     Owner psp;
     psp.start();
     psp.open("A001");
-    // "Download again" for the one that is here.
-    psp.go_to("Download again").press(Key::Ok);
+    psp.go_to("Get again").press(Key::Ok);
     while (psp.view().asks) psp.press(Key::Right).press(Key::Ok);
     if (psp.view().title == "Downloads") psp.press(Key::Back);
     if (psp.view().title != "A001") psp.open("A001");
@@ -344,7 +344,7 @@ TEST(while_the_page_still_asks_the_server) {
     psp.settle();
     CHECK(psp.asks_about("A005"));
     psp.press(Key::Ok);
-    CHECK(psp.view().title == "A005" && !psp.view().waiting && psp.offers() && psp.has_row("Download again"));
+    CHECK(psp.view().title == "A005" && !psp.view().waiting && psp.offers() && psp.has_row("Get again"));
 }
 
 TEST(one_that_romm_no_longer_has) {
@@ -369,11 +369,11 @@ TEST(only_ticked_games_that_are_here_can_be_deleted) {
     psp.select({"A001", "A002"});
     CHECK(label(psp.view(), Key::Downloads) == "Download or delete");
     psp.press(Key::Downloads);
-    CHECK(psp.view().title == "4 games ticked" && (psp.row_texts() == Strings{"Download", button}) && psp.row_at_cursor() == "Download");
-    CHECK(row(psp.view(), button).detail == "2 of 4 games");
+    CHECK(psp.view().title == "4 games ticked" && (psp.row_texts() == Strings{"Download", inList}) && psp.row_at_cursor() == "Download");
+    CHECK(row(psp.view(), inList).detail == "2 of 4 games");
     psp.press(Key::Back);
     CHECK(psp.view().kind == Kind::Library && !psp.view().asks);
-    psp.press(Key::Downloads).go_to(button);
+    psp.press(Key::Downloads).go_to(inList);
     // Pressed more than once.
     for (int i = 0; i < 3; ++i) psp.app->key(Key::Ok);
     psp.settle();
@@ -383,7 +383,7 @@ TEST(only_ticked_games_that_are_here_can_be_deleted) {
     psp.press(Key::Ok);
     psp.download();
     CHECK(psp.holds(iso + "A001.iso") && psp.holds(iso + "A002.iso") && psp.view().bar.starts_with("4 games"));
-    psp.press(Key::Downloads).go_to(button).press(Key::Ok);
+    psp.press(Key::Downloads).go_to(inList).press(Key::Ok);
     psp.answer_delete();
     CHECK(psp.view().kind == Kind::Library && psp.view().message == "Deleting 2 games" && psp.view().bar.starts_with("2 games"));
     psp.count_scans();
@@ -404,7 +404,7 @@ TEST(the_question_has_a_list_of_all_and_of_what_stays) {
     psp.start();
     psp.open_library();
     for (int i = 0; i < 12; ++i) psp.press(Key::Select).press(Key::Down);
-    psp.press(Key::Downloads).go_to(button).press(Key::Ok);
+    psp.press(Key::Downloads).go_to(inList).press(Key::Ok);
     CHECK(psp.view().title == "Delete 10 games?" && has(psp.view().message, " more go from the memory stick") && psp.row_at_cursor() == "Keep");
     CHECK(psp.view().message.ends_with("1 game that you ticked isn't on this PSP."));
     Strings all;
@@ -425,7 +425,7 @@ TEST(one_failure_among_several) {
     Owner psp;
     psp.start();
     psp.open_library().select({"A001", "A002", "A003"});
-    psp.press(Key::Downloads).go_to(button).press(Key::Ok);
+    psp.press(Key::Downloads).go_to(inList).press(Key::Ok);
     psp.put(iso + "A002.iso", an_iso("ABCD-00001", 40'000));
     psp.answer_delete();
     psp.download();
@@ -440,7 +440,7 @@ TEST(none_of_the_ticked_ones_can_go) {
     Owner psp;
     psp.start();
     psp.open_library().select({"A004", "A005"});
-    psp.press(Key::Downloads).go_to(button).press(Key::Ok);
+    psp.press(Key::Downloads).go_to(inList).press(Key::Ok);
     CHECK(psp.view().asks && psp.view().title == "No game can be deleted" && row(psp.view(), "A004").detail == "doesn't match RomM's");
     CHECK(psp.row_at_cursor() == "Go back");
     psp.press(Key::Ok);
@@ -448,7 +448,7 @@ TEST(none_of_the_ticked_ones_can_go) {
     CHECK(psp.view().kind == Kind::Library && psp.holds(iso + "A004.iso"));
     // One alone: the page says it.
     psp.select({"A005"});
-    psp.press(Key::Downloads).go_to(button).press(Key::Ok);
+    psp.press(Key::Downloads).go_to(inList).press(Key::Ok);
     CHECK(!psp.view().asks && psp.view().message.starts_with("It stays, because A004.iso"));
 }
 
@@ -481,7 +481,7 @@ TEST(a_changed_copy_stays_and_is_named) {
         psp.press_delete();
         CHECK(!psp.view().asks && psp.view().message.starts_with("It stays, because My translation.iso has another name than RomM's file"));
         psp.press(Key::Back);
-        psp.select({"A001", "A005"}).press(Key::Downloads).go_to(button).press(Key::Ok);
+        psp.select({"A001", "A005"}).press(Key::Downloads).go_to(inList).press(Key::Ok);
         CHECK(psp.view().title == "Delete 1 game?");
         CHECK((psp.names_in_question() == Strings{"A001: 39 KB", "A005: a file with another name", "My translation.iso: "}));
         psp.answer_delete();
@@ -532,7 +532,7 @@ TEST(the_question_shows_the_files) {
     psp.open("A002").press_delete();
     CHECK(psp.asks_about("A002") && psp.view().rows.size() == 2);
     psp.press({Key::Back, Key::Back});
-    psp.select({"A001", "A002"}).press(Key::Downloads).go_to(button).press(Key::Ok);
+    psp.select({"A001", "A002"}).press(Key::Downloads).go_to(inList).press(Key::Ok);
     CHECK(psp.view().title == "Delete 2 games?" && (psp.names_in_question() == Strings{"A001: 78 KB", "A001.iso: ISO", "a001.iso: ISO / Cat", "A002: 39 KB"}));
     CHECK(psp.view().detail == "frees 117 KB" && psp.row_at_cursor() == "Keep");
     psp.answer_delete();
@@ -549,7 +549,7 @@ TEST(two_games_with_the_same_file) {
     psp.start();
     psp.open_library();
     CHECK((psp.marked() == Strings{"A001", "A002", "A003", "A004", "A005"}));
-    psp.select({"A001", "A002", "A005"}).press(Key::Downloads).go_to(button).press(Key::Ok);
+    psp.select({"A001", "A002", "A005"}).press(Key::Downloads).go_to(inList).press(Key::Ok);
     CHECK(psp.view().title == "Delete 2 games?" && psp.view().detail == "frees 78 KB");
     CHECK((psp.names_in_question() == Strings{"A001: 39 KB", "A002: 39 KB", "A005: its file goes with another game"}));
     psp.answer_delete();
@@ -651,17 +651,17 @@ TEST(a_finished_download_from_its_options) {
             psp.start();
         }
         psp.to_tab("Downloads").go_to("A005").press(Key::Select);
-        CHECK((psp.row_texts() == Strings{"Remove from the list", button}) && psp.row_at_cursor() == "Remove from the list");
-        psp.go_to(button);
+        CHECK((psp.row_texts() == Strings{"Remove from the list", inList}) && psp.row_at_cursor() == "Remove from the list");
+        psp.go_to(inList);
         for (int i = 0; i < 2; ++i) psp.app->key(Key::Ok);  // the second one opens the game's page, so nothing asks
         psp.settle();
         CHECK(!psp.view().asks && psp.view().kind == Kind::Game);
         psp.press(Key::Back);
-        psp.go_to("A005").press(Key::Select).go_to(button).press(Key::Ok);
+        psp.go_to("A005").press(Key::Select).go_to(inList).press(Key::Ok);
         CHECK(psp.asks_about("A005") && psp.row_at_cursor() == "Keep" && psp.view().detail == "frees 1000 B");
         psp.press(Key::Ok);
         CHECK(psp.view().title == "Downloads" && psp.view().rows.size() == 2);
-        psp.go_to("A005").press(Key::Select).go_to(button).press(Key::Ok);
+        psp.go_to("A005").press(Key::Select).go_to(inList).press(Key::Ok);
         psp.answer_delete();
         psp.count_scans();
         psp.download();
@@ -679,14 +679,14 @@ TEST(a_finished_download_that_was_changed_or_is_away) {
     psp.start();
     psp.open("A005").press(Key::Ok);
     psp.download();
-    psp.to_tab("Downloads").press(Key::Select).go_to(button);
+    psp.to_tab("Downloads").press(Key::Select).go_to(inList);
     psp.files.losePowerAt = psp.files.calls + 1;
     psp.press(Key::Ok);
     CHECK(psp.view().asks && psp.view().title == "This game can't be deleted" && has(psp.view().message, "can't be read now"));
     psp.files.restart();
     psp.press(Key::Ok);
     psp.put(iso + "A005.iso", an_iso("ABCD-00001", 40'000));
-    psp.press(Key::Select).go_to(button).press(Key::Ok);
+    psp.press(Key::Select).go_to(inList).press(Key::Ok);
     CHECK(psp.view().asks && psp.view().title == "This game can't be deleted" && psp.view().message.starts_with("A005\nIt stays, because"));
     psp.press(Key::Ok);
     psp.download();

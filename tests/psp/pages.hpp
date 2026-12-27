@@ -286,6 +286,8 @@ inline std::vector<Shot> all_shots() {
         psp.press(Key::Back);
         psp.to_game("Copper Files").press(Key::Ok);
         keep(psp, "game-files");
+        for (int i = 0; i < 8; ++i) psp.press(Key::Down);
+        keep(psp, "game-files-end");
         psp.press(Key::Back);
         psp.to_game("Copper Broken").press(Key::Ok);
         keep(psp, "game-refused");
@@ -459,6 +461,11 @@ inline std::vector<Shot> all_shots() {
         keep(psp, "downloads-attention", {.battery = 99, .charger = true});
         psp.press(Key::Ok);
         keep(psp, "options-attention");
+        psp.go_to("Game page").press(Key::Ok);
+        keep(psp, "queue-game-attention");
+        Shot longest = psp.shot("queue-game-longest-reason");
+        longest.view.rows.at(0).note = "Needs attention: another game on this PSP has a file with the name of one of this disc's tracks";
+        shots.push_back(std::move(longest));
         psp.press(Key::Back);
         psp.go_to("Copper Lamp").press(Key::Select);
         keep(psp, "options-ready");
@@ -536,7 +543,13 @@ inline std::vector<Shot> all_shots() {
         psp.open_library().to_game("Copper Lamp").press(Key::Ok);
         keep(psp, "play");
         psp.press(Key::Back);
-        psp.to_game("Copper Discs").press({Key::Ok, Key::Ok});
+        psp.to_game("Copper Discs").press(Key::Ok);
+        keep(psp, "play-discs");
+        psp.press(Key::Down);
+        keep(psp, "play-discs-get-again");
+        psp.press({Key::Down, Key::Down});
+        keep(psp, "play-discs-end");
+        psp.press({Key::Previous, Key::Ok});
         keep(psp, "play-which-disc");
         psp.home();
         psp.open_library("Super Nintendo").to_game("Copper Kid").press({Key::Ok, Key::Ok});
@@ -902,7 +915,7 @@ inline std::vector<Shot> all_shots() {
         }
         psp.add("Desert Post: The Very Long Road Home and Back II", 6 * MB);
         psp.put("ms0:/ISO/CAT_PSP/Desert Post: The Very Long Road Home and Back II.iso", an_iso("", 6 * MB));
-        psp.open().to_game("Moon Courier").press(Key::Ok).go_to("Delete from");
+        psp.open().to_game("Moon Courier").press(Key::Ok).go_to("Delete");
         keep(psp, "delete-button");
         psp.app->key(Key::Ok);
         keep(psp, "delete-looking");
@@ -915,10 +928,13 @@ inline std::vector<Shot> all_shots() {
         psp.download();
         keep(psp, "delete-done");
         psp.press(Key::Back);
-        psp.to_game("Drift Garden").press(Key::Ok).go_to("Delete from").press(Key::Ok);
+        psp.to_game("Desert Post: The Very Long Road Home and Back II").press(Key::Ok);
+        keep(psp, "play-long-name");
+        psp.press(Key::Back);
+        psp.to_game("Drift Garden").press(Key::Ok).go_to("Delete").press(Key::Ok);
         keep(psp, "delete-stays");
         psp.press(Key::Back);
-        psp.to_game("Desert Post: The Very Long Road Home and Back II").press(Key::Ok).go_to("Delete from").press(Key::Ok);
+        psp.to_game("Desert Post: The Very Long Road Home and Back II").press(Key::Ok).go_to("Delete").press(Key::Ok);
         keep(psp, "question-delete-long-name");
         psp.press(Key::Right);
         psp.put("ms0:/ISO/CAT_PSP/Desert Post: The Very Long Road Home and Back II.iso", "x");
@@ -937,10 +953,10 @@ inline std::vector<Shot> all_shots() {
         psp.put(folder + "Silver Tram translated by me.iso", an_iso("ABCD-12345", 6 * MB));
         psp.put(folder + "Paper Harbour.iso", an_iso("", 9 * MB));
         psp.put("ms0:/ISO/Paper Harbour.iso", an_iso("", 9 * MB));
-        psp.open().to_game("Silver Tram").press(Key::Ok).go_to("Delete from").press(Key::Ok);
+        psp.open().to_game("Silver Tram").press(Key::Ok).go_to("Delete").press(Key::Ok);
         keep(psp, "delete-stays-other-name");
         psp.press(Key::Back);
-        psp.to_game("Paper Harbour").press(Key::Ok).go_to("Delete from").press(Key::Ok);
+        psp.to_game("Paper Harbour").press(Key::Ok).go_to("Delete").press(Key::Ok);
         keep(psp, "question-delete-files");
         psp.press({Key::Ok, Key::Back});
         for (const char* name : {"Silver Tram", "Paper Harbour"}) psp.to_game(name).press(Key::Select);
@@ -997,7 +1013,7 @@ inline std::vector<Shot> all_shots() {
         psp.open_platform("Super Nintendo");
         psp.to_game("Copper Kid").press(Key::Ok);
         keep(psp, "delete-zip-page");
-        psp.go_to("Delete from");
+        psp.go_to("Delete");
         keep(psp, "delete-zip-button");
     }
     return shots;

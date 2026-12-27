@@ -136,8 +136,10 @@ std::vector<Row> summary_rows_psp(const BatchPlan& plan, const std::vector<std::
     };
     const auto small = [](const Item& item) { return item.total < smallBytes; };
     if (!plan.start.empty())
-        rows.push_back({.text = "Download " + selection_text(plan.start.size(), plan.bytes, {}) + ", " + about_time(plan.bytes, bytesPerSecond),
-                        .kind = RowKind::Button});
+        rows.push_back({.text = "Download " + games_text(plan.start.size()),
+                        .detail = size_text(plan.bytes) + ", " + about_time(plan.bytes, bytesPerSecond),
+                        .kind = RowKind::Button,
+                        .icon = RowIcon::Download});
     const auto smallOnes = static_cast<size_t>(std::ranges::count_if(plan.start, small));
     const bool both = smallOnes > 0 && smallOnes < plan.start.size();
     std::string first = std::to_string(smallOnes) + (smallOnes == 1 ? " small game first, then:" : " small games first, then:");

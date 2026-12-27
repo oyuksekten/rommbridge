@@ -352,7 +352,7 @@ TEST(what_the_shell_adds) {
     CHECK(shows(laid_out(home, {.notice = "The keyboard didn't open."}), "The keyboard didn't open."));
 }
 
-// The first hint of a page always stays, and the text has what is left.
+// The first hint of a page stays when there is room for it, and it is never cut.
 TEST(the_notice_about_the_drive_is_whole_on_all_pages) {
     const std::string before = rb::data_folder();
     for (const char* drive : {"ms0:", "ef0:"}) {
@@ -361,6 +361,9 @@ TEST(the_notice_about_the_drive_is_whole_on_all_pages) {
             const bool whole = shows(laid_out(one.view, {.notice = drive_notice()}), drive_notice());
             if (!whole) std::printf("  %s: %s\n", one.name.c_str(), drive_notice().c_str());
             CHECK(whole);
+            const Strings hints = hints_of(laid_out(one.view, {.notice = drive_notice()}));
+            CHECK(hints.empty() || one.view.keys.empty() || hints[0] == one.view.keys[0].second || hints[0] == "Screen off");
+            CHECK(!hints.empty() || label(one.view, Key::Ok) == "Delete from this PSP" || one.view.keys.empty());
         }
     }
     rb::set_data_folder(before);
@@ -401,9 +404,78 @@ TEST(only_a_download_is_the_main_button) {
     };
     CHECK(behind("game-psp", "Download") == layout::accent && behind("ready", "Download 21") == layout::accent);
     CHECK(behind("game-here", "Download again") == layout::raised && behind("question", "Delete and") == layout::raised);
-    CHECK(behind("play", "Play") == layout::accent && behind("play", "Download again") == layout::raised);
+    CHECK(behind("play", "Play") == layout::accent && behind("play", "Get again") == layout::raised && behind("play", "Delete") == layout::raised);
     CHECK(behind("play-zip", "Play") == layout::accent && behind("play-zip", "Download") == layout::raised);
+    CHECK(behind("queue-game-downloading", "In your downloads") == layout::raised);
     CHECK(behind("disconnect", "Disconnect") != layout::accent && behind("first-folders", "Use these") == layout::accent);
+}
+
+namespace {
+
+bool is_button(const Row& row) { return row.kind == RowKind::Button || row.kind == RowKind::Tile; }
+// The boxes of a game's buttons, without the frame of the chosen one.
+std::vector<Rect> buttons_of(const std::vector<Piece>& pieces) {
+    std::vector<Rect> boxes;
+    for (size_t i = 0; i + 1 < pieces.size(); ++i)
+        if (pieces[i].kind == PieceKind::Round && pieces[i + 1].kind == PieceKind::Mark && pieces[i].box.y < layout::barTop) boxes.push_back(pieces[i].box);
+    return boxes;
+}
+
+}  // namespace
+
+// The large one is as wide as the page, and the tiles below it are all the same size.
+TEST(the_buttons_of_a_game) {
+    int pages = 0, crowded = 0;
+    for (const Shot& one : shots()) {
+        if (one.view.kind != Kind::Game) continue;
+        ++pages;
+        const std::vector<Rect> boxes = buttons_of(laid_out(one.view, one.around));
+        CHECK(static_cast<int>(boxes.size()) == std::ranges::count_if(one.view.rows, is_button));
+        if (boxes.empty()) continue;
+        const bool large = one.view.rows[0].kind == RowKind::Button;
+        CHECK(!large || (boxes[0].x == 154 && boxes[0].right() == 466 && boxes[0].y == 46));
+        for (size_t i = large; i < boxes.size(); ++i) {
+            CHECK(boxes[i].w == 98 && boxes[i].h >= 40 && boxes[i].y == boxes[large].y && boxes[i].h == boxes[large].h);
+            CHECK(i == large ? boxes[i].x == 154 : boxes[i].x == boxes[i - 1].right() + 9);
+        }
+        crowded += boxes[0].h < 44;
+    }
+    std::printf("  %d pages, %d with lower buttons\n", pages, crowded);
+    CHECK(pages > 25 && crowded < pages / 3);
+    // Room for one more.
+    View view = shot("play").view;
+    Row more = view.rows[1];
+    more.text = "About";
+    view.rows.insert(view.rows.begin() + 3, more);
+    check_page("three tiles", view, {});
+    CHECK(buttons_of(laid_out(view)).size() == 4 && buttons_of(laid_out(view)).back().right() == 466);
+}
+
+// Nothing of what a game's page says is cut off.
+TEST(a_game_shows_all_its_words) {
+    for (const Shot& one : shots()) {
+        if (one.view.kind != Kind::Game) continue;
+        const std::string shown = all_words(laid_out(one.view, one.around));
+        std::string wanted = one.view.message;
+        for (const Row& row : one.view.rows) wanted += " " + row.text + " " + row.detail + " " + row.note;
+        for (size_t at = 0; at < wanted.size();) {
+            const size_t end = std::min(wanted.find(' ', at), wanted.size());
+            if (!has(shown, wanted.substr(at, end - at))) std::printf("  %s: \"%s\" is missing\n", one.name.c_str(), wanted.substr(at, end - at).c_str());
+            CHECK(has(shown, wanted.substr(at, end - at)));
+            at = end + 1;
+        }
+    }
+}
+
+// A message comes and goes while a button is pressed.
+TEST(the_buttons_of_a_game_stay_where_they_are) {
+    for (const char* page : {"play", "game-psp", "game-here", "queue-game-downloading", "delete-button"}) {
+        View view = shot(page).view;
+        const std::vector<Rect> before = buttons_of(laid_out(view));
+        view.message = "Looking at the memory stick";
+        const std::vector<Piece> pieces = laid_out(view);
+        CHECK(!before.empty() && buttons_of(pieces) == before && text_of(pieces, view.message)->box.y >= before.back().bottom());
+    }
 }
 
 TEST(the_core_says_what_a_question_is) {

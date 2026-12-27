@@ -291,17 +291,17 @@ TEST(the_page_of_a_game) {
     psp.open_library().to_game("Delta").press(Key::Ok);
     View view = psp.view();
     CHECK(view.kind == Kind::Game && view.title == "Delta" && view.detail == "PSP" && about_a_psp(view));
-    CHECK(view.rows.at(0).text == "300 MB, about 10 min" && view.rows.at(1).text == "Download" && view.cursor == 1);
+    CHECK(view.rows.at(0).text == "Download" && view.rows.at(0).detail == "300 MB" && view.rows.at(1).text == "About 10 min to download" && view.cursor == 0);
     CHECK(view.rows.at(2).text == "Goes to ISO");
 
     psp.put("ms0:/ISO/CAT_PSP/Beta.iso", an_iso("", 200'000));
     psp.start();
     psp.open_library().to_game("Beta").press(Key::Ok);
     view = psp.view();
-    CHECK(view.rows.at(0).text == "On this PSP" && view.rows[0].tone == rb::Tone::Good);
-    CHECK(has(view.rows.at(1).text, " in ISO / CAT_PSP"));
+    CHECK(view.rows.at(1).text == "On this PSP" && view.rows[1].tone == rb::Tone::Good);
+    CHECK(has(view.rows.at(2).text, " in ISO / CAT_PSP"));
     for (const Row& row : view.rows) CHECK(!has(row.text, "Download"));
-    CHECK(label(view, Key::Ok) == "Delete" && about_a_psp(view));  // it would be a second one
+    CHECK(label(view, Key::Ok) == "Delete from this PSP" && about_a_psp(view));  // it would be a second one
     psp.put("ms0:/ISO/Alpha.iso", an_iso("", 200'000));
     psp.start();
     psp.open_library().press(Key::Ok);
@@ -357,7 +357,7 @@ TEST(several_that_fit_are_shown_first) {
     psp.open_library().select({"Alpha", "Beta", "Large"}).press(Key::Downloads);
     const View view = psp.view();
     CHECK(view.title == "Ready to download" && view.detail == "2 GB free" && view.bar == "3 games fit" && about_a_psp(view));
-    CHECK(view.rows.at(0).text == "Download 3 games, 300 MB, about 10 min" && view.cursor == 0);
+    CHECK(view.rows.at(0).text == "Download 3 games" && view.rows.at(0).detail == "300 MB, about 10 min" && view.cursor == 0);
     CHECK(view.rows.at(1).text == "2 small games first, then:" && view.rows.at(2).text == "Large");
     CHECK(psp.press(Key::Back).view().bar.starts_with("3 games"));
     psp.press({Key::Downloads, Key::Ok});

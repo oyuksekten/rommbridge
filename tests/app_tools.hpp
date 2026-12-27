@@ -404,8 +404,10 @@ struct Ps3 {
             if (press(Key::Up).view().cursor == now.cursor && view().first == now.first) break;  // below a heading
         for (int i = 0; i < 100; ++i) {
             const View now = view();
-            if (now.cursor >= 0 && has(now.rows.at(static_cast<size_t>(now.cursor)).text, text)) return *this;
-            press(Key::Down);
+            const size_t at = static_cast<size_t>(std::max(now.cursor, 0));
+            if (now.cursor >= 0 && has(now.rows.at(at).text, text)) return *this;
+            const bool tiles = at + 1 < now.rows.size() && now.rows[at].kind == rb::RowKind::Tile && now.rows[at + 1].kind == rb::RowKind::Tile;
+            press(tiles ? Key::Right : Key::Down);
         }
         std::printf("  no row: %s\n", text.c_str());
         CHECK(false);
