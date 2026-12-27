@@ -5661,10 +5661,29 @@ private:
         look_for_play(shown.screen, [this, rom = shown.game.rom, origin = origin_of_page(shown)] { return plan_removals({rom}, origin); },
                       [this, gone](Screen at, const std::vector<NamedRemoval>& found) { ask_to_delete_one(at, found.at(0), gone); });
     }
+    // From Downloads, also without a server. What the queue knows of the game is enough.
+    void delete_finished(const Item& item) {
+        if (deleting_.has(item.rom.id, item.origin)) return;
+        later([this, rom = rom_of(item), origin = item.origin] {
+            bool there = drive_is_there();  // without it every file seems to exist
+            const std::vector<NamedRemoval> found = plan_removals({rom}, origin);
+            there = there && drive_is_there();
+            const std::lock_guard<Lock> guard(lock_);
+            page(Screen::Downloads).message.clear();
+            refresh();
+            if (top() != Screen::Downloads || in_menu()) return;  // the player has gone on
+            if (there) ask_to_delete_one(Screen::Downloads, found.at(0), false);
+            else tell_about_deleting(why_it_stays({rom, {.stays = Stays::Unread}}, drive()));
+        });
+        page(Screen::Downloads).message = about_drive("Looking at the " RB_STORAGE, drive());
+        refresh();
+    }
     void ask_to_delete_one(Screen screen, const NamedRemoval& found, bool gone) {
         const Removal& removal = found.removal;
         if (removal.stays == Stays::No) return ask_to_delete(question_for(found, gone, drive()), {found});
-        page(screen).message = stays_text(removal.stays, removal.file, drive());
+        // A message in Downloads would stand there for good.
+        if (screen == Screen::Downloads) tell_about_deleting(why_it_stays(found, drive()));
+        else page(screen).message = stays_text(removal.stays, removal.file, drive());
         if (removal.stays == Stays::NotHere || removal.stays == Stays::Changed) later([this] { look_at_games_again(); });
     }
     bool any_ticked_here() const {
@@ -5722,7 +5741,8 @@ private:
         queue_.delete_games(std::move(parts));
         // Nothing throws from here until both know it.
         deleting_ = std::move(deleting);
-        deletedFrom_ = visit_of(open_screen());
+        deletedOn_ = open_screen();
+        deletedFrom_ = visit_of(deletedOn_);
         std::erase_if(selected_, [&](const Game& game) { return deleting_.has(game.rom.id, account_now().origin); });
         list_open_games();
     }
@@ -5734,8 +5754,8 @@ private:
         if (!answers_.empty() || keyboard_) return;
         const std::optional<Deleting::Report> report = deleting_.report();
         if (!report) return;
-        const std::optional<Screen> from = screen_of(deletedFrom_);
-        if (from && *from == open_screen()) page(*from).message = gone_text(*report);
+        const Screen open = open_screen();
+        if (open == deletedOn_ && visit_of(open) == deletedFrom_ && open != Screen::Downloads) page(open).message = gone_text(*report);
         if (report->stayed.empty()) return;
         tell_about_deleting(stayed_question(*report, drive()));
     }
@@ -6039,6 +6059,7 @@ private:
                 return;
             }
             case Option::Remove: queue_.remove(item.id); break;
+            case Option::Delete: return delete_finished(item);
             case Option::PauseAll:
             case Option::ResumeAll: return pause_or_resume_all();
         }
@@ -6691,7 +6712,8 @@ private:
     bool recordsWait_ = false;           // these two have something that isn't saved
     uint64_t recordsAgain_ = 0;          // the second for trying that again
     Deleting deleting_;
-    int deletedFrom_ = 0;  // the number of the visit on which the player said so
+    Screen deletedOn_ = Screen::Home;  // where the player said so
+    int deletedFrom_ = 0;              // the number of that visit
 #endif
 
     std::optional<OptionsCard> options_;  // while the card is open, over Downloads

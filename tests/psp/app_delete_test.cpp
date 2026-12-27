@@ -446,4 +446,61 @@ TEST(ticked_ones_can_still_be_downloaded) {
     CHECK(psp.holds(iso + "A005.iso") && psp.holds(iso + "A001.iso"));
 }
 
+// ---- From Downloads
+
+TEST(a_finished_download_from_its_options) {
+    for (const bool offline : {false, true}) {
+        Owner psp;
+        psp.start();
+        psp.open_library().select({"A005", "A006"});
+        psp.press(Key::Downloads);
+        if (psp.view().title != "Downloads") psp.press(Key::Ok);
+        psp.download();
+        if (offline) {
+            psp.site.nets["https://"] = rb::Net::Offline;
+            psp.start();
+        }
+        psp.to_tab("Downloads").go_to("A005").press(Key::Select);
+        CHECK((psp.row_texts() == Strings{"Remove from the list", button}) && psp.row_at_cursor() == "Remove from the list");
+        psp.go_to(button);
+        for (int i = 0; i < 2; ++i) psp.app->key(Key::Ok);  // the second one opens the game's page, so nothing asks
+        psp.settle();
+        CHECK(!psp.view().asks && psp.view().kind == Kind::Game);
+        psp.press(Key::Back);
+        psp.go_to("A005").press(Key::Select).go_to(button).press(Key::Ok);
+        CHECK(psp.asks_about("A005") && psp.row_at_cursor() == "Keep" && psp.view().detail == "frees 1000 B");
+        psp.press(Key::Ok);
+        CHECK(psp.view().title == "Downloads" && psp.view().rows.size() == 2);
+        psp.go_to("A005").press(Key::Select).go_to(button).press(Key::Ok);
+        psp.answer_delete();
+        psp.count_scans();
+        psp.download();
+        CHECK(!psp.holds(iso + "A005.iso") && psp.holds(iso + "A006.iso") && psp.view().rows.size() == 1 && !psp.view().asks);
+        CHECK(!has(psp.view().message, "Looking") && psp.scans() == 0);
+        if (offline) continue;
+        for (int i = 0; i < 4 && psp.view().kind != Kind::Home && psp.view().kind != Kind::Library; ++i) psp.press(Key::NextTab);
+        if (psp.view().kind == Kind::Home) psp.open_library();
+        CHECK((psp.marked() == Strings{"A001", "A002", "A003", "A004", "A006"}));
+    }
+}
+
+TEST(a_finished_download_that_was_changed_or_is_away) {
+    Owner psp;
+    psp.start();
+    psp.open("A005").press(Key::Ok);
+    psp.download();
+    psp.to_tab("Downloads").press(Key::Select).go_to(button);
+    psp.files.losePowerAt = psp.files.calls + 1;
+    psp.press(Key::Ok);
+    CHECK(psp.view().asks && psp.view().title == "This game can't be deleted" && has(psp.view().message, "can't be read now"));
+    psp.files.restart();
+    psp.press(Key::Ok);
+    psp.put(iso + "A005.iso", an_iso("ABCD-00001", 40'000));
+    psp.press(Key::Select).go_to(button).press(Key::Ok);
+    CHECK(psp.view().asks && psp.view().title == "This game can't be deleted" && psp.view().message.starts_with("A005\nIt stays, because"));
+    psp.press(Key::Ok);
+    psp.download();
+    CHECK(psp.holds(iso + "A005.iso") && psp.view().rows.size() == 1);
+}
+
 TEST_MAIN

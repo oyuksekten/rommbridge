@@ -22,6 +22,8 @@ DeleteQuestion question_for(const NamedRemoval&, bool gone, std::string_view dri
 // For several that the player has ticked. leftOut: how many of those aren't here. What can't be deleted is in its list, with the reason.
 // When none can be deleted it isn't a question, and has only one answer.
 DeleteQuestion question_for(const std::vector<NamedRemoval>&, size_t leftOut, std::string_view drive);
+// The same for one that can't be deleted.
+DeleteQuestion why_it_stays(const NamedRemoval&, std::string_view drive);
 // Those that can be deleted.
 std::vector<NamedRemoval> that_go(std::vector<NamedRemoval>);
 

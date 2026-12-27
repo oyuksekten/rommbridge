@@ -390,7 +390,7 @@ TEST(options_for_each_state) {
     psp.download().download();
     CHECK(row(psp.view(), "Alpha").note.starts_with("Needs attention: ") && row(psp.view(), "Alpha").tone == rb::Tone::Warning);
     CHECK((options("Alpha") == Strings{"Try again", "Move to the top", "Game page", "Remove from the list"}));
-    CHECK((options("Gamma") == Strings{"Remove from the list"}));
+    CHECK((options("Gamma") == Strings{"Remove from the list", "Delete from this PSP"}));
 }
 
 TEST(options_act_on_their_game) {
@@ -458,7 +458,7 @@ TEST(the_options_follow_their_game) {
     psp.download_one("Alpha").press(Key::Ok);
     CHECK(psp.view().title == "Alpha" && row(psp.view(), "Pause").text == "Pause");
     psp.download();
-    CHECK(psp.view().title == "Alpha" && psp.view().rows.size() == 1 && psp.view().rows[0].text == "Remove from the list");
+    CHECK(psp.view().title == "Alpha" && psp.view().rows.size() == 2 && psp.view().rows[0].text == "Remove from the list");
     CHECK(psp.view().message == "Ready, only the size was checked. Start it from Game > Memory Stick.");
 }
 

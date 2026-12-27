@@ -57,7 +57,7 @@ TEST(a_finished_game) {
     psp.press(Key::Back);
     CHECK(psp.view().title == "Downloads" && chosen(psp) == "Alpha");
     psp.press(Key::Select);
-    CHECK((psp.row_texts() == Strings{"Remove from the list"}));
+    CHECK((psp.row_texts() == Strings{"Remove from the list", "Delete from this PSP"}));
 }
 
 TEST(the_options_of_the_others_have_it) {

@@ -31,6 +31,13 @@ DeleteQuestion question_for(const NamedRemoval& one, bool gone, std::string_view
     return question;
 }
 
+DeleteQuestion why_it_stays(const NamedRemoval& one, std::string_view drive) {
+    DeleteQuestion question;
+    question.title = "This game can't be deleted";
+    question.message = one.rom.name + "\n" + stays_text(one.removal.stays, one.removal.file, drive);
+    return question;
+}
+
 std::vector<NamedRemoval> that_go(std::vector<NamedRemoval> games) {
     std::erase_if(games, [](const NamedRemoval& one) { return one.removal.stays != Stays::No; });
     return games;

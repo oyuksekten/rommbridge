@@ -42,6 +42,7 @@ void OptionsPage::list(bool allPaused, const Progress& progress) {
     if (item_.state != State::Ready) add(Option::GamePage, "Game page");  // for a finished one X opens it
     add(Option::Remove, "Remove from the list",
         item_.state == State::Ready ? "the game stays" : item_.done > 0 ? "deletes what was downloaded of it" : "");
+    if (item_.state == State::Ready) add(Option::Delete, "Delete from this " RB_DEVICE, "asks first");
     if (unfinished(item_)) {
         if (allPaused) add(Option::ResumeAll, "Resume all");
         else add(Option::PauseAll, "Pause all");

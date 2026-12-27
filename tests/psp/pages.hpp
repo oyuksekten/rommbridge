@@ -461,6 +461,15 @@ inline std::vector<Shot> all_shots() {
         psp.press(Key::Back);
         psp.go_to("Copper Lamp").press(Key::Select);
         keep(psp, "options-ready");
+        psp.go_to("Delete from").press(Key::Ok);
+        keep(psp, "question-delete-finished");
+        psp.press(Key::Ok);
+        const auto lamp = std::ranges::find_if(psp.files.files, [](const auto& file) { return file.first.find("Copper Lamp") != std::string::npos; });
+        const std::string was = std::exchange(lamp->second.data, "x");
+        psp.press(Key::Select).go_to("Delete from").press(Key::Ok);
+        keep(psp, "question-delete-finished-changed");
+        lamp->second.data = was;
+        psp.press(Key::Ok).press(Key::Select);
         psp.press({Key::Back, Key::Ok});
         keep(psp, "queue-game-ready");
         psp.press(Key::Back);
