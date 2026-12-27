@@ -360,8 +360,11 @@ public:
           coversHttp_(outside.http()), queueHttp_(outside.http()),
 #ifdef RB_PSP
           log_(outside.log), filterLog_(outside.log, std::move(outside.freeMemory)),
+          installId_(install_id(files_, outside.random, &idUnread_)),
+#else
+          installId_(install_id(files_, outside.random)),
 #endif
-          installId_(install_id(files_, outside.random)),  // before the queue, which knows its drive by it
+          // installId_ is before the queue, which knows its drive by it.
           lease_(files_, "app", seconds_),
           queue_(files_, *queueHttp_, lease_, [this] { return account_for_queue(); }, std::move(outside.wait), saveEvery,
                  {.keepZips = [this] { return keeps_zips_for_queue(); }, .log = std::move(outside.log)}),
@@ -3746,7 +3749,12 @@ private:
         std::string title = sideMenu ? "Your consoles" : appName;
         wait_for(Screen::Home, "Loading the consoles", [this, notice, returns = networkReturns_](int visit) {
 #ifdef RB_PSP
-            learn_my_games();
+            try {
+                learn_my_games();
+            } catch (const std::exception&) {  // out of memory. The consoles are there without them
+                const std::lock_guard<Lock> guard(lock_);
+                no_index_now();
+            }
 #endif
             if (!is_current(visit)) return;
             read_notes(account_now().origin);
@@ -6265,9 +6273,10 @@ private:
     }
     // Something on the stick is different now, or can be: they are looked at again, after all that the player waits for.
     void check_my_games() { myGames_.look_again(); }
-    // The same, and games that nobody knew of can be there too.
+    // The same, and games that nobody knew of can be there too. For jobs.
     void look_for_my_games() {
         check_my_games();
+        through_ = {};
         my_.consoles.clear();
         for (const Console& console : consoles_)
             if (playable(console)) my_.consoles.push_back(console.platform);
@@ -6280,54 +6289,93 @@ private:
 
     // What the files say: before the first consoles, so that the number is on Home at once.
     void learn_my_games() {
-        const std::string from = account_now().origin, server = server_mark(from);
-        bool games = false, played = false;
+        const std::string from = account_now().origin;
+        bool other = false;
         {
             const std::lock_guard<Lock> guard(lock_);
-            if (myGames_.server() != server) {
-                myGames_.begin(server);
-                my_ = {.origin = from};
-                myFilter_ = {};
-                for (const Item& item : items_)
-                    if (item.state == State::Ready && item.origin == from) my_.fresh.push_back(rom_of(item));
-            }
-            games = !myGames_.known();
-            played = !played_.known();
+            other = myGames_.server() != server_mark(from);
         }
-        if (!games && !played) return;
-        const int64_t start = milliseconds();
-        const std::optional<std::string> wasPlayed = played ? read_played(files_) : std::nullopt;
-        std::optional<std::string> found = games ? read_my_games(files_, server) : std::nullopt;
-        if (games && !found && drive_is_there()) found.emplace();  // only this file can't be read, and the looks find them again
+        if (other) {
+            save_my_games();  // those of the server before
+            through_ = {};
+            const std::lock_guard<Lock> guard(lock_);
+            const bool foreign = my_.foreign;
+            begin_my_games(from);
+            my_.foreign = foreign;
+            myFilter_ = {};
+        }
+        learn_played();
+        read_index();
+    }
+    // Needs lock_ held.
+    void begin_my_games(const std::string& from) {
+        myGames_.begin(server_mark(from));
+        my_ = {.origin = from, .woke = my_.woke, .again = my_.again};
+        for (const Item& item : items_)
+            if (item.state == State::Ready && item.origin == from) my_.fresh.push_back(rom_of(item));
+    }
+    void learn_played() {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (played_.known() || my_.foreign) return;
+        }
+        const std::optional<std::string> found = read_played(files_);
         const std::lock_guard<Lock> guard(lock_);
-        if (wasPlayed) played_.take(*wasPlayed);
-        if (games) take_my_games(found);
+        if (found) played_.take(*found);
+    }
+    // The file of My games. When it can't be read, that is tried again later, and until then nothing is written over it.
+    void read_index() {
+        std::string server;
+        bool foreign = false;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (myGames_.known()) return;
+            server = myGames_.server();
+            foreign = my_.foreign;
+        }
+        const int64_t start = milliseconds();
+        // What another drive says isn't about this one's games. The looks find those that it has.
+        std::optional<std::string> found = foreign ? std::optional<std::string>("") : read_my_games(files_, server);
+        if (!found && drive_is_there() && ++unreadTries_ >= mostUnreadTries) found.emplace();  // the looks find them again
+        if (found) unreadTries_ = 0;
+        const std::lock_guard<Lock> guard(lock_);
+        if (found) {
+            myGames_.take(*found);
+            std::erase_if(my_.fresh, [&](const Rom& rom) { return myGames_.has(rom.id); });
+            my_.away = false;
+            list_my_games();
+        } else {
+            no_index_now();
+        }
         if (log_ && found) {
             log_("my games, saved:", static_cast<long long>(myGames_.size()));
             log_("they were read in ms:", milliseconds() - start);
         }
     }
-    // This one needs lock_ held.
-    void take_my_games(const std::optional<std::string>& found) {
-        if (found) {
-            myGames_.take(*found);
-            std::erase_if(my_.fresh, [&](const Rom& rom) { return myGames_.has(rom.id); });
-        }
-        my_.away = !found;
-        my_.again = found ? 0 : seconds_() + walkSeconds;
+    // Needs lock_ held.
+    void no_index_now() {
+        my_.away = true;
+        my_.again = seconds_() + walkSeconds;
         list_my_games();
     }
-    // The drive was away, or the PSP slept: it can be another one now.
+    // The drive was away, or the PSP slept: it can be another one now. The looks at another one take away what isn't on it, so the file of
+    // the own one is read again when that is back.
     void meet_drive_again() {
         if (!drive_is_there()) return;
-        learn_my_games();
+        const std::optional<bool> own = own_drive();
         stickScanned_ = stickTried_ = false;
-        const std::string found = read_my_games(files_, server_mark(account_now().origin)).value_or("");
-        const bool own = own_drive();
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            const bool foreign = !own.value_or(!my_.foreign);
+            if (!foreign && my_.foreign) begin_my_games(my_.origin);
+            if (foreign) myGames_.forget_marks();
+            my_.foreign = foreign;
+        }
+        learn_played();
+        read_index();
         const std::lock_guard<Lock> guard(lock_);
-        if (!own) myGames_.forget_marks();  // the looks take away what isn't on this one, and it has to be found again on the own one
+        if (!myGames_.known()) return;
         my_.woke = my_.away = false;
-        if (!myGames_.known() || !myGames_.changed()) take_my_games(found);
         look_for_my_games();
         list_my_games();
         my_.again = 0;
@@ -6335,12 +6383,23 @@ private:
 
     // From each look at the stick, whatever it was for.
     void note_my_games(const Looked& looked, const std::string& from) {
+        const auto differs = [&](const auto& one) {
+            const bool has = myGames_.has(one.first);
+            return one.second.is_here() ? !has : has && looked.sure;
+        };
+        bool asks = false;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!myGames_.known() || from != my_.origin) return;
+            if (!looked.there) return no_index_now();
+            asks = std::ranges::any_of(looked.games, differs);
+        }
+        // Nobody says when the stick is changed for another one while the PSP is awake.
+        const std::optional<bool> own = asks ? own_drive() : std::nullopt;
         const std::lock_guard<Lock> guard(lock_);
-        if (!myGames_.known() || from != my_.origin) return;
-        if (!looked.there) {
-            my_.away = true;
-            my_.again = seconds_() + walkSeconds;
-            return list_my_games();
+        if (own && *own == my_.foreign) {
+            my_.woke = true;  // meet_drive_again comes first
+            return;
         }
         bool changed = false;
         std::vector<int> ids;
@@ -6399,7 +6458,7 @@ private:
         else if (searches) well = look_through_next(from);
         else well = save_my_games();
         const std::lock_guard<Lock> guard(lock_);
-        if (well && fresh > 0) my_.fresh.erase(my_.fresh.begin(), my_.fresh.begin() + static_cast<std::ptrdiff_t>(std::min(fresh, my_.fresh.size())));
+        if (well && fresh > 0 && !my_.woke) my_.fresh.erase(my_.fresh.begin(), my_.fresh.begin() + static_cast<std::ptrdiff_t>(std::min(fresh, my_.fresh.size())));
         if (well) my_.again = 0;
         return true;
     }
@@ -6463,6 +6522,7 @@ private:
             if (rom) roms.push_back(std::move(*rom));
         if (!roms.empty()) {
             const Looked looked = look_for(std::move(roms), from, true);
+            if (!looked.there) return false;  // they are looked for again
             through_.sure = through_.sure && looked.sure;
         }
         // Without it nothing could be read, from the list or from the stick.
@@ -6472,40 +6532,57 @@ private:
         return true;
     }
 
-    // Whether it is the drive that the app was started from: nothing about its games belongs on another one.
-    bool own_drive() {
+    // Whether it is the drive that the app was started from: nothing about its games belongs on another one. Nothing when that can't be
+    // read now.
+    std::optional<bool> own_drive() {
         char id[64];
         size_t got = 0;
-        return files_.read(install_id_path(), 0, id, sizeof id, got) == FileResult::Ok && std::string_view(id, got) == installId_;
+        const FileResult result = files_.read(install_id_path(), 0, id, sizeof id, got);
+        if (result == FileResult::Failed) return {};
+        const std::string_view now(id, got);
+        // At the start it couldn't be read, so installId_ is only for this run.
+        if (std::exchange(idUnread_, false)) driveId_ = now;
+        return result == FileResult::Ok && now == (driveId_.empty() ? installId_ : driveId_);
     }
     // What was played, and which games are here. False when something couldn't be written, so that it is tried again. Writes nothing
     // while the PSP is about to sleep.
     bool save_my_games(bool onlyPlayed = false) {
-        std::optional<std::string> games, played;
-        std::string server;
+        bool saves = false;
         {
             const std::lock_guard<Lock> guard(lock_);
             if (!held_.empty() && !stop_) return true;
-            if (!onlyPlayed && myGames_.known() && myGames_.changed()) games = myGames_.to_write();
-            played = played_.to_write();
-            server = myGames_.server();
-            if (!games && !played) return true;
+            saves = !onlyPlayed && myGames_.known() && myGames_.changed();
+            if (!saves && !(played_.known() && played_.changed())) return true;
             savesRecords_ = true;  // so that holding waits
         }
         struct Done {
             std::atomic<bool>& saves;
             ~Done() { saves = false; }
         } const done{savesRecords_};
-        const auto written = [&](bool own, std::optional<std::string>& content, const auto& write) {
+        const std::optional<bool> own = own_drive();  // first, because packing thousands of games takes long
+        std::optional<std::string> games, played;
+        std::string server;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (own && *own == my_.foreign) {  // it was changed for another one, and nobody has said so: meet_drive_again comes first
+                my_.woke = true;
+                if (!*own) return true;
+                saves = false;
+            }
+            if (!own || !*own) return false;
+            if (saves) games = myGames_.to_write();
+            played = played_.to_write();
+            server = myGames_.server();
+        }
+        const auto written = [](std::optional<std::string>& content, const auto& write) {
             try {
-                return !content || (own && write(std::move(*content)));
+                return !content || write(std::move(*content));
             } catch (const std::exception&) {
                 return false;
             }
         };
-        const bool own = own_drive();
-        const bool playedWell = written(own, played, [&](std::string text) { return write_played(files_, std::move(text)); });
-        const bool gamesWell = written(own, games, [&](std::string text) { return write_my_games(files_, server, std::move(text)); });
+        const bool playedWell = written(played, [&](std::string text) { return write_played(files_, std::move(text)); });
+        const bool gamesWell = written(games, [&](std::string text) { return write_my_games(files_, server, std::move(text)); });
         const std::lock_guard<Lock> guard(lock_);
         if (!playedWell) played_.not_written();
         if (games) myGames_.written(gamesWell);
@@ -6522,7 +6599,7 @@ private:
     // The player waits for the game, so it starts whatever happens here.
     void note_and_start(GameStart& start, const std::string& game) {
         try {
-            learn_my_games();  // when the file couldn't be read before
+            learn_played();  // when the file couldn't be read before
             {
                 const std::lock_guard<Lock> guard(lock_);
                 played_.started({.game = game, .when = seconds_(), .file = start.from.path, .program = start.program});
@@ -7123,6 +7200,8 @@ private:
         std::vector<int> ids = {};   // of the games that are still to be looked for
         bool sure = true;            // all of the stick could be read
     } through_;
+    static constexpr int mostUnreadTries = 6;
+    int unreadTries_ = 0;  // so often the file of My games couldn't be read
     const std::function<void(const char*, long long)> log_;
     FilterLog filterLog_;  // needs lock_ held
     std::optional<GameStart> start_;  // the same: what take_start gives
@@ -7147,6 +7226,10 @@ private:
     Account account_;
     std::string queueToken_, refusedToken_;  // the last one the queue got, and the last one of those that was refused
 
+#ifdef RB_PSP
+    bool idUnread_ = false;  // for the Jobs thread, once the app is made
+    std::string driveId_;    // the same: what the file says since then
+#endif
     const std::string installId_;
     Lease lease_;
     Queue queue_;  // has its own lock
@@ -7275,7 +7358,8 @@ private:
         std::vector<Platform> consoles = {};  // whose saved lists have to be looked through
         std::map<int, int> seen = {};         // how many games a console had when it came to those
         bool away = false;                    // the drive was, at the last look. Until it is back nobody knows what is here
-        bool woke = false;                    // the PSP slept: the drive can be another one
+        bool woke = false;                    // the PSP slept, or something else says that the drive can be another one
+        bool foreign = false;                 // it is, so myGames_ is about that one, and nothing is written
         uint64_t again = 0;                   // the second for the next step, after one that didn't go well
     } my_;
     PlayChoices playChoices_;    // which program starts the games of a console

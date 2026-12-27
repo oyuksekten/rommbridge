@@ -32,7 +32,8 @@ std::string load_typed_address(Files&);
 // It is kept apart from the account and survives delete_account. `random` comes from the system's random number
 // source, not from a clock, and is used only when no identifier is stored yet. When the new one can't be written, it lasts
 // only for this run.
-std::string install_id(Files&, const std::array<uint8_t, 16>& random);
+// unread: set to true when there is a file that can't be read now. Then the id is only for this run.
+std::string install_id(Files&, const std::array<uint8_t, 16>& random, bool* unread = nullptr);
 // Its file.
 std::string install_id_path();
 

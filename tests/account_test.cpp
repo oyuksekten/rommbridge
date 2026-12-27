@@ -156,7 +156,8 @@ TEST(install_id_problems) {
     CHECK(files.files.size() == 1);
     // An unreadable identifier may be fine the next time, so it is kept.
     files.failAt = files.calls + 1;
-    CHECK(rb::install_id(files, randomB) != idA);
+    bool unread = false;
+    CHECK(rb::install_id(files, randomB, &unread) != idA && unread);
     CHECK(rb::install_id(files, randomB) == idA);
 
     for (auto& [path, file] : files.files) file.data = "damaged";

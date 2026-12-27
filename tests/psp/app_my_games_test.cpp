@@ -105,6 +105,7 @@ struct Mine : Psp {
     }
 };
 
+Cell at_cursor(const View& view) { return view.cells.at(static_cast<size_t>(view.cursor)); }
 bool holds_text(const View& view, const std::string& text) { return std::ranges::contains(view.rows, text, &Row::text); }
 
 }  // namespace
@@ -355,6 +356,77 @@ TEST(another_stick) {
     CHECK(psp.tile().detail == "4 games");
 }
 
+// Back in the same run of the app. Without saved lists only the index knows the games.
+TEST(another_stick_and_back) {
+    for (const bool lists : {true, false}) {
+        Mine psp;
+        if (!lists) psp.lists_off();
+        psp.seen();
+        const auto first = psp.files.files;
+        psp.other_stick();
+        CHECK(psp.wake().tile().detail == "1 game");
+        psp.files.files = first;
+        CHECK(psp.wake().tile().detail == "4 games");
+        CHECK(psp.again(false).tile().detail == "4 games");
+    }
+}
+
+// The PSP didn't sleep, and no look came while there was none. A look that finds something else than before notices it.
+TEST(another_stick_without_a_sleep) {
+    Mine psp;
+    psp.lists_off();
+    psp.seen();
+    const auto first = psp.files.files;
+    psp.other_stick();
+    psp.files.files.erase("ms0:/ROMs/snes/Kid.sfc");
+    psp.open_platform("Super Nintendo").press(Key::Back).pass(25);
+    CHECK(psp.tile().detail == "No games yet");
+    psp.files.files = first;
+    psp.open_platform("Super Nintendo").press(Key::Back).pass(25);
+    CHECK(psp.tile().detail == "4 games");
+    CHECK(psp.again(false).tile().detail == "4 games");
+}
+
+TEST(an_index_that_cannot_be_read_once) {
+    for (const bool lists : {true, false})
+        for (const bool wakes : {true, false}) {
+            Mine psp;
+            if (!lists) psp.lists_off();
+            psp.seen();
+            if (!wakes) psp.end();
+            const std::string before = psp.files.files.at(indexFile).data;
+            bool failed = false;
+            psp.files.before = [&](std::string_view, const std::string& path) {
+                if (path == indexFile && !std::exchange(failed, true)) psp.files.failAt = psp.files.calls + 1;
+            };
+            if (wakes) psp.wake();
+            else psp.start().pass(15);
+            CHECK(psp.tile().detail == "4 games" && psp.files.files.at(indexFile).data == before);
+            psp.files.before = nullptr;
+            psp.files.failAt = 0;
+            CHECK(psp.again(false).tile().detail == "4 games");
+        }
+}
+
+// Nothing is written over it before that, whatever is downloaded meanwhile. In the end the app goes on without it.
+TEST(an_index_that_can_never_be_read) {
+    Mine psp;
+    psp.lists_off();
+    psp.seen();
+    psp.files.files.erase("ms0:/ROMs/snes/Kid.sfc");
+    psp.end();
+    const std::string before = psp.files.files.at(indexFile).data;
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (path == indexFile && call != "write_atomic") psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.start().pass(15);
+    CHECK(psp.tile().detail == "Can't be read");
+    psp.open_platform("Super Nintendo").press({Key::Ok, Key::Ok}).download().pass(1);
+    CHECK(psp.files.files.at(indexFile).data == before);
+    psp.home().pass(100);
+    CHECK(psp.tile().detail == "1 game" && psp.files.files.at(indexFile).data != before);
+}
+
 // The same file as before, so the stick is as it was when all games of the list were in the index.
 TEST(a_deleted_game_that_is_copied_back) {
     Mine psp;
@@ -366,6 +438,58 @@ TEST(a_deleted_game_that_is_copied_back) {
     psp.files.files["ms0:/ISO/Beta.iso"] = file;
     psp.start();
     CHECK(psp.tile().detail == "4 games" && psp.again(false).tile().detail == "4 games");
+}
+
+// The app goes on without My games, and Home has its consoles.
+TEST(no_memory_for_the_index) {
+    Mine psp;
+    psp.seen();
+    psp.end();
+    psp.files.before = [&](std::string_view, const std::string& path) {
+        if (path == indexFile) throw std::bad_alloc();
+    };
+    psp.start();
+    CHECK(psp.view().tiles.size() == 4 && psp.view().message.empty() && psp.tile().detail == "Can't be read");
+    psp.files.before = nullptr;
+    CHECK(psp.pass(15).view().tiles.at(0).detail == "4 games");
+}
+
+// Only its own drive's index may be written, so the app has to know which one that is.
+TEST(an_install_id_that_cannot_be_read_at_the_start) {
+    Mine psp;
+    psp.put(data + "/install-id.txt", std::string(32, 'c'));
+    psp.seen();
+    psp.end();
+    psp.files.files.erase("ms0:/ISO/Beta.iso");
+    bool failed = false;
+    psp.files.before = [&](std::string_view, const std::string& path) {
+        if (path.ends_with("install-id.txt") && !std::exchange(failed, true)) psp.files.failAt = psp.files.calls + 1;
+    };
+    const std::string before = psp.files.files.at(indexFile).data;
+    psp.start().pass(15);
+    CHECK(failed && psp.tile().detail == "3 games" && psp.files.files.at(indexFile).data != before);
+}
+
+// In one run of the app. The first try to write it fails, and the next one would come only after the other server is there.
+TEST(what_is_not_saved_yet_when_the_server_changes) {
+    Mine psp;
+    psp.seen();
+    psp.end();
+    psp.files.files.erase("ms0:/ISO/Beta.iso");
+    const std::string before = psp.files.files.at(indexFile).data;
+    int writes = 0;
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "write_atomic" && path == indexFile && writes++ == 0) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.start();
+    CHECK(psp.tile().detail == "3 games" && writes == 1 && psp.files.files.at(indexFile).data == before);
+    psp.ask_to_disconnect().go_to("Disconnect").press(Key::Ok);
+    CHECK(psp.view().title == "Your RomM server");
+    psp.site.polls = {"approved"};
+    psp.press(Key::Ok).type("https://other.example.com");
+    for (int i = 0; i < 6 && psp.view().kind != Kind::Home; ++i) psp.pass(1);
+    CHECK(psp.view().kind == Kind::Home && psp.tile().detail != "3 games");
+    CHECK(writes == 2 && psp.files.files.at(indexFile).data != before);
 }
 
 TEST(sort_filter_and_search) {
@@ -431,6 +555,40 @@ TEST(games_that_were_copied_by_hand_are_found) {
     CHECK(psp.tile().detail == "2 games" && reads < 10);
 }
 
+// A saved list is looked through in steps. Of what the first step has looked for, something comes later, or that look fails.
+TEST(a_look_through_a_list_that_is_disturbed) {
+    for (const bool sleeps : {true, false}) {
+        Mine psp;
+        psp.site.platforms = R"([{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":250}])";  // the only one, so it is the next one again
+        psp.site.games.clear();
+        for (int i = 0; i < 250; ++i) psp.add("Many " + std::to_string(100 + i), 1000, "snes", ".sfc");
+        psp.begin();
+        psp.open_platform("Super Nintendo");
+        while (psp.view().first + psp.view().cursor + 1 < psp.view().total) psp.press(Key::Next);
+        psp.press(Key::Back);
+        CHECK(psp.tile().detail == "No games yet");
+        psp.end();
+        psp.put("ms0:/ROMs/snes/Many 101.sfc", std::string(1000, 'k'));
+        const std::string last = "ms0:/ROMs/snes/Many 349.sfc";
+        if (!sleeps) psp.put(last, std::string(1000, 'k'));
+        bool list = false, looked = false;
+        psp.files.before = [&](std::string_view call, const std::string& path) {
+            list = list || (call == "read" && has(path, "/lists/") && path.ends_with(".games"));
+            if (call != "free_bytes" || !list || std::exchange(looked, true)) return;
+            if (!sleeps) psp.files.failAt = psp.files.calls + 1;
+        };
+        psp.make();
+        for (int i = 0; i < 300 && !looked; ++i) psp.app->work(Worker::Jobs);
+        CHECK(looked);
+        if (sleeps) {
+            psp.put(last, std::string(1000, 'k'));
+            psp.wake();
+        }
+        psp.pass(25);
+        CHECK(psp.tile().detail == "2 games");
+    }
+}
+
 TEST(two_servers) {
     Mine psp;
     psp.seen();
@@ -452,6 +610,29 @@ TEST(two_servers) {
     rb::save_account(psp.files, {origin, oldToken, "device-7", std::string(32, 'a'), 40});
     psp.site.games = games;
     CHECK(psp.again(false).open().names() == Strings({"Beta", "Alpha", "Gamma", "Kid"}));
+}
+
+// The app has seen it on the stick, and it goes while the PSP sleeps: the other pages notice too.
+TEST(a_file_that_goes_after_the_app_has_seen_it) {
+    Mine psp;
+    psp.begin();
+    psp.download_one("Alpha").download();
+    psp.home();
+    psp.press(Key::Search).type("Alpha");
+    CHECK(at_cursor(psp.to_game("Alpha").view()).onThisPs3);
+    psp.home().to_tab("Downloads");
+    while (psp.view().title != "Downloads" || psp.view().rows.empty()) psp.press(Key::PreviousTab);
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "Alpha" && holds_text(psp.view(), "Play"));
+    psp.press(Key::Back);
+
+    psp.files.files.erase("ms0:/ISO/Alpha.iso");
+    psp.wake();
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "Alpha" && !holds_text(psp.view(), "Play"));
+    psp.home();
+    psp.press(Key::Search).type("Alpha");
+    CHECK(!at_cursor(psp.to_game("Alpha").view()).onThisPs3);
 }
 
 TEST(the_same_game_in_two_folders_is_one) {

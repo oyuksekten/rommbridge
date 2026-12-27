@@ -96,7 +96,7 @@ std::string load_typed_address(Files& files) {
 }
 
 std::string install_id_path() { return std::string(data_folder()) + "/install-id.txt"; }
-std::string install_id(Files& files, const std::array<uint8_t, 16>& random) {
+std::string install_id(Files& files, const std::array<uint8_t, 16>& random, bool* unread) {
     std::string id;
     const FileResult stored = read_text(files, install_id_path(), id);
     if (stored == FileResult::Ok && valid_install_id(id)) return id;
@@ -107,6 +107,7 @@ std::string install_id(Files& files, const std::array<uint8_t, 16>& random) {
         id += "0123456789abcdef"[byte & 15];
     }
     if (stored != FileResult::Failed) files.write_atomic(install_id_path(), id);
+    else if (unread) *unread = true;
     return id;
 }
 
