@@ -95,14 +95,42 @@ TEST(a_press_just_after_the_game_is_gone_does_not_download) {
     }
 }
 
-// An arrow shows that the player has seen it.
+// An arrow shows that the player has seen it, but only when it goes somewhere.
 TEST(after_an_arrow_a_press_counts_at_once) {
-    Player psp;
-    psp.start();
-    psp.download_one("Alpha").press(Key::Ok).go_to("Game page").press(Key::Ok);
-    psp.downloads_end();
-    psp.press({Key::Down, Key::Up, Key::Ok});
-    CHECK(psp.app->take_start());
+    for (const bool moves : {true, false}) {
+        Player psp;
+        psp.start();
+        psp.download_one("Alpha").press(Key::Ok).go_to("Game page").press(Key::Ok);
+        psp.downloads_end();
+        if (moves) psp.press({Key::Down, Key::Up});
+        else psp.press({Key::Up, Key::Left, Key::Right, Key::Previous});
+        CHECK(psp.row_at_cursor() == "Play");
+        psp.press(Key::Ok);
+        CHECK(static_cast<bool>(psp.app->take_start()) == moves);
+        if (moves) continue;
+        psp.pass(2).press(Key::Ok);
+        CHECK(psp.app->take_start());
+    }
+}
+
+// The clock can be set while the page is open. The pause still ends after two seconds, and not before one has gone by.
+TEST(a_press_after_the_clock_was_set) {
+    for (const int hours : {-1, 1}) {
+        Player psp;
+        psp.start();
+        psp.download_one("Alpha").press(Key::Ok).go_to("Game page").press(Key::Ok);
+        psp.clock = 50'000;
+        psp.settle();
+        psp.downloads_end();
+        CHECK(psp.on_page() && psp.row_at_cursor() == "Play");
+        psp.clock += static_cast<uint64_t>(hours * 3600);
+        psp.press(Key::Ok);
+        CHECK(!psp.app->take_start());
+        psp.settle().press(Key::Ok);
+        CHECK(!psp.app->take_start());
+        psp.pass(1).press(Key::Ok);
+        CHECK(psp.app->take_start());
+    }
 }
 
 // Also after a second has gone by at the end of the page, when its rows are listed again.
