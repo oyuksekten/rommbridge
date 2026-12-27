@@ -8,10 +8,12 @@ endif
 TARGET := rommbridge
 OWN    := $(patsubst $(REPO)/%,%,$(sort $(wildcard $(REPO)/core/source/*.cpp))) \
           $(addprefix psp/source/,canvas.cpp choice.cpp disk_psp.cpp files_psp.cpp glyphs.cpp input.cpp layout.cpp log.cpp main.cpp net_psp.cpp \
-            pictures.cpp pilot.cpp power.cpp screen_psp.cpp shell.cpp start_psp.cpp wifi.cpp window_psp.cpp)
+            pictures.cpp pilot.cpp power.cpp screen_psp.cpp shell.cpp start_psp.cpp wifi.cpp window_psp.cpp) \
+          shared/updates/feed.cpp
 # shared/psp/source/net.cpp and net_plan.cpp are only for the download test: they take the whole network down to join again.
 COPIED := $(addprefix shared/psp/source/,dns.cpp dns_message.cpp clock.cpp entropy.cpp) \
-          shared/qrcodegen/qrcodegen.c shared/ui/sbui/nav.cpp shared/ui/ps/keyboard_text.cpp
+          shared/qrcodegen/qrcodegen.c shared/ui/sbui/nav.cpp shared/ui/ps/keyboard_text.cpp \
+          shared/updates/monocypher/monocypher.c shared/updates/monocypher/monocypher-ed25519.c
 objname = $(subst /,__,$(basename $(1))).o
 OBJS   := $(foreach f,$(OWN) $(COPIED),$(call objname,$(f)))
 
