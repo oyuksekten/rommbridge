@@ -4,7 +4,9 @@
 #include "../../core/source/played.hpp"
 #include "app_tools_psp.hpp"
 
+#include <atomic>
 #include <chrono>
+#include <thread>
 
 using Strings = std::vector<std::string>;
 
@@ -168,6 +170,111 @@ TEST(it_is_there_before_the_server_and_the_stick) {
     CHECK(psp.names() == Strings({"Alpha", "Beta", "Gamma", "Kid"}));
     psp.app->key(Key::Ok);
     CHECK(psp.view().title == "Alpha" && psp.row_at_cursor() == "Play" && !looked);
+}
+
+// The server has the connection and says nothing, as at each start with RomM off.
+TEST(play_does_not_wait_for_the_server) {
+    for (const bool here : {true, false}) {
+        Mine psp;
+        psp.seen();
+        psp.end();
+        if (!here) psp.files.files.erase("ms0:/ISO/Alpha.iso");
+        psp.site.platforms.insert(1, R"({"id":7,"slug":"gba","name":"Game Boy Advance","rom_count":3},)");
+        psp.make();
+        const auto hold = [&](bool on) {
+            const std::lock_guard lock(psp.site.mutex);
+            psp.site.hold = on;
+            psp.site.changed.notify_all();
+        };
+        const auto until = [](const auto& done) {
+            for (int i = 0; i < 1000 && !done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            return done();
+        };
+        const auto asks = [&] {
+            const std::lock_guard lock(psp.site.mutex);
+            return psp.site.held > 0;
+        };
+        hold(true);
+        std::atomic<bool> over = false;
+        std::thread jobs([&] {
+            while (!over)
+                if (!psp.app->work(Worker::Jobs)) std::this_thread::yield();
+        });
+        CHECK(until(asks) && psp.tile().detail == "4 games");
+        for (int i = 0; i < 2; ++i) psp.app->key(Key::Ok);
+        CHECK(psp.view().title == "Alpha" && psp.row_at_cursor() == "Play");
+        psp.app->key(Key::Ok);
+        if (here) {
+            std::optional<rb::GameStart> start;
+            CHECK(until([&] { return start || (start = psp.app->take_start()); }) && start->file == "ms0:/ISO/Alpha.iso");
+            CHECK(psp.view().message == "Starting Alpha");
+        } else {
+            CHECK(until([&] { return psp.view().message == gone; }) && until(asks));
+            // It was asked again by itself.
+            hold(false);
+            for (int i = 0; i < 2; ++i) psp.app->key(Key::Back);
+            CHECK(until([&] { return psp.view().tiles.size() == 5; }) && psp.view().message.empty());
+        }
+        hold(false);
+        over = true;
+        jobs.join();
+    }
+}
+
+// The scan at the start, with many folders on the stick.
+TEST(play_does_not_wait_for_the_scan) {
+    for (const bool here : {true, false}) {
+        Mine psp;
+        for (int i = 0; i < 60; ++i) psp.put("ms0:/ISO/Folder " + std::to_string(i) + "/Other.iso", an_iso("", 40'000));
+        std::vector<long long> scans;
+        psp.log = [&](const char* text, long long number) {
+            if (std::string(text) == "memory stick looked through in ms:") scans.push_back(number);
+        };
+        psp.seen();
+        CHECK(scans.size() == 1 && scans[0] >= 0);
+        psp.end();
+        if (!here) psp.files.files.erase("ms0:/ISO/Alpha.iso");
+        psp.make();
+        int lists = 0;
+        bool pressed = false;
+        psp.files.before = [&](std::string_view call, const std::string& path) {
+            if (call != "list" || !path.starts_with("ms0:/ISO/Folder")) return;
+            ++lists;
+            if (std::exchange(pressed, true)) return;
+            for (int i = 0; i < 3; ++i) psp.app->key(Key::Ok);
+        };
+        std::optional<rb::GameStart> start;
+        for (int i = 0; i < 300 && !start && psp.app->work(Worker::Jobs); ++i) start = psp.app->take_start();
+        CHECK(pressed);
+        if (here) {
+            CHECK(start && start->file == "ms0:/ISO/Alpha.iso" && lists == 1);
+        } else {
+            // It is gone, and the scan was made in full after that.
+            CHECK(!start && psp.view().message == gone && lists > 60);
+            CHECK(psp.home().tile().detail == "3 games" && scans.size() > 1);
+        }
+    }
+}
+
+// A copy that the player has put into a folder of their own: Play finds it by the index.
+TEST(play_during_the_scan_of_a_game_in_another_folder) {
+    Mine psp;
+    psp.put("ms0:/ISO/RPG/Alpha.iso", an_iso("ABCD-12345", 40'000));
+    psp.put("ms0:/PSP/GAME/Other/EBOOT.PBP", "no game");
+    psp.begin();
+    psp.open_platform("PSP").press(Key::Back);
+    psp.end();
+    psp.make();
+    bool pressed = false, further = false;
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call != "list" || !path.starts_with("ms0:/")) return;
+        if (path == "ms0:/ISO" && !std::exchange(pressed, true))
+            for (int i = 0; i < 3; ++i) psp.app->key(Key::Ok);
+        further = further || path == "ms0:/PSP/GAME/Other";
+    };
+    std::optional<rb::GameStart> start;
+    for (int i = 0; i < 300 && !start && psp.app->work(Worker::Jobs); ++i) start = psp.app->take_start();
+    CHECK(pressed && start && start->file == "ms0:/ISO/RPG/Alpha.iso" && !further);
 }
 
 // The button is there from the start on, but the game isn't.

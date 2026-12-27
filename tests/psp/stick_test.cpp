@@ -503,7 +503,7 @@ TEST(the_stick_is_scanned_only_for_its_games) {
     psp.site.games = {{11, "Alpha", "psx", {{111, "alpha.pbp", 1000}}}, {12, "Beta", "gba", {{121, "beta.gba", 1000}}}};
     int scans = 0, told = 0;
     bool broken = true;
-    psp.log = [&](const char* what, long long) { told += has(what, "memory stick"); };
+    psp.log = [&](const char* what, long long) { told += has(what, "memory stick not read fully"); };
     psp.files.before = [&](std::string_view name, const std::string& path) {
         if (name != "list" || path != "ms0:/ISO") return;
         ++scans;

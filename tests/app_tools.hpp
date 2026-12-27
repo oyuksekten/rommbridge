@@ -8,6 +8,7 @@
 #include "rb/app.hpp"
 #include "rb/url.hpp"
 
+#include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <mutex>
@@ -91,8 +92,13 @@ struct Site {
         asked.push_back(request);
         ++held;
         changed.notify_all();
-        changed.wait(lock, [&] { return !hold; });
+        bool goesOn = true;
+        while (hold && goesOn) {  // as the real one: it asks while the server is silent
+            changed.wait_for(lock, std::chrono::milliseconds(10));
+            goesOn = !request.keepGoing || request.keepGoing();
+        }
         --held;
+        if (!goesOn) return rb::Net::Stopped;
         if (!noMemoryFor.empty() && has(request.url, noMemoryFor)) throw std::bad_alloc();
         for (const std::string& name : missingNames)
             if (has(request.url, name)) return reply.nameMissing = true, rb::Net::Offline;

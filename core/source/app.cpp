@@ -12,6 +12,7 @@
 #include "folder_page.hpp"
 #include "game_filter.hpp"
 #include "game_page.hpp"
+#include "gives_way.hpp"
 #include "job_time.hpp"
 #include "library.hpp"
 #include "lock.hpp"
@@ -356,7 +357,12 @@ std::optional<Api> read_these(Romm& romm, const std::vector<int>& ids, const std
 class App::Work {
 public:
     explicit Work(Outside outside)
-        : files_(outside.files), seconds_(std::move(outside.seconds)), jobsHttp_(outside.http()),
+        : files_(outside.files), seconds_(std::move(outside.seconds)),
+#ifdef RB_PSP
+          jobsHttp_(std::make_unique<GivesWay>(outside.http(), giveWay_, [this] { return do_play_jobs(); })),
+#else
+          jobsHttp_(outside.http()),
+#endif
           coversHttp_(outside.http()), queueHttp_(outside.http()),
 #ifdef RB_PSP
           log_(outside.log), filterLog_(outside.log, std::move(outside.freeMemory)),
@@ -566,6 +572,7 @@ public:
         queueStop_ = true;
         roomStop_ = true;
 #ifdef RB_PSP
+        giveWay_ = true;
         if (!ready()) return;
         const std::lock_guard<Lock> guard(lock_);
         filterLog_.close(looks_.away);
@@ -667,7 +674,44 @@ private:
 
     void later(std::function<void()> job) { jobs_.push_back(std::move(job)); }  // except this one
 
+#ifdef RB_PSP
+    // What Play needs. It comes before all else that the Jobs thread has to do, and ends the request or the look through the memory stick
+    // that runs just now. Needs lock_ held.
+    void play_first(std::function<void()> job) {
+        playJobs_.push_back(std::move(job));
+        giveWay_ = true;
+    }
+    // Doesn't throw. False when there is none.
+    bool next_play_job() {
+        std::function<void()> job;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (playJobs_.empty()) return false;
+            job = std::move(playJobs_.front());
+            playJobs_.pop_front();
+            if (playJobs_.empty()) giveWay_ = false;
+            if (stop_) giveWay_ = true;  // it can have come in between
+        }
+        const bool before = std::exchange(playing_, true);
+        try {
+            job();
+        } catch (const std::exception&) {
+            job_failed({});
+        }
+        playing_ = before;
+        return true;
+    }
+    // In the middle of another job. Returns whether that is to go on.
+    bool do_play_jobs() {
+        while (!stop_ && next_play_job()) {}
+        return !stop_ && !leaves_;
+    }
+#endif
+
     bool next_job() {
+#ifdef RB_PSP
+        if (next_play_job()) return true;
+#endif
         std::optional<WantedPart> part;
         bool server = false, space = false, begun = false;
         try {
@@ -2926,15 +2970,22 @@ private:
         return any ? &stick_ : nullptr;
     }
     // at: the drive, or the one where new games go.
+    // It ends between two folders when the player wants to play, and begins again after that.
     void scan_stick(bool again, std::string at = {}) {
         if (at.empty()) at = drive();
-        if (!again && stickScanned_ && at == stickDrive_) return;
         Folders folders = folders_;
-        folders.drive = stickDrive_ = std::move(at);
-        stickScanned_ = stick_.scan(folders, stop_);
-        stickTried_ = !stickScanned_;
-        if (!stickScanned_ && !stop_ && log_)
-            log_("memory stick not read fully, games found:", static_cast<long long>(stick_.games().size()));
+        folders.drive = std::move(at);
+        while (again || !stickScanned_ || folders.drive != stickDrive_) {
+            again = false;
+            stickDrive_ = folders.drive;
+            const int64_t start = milliseconds();
+            stickScanned_ = stick_.scan(folders, giveWay_);
+            stickTried_ = !stickScanned_ && !giveWay_;
+            if (log_ && stickScanned_) log_("memory stick looked through in ms:", milliseconds() - start);
+            if (log_ && stickTried_) log_("memory stick not read fully, games found:", static_cast<long long>(stick_.games().size()));
+            // Play's own look isn't interrupted for another Play: the player has left its page.
+            if (stickScanned_ || stickTried_ || playing_ || !do_play_jobs()) return;
+        }
     }
 #endif
     // Where new games go.
@@ -3152,8 +3203,15 @@ private:
     }
     // The same, with this message until the job is done. The job gets the number of the visit. When it throws, nothing has
     // changed.
-    void wait_for(Screen screen, std::string message, std::function<void(int visit)> job) {
-        later([job = std::move(job), visit = lastVisit_ + 1] { job(visit); });
+    // play: see play_first.
+    void wait_for(Screen screen, std::string message, std::function<void(int visit)> job, [[maybe_unused]] bool play = false) {
+        std::function<void()> now = [job = std::move(job), visit = lastVisit_ + 1] { job(visit); };
+#ifdef RB_PSP
+        if (play) play_first(std::move(now));
+        else later(std::move(now));
+#else
+        later(std::move(now));
+#endif
         go_to(screen);
         page(screen).message = std::move(message);
 #ifdef RB_PSP
@@ -5586,7 +5644,7 @@ private:
                 later([this, now = queueGame_->visit] { learn_about_queue_game(now); });
             if (!there) page(*at).message = about_drive("The " RB_STORAGE " can't be read now.", drive());
             else if (top() == *at) done(*at, found);
-        });
+        }, true);
     }
     void play(const GamePage& shown) {
         const auto look = [this, rom = shown.game.rom, placed = place(shown.game.rom, folders_), path = shown.game.herePath] {
@@ -5672,8 +5730,8 @@ private:
         look_for_play(screen, [this, file = start.from] { return changed_text(files_, file); }, [this, start](Screen at, const std::string& why) {
             if (why.empty()) {
                 const GamePage& shown = game_page_of(at);
-                // Before all other work, which can wait for the server.
-                jobs_.push_front([this, now = start, game = game_key(server_mark(origin_of_page(shown)), shown.game.rom.id)]() mutable { note_and_start(now, game); });
+                const std::string game = game_key(server_mark(origin_of_page(shown)), shown.game.rom.id);
+                play_first([this, now = start, game]() mutable { note_and_start(now, game); });
                 page(at).message = "Starting " + start.game;
                 return;
             }
@@ -6614,6 +6672,7 @@ private:
         } catch (const std::exception&) {
             // Then nobody knows that it was played.
         }
+        leaves_ = true;
         const std::lock_guard<Lock> guard(lock_);
         start_ = std::move(start);
     }
@@ -7198,6 +7257,8 @@ private:
     bool stickScanned_ = false;  // all of it, and nothing is known to have changed since
     bool stickTried_ = false;    // that didn't work, and nothing is known to have changed since
     std::string stickDrive_;     // the drive of the last scan
+    bool playing_ = false;       // a job of playJobs_ runs
+    bool leaves_ = false;        // a game is to start, so nothing that was interrupted for it goes on
     // The console whose saved list is looked through for My games.
     struct Through {
         int console = 0;
@@ -7218,6 +7279,7 @@ private:
 #endif
     ServerCheck serverCheck_;  // for the Jobs thread
     std::atomic<bool> stop_ = false;
+    std::atomic<bool> giveWay_ = false;  // what the Jobs thread waits for is to end: for stop or for playJobs_. Only on a PSP
     std::atomic<bool> roomStop_ = false;  // the look at the drive for making room is to end; only on a PS3
     std::atomic<bool> queueStop_ = false;  // also while hold wants it
     std::atomic<bool> queueRuns_ = false;  // Queue::run is working
@@ -7251,6 +7313,9 @@ private:
 
     mutable Lock lock_;
     std::deque<std::function<void()>> jobs_;
+#ifdef RB_PSP
+    std::deque<std::function<void()>> playJobs_;  // see play_first
+#endif
     bool accountToDelete_ = false;  // a job is to disconnect, and hasn't deleted the account file yet
     std::string coversToDelete_;    // the origin of the server whose saved covers go with it; only on a PSP
     int lastVisit_ = 0;             // no two visits have the same number, also not of two pages
