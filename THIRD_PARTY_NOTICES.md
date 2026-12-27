@@ -15,6 +15,7 @@ folder has them beside `EBOOT.PBP`.
 | stb_image 2.30 (Sean Barrett) | `shared/stb/stb_image.h` | MIT or public domain, `licenses/stb.txt` |
 | stb_image_write 1.16 (Sean Barrett), only in the PSP's app | `shared/stb/stb_image_write.h` | MIT or public domain, `licenses/stb.txt` |
 | stb_truetype 1.26 (Sean Barrett) | `shared/stb/stb_truetype.h` | MIT or public domain, `licenses/stb.txt` |
+| Monocypher 4.0.3 (Copyright (c) 2017-2023 Loup Vaillant, Michael Savage, Fabio Scotoni), only in the PSP's app | `shared/updates/monocypher/` | BSD-2-Clause or CC0, `licenses/Monocypher.txt` |
 | QR Code generator (Copyright (c) Project Nayuki) | `shared/qrcodegen/` | MIT, `licenses/qrcodegen.txt` |
 | IBM Plex Sans (Copyright (c) 2017 IBM Corp., reserved font name "Plex") | `shared/fonts/` | OFL-1.1, `licenses/OFL.txt` |
 | Mozilla's root certificates | `ps3/assets/roots.pem` | MPL-2.0, `licenses/MPL-2.0.txt` |

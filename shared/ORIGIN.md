@@ -61,6 +61,8 @@ From the branch `save-sharing`, commit `2ba2eb9c889847779481b6d4aa1b0df630e652c5
 | `licenses/pspsdk.txt` | same path | no |
 | `psp/app.mk` | same path | rewritten: other sources, no SDL, warnings are errors |
 | `psp/source/net_psp.cpp` | `psp/source/pspos/net.cpp` | new; only the order of the network's start and its numbers follow the original |
+| `shared/updates/feed.hpp`, `feed.cpp` | `common/updates/` | rewritten for RomMBridge's names, `core/source/json.hpp` and a base64 reader of its own; a file is hashed while it comes; no PS4 and Vita; the PSP's file is the EBOOT.PBP |
+| `shared/updates/monocypher/` (4.0.3), `licenses/Monocypher.txt` | `common/updates/monocypher/`, `licenses/Monocypher.txt` | no |
 | `psp/assets/ICON0.PNG` | none | `ps3/pkgfiles/ICON0.PNG`, made smaller |
 
 ## SaveBridge for Switch
