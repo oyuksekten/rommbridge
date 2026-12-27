@@ -14,6 +14,9 @@ inline constexpr char didNotStart[] = "The game didn't start. Start it from the 
 // For a start that never answers. The end can then wait for the same thing inside the PSP, so this is said before it is tried.
 inline constexpr char startHangs[] = "The game didn't start. If the PSP doesn't go back to its menu, hold the power switch until it turns off.";
 
+// After an update.
+inline constexpr char appDidNotStart[] = "RomMBridge didn't start again. Start it from the PSP's menu.";
+
 // Asks the custom firmware to start a game. What it sets is only in ARK's memory.
 class GameStarter {
 public:
@@ -103,6 +106,6 @@ inline void end_app(const LastSteps& steps, bool ended, const rb::GameStart* gam
         steps.unlock();
     }
     steps.writeLog();
-    steps.sayFailed(didNotStart);
+    steps.sayFailed(game->kind == rb::StartKind::Self ? appDidNotStart : didNotStart);
     steps.exit();
 }

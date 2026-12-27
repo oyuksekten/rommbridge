@@ -4,6 +4,7 @@
 #include "rb/files.hpp"
 #include "rb/http.hpp"
 #include "rb/play.hpp"
+#include "rb/updates.hpp"
 
 #include <array>
 #include <cstdint>
@@ -183,6 +184,10 @@ struct Outside {
     // Only on a PSP: from now on the lookups of names that the calling thread makes end once this is true; null: no longer. Called by
     // the Jobs thread around its requests. It may not throw.
     std::function<void(const std::atomic<bool>*)> lookupsEnd = {};
+#ifdef RB_PSP
+    // Of the app itself. Without its setting there is nothing about updates, and no server is asked.
+    Updates updates = {};
+#endif
 };
 
 // Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures, and saves those

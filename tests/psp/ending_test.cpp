@@ -28,7 +28,7 @@ struct Ending {
         const auto step = [this](const char* name) { return [this, name] { done.push_back(name); }; };
         return {.letGo = step("let go"), .screenOn = step("screen"), .closeFiles = step("close"), .unlock = step("unlock"), .writeLog = step("log"), .sync = step("sync"),
                 .start = [this](const GameStart& game) { return start(game); },
-                .sayFailed = [this](const char* text) { done.push_back(text == std::string(didNotStart) ? "say" : text == std::string(startHangs) ? "say hold" : text); },
+                .sayFailed = [this](const char* text) { done.push_back(text == std::string(didNotStart) ? "say" : text == std::string(startHangs) ? "say hold" : text == std::string(appDidNotStart) ? "say app" : text); },
                 .exit = step("exit")};
     }
 };
@@ -71,6 +71,13 @@ TEST(a_game_starts_last) {
     const GameStart game = a_disc();
     end_app(app.steps(), true, &game);
     CHECK((app.done == Strings{"let go", "screen", "close", "log", "sync", "unlock", "start", "log", "say", "exit"}));
+}
+
+TEST(the_app_itself_after_an_update) {
+    Ending app;
+    const GameStart self{.kind = rb::StartKind::Self, .apitype = 0x141, .file = "ms0:/PSP/GAME/ROMMBRIDGE/EBOOT.PBP", .key = "game", .game = "RomMBridge"};
+    end_app(app.steps(), true, &self);
+    CHECK((app.done == Strings{"let go", "screen", "close", "log", "sync", "unlock", "start", "log", "say app", "exit"}));
 }
 
 // Its thread can hold the stick's driver, so nothing may ask for the stick any more. The end itself can hang too: the text comes first.

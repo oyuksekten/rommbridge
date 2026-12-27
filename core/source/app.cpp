@@ -51,6 +51,8 @@
 #include "saved_lists.hpp"
 #include "sfo.hpp"
 #include "text.hpp"
+#include "updater.hpp"
+#include "updates_page.hpp"
 #include "walk_notes.hpp"
 
 #include <algorithm>
@@ -392,6 +394,7 @@ public:
           unpackCover_(std::move(outside.unpackCover)),
 #ifdef RB_PSP
           startsGames_(canStartGames && outside.startsGames), extraMemoryOff_(std::move(outside.extraMemoryOff)),
+          updater_(files_, std::move(outside.updates), appVersion, seconds_, log_),
 #endif
           lastSecond_(seconds_()) {
         page(Screen::Address).title = "Your RomM server";
@@ -425,6 +428,8 @@ public:
                 later([this, half] { read(half->want, half->wantAll); });
             }
         }
+        tidyAt_ = lastSecond_ + tidySeconds;
+        if (updater_.on()) later([this] { read(updatesByItself_, &Work::look_for_updates); });
 #else
         later([this] { load_speeds(); });
 #endif
@@ -476,6 +481,7 @@ public:
             const bool goes = loads(*half) && &running() == half && covers_go_on() && why_all_waits(half->all).empty() && !half->all.skips();
             half->pace.second(passed, half->all.came(), half->all.left(), goes);
         }
+        second_for_updates();
 #endif
         refresh();
 #ifndef RB_PSP
@@ -526,6 +532,7 @@ public:
                 write(keepZips_);
                 write(stayOn_);
 #ifdef RB_PSP
+                write(updatesByItself_);
                 for (Half* const half : {&listsHalf_, &coversHalf_}) {
                     write(half->save);
                     write(half->want);
@@ -550,6 +557,9 @@ public:
                 }
             case Worker::Downloads: break;
         }
+#ifdef RB_PSP
+        if (work_on_update()) return false;
+#endif
         run_queue();
         if (queue_.line() == Line::SignedOut) {
             try {
@@ -576,6 +586,7 @@ public:
         listsHalf_.all.network_back();
         coversHalf_.all.network_back();
         if (queueGame_) ask_again_for_queue_game();
+        updatesAsked_ = false;
 #endif
         if (!sideMenu && screen_ == Screen::Home && consoles_.empty() && !busy_) show_home("");
     }
@@ -613,7 +624,7 @@ public:
         const std::lock_guard<Lock> guard(lock_);
         if (stayOn_.value || !held_.empty() || any_unfinished() || covers_go_on()) return false;
 #ifdef RB_PSP
-        if (deleting_.any()) return false;
+        if (deleting_.any() || updating()) return false;
 #endif
         return (didSomething_ && queueDone_ && !items_.empty()) || all_ended();
     }
@@ -745,7 +756,7 @@ private:
                 space = !server && std::exchange(spaceWanted_, false);
             }
             if (!job && !part && !server && !space)
-                return next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() || next_my_games() ||
+                return next_update() || next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() || next_my_games() ||
                        next_notes() || next_count_of_all() || next_change();
             begun = true;
             if (part) load(*part);
@@ -1003,7 +1014,7 @@ private:
     }
 
 #ifdef RB_PSP
-    bool covers_ready() const { return saved_.ready() && lists_.ready(); }
+    bool covers_ready() const { return saved_.ready() && lists_.ready() && updater_.ready(); }
 
     // ---- Saved covers, see saved_covers.hpp. These lock, and use the drive without lock_.
 
@@ -1237,6 +1248,7 @@ private:
     // The server has answered, to whichever question.
     void note_answer() {
         silent_ = false;
+        serverAnswered_ = true;
         copyNote_.clear();
         if (consolesFromCopy_ && !consolesAsked_) later([this] { ask_for_consoles(); });  // they had no answer
     }
@@ -2752,6 +2764,8 @@ private:
     static bool next_of_all() { return false; }
     static bool covers_go_on() { return false; }
     static void open_covers() {}
+    static bool next_update() { return false; }
+    static void open_updates() {}
     static void update_covers() {}
 #endif
     void count_fetched(Api api) {
@@ -3499,6 +3513,7 @@ private:
         if (packCover_) own.push_back({coversText, all_left_text()});
         if (startsGames_) own.push_back({playText});
         own.push_back({showAllText, showAll ? "On" : "Off"});
+        if (updater_.on()) own.push_back({updatesText});  // view adds how it is
         own.push_back({disconnectText});
         own.push_back({.text = "Version", .detail = appVersion, .kind = RowKind::Fact});
         return own;
@@ -3582,6 +3597,7 @@ private:
         if (key == Key::Ok && on_setting(foldersText)) return open_folders();
         if (key == Key::Ok && on_setting(coversText)) return open_covers();
         if (key == Key::Ok && on_setting(playText)) return open_play_settings();
+        if (key == Key::Ok && on_setting(updatesText)) return open_updates();
         if (key == Key::Ok && on_setting(networkText)) return chooseNetwork_();
         if (key == Key::Ok && on_setting(showAllText)) return change(showAll_, !showAll_.value, &Work::show_all);
         if (key == Key::Ok && on_setting(deleteZipsText)) return change(keepZips_, !keepZips_.value, &Work::keep_zips);
@@ -3930,6 +3946,7 @@ private:
             // The network came back meanwhile, so another try can work.
             if (!sideMenu && api != Api::Ok && api != Api::SignedOut && returns != networkReturns_) return show_home(notice);
             if (api != Api::Ok) return show_problem(api, screen_);
+            note_answer();
             list_consoles(std::move(found));
             page(Screen::Home).message = consoles_.empty() ? "RomM shows this " RB_DEVICE " no consoles with games." : notice;
         });
@@ -5561,10 +5578,18 @@ private:
         }
         if (screen == Screen::Own) view.warns = own_.back()->warns();
         view.working = to_go(items_) > 0 ? queue_.line() != Line::SignedOut : covers_go_on();
+#ifdef RB_PSP
+        view.working = view.working || updating();
+#endif
         view.asks = screen == Screen::Question;
         if (screen == Screen::Settings && networkName_)
             for (Row& row : view.rows)
                 if (row.text == networkText) row.detail = networkName_();
+#ifdef RB_PSP
+        if (screen == Screen::Settings && updater_.on())
+            for (Row& row : view.rows)
+                if (row.text == updatesText) row.detail = update_state(updater_.state());
+#endif
     }
 
     // The shell shows its battery on Downloads.
@@ -5580,9 +5605,10 @@ private:
                 if (left > 0 && !held_.empty()) return held_;
                 if (left == 0 && !copyNote_.empty()) return copyNote_;
                 if (left == 0) {
+                    std::string text = all_left_text();
+                    if (text.empty()) text = update_note();
                     // Its tile has little room for it.
-                    std::string all = all_left_text();
-                    return all.empty() && homeRow_.has(homeCursor_) && homeRow_.at(homeCursor_) == HomeTile::Continue ? continue_->name : all;
+                    return text.empty() && homeRow_.has(homeCursor_) && homeRow_.at(homeCursor_) == HomeTile::Continue ? continue_->name : text;
                 }
                 return std::to_string(left) + (left == 1 ? " download left" : " downloads left");
             }
@@ -5683,7 +5709,7 @@ private:
                 break;
             case Screen::Settings:
                 if (on_setting(disconnectText)) add(Key::Ok, "Choose");
-                else if (on_setting(coversText) || on_setting(playText)) add(Key::Ok, "Open");
+                else if (on_setting(coversText) || on_setting(playText) || on_setting(updatesText)) add(Key::Ok, "Open");
                 else if (page.cursor < page.rows.size()) add(Key::Ok, "Change");
                 add(Key::NextTab, "Menu");
                 add(Key::Back, "Home");
@@ -5905,6 +5931,120 @@ private:
             }
             say_it_is_gone(at, Rom(game_page_of(at).game.rom), why);
         });
+    }
+
+    // ---- Updates of the app, see updater.hpp
+
+    // These four lock.
+    bool work_on_update() {
+        if (!updater_.on()) return false;
+        queueRuns_ = true;  // as in run_queue: so holding waits for the last step, which can't be stopped
+        const bool waits = updater_.work(*queueHttp_, queueStop_, [this] {
+            const std::lock_guard<Lock> guard(lock_);
+            return held_;
+        });
+        queueRuns_ = false;
+        return waits;
+    }
+    bool next_update() {
+        if (!updater_.on()) return false;
+        bool tidies = false;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            tidies = std::exchange(tidyNow_, false);
+        }
+        if (tidies) updater_.tidy();
+        if (!updater_.ask_server(*jobsHttp_)) return false;
+        const std::lock_guard<Lock> guard(lock_);
+        update_updates();
+        return true;
+    }
+
+    // The rest needs lock_ held.
+    bool updating() const { return updater_.on() && updater_.state().stage == Updater::Stage::Working; }
+    void second_for_updates() {
+        if (!updater_.on()) return;
+        // Not at once: this version has to show first that it runs. A few times, because the stick can be away.
+        if (tidies_ > 0 && lastSecond_ >= tidyAt_) {
+            tidyNow_ = true;
+            tidyAt_ = lastSecond_ + tidySeconds;
+            --tidies_;
+        }
+        // The network is there when the player's own server has answered.
+        if (!updatesAsked_ && serverAnswered_ && updatesByItself_.known && updatesByItself_.value) {
+            updatesAsked_ = true;
+            const Updater::State now = updater_.state();
+            if (now.stage == Updater::Stage::Idle && !now.newest) updater_.check(true);
+        }
+        update_updates();
+    }
+    void look_for_updates(bool byItself) {
+        updatesByItself_.value = byItself;
+        update_updates();
+    }
+    // One line on Home, until the player has seen the page.
+    std::string update_note() const {
+        if (!updater_.on() || updatesSeen_) return {};
+        const Updater::State now = updater_.state();
+        return now.stage == Updater::Stage::Available ? "Version " + now.version + " is here. See Settings." : "";
+    }
+    void update_updates() {
+        for (const auto& own : own_)
+            if (auto* page = dynamic_cast<UpdatesPage*>(own.get())) page->update({updater_.state(), updatesByItself_.value, startsGames_});
+        if (!own_page<UpdatesPage>() || top() != Screen::Own) return;
+        const Updater::State now = updater_.state();
+        updatesSeen_ = updatesSeen_ || now.stage == Updater::Stage::Available;
+        if (now.stage != Updater::Stage::Installed || restartAsked_ || !startsGames_) return;
+        ask_to_start_again(now);
+        restartAsked_ = true;
+    }
+    void open_updates() {
+        own_.push_back(std::make_unique<UpdatesPage>(std::string(appVersion) + ", " + updater_.channel(), [this](UpdateChoice choice) { choose_update(choice); }));
+        updater_.check(false);
+        update_updates();
+    }
+    // Why an update can't begin now.
+    std::string update_waits() const {
+        if (!held_.empty()) return held_;
+        if (to_go(items_) > 0) return "Wait until your downloads are done, or pause them.";
+        if (deleting_.any()) return "Wait until the games are deleted.";
+        return updater_.why_not();
+    }
+    void choose_update(UpdateChoice choice) {
+        UpdatesPage* const shown = own_page<UpdatesPage>();
+        if (!shown) return;
+        shown->tell("");
+        switch (choice) {
+            case UpdateChoice::Check: updater_.check(false); break;
+            case UpdateChoice::Stop: updater_.cancel(); break;
+            case UpdateChoice::ByItself: return change(updatesByItself_, !updatesByItself_.value, &Work::look_for_updates);
+            case UpdateChoice::Restart: return ask_to_start_again(updater_.state());
+            case UpdateChoice::Install: {
+                if (std::string why = update_waits(); !why.empty()) return shown->tell(std::move(why));
+                const Updater::State now = updater_.state();
+                ask("Update to " + now.version + "?", update_question(now), {{"Later", nullptr}, {"Update", [this] { install_update(); }}});
+                break;
+            }
+        }
+        update_updates();
+    }
+    void install_update() {
+        // The question can have been open for long.
+        if (std::string why = update_waits(); why.empty()) updater_.install();
+        else if (UpdatesPage* const shown = own_page<UpdatesPage>()) shown->tell(std::move(why));
+        update_updates();
+    }
+    void ask_to_start_again(const Updater::State& now) {
+        std::string text = now.stage != Updater::Stage::Installed ? "The new version is there. This is the one from before."
+                           : !now.message.empty()                 ? now.message
+                                                                  : "Version " + now.version + " is installed.";
+        if (to_go(items_) > 0 || any_going()) text += " Downloads stop, and go on after the start.";
+        ask(std::string("Start ") + appName + " again?", std::move(text), {{"Later", nullptr}, {"Start again", [this] { start_again(); }}});
+    }
+    void start_again() {
+        const std::string program = updater_.program();
+        start_ = GameStart{.kind = StartKind::Self, .apitype = program.starts_with("ef0:") ? 0x152 : 0x141, .file = program, .key = "game",
+                           .arguments = program, .game = appName, .from = {.path = program}};
     }
 
     // ---- The programs that the player has set, see play_with.hpp
@@ -7713,6 +7853,8 @@ private:
     static constexpr char coversText[] = "Lists and covers";
     static constexpr char playText[] = "Play with";
     static constexpr int myGamesId = -1;  // of platform_ while My games is open; no console has it
+    static constexpr char updatesText[] = "App updates";
+    static constexpr uint64_t tidySeconds = 20;
     static inline const std::string searchAll = "Search all consoles";
 
     Files& files_;
@@ -7786,6 +7928,7 @@ private:
 #ifdef RB_PSP
     const bool startsGames_;                        // the same
     const std::function<bool()> extraMemoryOff_;    // the same
+    Updater updater_;  // has its own locks
 #endif
 
     mutable Lock lock_;
@@ -7933,6 +8076,14 @@ private:
     } my_;
     OwnFinder finder_{files_};   // only for the Jobs thread, as the next one
     bool ownWhole_ = true;       // its last scan of the stick saw all. If not, the next one that does lets it look again
+    Remembered<bool> updatesByItself_{.path = std::string(data_folder()) + "/updates.txt", .lines = {{true, "look\n"}, {false, "don't look\n"}}, .value = true};
+    bool serverAnswered_ = false;  // since the start
+    bool updatesAsked_ = false;    // by itself, since the network came
+    bool updatesSeen_ = false;     // the player knows of the one that is there
+    bool restartAsked_ = false;
+    bool tidyNow_ = false;         // the Jobs thread is to look for what an update has left
+    uint64_t tidyAt_ = 0;          // the second for the next time
+    int tidies_ = 5;               // how many more
     PlayChoices playChoices_;    // which program starts the games of a console
     CoreInfos coreInfos_;        // only for the Jobs thread
     Folders chosenFolders_;      // what folders_ is or will be
