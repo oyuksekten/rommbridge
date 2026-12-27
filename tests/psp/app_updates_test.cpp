@@ -151,6 +151,70 @@ TEST(not_beside_downloads_battery_usb_or_a_hold) {
     CHECK(!psp.untouched());
 }
 
+TEST(not_beside_a_delete_and_a_delete_waits) {
+    Updating psp;
+    psp.site.games[0].files[0].size = 40'000;
+    psp.put("ms0:/ISO/Alpha.iso", an_iso("", 40'000));
+    psp.start();
+    const auto delete_alpha = [&] {
+        psp.to_tab("RomMBridge");
+        psp.open_library().to_game("Alpha").press(Key::Ok).go_to("Delete").press({Key::Ok, Key::Right});
+        CHECK(psp.view().asks && psp.row_at_cursor() == "Delete");
+        psp.press(Key::Ok);
+    };
+    const auto to_updates = [&] {
+        while (psp.view().title != "RomMBridge") psp.press(Key::Back);
+        psp.to_tab("Settings").go_to("App updates").press({Key::Ok, Key::Ok});
+    };
+    delete_alpha();
+    to_updates();
+    CHECK(!psp.view().asks && psp.view().message == "Wait until the games are deleted.");
+    psp.download();
+    CHECK(!psp.holds("ms0:/ISO/Alpha.iso") && psp.untouched());
+
+    // The other way round: the game goes after the last step.
+    psp.put("ms0:/ISO/Alpha.iso", an_iso("", 40'000));
+    psp.start();
+    to_updates();
+    psp.press({Key::Right, Key::Ok});
+    bool pressed = false;
+    psp.downloads.onChunk = [&](size_t) {
+        if (std::exchange(pressed, true)) return;
+        while (psp.view().title != "RomMBridge") psp.press(Key::Back);
+        delete_alpha();
+        CHECK(psp.holds("ms0:/ISO/Alpha.iso"));
+    };
+    bool stillThere = false;
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "rename" && path == ownProgram + ".new") stillThere = psp.files.files.contains("ms0:/ISO/Alpha.iso");
+    };
+    psp.download();
+    psp.files.before = {};
+    CHECK(pressed && stillThere && !psp.holds("ms0:/ISO/Alpha.iso") && psp.files.files.at(ownProgram).data == psp.server.after);
+}
+
+TEST(nothing_else_begins_until_the_last_step_is_done) {
+    Updating psp;
+    psp.start();
+    psp.open_page().install();
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "rename" && path == ownProgram + ".new") psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.app->work(Worker::Downloads);
+    psp.pass(1);
+    CHECK(psp.view().warns && psp.view().message == "The update isn't finished. Leave the memory stick in and RomMBridge open.");
+    CHECK(!psp.holds(ownProgram) && psp.files.files.at(oldFolder + "/EBOOT.PBP").data == psp.server.before);
+    psp.press(Key::Back);
+    psp.to_tab("RomMBridge");
+    psp.download_one("Alpha");
+    const size_t fetches = psp.downloads.fetches.size();
+    psp.download();
+    CHECK(psp.downloads.fetches.size() == fetches && !psp.holds(ownProgram));
+    psp.files.before = {};
+    psp.download();
+    CHECK(psp.files.files.at(ownProgram).data == psp.server.after && psp.holds("ms0:/ISO/Alpha.iso"));
+}
+
 TEST(a_new_download_waits_for_the_update) {
     Updating psp;
     psp.start();
