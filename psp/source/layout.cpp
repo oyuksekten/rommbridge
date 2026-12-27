@@ -26,10 +26,16 @@ constexpr int oneLine = 29, leastLine = 25, twoLines = 40;  // the rows' heights
 
 Pixel color_of(Tone tone, Pixel plain) { return tone == Tone::Good ? accent : tone == Tone::Warning ? warning : plain; }
 
+constexpr size_t noRow = static_cast<size_t>(-1);
+// Some of a View's rows, the ones that are drawn.
+struct Range {
+    size_t first, end;
+};
 // A part of a column. It gets `wish` pixels, or fewer when all of them don't fit, but at least `least`.
 struct Block {
     int wish, least;
     std::function<void(int y, int height)> draw;
+    size_t row = noRow;  // the first of its rows, in the View; a message has none
 };
 int sum(const std::vector<Block>& blocks, int Block::*what) {
     return std::accumulate(blocks.begin(), blocks.end(), 0, [&](int all, const Block& one) { return all + one.*what; });
@@ -202,6 +208,7 @@ private:
     std::vector<Hint> hints(const View& view) const {
         std::vector<Hint> all;
         for (const auto& [key, what] : view.keys) {
+            if (key == Key::Next && view.kind == Kind::Game && !scrolls_) continue;
             // Beside the cover there is room for this one. Without games there is nothing to sort, and the message tells of the filter.
             if (key == Key::Sort && (!view.asList || view.cells.empty())) continue;
             all.push_back(hint(key, what));
@@ -568,7 +575,7 @@ private:
 
     // The rows of a page, or of the right side of a game's page. most: of lines in one text.
     // firm: a game's buttons keep their size, and only what is below them gives way.
-    std::vector<Block> blocks_of(const View& view, int x, int w, int room, size_t most, bool firm) {
+    std::vector<Block> blocks_of(const View& view, Range range, int x, int w, int room, size_t most, bool firm) {
         std::vector<Block> blocks;
         const bool game = view.kind == Kind::Game, downloads = view.kind == Kind::Downloads;
         const int inset = game ? 0 : left - listLeft;
@@ -590,15 +597,14 @@ private:
         if (view.asks) {
             add_text(view.message, Style::Body, text, 18, 16, 0, 22);
         } else if (game) {
-            if (view.rows.empty() || !is_button(view.rows[0])) say();
+            if (range.first == range.end || !is_button(view.rows[range.first])) say();
         } else {
             add_message(blocks, view, w - 8, room, most);
         }
 
-        std::vector<size_t> places(view.rows.size());  // of each row's block
-        for (size_t i = 0; i < view.rows.size(); ++i) {
+        for (size_t i = range.first; i < range.end; ++i) {
             const Row& row = view.rows[i];
-            places[i] = blocks.size();
+            const size_t place = blocks.size(), from = i;
             const bool chosen = static_cast<int>(i) == view.cursor;
             const bool itemNext = i + 1 < view.rows.size() && view.rows[i + 1].kind != RowKind::Button && !view.rows[i + 1].detail.empty();
             const bool named = row.kind == RowKind::Fact && row.detail.empty();  // only words
@@ -614,11 +620,11 @@ private:
             } else if (game && is_button(row)) {
                 size_t count = 1;
                 if (row.kind == RowKind::Tile)
-                    while (i + count < view.rows.size() && view.rows[i + count].kind == RowKind::Tile) ++count;
-                const bool last = i + count == view.rows.size() || !is_button(view.rows[i + count]);
+                    while (i + count < range.end && view.rows[i + count].kind == RowKind::Tile) ++count;
+                const bool last = i + count == range.end || !is_button(view.rows[i + count]);
                 const int below = last ? 12 : 0;
                 if (row.kind == RowKind::Tile) {
-                    const int top = i > 0 ? 2 : 0;  // more, to the button above
+                    const int top = i > range.first ? 2 : 0;  // more, to the button above
                     blocks.push_back({top + 58 + below, firm ? top + 58 : 48, [=, this, &view](int y, int height) {
                                           const int spare = std::max(0, height - 48), h = 40 + std::min(10, spare);
                                           draw_tiles(view, i, count, {x, y + buttonFrame + std::min(top, std::max(0, spare - 10)), w, h});
@@ -662,23 +668,35 @@ private:
                 blocks.push_back({twoLines, row.percent >= 0 ? 36 : 33, [=, this, &row](int y, int height) {
                                       draw_download(row, {x, y, w, height - rowGap - (height == twoLines ? 1 : 0)}, chosen);
                                   }});
+            } else if (game && chosen && wants_two_lines(row, w)) {
+                // The chosen file is always whole, with why it can't be downloaded, also when that leaves fewer rows.
+                std::vector<std::string> detail = wrap(Style::Small, w - 16, most, row.detail);
+                const int high = tall + (static_cast<int>(detail.size()) - 1) * lineLeast;
+                blocks.push_back({high, high, [=, this, &row, detail = std::move(detail)](int y, int) {
+                                      const Rect at = {x, y, w, high - rowGap};
+                                      box(at, true);
+                                      write(x + 8, y + 2, 17, Style::Bold, text, w - 16, row.text);
+                                      write_lines(x + 8, y + 19, lineLeast, Style::Small, color_of(row.tone, quiet), detail);
+                                  }});
             } else {
                 const int wish = view.kind == Kind::Room ? 33 : oneLine;
                 blocks.push_back({wish, leastLine, [=, this, &row](int y, int height) {
                                       draw_item(row, {x, y, w, height - (wish == 33 && height == 33 ? 4 : rowGap)}, chosen, height >= tall);
                                   }});
             }
+            if (place < blocks.size()) blocks[place].row = from;
         }
         // Where there is room, a long detail gets a line of its own: the chosen row's first.
         int spare = room - sum(blocks, &Block::wish);
         if (view.kind == Kind::Room || downloads || view.asks) return blocks;
         for (int pass = 0; pass < 2; ++pass)
-            for (size_t i = 0; i < view.rows.size(); ++i) {
+            for (Block& block : blocks) {
+                if (block.row == noRow) continue;
+                const size_t i = block.row;
                 const Row& row = view.rows[i];
                 const bool item = row.note.empty() && (row.kind == RowKind::Plain || (row.kind == RowKind::Fact && !row.detail.empty()));
                 if (!item) continue;
-                Block& block = blocks[places[i]];
-                if (block.wish == tall || spare < tall - oneLine || !wants_two_lines(row, w)) continue;
+                if (block.wish >= tall || spare < tall - oneLine || !wants_two_lines(row, w)) continue;
                 if (pass == 0 && static_cast<int>(i) != view.cursor) continue;
                 spare -= tall - oneLine;
                 block.wish = block.least = tall;
@@ -687,23 +705,47 @@ private:
     }
     static constexpr int tall = 39;
 
-    void draw_column(const View& view, int x, int w, int top, int bottom) {
+    static constexpr size_t allLines = 9;
+
+    void draw_column(const View& view, Range range, int x, int w, int top, int bottom) {
         const int room = bottom - top;
-        constexpr size_t all = 9;
-        std::vector<Block> blocks = blocks_of(view, x, w, room, all, true);
-        for (size_t most = all; most > 0 && sum(blocks, &Block::least) > room; --most) blocks = blocks_of(view, x, w, room, most, false);
+        std::vector<Block> blocks = blocks_of(view, range, x, w, room, allLines, true);
+        for (size_t most = allLines; most > 0 && sum(blocks, &Block::least) > room; --most) blocks = blocks_of(view, range, x, w, room, most, false);
         stack(top, bottom, blocks);
+    }
+    // The rows of a game's page that fit together with its message, from the first on, but no fewer than it takes to have the one with the
+    // cursor. The facts after the last row that can have the cursor come along with that row. Tiles are never torn apart.
+    Range rows_that_fit(const View& view, int x, int w, int room) {
+        std::vector<Block> lines = blocks_of(view, {0, view.rows.size()}, x, w, 0, allLines, false);
+        const auto said = std::ranges::stable_partition(lines, [](const Block& block) { return block.row != noRow; });
+        for (const Block& message : said) room -= message.least;
+        lines.erase(said.begin(), said.end());
+        if (lines.empty()) return {0, view.rows.size()};
+        const size_t cursor = static_cast<size_t>(std::max(view.cursor, 0));
+        size_t first = 0;
+        while (first + 1 < lines.size() && lines[first + 1].row <= cursor) ++first;
+        size_t end = first + 1;
+        if (std::none_of(lines.begin() + static_cast<std::ptrdiff_t>(end), lines.end(), [&](const Block& line) { return takes_cursor(view.rows[line.row]); }))
+            end = lines.size();
+        for (size_t i = first; i < end; ++i) room -= lines[i].least;
+        for (; first > 0 && lines[first - 1].least <= room; --first) room -= lines[first - 1].least;
+        for (; end < lines.size() && lines[end].least <= room; ++end) room -= lines[end].least;
+        return {lines[first].row, end < lines.size() ? lines[end].row : view.rows.size()};
     }
     void draw_list(const View& view) {
         const bool said = !view.message.empty();
         const int top = view.asks ? 40 : view.kind == Kind::Downloads || view.kind == Kind::Room ? (said ? 34 : 38)
                         : said || view.rows.front().kind == RowKind::Button ? 36 : 37;
-        draw_column(view, listLeft, listWidth, top, listBottom);
+        draw_column(view, {0, view.rows.size()}, listLeft, listWidth, top, listBottom);
     }
     void draw_game(const View& view) {
         draw_cover(view.cells.front(), {left, 42, largeCover.w, largeCover.h}, false);
-        draw_column(view, 154, 312, 42, listBottom);
-        draw_scroll_bar(view.first, static_cast<int>(view.rows.size()), view.total);
+        constexpr int x = 154, w = 312, top = 42;
+        const Range range = view.rows.empty() ? Range{0, 0} : rows_that_fit(view, x, w, listBottom - top);
+        const int shown = static_cast<int>(range.end - range.first);
+        scrolls_ = shown < view.total;
+        draw_column(view, range, x, w, top, listBottom);
+        draw_scroll_bar(view.first + static_cast<int>(range.first), shown, view.total);
     }
 
     // ---- The order
@@ -725,6 +767,7 @@ private:
     const Fonts& fonts_;
     const Shown& shown_;
     std::vector<Piece> out_;
+    bool scrolls_ = false;  // a game's page has more rows than are drawn
 };
 
 }  // namespace

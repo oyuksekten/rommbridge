@@ -108,21 +108,6 @@ size_t line_of(const std::vector<Row>& rows, size_t row) {
     return row;
 }
 
-// The least height of a line in pixels, and the room that there is; layout.cpp draws it. A letter is 6 pixels wide on average, and
-// lines end between words.
-constexpr size_t room = 202, lettersInLine = 46, lettersInNote = 38;
-size_t text_height(std::string_view text, size_t letters) { return text.empty() ? 0 : (text.size() + letters - 1) / letters * 15; }
-size_t height_of(const Row& row) {
-    switch (row.kind) {
-        case RowKind::Button: return row.note.empty() ? 44 : 31 + text_height(row.note, lettersInNote);
-        case RowKind::Tile: return 48;
-        case RowKind::Plain: return 25;
-        case RowKind::Heading:
-        case RowKind::Fact: break;
-    }
-    return text_height(row.text, lettersInLine) + 2;
-}
-
 }  // namespace
 
 KeptCursor keep_cursor(const std::vector<GameRow>& before, size_t cursor, bool moved, const std::vector<GameRow>& now) {
@@ -161,24 +146,6 @@ void move_on_game_page(Page& page, Key key) {
         }
         page.cursor = at;
     }
-}
-
-RowRange shown_on_game_page(const std::vector<Row>& rows, size_t cursor, std::string_view message) {
-    if (rows.empty()) return {};
-    const size_t said = message.empty() ? 0 : text_height(message, lettersInLine) + 2;
-    // From one line to before another one.
-    const auto fits = [&](size_t from, size_t to) {
-        size_t height = said;
-        for (; from < to; from = next_line(rows, from)) height += height_of(rows[from]);
-        return height <= room;
-    };
-    const size_t line = line_of(rows, std::min(cursor, rows.size() - 1));
-    size_t end = next_line(rows, line);
-    if (std::none_of(rows.begin() + static_cast<std::ptrdiff_t>(end), rows.end(), takes_cursor)) end = rows.size();
-    size_t first = 0;
-    while (first < line && !fits(first, end)) first = next_line(rows, first);
-    while (end < rows.size() && fits(first, next_line(rows, end))) end = next_line(rows, end);
-    return {first, end - first};
 }
 
 }  // namespace rb

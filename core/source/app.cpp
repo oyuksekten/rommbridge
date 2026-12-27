@@ -5351,11 +5351,10 @@ private:
         if (screen == Screen::Games) view.title = short_console(view.title);
         if (screen == Screen::Game || screen == Screen::QueueGame) {
             const Page& page = page_of(screen);
-            const RowRange shown = shown_of_game(screen);
-            const auto first = page.rows.begin() + static_cast<std::ptrdiff_t>(shown.first);
-            view.rows.assign(first, first + static_cast<std::ptrdiff_t>(shown.count));
-            view.first = static_cast<int>(shown.first);
-            if (view.cursor >= 0) view.cursor = static_cast<int>(page.cursor - shown.first);
+            const size_t first = page.cursor - std::min(page.cursor, rowsAround), end = std::min(page.cursor + rowsAround + 1, page.rows.size());
+            view.rows.assign(page.rows.begin() + static_cast<std::ptrdiff_t>(first), page.rows.begin() + static_cast<std::ptrdiff_t>(end));
+            view.first = static_cast<int>(first);
+            view.cursor = page.cursor < end && takes_cursor(page.rows[page.cursor]) ? static_cast<int>(page.cursor - first) : -1;
         }
         for (Tile& tile : view.tiles) tile.name = short_console(tile.name);
         if (screen == Screen::Downloads) {
@@ -5452,7 +5451,7 @@ private:
                     if (kind == GameRow::Delete) add(Key::Ok, "Delete from this " RB_DEVICE);
                     if (kind == GameRow::Download) add(Key::Ok, shown.game.onThisPs3 ? "Download again" : "Download");
                 }
-                if (shown_of_game(screen).count < page.rows.size()) add(Key::Next, "Page");
+                if (page.rows.size() > 1) add(Key::Next, "Page");  // the layout leaves it out when all of them are drawn
                 add(Key::Back, "Back");
                 add(Key::Downloads, "Downloads");
                 break;
@@ -5534,10 +5533,6 @@ private:
         game_page_of(screen).moved = true;
         game_page_of(screen).otherAction.reset();
         move_on_game_page(page(screen), key);
-    }
-    RowRange shown_of_game(Screen screen) const {
-        const Page& page = page_of(screen);
-        return shown_on_game_page(page.rows, page.cursor, page.message.empty() ? game_page_of(screen).note : page.message);
     }
 
     void list_game(GamePage& shown) {

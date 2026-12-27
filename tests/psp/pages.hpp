@@ -364,6 +364,31 @@ inline std::vector<Shot> all_shots() {
         psp.press(Key::Ok).press(Key::Back);
         keep(psp, "game-queued");
     }
+    // Longer than the screen.
+    {
+        Sample psp;
+        psp.startsGames = true;
+        Game& discs = psp.add("Copper Boxes", 1 * MB, "psp", ".pbp");
+        for (int i = 1; i <= 12; ++i) discs.files.push_back({9100 + i, "Extra " + std::to_string(i) + ".bin", 200'000});
+        Game& kid = psp.add("Copper Kid 3", 1 * MB, "snes", ".sfc");
+        for (int i = 1; i <= 3; ++i) kid.files.push_back({9200 + i, "Extra " + std::to_string(i) + ".bin", 200'000});
+        psp.serve();
+        psp.put("ms0:/ROMs/snes/Copper Kid 3.sfc", "game");
+        psp.open();
+        psp.to_game("Copper Boxes").press(Key::Ok);
+        for (int i = 0; i < 14; ++i) psp.press(Key::Down);
+        keep(psp, "game-many-end");
+        psp.pass(2);
+        for (int i = 0; i < 9; ++i) psp.press(Key::Up);
+        keep(psp, "game-many-up");
+        for (int i = 0; i < 5; ++i) psp.press(Key::Up);
+        keep(psp, "game-many-top");
+        psp.home();
+        psp.open_library("Super Nintendo").to_game("Copper Kid 3").press(Key::Ok);
+        keep(psp, "game-many-play");
+        for (int i = 0; i < 6; ++i) psp.press(Key::Down);
+        keep(psp, "game-many-play-end");
+    }
 
     // ---- Before the queue starts
     {

@@ -36,12 +36,9 @@ KeptCursor keep_cursor(const std::vector<GameRow>& before, size_t cursor, bool m
 // one that deletes isn't that when there is another.
 void move_on_game_page(Page&, Key);
 
-// The rows that fit on the screen together with the message, for this place of the cursor. The facts after the last row that can have
-// the cursor come along with that row. Tiles are never torn apart.
-struct RowRange {
-    size_t first = 0, count = 0;
-};
-RowRange shown_on_game_page(const std::vector<Row>&, size_t cursor, std::string_view message);
+// The View has so many rows before and after the one with the cursor, which is more than any screen shows. Which of them are drawn is
+// for the layout to say: only that knows how high they are.
+inline constexpr size_t rowsAround = 14;
 #endif
 
 }  // namespace rb

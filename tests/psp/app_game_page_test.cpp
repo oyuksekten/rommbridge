@@ -105,22 +105,41 @@ TEST(after_an_arrow_a_press_counts_at_once) {
     CHECK(psp.app->take_start());
 }
 
-TEST(many_files_scroll) {
-    Player psp;
-    Game& game = psp.site.games[0];
-    game.files[0] = {110, "Alpha.pbp", 1000};
-    for (int i = 0; i < 12; ++i) game.files.push_back({900 + i, "Extra " + std::to_string(i) + ".bin", 1000});
-    psp.serve();
-    psp.start();
-    psp.open_library().to_game("Alpha").press(Key::Ok);
-    CHECK(psp.on_page() && psp.row_at_cursor() == "Download" && label(psp.view(), Key::Next) == "Page");
-    const int total = psp.view().total;
-    CHECK(total > 13 && static_cast<int>(psp.view().rows.size()) < total && psp.view().first == 0);
-    for (int i = 0; i < 20; ++i) psp.press(Key::Down);
-    const View end = psp.view();
-    CHECK(end.first + end.cursor == total - 1 && end.cursor == static_cast<int>(end.rows.size()) - 1 && psp.ok().empty());
-    psp.press({Key::Previous, Key::Previous, Key::Previous});
-    CHECK(psp.view().first == 0 && psp.row_at_cursor() == "Download");
+// Also after a second has gone by at the end of the page, when its rows are listed again.
+TEST(the_cursor_is_always_in_the_view) {
+    for (const int more : {1, 12, 60})
+        for (const int wait : {0, 2}) {
+            Player psp;
+            Game& game = psp.site.games[0];
+            game.files[0] = {110, "Alpha.pbp", 1000};
+            for (int i = 0; i < more; ++i) game.files.push_back({900 + i, "Extra " + std::to_string(i) + ".bin", 1000});
+            psp.serve();
+            psp.start();
+            psp.open_library().to_game("Alpha").press(Key::Ok);
+            const auto at = [&] {
+                const View view = psp.view();
+                CHECK(view.first >= 0 && view.cursor >= 0 && view.cursor < static_cast<int>(view.rows.size()));
+                CHECK(view.first + static_cast<int>(view.rows.size()) <= view.total && view.rows.size() < 60);
+                return view.first + view.cursor;
+            };
+            CHECK(psp.on_page() && at() == 0 && psp.ok() == "Download");
+            for (int i = 0; i < more + 3; ++i) {
+                const int before = at();
+                psp.press(Key::Down);
+                CHECK(at() > before || before == psp.view().total - 1);
+            }
+            CHECK(at() == psp.view().total - 1 && psp.ok().empty());
+            psp.pass(wait);
+            CHECK(at() == psp.view().total - 1);
+            for (int i = more - 1; i > 0; --i) {
+                psp.app->key(Key::Up);
+                CHECK(psp.row_at_cursor() == "Extra " + std::to_string(i - 1) + ".bin");
+                if (i % 5 == 0) psp.pass(wait);
+                at();
+            }
+            for (int i = 0; i < more; ++i) psp.press(Key::Previous);
+            CHECK(at() == 0 && psp.row_at_cursor() == "Download");
+        }
 }
 
 TEST_MAIN
