@@ -327,6 +327,9 @@ struct Ps3 {
     std::function<uint64_t()> freeMemory;
     bool startsGames = false;
     std::function<bool()> extraMemoryOff;
+#ifdef RB_PSP
+    rb::Updates updates;
+#endif
     std::unique_ptr<App> app;
 
     explicit Ps3(bool paired = true) {
@@ -360,7 +363,12 @@ struct Ps3 {
                                                     app->tick();
                                                     if (onWait) onWait();
                                                 },
-                                                {1, 2, 3}, log, smallCover, {}, {}, covers, packCover, unpackCover, freeMemory, startsGames, extraMemoryOff});
+                                                {1, 2, 3}, log, smallCover, {}, {}, covers, packCover, unpackCover, freeMemory, startsGames, extraMemoryOff
+#ifdef RB_PSP
+                                                ,
+                                                updates
+#endif
+        });
     }
     Ps3& start() {
         make();

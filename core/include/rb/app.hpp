@@ -4,6 +4,7 @@
 #include "rb/files.hpp"
 #include "rb/http.hpp"
 #include "rb/play.hpp"
+#include "rb/updates.hpp"
 
 #include <array>
 #include <cstdint>
@@ -173,6 +174,10 @@ struct Outside {
     bool startsGames = false;
     // Whether the custom firmware is known to give programs no extra memory. Called by the main or the Jobs thread, one at a time.
     std::function<bool()> extraMemoryOff = {};
+#ifdef RB_PSP
+    // Of the app itself. Without its setting there is nothing about updates, and no server is asked.
+    Updates updates = {};
+#endif
 };
 
 // Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures, and saves those

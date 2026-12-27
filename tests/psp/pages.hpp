@@ -6,6 +6,7 @@
 #include "layout.hpp"
 #include "notices.hpp"
 #include "pictures.hpp"
+#include "update_server.hpp"
 #include "rb/name.hpp"
 
 #include <cmath>
@@ -650,6 +651,67 @@ inline std::vector<Shot> all_shots() {
         psp.press({Key::Back, Key::Back});
         psp.go_to("Disconnect").press(Key::Ok);
         keep(psp, "disconnect");
+    }
+
+    // ---- Updates of the app
+    {
+        Sample psp;
+        UpdateServer server(psp);
+        psp.downloads.chunk = 5000;
+        server.publish("0.2.0", "Games start faster, covers load twice as fast, and a download that was cut off goes on where it was. The lists show how much is left. "
+                                "Fixed: the app could stay on \"Checking\" after the PSP had slept, and a cover could be missing.");
+        psp.start().pass(1);
+        keep(psp, "update-note");
+        psp.to_tab("Settings").go_to("App updates");
+        keep(psp, "update-settings");
+        psp.press(Key::Ok);
+        keep(psp, "update-there");
+        psp.press(Key::Ok);
+        keep(psp, "question-update");
+        int shots = 0;
+        psp.downloads.onChunk = [&](size_t sent) {
+            if (sent < 40'000 || shots++ > 0) return;
+            ++psp.clock;
+            psp.app->tick();
+            keep(psp, "update-loading");
+        };
+        psp.press({Key::Right, Key::Ok});
+        psp.download();
+        psp.downloads.onChunk = {};
+        keep(psp, "question-start-again");
+        psp.press(Key::Ok);
+        keep(psp, "update-installed");
+    }
+    {
+        Sample psp;
+        UpdateServer server(psp);
+        server.publish("0.2.0", "Games start faster.");
+        psp.open();
+        psp.files.space = 3 << 20;
+        psp.to_tab("Settings").go_to("App updates").press({Key::Ok, Key::Ok, Key::Right, Key::Ok});
+        psp.download();
+        keep(psp, "update-no-room");
+        psp.site.replies.clear();
+        psp.site.nets["https://updates"] = rb::Net::Offline;
+        psp.files.space = 1 << 30;
+        psp.start();
+        psp.to_tab("Settings").go_to("App updates").press(Key::Ok);
+        keep(psp, "update-no-answer");
+        psp.site.nets["https://updates"] = rb::Net::BadCertificate;
+        psp.app->key(Key::Ok);
+        keep(psp, "update-checking");
+        psp.settle();
+        keep(psp, "update-certificate");
+    }
+    {
+        Sample psp;
+        UpdateServer server(psp);
+        psp.updates.place.fromSpare = true;
+        psp.files.files.erase(ownProgram);
+        psp.put(ownProgram + ".new", server.after);
+        psp.start().download();
+        psp.to_tab("Settings").go_to("App updates").press({Key::Ok, Key::Back});
+        keep(psp, "update-repaired");
     }
 
     // ---- From the copy, without the server

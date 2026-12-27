@@ -1,0 +1,269 @@
+// Settings > "App updates": what the player sees and is asked, and that an update never meets a download.
+#include "update_server.hpp"
+
+using Strings = std::vector<std::string>;
+using rb::GameStart;
+using rb::StartKind;
+
+namespace {
+
+struct Updating : Psp {
+    UpdateServer server{*this};
+    Updating() { server.publish("0.2.0", "Games start faster."); }
+    Updating& open_page() {
+        to_tab("Settings").go_to("App updates").press(Key::Ok);
+        CHECK(view().title == "App updates");
+        return *this;
+    }
+    // From the page to the end of the question.
+    Updating& install() {
+        go_to("Update to 0.2.0").press({Key::Ok, Key::Right, Key::Ok});
+        CHECK(!view().asks);
+        return *this;
+    }
+    bool untouched() const { return files.files.at(ownProgram).data == server.before && !holds(oldFolder + "/EBOOT.PBP") && !holds(ownProgram + ".new"); }
+    std::string home_note() {
+        while (view().title == "App updates") press(Key::Back);
+        to_tab("RomMBridge");
+        return view().bar;
+    }
+};
+
+}  // namespace
+
+TEST(without_the_setting_there_is_nothing_about_updates) {
+    Updating psp;
+    psp.updates = {};
+    psp.startsGames = false;  // all rows on one screen
+    psp.start().pass(120);
+    psp.to_tab("Settings");
+    CHECK(!std::ranges::contains(psp.row_texts(), "App updates") && psp.row_texts().size() == 6 && psp.server.asked() == 0 && !psp.holds(data + "/updates.txt"));
+    psp.app->work(Worker::Downloads);
+    CHECK(psp.untouched());
+}
+
+TEST(from_the_note_to_the_start) {
+    Updating psp;
+    psp.start().pass(2);
+    CHECK(psp.server.asked() == 1);
+    CHECK(psp.view().kind == Kind::Home && psp.view().bar == "Version 0.2.0 is here. See Settings.");
+    psp.to_tab("Settings").go_to("App updates");
+    CHECK(psp.row_at_cursor() == "App updates" && row(psp.view(), "App updates").detail == "Version 0.2.0 is here");
+    psp.open_page();
+    CHECK((psp.row_texts() == Strings{"Update to 0.2.0", "Check at the start", "Version"}) && row(psp.view(), "Version").detail == "0.1, stable");
+    CHECK(psp.server.asked() == 1);  // it is known
+    psp.press(Key::Ok);
+    CHECK(psp.view().asks && psp.view().title == "Update to 0.2.0?" && has(psp.view().message, "New: Games start faster.") && psp.row_at_cursor() == "Later");
+    psp.press(Key::Ok);
+    psp.app->work(Worker::Downloads);
+    CHECK(psp.untouched());
+    psp.install();
+    CHECK(psp.view().working && psp.row_texts()[0] == "Update to 0.2.0" && !psp.app->should_sleep());
+    psp.download();
+    CHECK(psp.files.files.at(ownProgram).data == psp.server.after && psp.files.files.at(oldFolder + "/EBOOT.PBP").data == psp.server.before);
+    CHECK(psp.view().asks && psp.view().title == "Start RomMBridge again?" && psp.row_at_cursor() == "Later" && !psp.view().working);
+    CHECK(!psp.app->take_start());
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "App updates" && psp.row_at_cursor() == "Start RomMBridge again" && has(psp.view().message, "Version 0.2.0 is installed."));
+    psp.pass(3);
+    CHECK(!psp.view().asks);  // only once by itself
+    psp.press({Key::Ok, Key::Right, Key::Ok});
+    const std::optional<GameStart> start = psp.app->take_start();
+    CHECK(start && start->kind == StartKind::Self && start->file == ownProgram && start->arguments == ownProgram && start->apitype == 0x141 && start->game == "RomMBridge");
+    CHECK(psp.home_note().empty());
+}
+
+TEST(the_next_start_tidies_up_after_a_while) {
+    Updating psp;
+    psp.put(oldFolder + "/EBOOT.PBP", "the old one");
+    psp.start().pass(15);
+    CHECK(psp.holds(oldFolder + "/EBOOT.PBP"));
+    psp.pass(10);
+    CHECK(!psp.holds(oldFolder + "/EBOOT.PBP") && psp.holds(ownProgram) && psp.holds(accountFile));
+}
+
+TEST(the_switch_for_the_start) {
+    Updating psp;
+    psp.start().pass(2);
+    psp.open_page().go_to("Check at the start").press(Key::Ok);
+    CHECK(row(psp.view(), "Check at the start").detail == "Off" && psp.files.files.at(data + "/updates.txt").data == "don't look\n");
+    const int asked = psp.server.asked();
+    psp.start().pass(60);
+    CHECK(psp.server.asked() == asked && psp.view().bar.empty());
+    psp.open_page();
+    CHECK(psp.server.asked() == asked + 1 && row(psp.view(), "Check at the start").detail == "Off");  // the page asks by itself
+}
+
+TEST(a_check_that_fails_at_the_start_is_not_told) {
+    Updating psp;
+    psp.site.nets["https://updates"] = rb::Net::Offline;
+    psp.start().pass(60);
+    CHECK(psp.server.asked() == 1 && psp.view().bar.empty() && psp.view().message.empty());
+    psp.site.nets.clear();
+    psp.app->network_back();
+    psp.pass(2);
+    CHECK(psp.server.asked() == 2 && psp.view().bar == "Version 0.2.0 is here. See Settings.");
+}
+
+TEST(no_check_before_the_players_own_server_answers) {
+    Updating psp;
+    psp.site.nets[origin] = rb::Net::Offline;
+    psp.start().pass(60);
+    CHECK(psp.server.asked() == 0);
+}
+
+TEST(the_page_says_what_went_wrong) {
+    Updating psp;
+    psp.site.replies["/stable/psp.json"] = {200, "{}"};
+    psp.start();
+    psp.open_page();
+    CHECK(psp.view().warns && psp.view().message == "The update server's answer can't be trusted. Nothing was changed." && psp.row_at_cursor() == "Check for updates");
+    psp.server.publish("0.1.0", "The same.");
+    psp.press(Key::Ok);
+    CHECK(!psp.view().warns && psp.view().message == "You have the newest RomMBridge." && row(psp.view(), "Check for updates").detail == "Up to date");
+}
+
+TEST(not_beside_downloads_battery_usb_or_a_hold) {
+    Updating psp;
+    psp.start();
+    psp.download_one("Alpha");  // the queue hasn't begun
+    psp.to_tab("Settings").go_to("App updates").press({Key::Ok, Key::Ok});
+    CHECK(!psp.view().asks && psp.view().warns && psp.view().message == "Wait until your downloads are done, or pause them.");
+    psp.download();
+    psp.press(Key::Ok);
+    CHECK(psp.view().asks);
+    psp.press(Key::Back);
+    psp.server.batteryLow = true;
+    psp.press(Key::Ok);
+    CHECK(!psp.view().asks && psp.view().message == "Battery is low. Connect the charger.");
+    psp.server.batteryLow = false;
+    psp.press(Key::Ok);
+    psp.server.usbOn = true;  // while the question is open
+    psp.press({Key::Right, Key::Ok});
+    CHECK(psp.view().message == "Turn off the USB connection first.");
+    psp.server.usbOn = false;
+    psp.app->hold("The memory stick isn't there");
+    psp.press(Key::Ok);
+    CHECK(psp.view().message == "The memory stick isn't there");
+    psp.app->hold("");
+    CHECK(psp.untouched());
+    psp.install().download();
+    CHECK(!psp.untouched());
+}
+
+TEST(a_new_download_waits_for_the_update) {
+    Updating psp;
+    psp.start();
+    psp.open_page().install();
+    bool added = false;
+    Strings order;
+    psp.downloads.onFetch = [&] { order.push_back(psp.downloads.fetches.back().url); };
+    psp.downloads.onChunk = [&](size_t) {
+        if (std::exchange(added, true)) return;
+        psp.press(Key::Back);
+        psp.to_tab("RomMBridge");
+        psp.download_one("Alpha");
+        CHECK(!psp.app->holding() && psp.view().working);
+    };
+    psp.app->work(Worker::Downloads);
+    CHECK(order.size() == 2 && has(order[0], "updates.example") && has(order[1], "/api/roms/"));
+    CHECK(psp.files.files.at(ownProgram).data == psp.server.after && psp.holds("ms0:/ISO/Alpha.iso"));
+}
+
+TEST(a_hold_ends_it_and_waits_for_that) {
+    Updating psp;
+    psp.start();
+    psp.open_page().install();
+    psp.downloads.onChunk = [&](size_t sent) {
+        if (sent < 20'000 || !psp.app) return;
+        psp.app->hold("Battery is low. Connect the charger.");
+        CHECK(!psp.app->holding());
+    };
+    psp.app->work(Worker::Downloads);
+    CHECK(psp.app->holding() && psp.untouched());
+    psp.pass(1);
+    CHECK(psp.view().title == "App updates" && psp.view().message == "The update was stopped. Battery is low. Connect the charger." && !psp.view().working);
+}
+
+TEST(the_player_can_stop_it) {
+    Updating psp;
+    psp.start();
+    psp.open_page().install();
+    psp.downloads.onChunk = [&](size_t sent) {
+        if (sent != 20'000) return;
+        psp.pass(1);
+        CHECK(psp.view().rows[0].percent > 0 && has(psp.view().rows[0].detail, "Downloading, ") && label(psp.view(), Key::Ok) == "Stop");
+        psp.press(Key::Ok);
+    };
+    psp.app->work(Worker::Downloads);
+    psp.pass(1);
+    CHECK(psp.view().message == "The update was stopped." && psp.untouched());
+}
+
+TEST(without_the_custom_firmware_the_player_starts_it) {
+    Updating psp;
+    psp.startsGames = false;
+    psp.start();
+    psp.open_page().install().download();
+    CHECK(!psp.view().asks && psp.view().message == "Version 0.2.0 is installed. Close RomMBridge and start it again to use it.");
+    CHECK((psp.row_texts() == Strings{"Check at the start", "Version"}));
+}
+
+TEST(the_older_version_says_so) {
+    Updating psp;
+    psp.put(oldFolder + "/EBOOT.PBP", "the old one");
+    psp.updates.place.fromSpare = true;
+    psp.server.publish("0.1.0", "The same.");
+    psp.start().pass(60);
+    CHECK(psp.holds(oldFolder + "/EBOOT.PBP"));
+    psp.site.replies["/stable/psp.json"] = {200, ""};
+    psp.open_page();
+    CHECK((psp.row_texts() == Strings{"Check for updates", "Start the new version", "Check at the start", "Version"}));
+    psp.go_to("Start the new version").press({Key::Ok, Key::Right, Key::Ok});
+    CHECK(psp.app->take_start()->file == ownProgram);
+}
+
+TEST(with_all_threads) {
+    Updating psp;
+    psp.start();
+    std::atomic<bool> stop = false;
+    std::vector<std::thread> threads;
+    for (const Worker worker : {Worker::Jobs, Worker::Covers, Worker::Downloads})
+        threads.emplace_back([&psp, &stop, worker] {
+            while (!stop || psp.app->work(worker))
+                if (!psp.app->work(worker)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        });
+    // Keys only: the threads do the work.
+    const auto until = [&](auto is) {
+        for (int i = 0; i < 5000; ++i) {
+            ++psp.clock;
+            psp.app->tick();
+            if (is(psp.view())) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    for (int i = 0; i < 4 && psp.view().title != "Settings"; ++i) psp.app->key(Key::NextTab);
+    psp.keys_to("App updates");
+    psp.app->key(Key::Ok);
+    CHECK(until([](const View& view) { return !view.rows.empty() && view.rows[0].text == "Update to 0.2.0"; }));
+    for (const Key key : {Key::Ok, Key::Right, Key::Ok}) psp.app->key(key);
+    CHECK(until([](const View& view) { return view.asks; }));
+    psp.app->stop();
+    stop = true;
+    for (std::thread& thread : threads) thread.join();
+    CHECK(psp.files.files.at(ownProgram).data == psp.server.after);
+}
+
+TEST(short_memory_only_loses_the_try) {
+    Updating psp;
+    psp.start();
+    psp.site.noMemoryFor = "updates.example";
+    psp.open_page();
+    CHECK(psp.view().message == "Not enough memory. Try again.");
+    psp.site.noMemoryFor.clear();
+    psp.press(Key::Ok);
+    CHECK(psp.row_at_cursor() == "Update to 0.2.0");
+}
+
+TEST_MAIN
