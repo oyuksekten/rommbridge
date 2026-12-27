@@ -145,6 +145,31 @@ TEST(a_batch_takes_names_of_any_case_for_one) {
     CHECK(plan.start.empty() && plan.existing.size() == 1);
 }
 
+// Only its zip is there: that isn't the game that a download would give, but Play can start it.
+TEST(a_batch_tells_which_games_have_only_their_zip) {
+    const auto rom = [](int id, const char* name, const char* file) {
+        return rb::Rom{id, name, "snes", "", {{id * 10, file, "", "game", 1000, "", "", "", false}}};
+    };
+    MemoryFiles files;
+    for (const char* name : {"Alpha.zip", "Beta.zip", "Beta.sfc", "Gamma.srm", "Other.zip"}) files.files[std::string("ms0:/ROMs/snes/") + name].data = "x";
+    files.files["ms0:/ROMs/snes/Whole.ZIP"].data = std::string(1000, 'z');
+    files.files["ms0:/ROMs/snes/Empty.zip"].data = "";
+    files.files["ms0:/ROMs/snes/Folder.zip/a file"].data = "x";
+    const std::vector<rb::Rom> roms = {rom(1, "Alpha", "Alpha.zip"), rom(2, "Beta", "Beta.zip"),    rom(3, "Gamma", "Gamma.zip"),
+                                       rom(4, "Whole", "Whole.zip"), rom(5, "Empty", "Empty.zip"), rom(6, "Folder", "Folder.zip")};
+    std::vector<std::string> sizes;
+    files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "size") sizes.push_back(path);
+    };
+    const rb::BatchPlan plan = rb::plan_batch(roms, {}, files, {}, false);
+    CHECK(plan.onlyZip.size() == 2 && plan.onlyZip.contains(1) && plan.onlyZip.contains(4));
+    CHECK(plan.onlyZip.at(1).path == "ms0:/ROMs/snes/Alpha.zip" && plan.onlyZip.at(1).bytes == 1 && plan.onlyZip.at(1).served == 1000);
+    CHECK(plan.onlyZip.at(4).path == "ms0:/ROMs/snes/Whole.ZIP" && plan.onlyZip.at(4).bytes == 1000);
+    CHECK(plan.start.size() == 5 && plan.existing.size() == 1 && plan.existing[0].id == 2);
+    // The stick is asked once for each zip.
+    for (const char* name : {"Alpha.zip", "Whole.ZIP", "Empty.zip"}) CHECK(std::ranges::count(sizes, std::string("ms0:/ROMs/snes/") + name) == 1);
+}
+
 TEST(pairs_as_a_psp) {
     Recorded http;
     rb::PairCode code;
@@ -167,7 +192,7 @@ TEST(a_download_on_a_psp) {
     psp.start().open_platform("Game Boy Advance").press(Key::Ok);
     CHECK(psp.view().title == "Alpha");
     psp.app->key(Key::Ok);
-    CHECK(psp.view().message == "Looking at the memory stick");
+    CHECK(psp.view().message == "Looking at the System Storage");
     psp.settle();
     CHECK(psp.view().title == "Downloads");  // straight there, without the reminder
     psp.download().download();
@@ -185,10 +210,11 @@ TEST(sorting_on_a_psp) {
     psp.site.platforms = R"([{"id":7,"slug":"gba","name":"Game Boy Advance","rom_count":2}])";
     psp.site.games = {{11, "Alpha", "gba", {{111, "alpha.gba", 1000}}}, {12, "Beta", "gba", {{121, "beta.gba", 2000}}}};
     psp.start().open_platform("Game Boy Advance").press(Key::Sort);
-    const View card = psp.view();
-    CHECK(card.kind == Kind::Card && card.rows.size() == 6 && card.under.size() == 1);
-    for (const std::string& text : {all_text(card), all_text(card.under.at(0))}) CHECK(about_a_psp(text) && !has(text, "R3"));
-    psp.go_to("Largest first").press(Key::Ok);
+    const View page = psp.view();
+    CHECK(page.kind == Kind::Rows && about_a_psp(all_text(page)) && !has(all_text(page), "R3"));
+    psp.press(Key::Ok);
+    CHECK(psp.view().rows.size() == 6);
+    psp.press({Key::Back, Key::Back}).sort_by("Largest first");
     CHECK(psp.view().cells.at(0).name == "Beta");
     CHECK(psp.files.files.at(internal + "/sort.txt").data == "largest\n" && !psp.files.files.contains(usual + "/sort.txt"));
     psp.start().open_platform("Game Boy Advance");

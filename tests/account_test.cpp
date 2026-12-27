@@ -26,6 +26,31 @@ TEST(saves_and_loads) {
     CHECK(rb::load_account(files) == other);
 }
 
+TEST(the_typed_address) {
+    const std::string path = std::string(rb::data_folder()) + "/address.txt";
+    MemoryFiles files;
+    CHECK(rb::load_typed_address(files).empty());
+    for (const std::string address : {"romm.example.com", "https://Romm.example.com:8443/x", "not an address", "192.0.2.7"})
+        CHECK(rb::save_typed_address(files, address) && rb::load_typed_address(files) == address);
+    CHECK(files.files.size() == 1 && files.files.contains(path));
+    // What isn't kept takes the one before with it.
+    for (const std::string& address : {std::string("https://user:password@romm.example.com"), std::string("a\nb"), std::string(),
+                                       std::string(70'000, 'x')}) {
+        CHECK(rb::save_typed_address(files, "romm.example.com"));
+        CHECK(!rb::save_typed_address(files, address) && files.files.empty() && rb::load_typed_address(files).empty());
+    }
+    for (const char* text : {"", "romm.example.com", "RomMBridge address 1\naddress romm.example.com\n", "RomMBridge address 2\naddress a\nend\n",
+                             "RomMBridge address 1\naddress a\x01\nend\n", "RomMBridge address 1\naddress a@b\nend\n"}) {
+        files.files[path] = {text, 0, true};
+        CHECK(rb::load_typed_address(files).empty());
+    }
+    CHECK(rb::save_typed_address(files, "romm.example.com"));
+    files.failAt = files.calls + 1;
+    CHECK(rb::load_typed_address(files).empty() && rb::load_typed_address(files) == "romm.example.com");
+    files.failAt = files.calls + 1;
+    CHECK(!rb::save_typed_address(files, "other.example.com") && rb::load_typed_address(files).empty());
+}
+
 TEST(refuses_bad_values) {
     const auto refused = [](auto change) {
         MemoryFiles files;

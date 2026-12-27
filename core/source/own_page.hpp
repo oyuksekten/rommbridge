@@ -23,12 +23,14 @@ public:
     virtual std::string bar() const { return {}; }
     virtual bool warns() const { return false; }  // see View
     virtual std::optional<SpaceBar> space() const { return {}; }
-    virtual Keys keys() const = 0;                // without Back
+    virtual Keys keys() const = 0;                // without Back, unless it does more than close the page
     virtual bool can_close() const { return true; }
     // Not for the arrows, Previous, Next and Back.
     virtual Action press(Key) = 0;
+    // The player goes back. What is to be done once the page is closed.
+    virtual Action leave() { return {}; }
 
-    void move(int by) { move_in_list(page_, by); }
+    virtual void move(int by) { move_in_list(page_, by); }
     const Page& page() const { return page_; }
     // Until fill or fail of a page that waits for the drive. Its keys do nothing then, but Back.
     bool waiting() const { return waiting_; }

@@ -45,12 +45,26 @@ public:
             return (keepZips || !is_unpacked(place) || !same_text(ending_of(name), "zip")) && !is_folder(folder_ + "/" + name);
         });
     }
+    // One with something in it.
+    std::optional<BatchPlan::Zip> zip_of(const Place& place) const {
+        const auto [first, last] = games_.equal_range(key_of_name(place.name).stem);
+        for (auto game = first; game != last; ++game) {
+            BatchPlan::Zip zip{folder_ + "/" + game->second};
+            if (!same_text(ending_of(game->second), "zip")) continue;
+            const FileResult found = files_.size(zip.path, zip.bytes);
+            if (found == FileResult::Ok ? zip.bytes > 0 : found == FileResult::Failed && !lists(zip.path)) return zip;
+        }
+        return std::nullopt;
+    }
 
 private:
+    bool lists(const std::string& path) const {
+        std::vector<std::string> names;
+        return files_.list(path, names) == FileResult::Ok;
+    }
     bool is_folder(const std::string& path) const {
         uint64_t size = 0;
-        std::vector<std::string> names;
-        return files_.size(path, size) == FileResult::Failed && files_.list(path, names) == FileResult::Ok;
+        return files_.size(path, size) == FileResult::Failed && lists(path);
     }
 
     Files& files_;
@@ -69,7 +83,7 @@ uint64_t unpacked_bytes(const Item& item) {
     return bytes;
 }
 
-uint64_t bytes_needed(const Item& item) { return sum(less(item.total, item.done), unpacked_bytes(item)); }
+uint64_t bytes_needed(const Item& item) { return sum(less(item.total, sum(item.done, item.oldBytes)), unpacked_bytes(item)); }
 
 std::string why_not(const Rom& rom, const Placement& placed) {
     std::string why;
@@ -122,7 +136,7 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
         take(item);
         if (!is_licence_only(item) && from_here(item)) gamesHere.insert(item.id);
         if (item.state == State::NeedsAttention) {
-            parts[item.id] = item.done;
+            parts[item.id] = sum(item.done, item.oldBytes);
             continue;
         }
         unfinished.insert(key(item));
@@ -171,6 +185,17 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
             return games.read() ? games.has(file.second, keepZips) : there(rom, file);
         });
     };
+    const auto only_zip = [&](const Placement& placed) -> std::optional<BatchPlan::Zip> {
+        for (const auto& [file, to] : placed.files) {
+            const auto games = retro.find(name_key(to.folder));
+            if (!is_unpacked(to) || games == retro.end()) continue;
+            if (std::optional<BatchPlan::Zip> zip = games->second.zip_of(to)) {
+                zip->served = file.size;
+                return zip;
+            }
+        }
+        return std::nullopt;
+    };
 #endif
     for (const Rom& rom : roms) {
         if (!seen.insert(rom.id).second) continue;
@@ -193,6 +218,8 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
         }
 #ifdef RB_PSP
         item.replace = on_this_psp(rom, item.place);
+        if (!item.replace)
+            if (const auto zip = only_zip(item.place)) plan.onlyZip.emplace(rom.id, *zip);
         if (item.replace && !zip_endings(rom.platformSlug).empty() &&
             std::ranges::none_of(item.place.files, [&](const auto& file) { return there(rom, file); }))
             plan.otherEnding.insert(rom.id);

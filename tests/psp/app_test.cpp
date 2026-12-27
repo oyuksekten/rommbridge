@@ -16,6 +16,103 @@ std::string size_of_file(const Psp& psp, const std::string& path) {
 
 }  // namespace
 
+// ---- The address
+
+TEST(a_name_that_does_not_exist) {
+    const std::string wrong = "This address doesn't exist. Check the spelling.";
+    for (const char* address : {"rom.example.com", "https://rom.example.com", "http://rom.example.com:8080"}) {
+        Psp psp(false);
+        psp.site.missingNames = {"rom.example.com"};
+        psp.start().pair_with(address);
+        // No question about HTTP: that has the same name.
+        CHECK(psp.view().title == "Your RomM server" && psp.view().message == wrong && !psp.view().waiting && psp.site.asked.size() == 1);
+        CHECK(psp.press(Key::Ok).view().keyboard->text == address);
+        psp.type("romm.example.com");
+        CHECK(!psp.view().qr.empty() && psp.view().message != wrong);
+    }
+    // Without a clear answer all is as before.
+    Psp psp(false);
+    psp.site.nets["https://"] = rb::Net::Offline;
+    psp.start().pair_with("https://rom.example.com");
+    CHECK(has(psp.view().message, "can't be reached"));
+    psp.pair_with("rom.example.com");
+    CHECK(psp.view().title == "Use HTTP?");
+}
+
+// A name of the player's own network: the PSP can have asked a server that doesn't know it.
+TEST(a_name_that_only_the_home_network_knows) {
+    for (const char* address : {"https://nas", "https://romm.lan:8443"}) {
+        Psp psp(false);
+        psp.site.missingNames = {"nas", "romm.lan"};
+        psp.start().pair_with(address);
+        CHECK(has(psp.view().message, "can't be reached"));
+    }
+    Psp psp(false);
+    psp.site.missingNames = {"nas"};
+    psp.start().pair_with("nas");
+    CHECK(psp.view().title == "Use HTTP?");
+}
+
+// The address was right once, so the network is at fault, or the server's name has ended.
+TEST(a_name_that_is_gone_after_pairing) {
+    Psp psp;
+    psp.site.missingNames = {"romm.example.com"};
+    CHECK(psp.start().view().message == "The server can't be reached. Check the network and the server.");
+}
+
+// ---- Covers
+
+// The page keeps the path that RomM gave, and finds the picture under it.
+TEST(webp_covers_have_pictures) {
+    Psp psp;
+    psp.site.games.at(0).webpCover = true;
+    psp.serve();
+    psp.start();
+    psp.open_library().to_game("Alpha");
+    const Cell cell = psp.view().cells.at(static_cast<size_t>(psp.view().cursor));
+    CHECK(cell.cover.ends_with("/cover/small.webp?ts=1") && cell.coverReady);
+    CHECK(has(psp.app->cover(cell.cover), "/cover/small.png?ts=1") && psp.site.count(".webp") == 0);
+}
+
+TEST(covers_are_counted_for_the_log) {
+    rb::CoverCounts counts;
+    CHECK(counts.take().empty());
+    Psp psp;
+    psp.covers = &counts;
+    psp.site.replies["/covers/11.png"] = {404, ""};
+    psp.start();
+    psp.open_library();
+    CHECK(counts.take() == "covers: 2 fetched, 1 failed, 0 offline; 0 opened, 0 not a PNG, 0 too large, 0 damaged or no memory; 0 saved, 0 not saved");
+    CHECK(counts.take().empty());
+    psp.site.nets[origin + "/covers/"] = rb::Net::Offline;
+    psp.start();
+    psp.site.nets[origin + "/covers/"] = rb::Net::Offline;
+    psp.open_library();
+    CHECK(counts.take().starts_with("covers: 0 fetched, 0 failed, 3 offline; "));
+}
+
+TEST(a_cover_waits_for_memory) {
+    Psp psp;
+    int packed = 0;
+    bool full = true;
+    psp.packCover = [&](const std::string& file, bool& later) {
+        ++packed;
+        later = full;
+        return full ? "" : "packed " + file;
+    };
+    psp.start();
+    psp.open_library();
+    const std::string name = psp.view().cells.at(0).cover;
+    CHECK(packed == 3 && !psp.view().cells.at(0).coverReady);
+    psp.pass(9);
+    CHECK(packed == 3);
+    full = false;
+    psp.pass(1);
+    CHECK(packed == 6 && psp.view().cells.at(0).coverReady && has(psp.app->cover(name), "packed "));
+    psp.pass(30);
+    CHECK(packed == 6);
+}
+
 // ---- Tabs
 
 TEST(tabs_go_round_and_there_is_no_menu) {
@@ -171,11 +268,18 @@ TEST(sorting_works_in_the_psps_library) {
     psp.serve();
     psp.start();
     psp.open_library().press(Key::Sort);
-    CHECK(psp.view().kind == Kind::Card && psp.view().under.size() == 1 && about_a_psp(psp.view()));
+    CHECK(psp.view().title == "Sort and filter" && psp.view().detail == "PSP" && about_a_psp(psp.view()));
     psp.press(Key::NextTab);  // not from there
+    CHECK(psp.view().title == "Sort and filter" && row(psp.view(), "Sort by").detail == "Name A-Z");
+    psp.press(Key::Back).sort_by("Largest first");
+    CHECK(psp.view().kind == Kind::Library && psp.view().cells.at(0).name == "Beta" && psp.view().detail == "3 games");
+    // A search over all consoles has only the order, on a card.
+    psp.press(Key::Back).press(Key::Search).type("a").press(Key::Sort);
+    CHECK(psp.view().kind == Kind::Card && psp.view().under.size() == 1 && about_a_psp(psp.view()));
+    psp.press(Key::NextTab);
     CHECK(psp.view().kind == Kind::Card);
-    psp.go_to("Largest first").press(Key::Ok);
-    CHECK(psp.view().cells.at(0).name == "Beta");
+    psp.go_to("Name Z-A").press(Key::Ok);
+    CHECK(psp.view().kind == Kind::Library && psp.view().cells.at(0).name == "Gamma");
 }
 
 // ---- One game
@@ -197,7 +301,7 @@ TEST(the_page_of_a_game) {
     CHECK(view.rows.at(0).text == "On this PSP" && view.rows[0].tone == rb::Tone::Good);
     CHECK(has(view.rows.at(1).text, " in ISO / CAT_PSP"));
     for (const Row& row : view.rows) CHECK(!has(row.text, "Download"));
-    CHECK(label(view, Key::Ok).empty() && about_a_psp(view));  // it would be a second one
+    CHECK(label(view, Key::Ok) == "Delete" && about_a_psp(view));  // it would be a second one
     psp.put("ms0:/ISO/Alpha.iso", an_iso("", 200'000));
     psp.start();
     psp.open_library().press(Key::Ok);
@@ -266,7 +370,10 @@ TEST(options_for_each_state) {
     psp.start();
     psp.open_library().select({"Alpha", "Beta", "Gamma"}).press({Key::Downloads, Key::Ok});
     const auto options = [&](const std::string& game) {
-        psp.go_to(game).press(Key::Ok);
+        psp.go_to(game);
+        const bool finished = row(psp.view(), game).note.starts_with("Ready");
+        CHECK(label(psp.view(), finished ? Key::Select : Key::Ok) == "Options");
+        psp.press(finished ? Key::Select : Key::Ok);
         const View view = psp.view();
         CHECK(view.title == game && view.detail == "Downloads" && about_a_psp(view));
         psp.press(Key::Back);
@@ -275,15 +382,15 @@ TEST(options_for_each_state) {
         for (const Row& row : view.rows) texts.push_back(row.text);
         return texts;
     };
-    CHECK((options("Alpha") == Strings{"Pause", "Move to the top", "Remove from the list", "Pause all"}));
+    CHECK((options("Alpha") == Strings{"Pause", "Move to the top", "Game page", "Remove from the list", "Pause all"}));
     psp.go_to("Beta").press({Key::Ok, Key::Ok});
     CHECK(psp.view().title == "Downloads" && row(psp.view(), "Beta").note == "Paused");
-    CHECK((options("Beta") == Strings{"Resume", "Move to the top", "Remove from the list", "Pause all"}));
+    CHECK((options("Beta") == Strings{"Resume", "Move to the top", "Game page", "Remove from the list", "Pause all"}));
     psp.downloads.refuses[rb::file_address(origin, 11, 110, "Alpha.iso")] = FetchEnd::Missing;
     psp.download().download();
     CHECK(row(psp.view(), "Alpha").note.starts_with("Needs attention: ") && row(psp.view(), "Alpha").tone == rb::Tone::Warning);
-    CHECK((options("Alpha") == Strings{"Try again", "Move to the top", "Remove from the list"}));
-    CHECK((options("Gamma") == Strings{"Remove from the list"}));
+    CHECK((options("Alpha") == Strings{"Try again", "Move to the top", "Game page", "Remove from the list"}));
+    CHECK((options("Gamma") == Strings{"Remove from the list", "Delete from this PSP"}));
 }
 
 TEST(options_act_on_their_game) {
@@ -291,7 +398,7 @@ TEST(options_act_on_their_game) {
     psp.start();
     psp.open_library().select({"Alpha", "Beta", "Gamma"}).press({Key::Downloads, Key::Ok});
     const auto choose = [&](const std::string& game, const std::string& option) {
-        psp.go_to(game).press(Key::Ok).go_to(option).press(Key::Ok);
+        psp.go_to(game).press(row(psp.view(), game).note.starts_with("Ready") ? Key::Select : Key::Ok).go_to(option).press(Key::Ok);
         CHECK(psp.view().title == "Downloads");
     };
     choose("Gamma", "Move to the top");
@@ -351,7 +458,7 @@ TEST(the_options_follow_their_game) {
     psp.download_one("Alpha").press(Key::Ok);
     CHECK(psp.view().title == "Alpha" && row(psp.view(), "Pause").text == "Pause");
     psp.download();
-    CHECK(psp.view().title == "Alpha" && psp.view().rows.size() == 1 && psp.view().rows[0].text == "Remove from the list");
+    CHECK(psp.view().title == "Alpha" && psp.view().rows.size() == 2 && psp.view().rows[0].text == "Remove from the list");
     CHECK(psp.view().message == "Ready, only the size was checked. Start it from Game > Memory Stick.");
 }
 
@@ -577,13 +684,13 @@ TEST(the_server_is_asked_again_after_a_failure) {
     psp.fill_stick({"Own"}, 100'000);
     psp.start();
     psp.open_library().to_game("Large").press(Key::Ok);
-    psp.site.nets[origin + "/api/roms?"] = rb::Net::Offline;
+    psp.site.replies["&order_by="] = {502, ""};  // not for the game itself: without that nothing starts
     psp.press(Key::Ok);
     CHECK(row(psp.view(), "Own").before == "Checking RomM");
     psp.press({Key::Ok, Key::Downloads});
     CHECK(has(all_text(psp.view()), "RomM isn't checked yet, so maybe gone for good: Own"));
     psp.press(Key::Back);
-    psp.site.nets.clear();
+    psp.site.replies.clear();
     psp.pass(12);
     CHECK(row(psp.view(), "Own").before == "Not on RomM" && psp.view().rows[0].tick == rb::Tick::On);
 }
@@ -824,7 +931,7 @@ TEST(a_drive_is_chosen_only_when_there_are_two) {
     psp.to_tab("Settings").go_to("Folders").press(Key::Ok);
     CHECK(row(psp.view(), "Save games on").detail == "Memory stick");
     psp.go_to("Save games on").press(Key::Ok);
-    CHECK(row(psp.view(), "Save games on").detail == "System storage" && row(psp.view(), "PSP games").detail == "ISO / CAT_PSP");
+    CHECK(row(psp.view(), "Save games on").detail == "System Storage" && row(psp.view(), "PSP games").detail == "ISO / CAT_PSP");
     psp.press({Key::Back, Key::Back});
     psp.download_one("Alpha").download();
     CHECK(psp.holds("ef0:/ISO/CAT_PSP/Alpha.iso") && psp.view().rows[0].note.starts_with("Ready"));

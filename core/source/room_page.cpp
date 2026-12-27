@@ -1,6 +1,7 @@
 #include "room_page.hpp"
 
 #include "app_text.hpp"
+#include "psp_text.hpp"
 #include "making_room.hpp"
 #include "place_names.hpp"
 #include "rb/batch.hpp"
@@ -49,18 +50,6 @@ const char* server_text(OnServer server) {
     }
     return "Checking RomM";
 }
-
-// As many of the names as fit the space, and how many there are besides.
-std::string names_text(const std::vector<std::string>& names, size_t longest) {
-    std::string text;
-    size_t shown = 0;
-    for (const std::string& name : names) {
-        if (shown > 0 && text.size() + 2 + name.size() > longest) break;
-        text += (shown > 0 ? ", " : "") + name;
-        ++shown;
-    }
-    return shown < names.size() ? text + " and " + std::to_string(names.size() - shown) + " more" : text;
-}
 #endif
 
 }  // namespace
@@ -92,7 +81,7 @@ uint64_t freed_by(const RoomWish& wish, const std::vector<Item>& queued) {
     uint64_t bytes = 0;
     for (const Item& item : queued)
         if (item.state == State::NeedsAttention && item.id != wish.goesOn && std::ranges::contains(wish.items, item.id, &Item::id))
-            bytes = sum(bytes, item.done);
+            bytes = sum(bytes, sum(item.done, item.oldBytes));
     return bytes;
 }
 
@@ -119,7 +108,7 @@ bool fits_with_confirmed(const RoomNow& now, uint64_t free) {
 }
 
 void RoomPage::plan_again() {
-    page_.message = "Looking at the " RB_STORAGE;
+    page_.message = about_drive("Looking at the " RB_STORAGE, wish_.drive);
     outdated_ = waiting_ = true;
 #ifdef RB_PSP
     list();
@@ -179,6 +168,8 @@ RoomPage::RoomPage(RoomWish wish, RoomNow now, Ask ask, Go go)
     if (wish_.skipped > 0)
         note_ += (note_.empty() ? "" : " ") + games_text(wish_.skipped) +
                  (wish_.skipped == 1 ? " is left out: it is here or can't be downloaded." : " are left out: they are here or can't be downloaded.");
+    // First, because the page has only one line for it.
+    if (!wish_.leftOut.empty()) note_ = wish_.leftOut + (note_.empty() ? "" : " ") + note_;
     page_.message = note_;
     list();
 }

@@ -99,6 +99,11 @@ RoomPlan plan_room(const std::vector<Installed>& games, const ServerGames& serve
 #ifdef RB_PSP
 bool may_go(const Installed&, bool) { return true; }
 
+bool has_name(const Installed& game, const std::string& stem) {
+    if (game.kind == OnStick::Eboot && !game.key.id.empty() && same_text(name_of(game.path), game.key.id)) return true;
+    return !stem.empty() && game.key.stem == stem;
+}
+
 void ServerGames::add(const std::vector<Rom>& roms) {
     for (const Rom& rom : roms) {
         const auto there = [](const RomFile& file) { return !file.missing && !extra(file); };
@@ -106,15 +111,30 @@ void ServerGames::add(const std::vector<Rom>& roms) {
         const Placement placed = place(rom, {});
         const bool psp = rom.platformSlug == "psp";
         GameKey key = key_of(rom);
+        const auto names_of = [&](const RomFile& file) {
+            std::vector<std::string> names;
+            const auto name = [&](std::string_view one) {
+                std::string stem = key_of_name(one).stem;
+                if (stem != key.stem && !std::ranges::contains(names, stem)) names.push_back(std::move(stem));
+            };
+            name(file.name);
+            for (const auto& [placedFile, to] : placed.files)
+                if (placedFile.id == file.id) name(same_name(to.name, gameFiles[0]) ? name_of(to.folder) : std::string_view(to.name));
+            return names;
+        };
         bool known = false;
         // The ids in its files say more than its name, and each of its discs has its own.
         for (const RomFile& file : rom.files) {
             if (!there(file) || !is_disc_id(file.discId)) continue;
             known = true;
             key.id = file.discId;
-            games_.push_back({key, std::ranges::any_of(placed.files, [&](const auto& one) { return one.first.id == file.id; }), psp});
+            games_.push_back({rom.id, key, names_of(file), std::ranges::any_of(placed.files, [&](const auto& one) { return one.first.id == file.id; }), psp});
         }
-        if (!known) games_.push_back({std::move(key), !placed.files.empty(), psp});
+        if (known) continue;
+        std::vector<std::string> names;
+        for (const RomFile& file : rom.files)
+            if (there(file)) std::ranges::move(names_of(file), std::back_inserter(names));
+        games_.push_back({rom.id, std::move(key), std::move(names), !placed.files.empty(), psp});
     }
 }
 
@@ -124,6 +144,8 @@ OnServer ServerGames::look(const Installed& game) const {
     for (const Game& one : games_) {
         // A disc is always a PSP's, also when a PS1 game has the same name.
         if ((game.kind == OnStick::Disc && !one.psp) || !same_game(one.key, game.key)) continue;
+        const bool named = has_name(game, one.key.stem) || std::ranges::contains(one.names, game.key.stem);
+        if (!named && !(placed_ && placed_(one.rom, game))) continue;
         if (one.usable) return OnServer::Yes;
         found = OnServer::OtherFormat;
     }
@@ -140,6 +162,15 @@ Deletion deletion_of(const Installed& game) { return {game.kind, game.path, game
 Look look_again(Files& files, const Deletion& ticked, std::vector<std::string>& found) {
     found.clear();
     if (!may_be_deleted(ticked.kind, ticked.path)) return Look::Other;
+    if (ticked.kind == OnStick::Retro) {
+        uint64_t bytes = 0;
+        const FileResult size = files.size(ticked.path, bytes);
+        std::vector<std::string> inside;
+        if (size == FileResult::Failed) return files.list(ticked.path, inside) == FileResult::Ok ? Look::Other : Look::Unread;
+        if (size == FileResult::Missing || bytes != ticked.bytes) return Look::Other;
+        found.push_back(ticked.path);
+        return Look::Same;
+    }
     const bool eboot = ticked.kind == OnStick::Eboot;
     if (eboot) {
         const Look look = files_in(files, ticked.path, found);
@@ -156,7 +187,7 @@ Look look_again(Files& files, const Deletion& ticked, std::vector<std::string>& 
 }
 
 bool still_whole(const Deletion& ticked, const std::vector<std::string>& files) {
-    return ticked.kind == OnStick::Disc || (!files.empty() && same_name(name_of(files.front()), gameFiles[0]));
+    return ticked.kind != OnStick::Eboot || (!files.empty() && same_name(name_of(files.front()), gameFiles[0]));
 }
 #endif
 
@@ -176,6 +207,9 @@ bool touches(const Place& place, std::string_view path) {
 bool in_download(const Item& item, std::string_view path, const GameKey& key) {
     if (std::ranges::any_of(item.place.files, [&](const auto& file) { return touches(file.second, path); })) return true;
     if (!of_psp(item.rom.platformSlug)) return false;
+    // Its names were lost, so it can be any game of its console. A folder doesn't say which of the two consoles its game is of.
+    if (item.rom.fsName.empty())
+        return may_be_deleted(OnStick::Eboot, path) || (item.rom.platformSlug == "psp" && may_be_deleted(OnStick::Disc, path));
     if (same_game(key_of_name(item.rom.fsName), key)) return true;
     return std::ranges::any_of(item.place.files, [&](const auto& one) {
         const auto& [file, place] = one;

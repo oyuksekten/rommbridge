@@ -4,10 +4,11 @@
 #pragma once
 
 #include <atomic>
+#include <string>
 
 namespace psp
 {
-    /// @brief How long one server is waited for. Three servers at most: a lookup that gets no answer ends within about 9 s.
+    /// @brief How long one server is waited for. A lookup that gets no answer ends within about 10 s (psp/dns_threads.hpp).
     constexpr int DNS_SERVER_MS = 3000;
 
     /// @brief One line per lookup (the name, the address and the server that answered, the time; or that none did) to this log.
@@ -15,4 +16,8 @@ namespace psp
 
     /// @brief A lookup gives up, unanswered, as soon as this is raised (the plugin's halt: USB, a sleep, the XMB going away).
     void dns_set_stop(const std::atomic<bool> *stop);
+
+    /// @brief Whether the calling thread's last lookup was for this name and got the clear answer that it doesn't exist. False when
+    /// no server answered.
+    bool dns_name_missing(const std::string &name);
 } // namespace psp

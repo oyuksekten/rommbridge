@@ -11,6 +11,7 @@ namespace {
 
 constexpr char tooLarge[] = "The " RB_STORAGE " can't hold files of 4 GB or more.";
 constexpr std::string_view retroArch = "Open it in RetroArch.";
+constexpr std::string_view adhoc = "Open it in GBAdhoc.";  // RetroArch's Game Boy cores turn the PSP off
 constexpr std::string_view slowSnes = "SNES games can run slowly on a PSP.";
 
 enum class Kind { Disc, Eboot, Retro };
@@ -20,7 +21,7 @@ struct Row {
     std::string_view ready = {};  // of a Retro row: what the others say depends on the drive
     bool proven = true;           // false: nobody has seen it work on a PSP yet
 };
-constexpr Row retro(std::string_view slugs, std::string_view endings) { return {slugs, endings, Kind::Retro, retroArch}; }
+constexpr Row retro(std::string_view slugs, std::string_view endings, std::string_view ready = retroArch) { return {slugs, endings, Kind::Retro, ready}; }
 constexpr Row unproven(std::string_view slugs, std::string_view endings, std::string_view ready) {
     return {slugs, endings, Kind::Retro, ready, false};
 }
@@ -28,9 +29,9 @@ constexpr Row unproven(std::string_view slugs, std::string_view endings, std::st
 constexpr Row rows[] = {
     {"psp", discEndings, Kind::Disc},
     {"psp psx", "pbp", Kind::Eboot},
-    retro("gb", "gb"),
-    retro("gbc", "gbc gb"),
-    retro("gba", "gba"),
+    retro("gb", "gb", adhoc),
+    retro("gbc", "gbc gb", adhoc),
+    retro("gba", "gba", adhoc),
     retro("nes famicom", "nes unf unif"),
     retro("fds", "fds"),
     retro("snes sfam", "sfc smc fig"),
@@ -191,6 +192,10 @@ bool game_ending(std::string_view ending) {
            std::ranges::any_of(rows, [&](const Row& row) { return has_word(row.endings, ending); });
 }
 
+bool retro_ending(std::string_view ending) {
+    return ending == "zip" || std::ranges::any_of(rows, [&](const Row& row) { return row.kind == Kind::Retro && has_word(row.endings, ending); });
+}
+
 std::string_view zip_endings(std::string_view slug) {
     const Row* row = row_for(slug, "zip");
     return row ? row->endings : std::string_view();
@@ -237,7 +242,7 @@ Placement place(const Rom& rom, const Folders& chosen) {
         else if (file.missing)
             refusal = missingFile;
         else if (file.size > largestFile)
-            refusal = tooLarge;
+            refusal = about_drive(tooLarge, folders.drive);
         candidates.push_back({&file, row, std::move(name), std::move(refusal), fixed});
     }
     name_files(candidates);

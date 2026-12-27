@@ -209,6 +209,12 @@ TEST(threads_work_once_more_after_stop) {
     int left = 3;
     work_until_stopped([&] { return --left > 0; }, [] { return true; }, [] { CHECK(false); });
     CHECK(left == 0);
+
+    // It comes during a call that finds nothing.
+    stop = false;
+    calls = 0;
+    work_until_stopped([&] { return ++calls, stop = true, false; }, [&] { return stop; }, [] {});
+    CHECK(calls == 2);
 }
 
 TEST_MAIN

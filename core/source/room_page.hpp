@@ -19,6 +19,7 @@ struct RoomWish {
     std::string goesOn = {};     // the id of a failed download among them that goes on. The others are new. Empty without one
     size_t skipped = 0;          // chosen games that aren't among them, because they are here or can't be downloaded
     std::string drive = {};      // that they go to
+    std::string leftOut = {};    // about chosen games that the server didn't give, see left_out_text
 };
 struct RoomNow {
     RoomPlan plan;
@@ -117,6 +118,9 @@ public:
     void forget_old(const std::string& origin, uint64_t now);
     bool complete() const { return complete_; }
     const ServerGames& games() const { return games_; }
+#ifdef RB_PSP
+    void ask_placed(std::function<bool(int rom, const Installed&)> placed) { games_.ask_placed(std::move(placed)); }  // until the next begin
+#endif
     // Asks for the next ones. False when the server doesn't give them now: try again later.
     bool load(Romm&);
 

@@ -7,15 +7,18 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rb {
 
 struct Item;
 
-// On a PS3 there is no Eboot, on a PSP no Package and no Retro: a game of a console that needs an emulator.
+// Retro: a game of a console that needs an emulator. On a PS3 there is no Eboot, on a PSP no Package. There only GameToDelete can
+// have a Retro: nothing finds those to make room.
 enum class OnStick { Disc, Eboot, Package, Retro };
 struct Installed {
     OnStick kind;
@@ -46,6 +49,8 @@ public:
     bool scan(const Folders&, const std::atomic<bool>& stop);
     // Largest first. Empty before the first scan.
     const std::vector<Installed>& games() const { return games_; }
+    // This one was deleted since.
+    void forget(std::string_view path);
     // Null when it isn't there.
     const Installed* find(const GameKey&) const;
     // The same for a PSP or PS1 game of the server. The ids in its files say more than its name.
@@ -73,13 +78,21 @@ public:
     void complete() { complete_ = true; }  // all of them were added
     void unreadable() { unread_ = true; }  // but for one: a game that isn't found can be that one, so it stays Unknown
     OnServer look(const Installed&) const;
+#ifdef RB_PSP
+    // Whether this app has downloaded that file for the game with this id. Asked for a copy that has only the disc's id in common with
+    // the server's game, because a changed game keeps its id: without this it isn't the server's.
+    void ask_placed(std::function<bool(int rom, const Installed&)> placed) { placed_ = std::move(placed); }
+#endif
 
 private:
 #ifdef RB_PSP
     struct Game {
+        int rom;
         GameKey key;
+        std::vector<std::string> names;  // other ones that its file can have, as in GameKey::stem
         bool usable, psp;
     };
+    std::function<bool(int rom, const Installed&)> placed_;
 #else
     struct Game {
         std::string name, console;
@@ -128,5 +141,34 @@ struct Deletion {
     bool operator==(const Deletion&) const = default;
 };
 Deletion deletion_of(const Installed&);
+
+// With canDeleteGames: a game that the player deletes, for Queue::delete_games.
+struct GameToDelete {
+    int rom = 0;
+    std::string origin = {};  // the server that the id is from
+    // All that is here of the game, such as each of its discs. All of it goes, or nothing.
+    std::vector<Deletion> parts = {};
+};
+// Why a game stays.
+enum class Stays {
+    No,           // it goes
+    NotHere,
+    Unread,       // it couldn't be looked at, such as when the stick is out
+    Download,     // of an unfinished download, or perhaps
+    Ticked,       // the queue may delete it to make room
+    OtherSize,    // it isn't known to be RomM's or a download of this app
+    OtherName,    // the same, but only its name says so: a changed copy often keeps the disc id and the size
+    SameFile,     // it goes with another game, because RomM has its file twice
+    OtherFiles,   // its folder holds something else too
+    OtherFolder,  // nothing is deleted in the folder that it is in
+    Changed,      // since the player was asked
+    Failed,       // it couldn't be deleted, or not all of it
+};
+struct DeletedGame {
+    int rom = 0;
+    std::string origin = {};
+    Stays stays = Stays::No;
+    std::vector<std::string> gone = {};  // the parts that aren't games any more, by their paths
+};
 
 }  // namespace rb

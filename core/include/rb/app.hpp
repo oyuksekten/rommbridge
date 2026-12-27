@@ -1,7 +1,9 @@
 #pragma once
 #include "rb/console.hpp"
+#include "rb/cover_counts.hpp"
 #include "rb/files.hpp"
 #include "rb/http.hpp"
+#include "rb/play.hpp"
 
 #include <array>
 #include <cstdint>
@@ -49,6 +51,7 @@ struct Row {
     bool coverReady = false;
     std::vector<FileLine> files = {};  // only of the chosen download, when it has several
     Tone tone = Tone::Plain;           // only on a PSP, and in what asks before files are deleted
+    bool opens = false;                // it has an arrow at its right, as it opens a page. Only on a PSP
     // Only of a download on its way, and only on the PS3: percent is then of all of it, with its bar above the step's, and
     // detail is the time that is left, or empty. Its text is empty for all others, which have at most one bar.
     JobStep step = {};
@@ -127,7 +130,7 @@ struct View {
     std::optional<Keyboard> keyboard;
     std::vector<View> under;  // only of a Card, and always one: the page below it, whose keys do nothing now
     bool warns = false;        // the message is about something that keeps the app from going on; only on a PSP
-    bool working = false;      // the queue has something to do that isn't paused, on any page; only on a PSP
+    bool working = false;      // there is something to download that isn't paused, on any page; only on a PSP
     bool asks = false;         // a question: its message, what it is about, and at the end two buttons; only on a PSP
     bool operator==(const View&) const = default;
 };
@@ -137,11 +140,11 @@ struct Outside {
     Files& files;  // used by all three threads at the same time
     // Called three times by the constructor: one for each thread, in the order of Worker.
     std::function<std::unique_ptr<Http>()> http;
-    std::function<uint64_t()> seconds;            // the system time, called by the main and the Downloads thread
+    std::function<uint64_t()> seconds;            // the system time, called by any thread
     std::function<void(int seconds)> wait;        // sleeps; called by the Downloads thread, always with 1
     std::array<uint8_t, 16> random;               // from the system's random number source, see install_id
-    // For the log, called by the Downloads thread; see Unpacking in queue.hpp. On a PSP the Jobs thread
-    // calls it too, at any time. It may be empty.
+    // For the log, called by the Downloads thread; see Unpacking in queue.hpp. On a PSP the other two
+    // call it too, at any time. It may be empty.
     std::function<void(const char* what, long long value)> log = {};
     // Makes a small PNG of a cover for ps3gba, called by the Covers thread. Empty when the file can't be read. Without it
     // ps3gba gets no covers.
@@ -151,10 +154,27 @@ struct Outside {
     // Settings. chooseNetwork: the player wants another one, so open the PSP's own window after App::key has returned.
     std::function<std::string()> networkName = {};
     std::function<void()> chooseNetwork = {};
+    // Counts the covers from the server, on the Covers thread. It has to live as long as App.
+    CoverCounts* covers = nullptr;
+    // Only on a PSP: makes a cover from the server as small as it is drawn, in the form that is saved. Called by the Covers thread.
+    // Empty when it can't be shown. later: the memory was too short, so another try can work. Only with it covers are saved on the drive, and
+    // Settings has the page about them.
+    std::function<std::string(const std::string& file, bool& later)> packCover = {};
+    // From that form to the one that App::cover gives. Called by the Covers and the Jobs thread. Empty when it is no such cover.
+    // later: as above. Without it both forms are the same.
+    std::function<std::string(const std::string& saved, bool& later)> unpackCover = {};
+    // Only on a PSP and for the log: the free bytes. Called by any thread.
+    std::function<uint64_t()> freeMemory = {};
+    // Only on a PSP: its custom firmware can start a game in place of this app, see App::take_start. Without it no page has "Play".
+    bool startsGames = false;
+    // Whether the custom firmware is known to give programs no extra memory. Called by the main or the Jobs thread, one at a time.
+    std::function<bool()> extraMemoryOff = {};
 };
 
 // Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures, and saves those
-// for ps3gba. Downloads runs the queue.
+// for ps3gba. Downloads runs the queue. On a PSP Covers also saves covers, reads and unpacks them, and Jobs reads
+// and unpacks them only while Covers waits for the server. Covers deletes those of an older version of the app
+// and asks for the lists of games when all covers or all game lists are downloaded.
 enum class Worker { Jobs, Covers, Downloads };
 
 // The app without drawing: keys go in and a View comes out.
@@ -196,6 +216,10 @@ public:
     bool should_sleep() const;
     // Given to Queue::on_rejoin, so it is called by the Downloads thread. Call this before the first work(Worker::Downloads).
     void rejoin_with(std::function<void()>);
+#ifdef RB_PSP
+    // The game that the player wants to start in place of the app, once each time: end the app, and start it as the last step.
+    std::optional<GameStart> take_start();
+#endif
 
     // Does one piece of work, which can take long. After false there was nothing left to do: wait before the next call, about
     // 0.1 seconds for Jobs and Covers, and 1 second for Downloads.

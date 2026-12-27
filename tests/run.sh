@@ -40,7 +40,7 @@ server=$!
 export out
 export flags="-std=c++23 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread"
 # The SaveBridge and stb files are system headers: only our own code has to be free of warnings.
-export includes="-Icore/include -Ipsp/source -Itests -isystem shared/ui -isystem shared/stb -isystem shared/qrcodegen"
+export includes="-Icore/include -Ipsp/source -Itests -isystem shared/ui -isystem shared/stb -isystem shared/qrcodegen -isystem shared/psp/include"
 # The console that a test is of. A name is also the test's place below $out, so two consoles can use the same one.
 console_of() { if [[ $1 == psp/* ]]; then echo psp; else echo ps3; fi; }
 # compile <console> <source>: the object goes into the console's folder. Both consoles have a disk.hpp: their own comes first.
@@ -82,8 +82,9 @@ build() {
   if [ ${#tests[@]} -eq 0 ]; then return 0; fi
   core=(core/source/*.cpp shared/ui/sbui/nav.cpp)
   # The parts of the console's app that use nothing of the console.
-  if [ "$console" = ps3 ]; then core+=(ps3/source/{covers,files_ps3,input,layout,speed,speed_wraps,startup_mark}.cpp); fi
-  if [ "$console" = psp ]; then core+=(psp/source/{files_psp,canvas,glyphs,input,layout,pictures,power,shell}.cpp shared/qrcodegen/qrcodegen.c); fi
+  if [ "$console" = ps3 ]; then core+=(ps3/source/{covers,files_ps3,input,layout,speed,speed_wraps}.cpp); fi
+  if [ "$console" = psp ]; then core+=(psp/source/{choice,files_psp,canvas,glyphs,input,layout,log,pictures,pilot,power,shell,wifi}.cpp
+    shared/psp/source/dns_message.cpp shared/qrcodegen/qrcodegen.c shared/ui/ps/keyboard_text.cpp); fi
   printf '%s\n' "${core[@]}" "${tests[@]}" | in_parallel "compile $console"
   for source in "${core[@]}"; do echo "$out/$console/$(basename "${source%.*}").o"; done | xargs ar rcs "$out/$console/core.a"
 }

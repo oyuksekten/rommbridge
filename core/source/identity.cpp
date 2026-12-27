@@ -13,7 +13,7 @@ bool letter(char c) { return lower(c) >= 'a' && lower(c) <= 'z'; }
 bool digit(char c) { return c >= '0' && c <= '9'; }
 bool alphanumeric(char c) { return letter(c) || digit(c); }
 
-// The first id in the name, such as "ULUS10025" for "Name [ulus-10025].iso"; empty without one.
+// The first id in the name, such as "ABCD12345" for "Name [abcd-12345].iso"; empty without one.
 std::string id_in(std::string_view name) {
     for (size_t at = 0; at + idLetters + idDigits <= name.size(); ++at) {
         if (at > 0 && alphanumeric(name[at - 1])) continue;

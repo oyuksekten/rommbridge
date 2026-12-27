@@ -21,6 +21,11 @@ bool same_as_ticked(const Installed&, const Deletion& ticked);
 // Whether it may go at all. served: the server has it.
 bool may_go(const Installed&, bool served);
 
+#ifdef RB_PSP
+// Whether the game on the stick has this name of the server's, or is an EBOOT in the folder of its id.
+bool has_name(const Installed&, const std::string& stem);
+#endif
+
 // Same: it is still the ticked game, or the rest of one whose deletion was started. Other: it is gone or something else, so
 // never delete it. Unread: it isn't known now.
 enum class Look { Same, Other, Unread };
@@ -46,8 +51,8 @@ inline bool known_by_names([[maybe_unused]] const Item& item) {
     return !item.rom.fsName.empty();
 #endif
 }
-// Whether the download has a file there or is of the same game. On a PS3 also when it isn't known which game it is, for all of
-// its console: then the names are missing in queue.tsv.
+// Whether the download has a file there or is of the same game. Also when it isn't known which game it is, for all of its console:
+// then the names are missing in queue.tsv.
 bool in_download(const Item&, std::string_view gamePath, const GameKey&);
 
 // "ms0:" or "/dev_hdd0".

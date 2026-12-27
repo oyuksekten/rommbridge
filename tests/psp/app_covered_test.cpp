@@ -102,6 +102,8 @@ TEST(ready_to_download_names_the_games_that_are_here) {
     psp.put("ms0:/ISO/Beta.iso", an_iso(""));
     psp.start();
     psp.open_library().select({"Alpha", "Beta", "Gamma"}).press(Key::Downloads);
+    CHECK(psp.view().title == "3 games ticked");  // because Beta could be deleted
+    psp.press(Key::Ok);
     CHECK(psp.view().title == "Ready to download" && psp.view().bar == "2 games fit");
     CHECK((texts_of(psp.view()) == Strings{"Download 2 games, 2 KB, less than a minute", "Will be downloaded", "Alpha", "Gamma",
                                            "Already on this PSP, will be skipped", "Beta"}));
@@ -122,7 +124,7 @@ TEST(a_started_game_can_not_go_to_the_top) {
         psp.app->tick();
         ++psp.clock;
         psp.app->tick();
-        CHECK((texts_of(psp.view()) == Strings{"Pause", "Remove from the list", "Pause all"}));
+        CHECK((texts_of(psp.view()) == Strings{"Pause", "Game page", "Remove from the list", "Pause all"}));
         psp.app->key(Key::Back);
         CHECK(label(psp.view(), Key::Search).empty());
         psp.app->key(Key::Search);

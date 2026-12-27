@@ -1,7 +1,15 @@
 #!/bin/sh
-# Builds the PSP download test (docs/psp-download-test.md) in Docker. From Git Bash:  bash psp/build.sh
-# out/ROMMBRIDGEPROBE is the folder that goes into PSP/GAME on the memory stick.
+# Builds for the PSP in Docker. From Git Bash:
+#   bash psp/build.sh app   RomMBridge: out/ROMMBRIDGE
+#   bash psp/build.sh       the download test (docs/psp-download-test.md): out/ROMMBRIDGEPROBE
+# Each is a folder that goes into PSP/GAME on the memory stick.
 set -e
+what=${1:-probe}
+case $what in
+    app) folder=ROMMBRIDGE target=rommbridge ;;
+    probe) folder=ROMMBRIDGEPROBE target=probe ;;
+    *) echo "psp/build.sh builds app or probe, not '$what'" >&2; exit 1 ;;
+esac
 here=$(cd "$(dirname "$0")/.." && pwd)
 image=sb-psp:2026.11
 if ! docker image inspect "$image" >/dev/null 2>&1; then
@@ -10,18 +18,30 @@ if ! docker image inspect "$image" >/dev/null 2>&1; then
 fi
 root=$(cd "$here" && (pwd -W 2>/dev/null || pwd))
 mkdir -p "$here/out"
-MSYS_NO_PATHCONV=1 docker run --rm --network none -v "$root:/work:ro" -v "$root/out:/out" "$image" sh -ec '
+MSYS_NO_PATHCONV=1 docker run --rm --network none --memory 2g -e what="$what" -e folder="$folder" -e target="$target" \
+    -v "$root:/work:ro" -v "$root/out:/out" "$image" sh -ec '
 mkdir /tmp/build
 cd /tmp/build
-make -j4 -f /work/psp/probe.mk
+set -o pipefail
+make -j4 -f "/work/psp/$what.mk" 2>&1 | tee make.log
+# The SDK only warns when it could not link the calls into the PSP, and they fail then.
+if grep "^Warning" make.log >&2; then echo "The SDK warned, see above." >&2; exit 1; fi
+sh /work/tools/psp_imports.sh "$target.elf"
+sh /work/tools/psp_imports.sh EBOOT.PBP
 # These come from shared/psp, never from the C library: it has no date, and its random numbers start from the time.
-for symbol in time gettimeofday; do grep -qE "^$symbol +shared__psp__source__clock\.o" probe.map; done
-grep -qE "^getentropy +shared__psp__source__entropy\.o" probe.map || { echo "getentropy is the wrong one" >&2; exit 1; }
-target=/out/ROMMBRIDGEPROBE
-mkdir -p "$target/assets" "$target/licenses" "$target/data"
-cp EBOOT.PBP "$target/"
-cp /work/ps3/assets/roots.pem "$target/assets/"
-cp /work/LICENSE /work/THIRD_PARTY_NOTICES.md "$target/"
-cp /work/licenses/*.txt "$target/licenses/"
-psp-size probe.elf
-ls -l "$target/EBOOT.PBP"'
+for symbol in time gettimeofday; do grep -qE "^$symbol +shared__psp__source__clock\.o" "$target.map"; done
+grep -qE "^getentropy +shared__psp__source__entropy\.o" "$target.map" || { echo "getentropy is the wrong one" >&2; exit 1; }
+into=/out/$folder
+mkdir -p "$into/assets" "$into/licenses" "$into/data"
+cp EBOOT.PBP "$into/"
+cp /work/ps3/assets/roots.pem "$into/assets/"
+if [ "$what" = app ]; then
+    mkdir -p "$into/fonts"
+    cp /work/ps3/assets/logo.png "$into/assets/"
+    cp /work/shared/fonts/*.ttf "$into/fonts/"
+    cp "$target.map" /out/
+fi
+cp /work/LICENSE /work/THIRD_PARTY_NOTICES.md "$into/"
+cp /work/licenses/*.txt "$into/licenses/"
+psp-size "$target.elf"
+ls -l "$into/EBOOT.PBP"'

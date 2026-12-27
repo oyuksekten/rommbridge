@@ -7,6 +7,7 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <optional>
 
 // The Files of the PSP, for any number of threads. The drive can be taken out and put back at any time, and files that are open
 // no longer work after that or after the PSP slept: they are opened again when nothing is lost.
@@ -22,9 +23,9 @@ public:
     bool write_atomic(const std::string& path, std::string_view content) override;
     bool append(const std::string& path, std::string_view data) override;
     bool flush(const std::string& path) override;
-    // After it, data that was lost counts as forgotten too: look at a file's size before you go on with it.
+    // After it, data that was lost counts as forgotten too: go on only from what was flushed.
     void drop() override;
-    bool truncate(const std::string& path, uint64_t bytes) override;
+    bool append_at(const std::string& path, uint64_t position, std::string_view data) override;
     bool rename(const std::string& from, const std::string& to) override;
     bool remove(const std::string& path) override;
     bool remove_folder(const std::string& path) override;
@@ -58,9 +59,11 @@ private:
     bool open_or_create(const std::string& path, disk::Mode mode, int& handle);
     disk::Error names_in(const std::string& folder, std::vector<std::string>& names);
     bool open_reader(const std::string& path, rb::FileResult& problem);
+    bool add(const std::string& path, std::optional<uint64_t> position, std::string_view data);
+    bool open_writer(const std::string& path, std::optional<uint64_t> position);
     bool write_out();
     bool write_again(size_t size);
-    void note(uint64_t size);
+    void note(bool written);
     bool lost(const std::string& path) const;
     bool close_writer();
     void close_reader();
@@ -74,10 +77,15 @@ private:
     std::unique_ptr<Block> block_;   // for reads and write_atomic
     std::unique_ptr<Block> buffer_;  // appended, but not written yet
     size_t used_ = 0;
-    uint64_t written_ = 0;  // the size of writer_'s file, without the buffer
-    // Files that were appended to and not flushed since, by name_key: the size that they must have, or lostData when some of it
-    // couldn't be written. Then flush and rename fail until the file is cut.
-    static constexpr uint64_t lostData = UINT64_MAX;
-    std::map<std::string, uint64_t> unsure_;
-    std::map<std::string, uint64_t>::node_type node_;  // writer_'s for unsure_, made while there is memory: noting must not fail
+    // Of writer_'s file: where the next block goes, where the first one went since it was opened, and its size before that. When
+    // that size is more than the start, there are old bytes, and what is written over them can't be seen in the size.
+    uint64_t written_ = 0, start_ = 0, before_ = 0;
+    // A file that was appended to and not flushed since.
+    struct Unsure {
+        uint64_t from = 0, end = 0;  // where that began and ended
+        uint64_t size = 0;           // what the file must have
+        bool lost = false;  // some of it couldn't be written. Then flush and rename fail until append_at begins at `from` or before
+    };
+    std::map<std::string, Unsure> unsure_;  // by name_key
+    std::map<std::string, Unsure>::node_type node_;  // writer_'s for unsure_, made while there is memory: noting must not fail
 };

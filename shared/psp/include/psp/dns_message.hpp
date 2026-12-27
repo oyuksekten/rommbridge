@@ -24,6 +24,11 @@ namespace psp
     /// say). Names may be compressed (RFC 1035 4.1.4); a pointer loop or a pointer past the end is a bad answer, never a hang.
     std::optional<Ipv4> dns_first_a(const uint8_t *data, size_t size, uint16_t id);
 
+    /// @brief What an answer to the query with this id says of the name (RFC 1035 4.1.1). Nothing: it isn't that answer, or the server
+    /// couldn't or didn't want to say (SERVFAIL, REFUSED). Exists: also without an A record.
+    enum class DnsName { Nothing, Exists, Missing };
+    DnsName dns_name_state(const uint8_t *data, size_t size, uint16_t id);
+
     /// @brief A dotted IPv4 literal ("142.250.1.1"): four decimal parts 0..255, nothing else. nullopt otherwise.
     std::optional<Ipv4> parse_ipv4(const std::string &text);
 

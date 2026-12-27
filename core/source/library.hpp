@@ -2,6 +2,7 @@
 #include "rb/romm.hpp"
 #include "sbui/nav.hpp"
 
+#include <bitset>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -23,6 +24,11 @@ struct Game {
     std::string hereIn = {};
     uint64_t hereBytes = 0;
     bool hereElsewhere = false;  // not where a download would put it, so that would be a second one
+    // onThisPs3 is false, but a zip with its name is where a download would put it, and Play can start that.
+    bool hereAsZip = false;
+    bool zipDiffers = false;  // that one hasn't the size of RomM's
+    // For the player.
+    bool is_here() const { return onThisPs3 || hereAsZip; }
 };
 
 struct GamePart {
@@ -67,6 +73,30 @@ public:
     // An empty list stays empty: to look again, make a new one.
     void put(int first, GamePart);
 
+    // ---- With the order of the whole list, from a copy of it. Then a part comes from the copy, and what that doesn't have, or has
+    // perhaps too old, from the server. Until all of them were asked for, some places of a part can be without a game.
+    using Marks = std::bitset<perLoad>;
+    struct Wanted {
+        int first;
+        std::vector<int> ids;  // of all games in the part
+    };
+    // Another order can come at any time: the cursor stays on its game, and that where it is on the screen. When the game is gone,
+    // the cursor stays at its place. Games that are here stay, and `more` are added when they are near, marked as perhaps too old unless
+    // they are fresh. When it throws, nothing has changed.
+    void order(RomOrder, std::vector<Game> more = {}, bool fresh = false);
+    bool ordered() const { return ordered_; }
+    const std::vector<int>& ids() const { return ids_; }
+    // Those that would be missing around the cursor with this order.
+    std::vector<int> missing_with(const RomOrder&) const;
+    std::optional<Wanted> wanted_from_copy() const;  // the next part to look for there
+    std::optional<Wanted> wanted_from_server() const;  // only those of its places that are marked
+    // For Wanted::ids. ask: the server is to be asked for these, whether there is a game or not. Ignored when the order is another one now.
+    void put(const Wanted&, std::vector<std::optional<Game>>, Marks ask);
+    void forget_marks();  // what is here is as the server has it. A place without a game stays marked
+    // Whether a new order has put another game under the cursor, and the player hasn't seen that yet.
+    bool cursor_changed() const { return cursorChanged_; }
+    void cursor_seen() const { cursorChanged_ = false; }
+
     bool move(sbui::Move);    // false: Left from the first column or in an empty list, so go to the menu
     void page(bool forward);  // the full rows; the cursor keeps its spot on the screen, or goes to the end that is near
     void jump(bool forward);  // to the next or previous letter
@@ -75,9 +105,19 @@ public:
     // Up to 24 places with a game, the most urgent first; some may have no cover. As a list these are fewer, and all among
     // those that the covers want, so that changing the shape asks for nothing new.
     std::vector<int> pictures() const;
+    // For where one picture is shown at a time: the cursor's place, then so many in the direction of the last move, the nearest
+    // first, and then behind it.
+    std::vector<int> pictures_around(int ahead, int behind) const;
     void each(const std::function<void(Game&)>&);
 
 private:
+    struct Part {
+        std::vector<std::optional<Game>> games;
+        Marks ask = {};
+        bool look = false;  // some may be in the copy
+    };
+    std::vector<int> part_ids(int first) const;
+    GameList with_order(RomOrder) const;
     std::vector<int> near() const;
     std::vector<int> kept(std::optional<int> arriving) const;
     void forget_far_parts();
@@ -90,7 +130,10 @@ private:
     bool withLetters_;
     bool lettersWanted_;
     std::vector<Letter> letters_;
-    std::map<int, std::vector<std::optional<Game>>> parts_;  // by their first place
+    std::map<int, Part> parts_;  // by their first place
+    bool ordered_ = false;
+    mutable bool cursorChanged_ = false;
+    std::vector<int> ids_;
 };
 
 }  // namespace rb

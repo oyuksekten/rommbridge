@@ -1,6 +1,7 @@
 // Every page of the real App, and the same pages with long texts: nothing overlaps, nothing is outside, and all is there.
 #include "layout.hpp"
 
+#include "notices.hpp"
 #include "pages.hpp"
 #include "shell.hpp"
 #include "../short_memory.hpp"
@@ -177,6 +178,46 @@ TEST(no_row_is_left_out) {
         }
 }
 
+// At the right of a row that opens a page, after its value: on the first page of "Lists and covers" and on "Sort and filter".
+TEST(arrows) {
+    const auto arrows_of = [](const std::vector<Piece>& pieces) {
+        std::vector<Piece> arrows;
+        for (const Piece& piece : pieces)
+            if (piece.kind == PieceKind::Text && piece.text == "\u203a") arrows.push_back(piece);
+        return arrows;
+    };
+    CHECK(fonts().holds(0x203A));
+    int pages = 0;
+    for (const Shot& one : shots()) {
+        const bool first = one.view.title == "Lists and covers";
+        pages += first;
+        const auto opens = static_cast<size_t>(std::ranges::count(one.view.rows, true, &Row::opens));
+        CHECK(arrows_of(laid_out(one.view, one.around)).size() == opens && (opens == 2 || !first));
+        CHECK(opens == 0 || first || one.view.title == "Sort and filter");
+        if (!first) continue;
+        for (const std::string& longer : {std::string(), std::string("Stopped, 123,456 covers left"), repeated("A long value ", 200)}) {
+            View view = one.view;
+            for (Row& row : view.rows)
+                if (!longer.empty() && row.opens) row.detail = longer;
+            check_page(one.name + " with arrows", view, one.around);
+            const std::vector<Piece> pieces = laid_out(view, one.around), arrows = arrows_of(pieces);
+            CHECK(arrows.size() == 2);
+            for (size_t i = 0; i < arrows.size(); ++i) {
+                const Rect at = arrows[i].box;
+                CHECK(arrows[i].color == layout::quiet && at.right() == arrows[0].box.right());
+                // The value ends before it, and is only cut when it is far too long.
+                const std::string& detail = view.rows[i].detail;
+                if (detail.empty()) continue;
+                const auto value = std::ranges::find_if(pieces, [&](const Piece& piece) {
+                    return piece.kind == PieceKind::Text && piece.box.y >= at.y && piece.box.bottom() <= at.bottom() && piece.text.starts_with(detail.substr(0, 4));
+                });
+                CHECK(value != pieces.end() && value->box.right() < at.x && (longer.size() > 100 || value->text == detail));
+            }
+        }
+    }
+    CHECK(pages >= 9);
+}
+
 // What one of the pages can have at most, see the notes of the core.
 TEST(full_lists) {
     const auto with_rows = [](Kind kind, int count, const Row& row, const std::string& message) {
@@ -244,7 +285,10 @@ TEST(hints_of_the_pages) {
     // START turns the screen off on Downloads, which App doesn't know.
     CHECK((hints("downloads-running") == Strings{"Options", "Pause", "Screen off", "Clear finished"}));
     CHECK((hints("downloads-battery-low") == Strings{"Options", "Pause", "Screen off"}));
-    CHECK((hints("downloads-finished") == Strings{"Options", "Clear finished", "Menu", "Home"}));
+    CHECK((hints("downloads-finished") == Strings{"Game page", "Options", "Clear finished", "Menu"}));
+    CHECK((hints("downloads-waiting") == Strings{"Options", "Pause", "To the top", "Screen off"}));
+    CHECK((hints("queue-game-downloading") == Strings{"Open Downloads", "Back", "Downloads"}));
+    CHECK((hints("queue-game-ready") == Strings{"Download again", "Back", "Downloads"}));
     CHECK(hints("downloads-none").back() == "Screen off");
 }
 
@@ -260,7 +304,7 @@ TEST(hints_are_whole_and_in_their_order) {
                 if (key != Key::Sort) all.push_back(label);
             size_t at = 0;
             for (const std::string& hint : shown) {
-                if (hint == "Screen off" || hint == "hold: Sort") continue;
+                if (hint == "Screen off" || hint.starts_with("hold: ")) continue;
                 CHECK(at < all.size() && hint == all[at]);
                 ++at;
             }
@@ -269,8 +313,31 @@ TEST(hints_are_whole_and_in_their_order) {
 }
 
 TEST(the_order_has_its_hint) {
-    CHECK(shows(laid_out(shot("library-nothing-selected").view), "hold: Sort") && shows(laid_out(shot("library-cover").view), "hold: Sort"));
-    CHECK(!shows(laid_out(shot("game-psp").view), "hold: Sort"));
+    for (const char* library : {"library-nothing-selected", "library-cover", "filtered-cover"})
+        CHECK(shows(laid_out(shot(library).view), "hold: Filter"));
+    CHECK(!shows(laid_out(shot("game-psp").view), "hold: Filter"));
+    // Over all consoles there is only the order.
+    View all = shot("library-cover").view;
+    for (auto& [key, label] : all.keys)
+        if (key == Key::Sort) label = "Sort";
+    CHECK(shows(laid_out(all), "hold: Sort"));
+}
+
+// What is on is shortened, not how many games there are.
+TEST(the_top_of_a_filtered_list) {
+    CHECK(shows(laid_out(shot("filtered-list").view), "Puzzle, Europe"));
+    View view = shot("filtered-much").view;
+    CHECK(view.detail.starts_with("Not on this PSP, Fits, Hack and slash/Beat 'em up, 1-4 players, Europe: "));
+    view.detail = "Not on this PSP, Fits, " + repeated("Long genre ", 200) + ": 1234 games";
+    for (const std::string& title : {std::string("PSP"), std::string("Search: A very long name of a game")}) {
+        view.title = title;
+        const std::vector<Piece> pieces = laid_out(view);
+        const Piece* const count = text_of(pieces, ": 1234 games");
+        const Piece* const what = text_of(pieces, "Not on this PSP, Fits, ");
+        CHECK(count && what && count->text == ": 1234 games" && what->text.ends_with("\u2026") && what->box.right() == count->box.x);
+        CHECK(text_of(pieces, title.substr(0, 3)));
+        check_page("the longest", view, {});
+    }
 }
 
 TEST(what_the_shell_adds) {
@@ -283,6 +350,29 @@ TEST(what_the_shell_adds) {
     CHECK(shows(laid_out(downloads, {.battery = 14}), "Battery 14%") && shows(laid_out(downloads, {.battery = 14, .charger = true}), "Charging"));
     CHECK(shows(laid_out(downloads, {.battery = 100, .charger = true}), "Charged") && !shows(laid_out(downloads), "Battery"));
     CHECK(shows(laid_out(home, {.notice = "The keyboard didn't open."}), "The keyboard didn't open."));
+}
+
+// The first hint of a page always stays, and the text has what is left.
+TEST(the_notice_about_the_drive_is_whole_on_all_pages) {
+    const std::string before = rb::data_folder();
+    for (const char* drive : {"ms0:", "ef0:"}) {
+        rb::set_data_folder(std::string(drive) + "/PSP/GAME/ROMMBRIDGE/data");
+        for (const Shot& one : shots()) {
+            const bool whole = shows(laid_out(one.view, {.notice = drive_notice()}), drive_notice());
+            if (!whole) std::printf("  %s: %s\n", one.name.c_str(), drive_notice().c_str());
+            CHECK(whole);
+        }
+    }
+    rb::set_data_folder(before);
+}
+
+// The PSP draws its keyboard and its Wi-Fi window over our picture, and lets it through between the keys.
+TEST(nothing_shows_through_a_window_of_the_psp) {
+    for (const Shot& one : shots()) {
+        const std::vector<Piece> pieces = laid_out(one.view, {.battery = 14, .notice = "A notice", .covered = true});
+        CHECK(pieces.size() == 1 && pieces[0].kind == PieceKind::Fill && pieces[0].color == layout::ground);
+        CHECK((pieces[0].box == Rect{0, 0, screenWidth, screenHeight}));
+    }
 }
 
 TEST(colours_say_what_is_good_and_what_is_not) {
@@ -311,6 +401,8 @@ TEST(only_a_download_is_the_main_button) {
     };
     CHECK(behind("game-psp", "Download") == layout::accent && behind("ready", "Download 21") == layout::accent);
     CHECK(behind("game-here", "Download again") == layout::raised && behind("question", "Delete and") == layout::raised);
+    CHECK(behind("play", "Play") == layout::accent && behind("play", "Download again") == layout::raised);
+    CHECK(behind("play-zip", "Play") == layout::accent && behind("play-zip", "Download") == layout::raised);
     CHECK(behind("disconnect", "Disconnect") != layout::accent && behind("first-folders", "Use these") == layout::accent);
 }
 
@@ -367,21 +459,21 @@ namespace {
 struct Screen {
     std::vector<Pixel> pixels = std::vector<Pixel>(screenLine * screenHeight, 0x12345678);
     const Shot* shot = nullptr;
-    Decoder decoder{[this](const Wanted& wanted) {
-        const auto found = shot->files.find(wanted.name);
-        return found == shot->files.end() ? "" : found->second;
-    }};
-    Shell shell{pixels.data(), decoder};
+    Decoder decoder{[this](const std::string& name) { return file(name); }};
+    Shell shell{pixels.data(), decoder, [this](const std::string& name) { return file(name); }};
 
     Screen() {
         CHECK(shell.start(file_text("shared/fonts/IBMPlexSans-Regular.ttf"), file_text("shared/fonts/IBMPlexSans-SemiBold.ttf")));
         shell.set_logo(file_text("ps3/assets/logo.png"));
     }
+    std::string file(const std::string& name) const {
+        const auto found = shot->files.find(name);
+        return found == shot->files.end() ? "" : found->second;
+    }
     // Until all pictures are there.
     void show(const Shot& now, int64_t& clock) {
         shot = &now;
         shell.draw(now.view, now.around, clock);
-        clock += coverPause;
         do shell.draw(now.view, now.around, clock);
         while (decoder.work());
         shell.draw(now.view, now.around, clock);
@@ -389,6 +481,27 @@ struct Screen {
 };
 
 }  // namespace
+
+TEST(the_page_is_whole_again_after_a_window_of_the_psp) {
+    Screen screen;
+    int64_t clock = 0;
+    for (const Shot& one : shots()) {
+        clock += 1200 - clock % 1200;  // the same dots
+        screen.show(one, clock);
+        const std::vector<Pixel> before = screen.pixels;
+        Around covered = one.around;
+        covered.covered = true;
+        CHECK(screen.shell.draw(one.view, covered, clock));
+        const auto shown = [&](int x, int y) { return screen.pixels[static_cast<size_t>(y * screenLine + x)]; };
+        bool plain = true;
+        for (int y = 0; y < screenHeight; ++y)
+            for (int x = 0; x < screenWidth; ++x) plain &= shown(x, y) == layout::ground;
+        CHECK(plain);
+        clock += 1200 - clock % 1200;
+        screen.show(one, clock);
+        CHECK(screen.pixels == before);
+    }
+}
 
 // Drawing only what has changed gives the same picture as drawing all of it.
 TEST(a_changed_part_looks_like_the_whole) {
@@ -426,18 +539,17 @@ TEST(moving_the_cursor_draws_two_rows) {
     CHECK(screen.shell.draw(now.view, now.around, clock) && screen.shell.drawn().h < 65 && screen.shell.drawn().w < screenWidth);
 }
 
-TEST(pictures_come_in_when_they_are_decoded) {
+TEST(pictures_come_in_when_they_are_there) {
     Screen screen;
-    const Shot& now = shot("game-psp");
+    Shot now = shot("game-psp");
     screen.shot = &now;
     const auto picture = [&] { return screen.pixels[100 * screenLine + 60]; };
+    now.view.cells.at(0).coverReady = false;
     CHECK(screen.shell.draw(now.view, now.around, 0));
-    CHECK(!screen.shell.draw(now.view, now.around, coverPause - 1) && !screen.decoder.work());  // the cursor may go on
-    screen.shell.draw(now.view, now.around, coverPause);
     const Pixel before = picture();
-    CHECK(screen.decoder.work() && !screen.decoder.work() && picture() == before);
-    CHECK(screen.shell.draw(now.view, now.around, coverPause) && picture() != before);
-    CHECK(screen.shell.drawn().right() < 145);
+    now.view.cells.at(0).coverReady = true;
+    CHECK(screen.shell.draw(now.view, now.around, 20) && picture() != before);  // without a wait for another thread
+    CHECK(screen.shell.drawn().right() < 145 && !screen.decoder.work());
 }
 
 // Wherever the memory runs out, the next picture has everything again.

@@ -34,6 +34,78 @@ TEST(address_page_says_what_to_type) {
     CHECK(has(ps3.view().message, "isn't an address"));  // what went wrong comes first
 }
 
+TEST(the_typed_address_is_there_after_a_restart) {
+    const auto typed_after = [](Ps3& ps3) {
+        const size_t asked = ps3.site.asked.size();
+        ps3.start().pass(3);
+        CHECK(has(ps3.view().title, "RomM server") && !ps3.view().waiting && !ps3.view().keyboard && ps3.site.asked.size() == asked);
+        const std::string shown = ps3.view().rows.at(0).detail;
+        CHECK(ps3.press(Key::Ok).view().keyboard->text == shown);
+        ps3.press(Key::Back);
+        return shown;
+    };
+    Ps3 ps3(false);
+    CHECK(typed_after(ps3).empty());
+    ps3.pair_with("romm.example.com");
+    CHECK(!ps3.view().qr.empty() && typed_after(ps3) == "romm.example.com");
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    ps3.pair_with("https://rom.example.com");
+    CHECK(typed_after(ps3) == "https://rom.example.com");
+    ps3.pair_with("not an address");
+    CHECK(typed_after(ps3) == "not an address");
+    // A password can stand before an @.
+    ps3.pair_with("https://user:password@romm.example.com");
+    CHECK(typed_after(ps3).empty());
+    for (const auto& [path, file] : ps3.files.files) CHECK(!has(file.data, "password"));
+    // A save that fails, and a damaged file.
+    ps3.site.nets.clear();
+    const std::string path = data + "/address.txt";
+    ps3.files.before = [&](std::string_view name, const std::string& at) {
+        if (name == "write_atomic" && at == path) ps3.files.failAt = ps3.files.calls + 1;
+    };
+    ps3.pair_with("romm.example.com");
+    CHECK(!ps3.view().qr.empty() && typed_after(ps3).empty());
+    ps3.files.before = nullptr;
+    ps3.files.files[path] = {"RomMBridge addr", 0, true};
+    CHECK(typed_after(ps3).empty());
+}
+
+// It is kept as soon as it is typed: the server may never answer.
+TEST(the_typed_address_is_kept_when_the_app_closes_while_connecting) {
+    for (const bool begun : {false, true}) {
+        Ps3 ps3(false);
+        ps3.start().press(Key::Ok);
+        ps3.app->text("romm.example.com");
+        if (begun) {
+            Held held(ps3);
+            CHECK(has(ps3.files.files.at(data + "/address.txt").data, "romm.example.com"));
+            ps3.app->stop();
+            held.release();
+        } else {
+            ps3.app->stop();
+        }
+        CHECK(!ps3.app->work(Worker::Jobs));
+        CHECK(ps3.start().view().rows.at(0).detail == "romm.example.com");
+    }
+}
+
+// Then the account's address counts, and after a disconnect it is the one to correct.
+TEST(the_address_after_a_disconnect_and_a_restart) {
+    for (const bool closed : {false, true}) {
+        Ps3 ps3;
+        CHECK(rb::save_typed_address(ps3.files, "old.example.com"));
+        ps3.start();
+        CHECK(ps3.view().title == "Your consoles" && ps3.site.count("old.example.com") == 0);
+        ps3.ask_to_disconnect().go_to("Disconnect");
+        ps3.app->key(Key::Ok);
+        if (closed) ps3.app->stop();
+        ps3.settle();
+        const std::string shown = ps3.view().rows.at(0).detail;
+        CHECK(has(shown, "romm.example.com") && !ps3.files.files.contains(accountFile));
+        CHECK(ps3.start().view().rows.at(0).detail == shown);
+    }
+}
+
 // The PS3's keyboard can still be open when App has gone on, for example because the sign-in was refused.
 TEST(cancelling_the_keyboard_does_nothing_on_another_screen) {
     Ps3 ps3(false);
@@ -1287,6 +1359,18 @@ TEST(a_game_that_finished_out_of_sight) {
     ps3.settle();
     ps3.files.before = nullptr;
     CHECK(looked && ps3.view().cells.at(1).onThisPs3);
+}
+
+// Its part is loaded again after its file is gone.
+TEST(a_game_that_finished_out_of_sight_and_is_gone) {
+    Ps3 ps3;
+    open_games(ps3, a_to_z()).press({Key::Select, Key::Downloads, Key::Ok, Key::Downloads, Key::NextLetter});
+    const auto before = ps3.files.files;
+    ps3.download();
+    CHECK(ps3.files.files.size() > before.size());
+    std::erase_if(ps3.files.files, [&](const auto& file) { return !before.contains(file.first) && !file.first.starts_with(data); });
+    ps3.press(Key::PreviousLetter).pass(3);
+    CHECK(ps3.view().cells.at(0).name == "AGame 100" && !ps3.view().cells.at(0).onThisPs3);
 }
 
 TEST(a_long_way_down_during_a_download) {

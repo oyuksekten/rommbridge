@@ -22,6 +22,12 @@ std::optional<Account> load_account(Files&);
 // Part of disconnecting: call it after Romm::disconnect, whatever that returned. False when the token may still be there.
 bool delete_account(Files&);
 
+// What the player typed last as the server's address, right or wrong, so that it only has to be corrected at the next start. One with
+// an @ isn't kept, because a password can stand before it. False when it isn't kept: then nothing is, also not the one before.
+bool save_typed_address(Files&, const std::string& address);
+// Empty when there is none, or when it could not be read.
+std::string load_typed_address(Files&);
+
 // Identifies this installation to RomM, so pairing again updates its device there instead of adding another.
 // It is kept apart from the account and survives delete_account. `random` comes from the system's random number
 // source, not from a clock, and is used only when no identifier is stored yet. When the new one can't be written, it lasts

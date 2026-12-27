@@ -43,9 +43,9 @@ public:
     }
     bool waits() const { return from_ != nullptr; }
     // canvas: holds the page, and does so again afterwards. microseconds: the clock. show: shows the canvas; false ends the
-    // fade. Returns how many pictures it showed.
-    template <typename Clock, typename Show>
-    int run(uint32_t* canvas, Clock microseconds, Show show) {
+    // fade. mix: as mix_pictures; before its first call the canvas holds the page. Returns how many pictures it showed.
+    template <typename Clock, typename Show, typename Mix = decltype(&mix_pictures)>
+    int run(uint32_t* canvas, Clock microseconds, Show show, Mix mix = mix_pictures) {
         const std::unique_ptr<uint32_t[]> from = std::move(from_), page(from ? allocate_(pixels_) : nullptr);
         if (!page) return 0;
         std::copy_n(canvas, pixels_, page.get());
@@ -53,7 +53,7 @@ public:
         int frames = 0;
         for (uint32_t weight = 0; weight < 256; ++frames) {
             weight = fade_weight(microseconds() - start, fadeMicroseconds);
-            mix_pictures(from.get(), page.get(), weight, canvas, pixels_);
+            mix(from.get(), page.get(), weight, canvas, pixels_);
             if (show()) continue;
             std::copy_n(page.get(), pixels_, canvas);
             break;

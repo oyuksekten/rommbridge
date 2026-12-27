@@ -2,7 +2,7 @@
 # Draws the PSP's pages with the real App and Shell on a PC, for looking at them.  From Git Bash:  bash tests/psp/preview.sh [folder]
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
-out=${1:-E:/savebridge-tmp/rb-psp/preview}
+out=${1:-$repo/out/psp-preview}
 
 if [ -d /c ]; then
   free=$(df -k /c 2>/dev/null | awk 'END {print $4}') || free=
@@ -16,7 +16,7 @@ if [ -d /c ]; then
   fi
 fi
 mkdir -p "$out"
-rm -f "$out"/[0-9][0-9]-*.png "$out/all.png"
+rm -f "$out"/[0-9][0-9]-*.png "$out"/[0-9][0-9][0-9]-*.png "$out/all.png"
 windows_path() { (cd "$1" && { pwd -W 2>/dev/null || pwd; }); }
 
 MSYS_NO_PATHCONV=1 docker run --rm --memory 2g -v "$(windows_path "$repo"):/work:ro" -v "$(windows_path "$out"):/out" sb-hosttest:local bash -euc '

@@ -7,7 +7,7 @@
 
 namespace rb {
 
-enum class Option { TryAgain, Pause, Resume, ToTop, Remove, PauseAll, ResumeAll };
+enum class Option { TryAgain, Pause, Resume, ToTop, GamePage, Remove, Delete, PauseAll, ResumeAll };
 
 // Whether the queue can put it before the others: not once some of it is here.
 bool can_go_to_top(const Item&);

@@ -2,7 +2,11 @@
 #pragma once
 #include "../pngs.hpp"
 #include "app_tools_psp.hpp"
+#include "ending.hpp"
 #include "layout.hpp"
+#include "notices.hpp"
+#include "pictures.hpp"
+#include "rb/name.hpp"
 
 #include <cmath>
 #include <fstream>
@@ -60,6 +64,8 @@ inline std::string file_text(const char* path) {
 struct Sample : Psp {
     explicit Sample(bool paired = true, bool more = false) : Psp(paired) {
         downloads.chunk = 100'000;
+        packCover = [](const std::string& file, bool& later) { return pack_cover(file, later); };
+        unpackCover = [](const std::string& file, bool& later) { return cover_to_show(file, later); };
         files.space = 640 * MB;
         site.icon = [](const std::string& url) -> rb::Reply {
             if (has(url, "lynx")) return {404, ""};
@@ -239,7 +245,10 @@ inline std::vector<Shot> all_shots() {
             psp.press(Key::ChangeView);
             keep(psp, "library-cover-end");
             psp.press(Key::Sort);
-            keep(psp, "sort");
+            keep(psp, "sort-and-filter");
+            psp.press(Key::Ok);
+            keep(psp, "sort-by");
+            psp.press({Key::Back, Key::Back});
         };
         psp.download();
         CHECK(seen);
@@ -295,7 +304,7 @@ inline std::vector<Shot> all_shots() {
         psp.open();
         for (int i = 10; i < 30; ++i) psp.to_game("Aa " + std::to_string(i)).press(Key::Select);
         for (const char* name : {"Deep Signal", "Copper Bakery"}) psp.to_game(name).press(Key::Select);
-        psp.press(Key::Downloads);
+        psp.press(Key::Downloads).press(Key::Ok);  // one of them is here already, so it asks what to do with them
         keep(psp, "ready");
     }
     {
@@ -355,6 +364,20 @@ inline std::vector<Shot> all_shots() {
         CHECK(psp.view().asks);
     }
 
+    // Of four chosen games one can't be checked, and one is gone.
+    {
+        Sample psp;
+        psp.small("Copper Lamp", 8'310'000).small("Old Lantern", 5'400'000).small("Quiet Signal", 3'880'000).small("Crystal Tower", 12'290'000);
+        psp.start();
+        psp.open_library();
+        for (const char* name : {"Old Lantern", "Copper Lamp", "Quiet Signal", "Crystal Tower"}) psp.to_game(name).press(Key::Select);
+        for (const Game& game : psp.site.games)
+            if (game.name == "Old Lantern") psp.site.monsters = {game.id};
+        std::erase_if(psp.site.games, [](const Game& game) { return game.name == "Copper Lamp"; });
+        psp.press(Key::Downloads);
+        keep(psp, "summary-left-out");
+    }
+
     // ---- Downloads
     {
         Sample psp;
@@ -384,7 +407,13 @@ inline std::vector<Shot> all_shots() {
                 keep(psp, "downloads-running", {.battery = 90, .charger = true});
                 psp.press(Key::Ok);
                 keep(psp, "options-running");
-                psp.press(Key::Back);
+                psp.go_to("Game page").press(Key::Ok);
+                keep(psp, "queue-game-downloading", {.battery = 90, .charger = true});
+                psp.press(Key::Back).go_to("Quiet Signal");
+                keep(psp, "downloads-waiting", {.battery = 90, .charger = true});
+                psp.press(Key::Ok);
+                keep(psp, "options-waiting");
+                psp.press(Key::Back).go_to("Copper Lamp");
                 psp.press(Key::PreviousTab);
                 keep(psp, "home-downloading");
                 psp.press(Key::NextTab);
@@ -431,14 +460,160 @@ inline std::vector<Shot> all_shots() {
         psp.press(Key::Ok);
         keep(psp, "options-attention");
         psp.press(Key::Back);
-        psp.go_to("Copper Lamp").press(Key::Ok);
+        psp.go_to("Copper Lamp").press(Key::Select);
         keep(psp, "options-ready");
+        psp.go_to("Delete from").press(Key::Ok);
+        keep(psp, "question-delete-finished");
+        psp.press(Key::Ok);
+        const auto lamp = std::ranges::find_if(psp.files.files, [](const auto& file) { return file.first.find("Copper Lamp") != std::string::npos; });
+        const std::string was = std::exchange(lamp->second.data, "x");
+        psp.press(Key::Select).go_to("Delete from").press(Key::Ok);
+        keep(psp, "question-delete-finished-changed");
+        lamp->second.data = was;
+        psp.press(Key::Ok).press(Key::Select);
+        psp.press({Key::Back, Key::Ok});
+        keep(psp, "queue-game-ready");
+        psp.press(Key::Back);
+        psp.app->key(Key::Ok);
+        keep(psp, "queue-game-asking");
+        psp.settle().press(Key::Back);
         psp.home().open_platform("PSP");
         for (const char* name : {"Moon Courier", "Tin Soldiers"}) psp.to_game(name).press(Key::Select);
         psp.press({Key::Downloads, Key::Ok}).go_to("Moon Courier").press(Key::Select);
         keep(psp, "downloads-paused");
         psp.press(Key::Ok);
         keep(psp, "options-paused");
+    }
+
+    // ---- A game's page from Downloads, when the server doesn't say all
+    for (const bool finished : {true, false}) {
+        Sample psp;
+        psp.small("Copper Lamp", 8'310'000);
+        psp.start();
+        psp.open_library().to_game("Copper Lamp").press({Key::Ok, Key::Ok});
+        if (!finished) psp.press(Key::Select);
+        psp.download();
+        const auto show = [&](const std::string& name) {
+            psp.press(Key::Ok);
+            if (!finished) psp.go_to("Game page").press(Key::Ok);
+            CHECK(psp.view().kind == Kind::Game);
+            keep(psp, ("queue-game-" + name + (finished ? "" : "-paused")).c_str());
+            psp.press(Key::Back);
+        };
+        const std::vector<Game> all = psp.site.games;
+        psp.site.games.clear();
+        show("gone");
+        psp.site.games = all;
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.start().press(Key::NextTab);
+        show("offline-saved-list");
+        std::erase_if(psp.files.files, [](const auto& file) { return file.first.starts_with(data + "/lists/") || file.first.starts_with(data + "/covers/"); });
+        psp.start().press(Key::NextTab);
+        show("offline");
+        if (finished) {
+            rb::save_account(psp.files, {"https://other.example.com:443", oldToken, "device-7", std::string(32, 'a'), 40});
+            psp.site.nets.clear();
+            psp.start().press(Key::NextTab);
+            show("other-server");
+        }
+    }
+
+    // ---- Play, and the end of the app for it
+    {
+        Sample psp;
+        psp.startsGames = true;
+        bool memoryIsOff = false;
+        psp.extraMemoryOff = [&] { return memoryIsOff; };
+        psp.add("Copper Lamp", 700 * MB);
+        Game& discs = psp.add("Copper Discs", 700 * MB);
+        discs.files = {{9001, "Copper Discs (Disc 1).iso", 700 * MB}, {9002, "Copper Discs (Disc 2).iso", 650 * MB}};
+        discs.fsName = "Copper Discs";
+        psp.serve();
+        for (const char* disc : {"1", "2"}) psp.put(std::string("ms0:/ISO/CAT_PSP/Copper Discs (Disc ") + disc + ").iso", an_iso("", 40'000));
+        psp.put("ms0:/ISO/CAT_PSP/Copper Lamp.iso", an_iso("", 40'000));
+        psp.put("ms0:/ROMs/snes/Copper Kid.sfc", "game");
+        psp.start();
+        psp.open_library().to_game("Copper Lamp").press(Key::Ok);
+        keep(psp, "play");
+        psp.press(Key::Back);
+        psp.to_game("Copper Discs").press({Key::Ok, Key::Ok});
+        keep(psp, "play-which-disc");
+        psp.home();
+        psp.open_library("Super Nintendo").to_game("Copper Kid").press({Key::Ok, Key::Ok});
+        keep(psp, "play-program-missing");
+        psp.put("ms0:/PSP/GAME/RETROARCH/cores/snes9x2005_libretro.PBP", "core");
+        memoryIsOff = true;
+        psp.press(Key::Ok);
+        keep(psp, "question-play-memory");
+        psp.home();
+        psp.put("ms0:/ROMs/snes/Copper Kid 2.zip", "zip");
+        psp.open_library("Super Nintendo").to_game("Copper Kid 2").press(Key::Ok);
+        keep(psp, "play-zip");
+        psp.home();
+        psp.open_library().to_game("Deep Signal").press({Key::Ok, Key::Ok});
+        for (int i = 0; i < 3 && psp.view().kind != Kind::Library; ++i) psp.press(Key::Back);
+        psp.to_game("Copper Lamp").press({Key::Ok, Key::Ok});
+        keep(psp, "question-play-downloads");
+        // As main shows them, once there is no App.
+        View end;
+        end.title = rb::appName;
+        end.message = "Starting Copper Lamp";
+        end.waiting = true;
+        shots.push_back({"play-starting", end, {.wifi = {}}, {}});
+        end.message = didNotStart;
+        end.waiting = false;
+        end.warns = true;
+        shots.push_back({"play-failed", end, {.wifi = {}}, {}});
+        end.message = startHangs;
+        shots.push_back({"play-hangs", end, {.wifi = {}}, {}});
+        end.message = random_problem();
+        shots.push_back({"start-without-ark", end, {.wifi = {}}, {}});
+    }
+
+    // ---- Play with
+    {
+        Sample psp;
+        psp.startsGames = true;
+        std::string& all = psp.site.platforms;
+        const size_t at = all.rfind("{\"id\":", all.find("\"slug\":\"gba\"")) + 6;
+        all.replace(at, all.find(',', at) - at, "7");  // the only number for it that the server here knows
+        psp.add("Copper Pocket", 8 * MB, "gba", ".gba");
+        psp.put("ms0:/ROMs/gba/Copper Pocket.gba", "game");
+        psp.put("ms0:/PSP/GAME/GBAdhoc/EBOOT.PBP", "program");
+        const std::string retroArch = "ms0:/PSP/GAME/CAT_EMULATORS/retroarch";
+        const auto core = [&](const std::string& name, const std::string& says, const std::string& endings) {
+            psp.put(retroArch + "/cores/" + name + "_libretro.PBP", "core");
+            psp.put(retroArch + "/info/" + name + "_libretro.info", "corename = \"" + says + "\"\nsupported_extensions = \"" + endings + "\"\n");
+        };
+        core("gpsp", "gpSP", "gba");
+        core("mgba", "mGBA", "gb|gbc|gba");
+        core("snes9x2005", "Snes9x 2005", "sfc|smc");
+        core("snes9x2005_plus", "Snes9x 2005 Plus", "sfc|smc");
+        core("fceumm", "FCEUmm", "nes");
+        core("nestopia", "Nestopia", "nes");
+        core("quicknes", "QuickNES", "nes");
+        core("handy", "Handy", "lnx");
+        psp.start();
+        psp.open_library("Game Boy Advance").to_game("Copper Pocket").press(Key::Ok);
+        keep(psp, "play-choice-of-programs");
+        psp.press(Key::Ok);
+        keep(psp, "play-with");
+        psp.press(Key::Down).press(Key::Select);
+        psp.files.files.erase(retroArch + "/cores/gpsp_libretro.PBP");
+        psp.press(Key::Ok);
+        keep(psp, "play-with-gone");
+        psp.press(Key::Back);
+        psp.to_tab("Settings").go_to("Play with");
+        keep(psp, "settings-play");
+        psp.press(Key::Ok);
+        psp.go_to("Super Nintendo").press(Key::Ok).go_to("RetroArch: Snes9x 2005 Plus").press(Key::Ok);
+        psp.go_to("Game Boy Advance");
+        keep(psp, "play-settings");
+        psp.press(Key::Ok);
+        keep(psp, "play-settings-gone");
+        psp.press(Key::Back);
+        psp.go_to("Nintendo Entertainment System").press(Key::Ok);
+        keep(psp, "play-settings-console");
     }
 
     // ---- Settings
@@ -448,7 +623,7 @@ inline std::vector<Shot> all_shots() {
         psp.start();
         psp.app = std::make_unique<App>(rb::Outside{psp.shared, [&] { return std::make_unique<SiteHttp>(psp.site, psp.downloads); },
                                                     [&] { return psp.clock.load(); }, [&](int) { ++psp.clock; }, {1, 2, 3}, {}, {},
-                                                    [] { return "Home"; }, [] {}});
+                                                    [] { return "Home"; }, [] {}, nullptr, psp.packCover, psp.unpackCover});
         psp.settle();
         psp.to_tab("Settings").go_to("When downloads");
         keep(psp, "settings");
@@ -462,6 +637,355 @@ inline std::vector<Shot> all_shots() {
         psp.press({Key::Back, Key::Back});
         psp.go_to("Disconnect").press(Key::Ok);
         keep(psp, "disconnect");
+    }
+
+    // ---- From the copy, without the server
+    {
+        Sample psp;
+        psp.open();
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.start();
+        keep(psp, "home-saved");
+        psp.open_platform("PSP");
+        keep(psp, "library-saved");
+        psp.press(Key::ChangeView);
+        keep(psp, "library-saved-list");
+        psp.sort_by("Largest");
+        keep(psp, "order-not-saved");
+    }
+
+    // ---- Sort and filter
+    {
+        Sample psp;
+        for (size_t i = 0; i < psp.site.games.size(); ++i) {
+            Game& game = psp.site.games[i];
+            game.genres = {i % 3 == 0 ? "Puzzle" : i % 3 == 1 ? "Role-playing (RPG)" : "Hack and slash/Beat 'em up"};
+            game.regions = {i % 2 == 0 ? "Europe" : "Japan"};
+            game.players = i % 5 == 0 ? "1-4" : "1";
+            game.favourite = i % 10 == 0;
+        }
+        psp.open();
+        const auto choose = [&](const char* row, const char* value) { psp.go_to(row).press(Key::Ok).go_to(value).press(Key::Ok); };
+        psp.press(Key::Sort);
+        choose("Genre", "Puzzle");
+        keep(psp, "filter-changed");
+        psp.go_to("Genre").press(Key::Ok);
+        keep(psp, "filter-genre");
+        psp.press(Key::Back);
+        choose("Region", "Europe");
+        psp.go_to("Clear filters");
+        keep(psp, "filter-end");
+        psp.press(Key::Back);
+        keep(psp, "filtered-cover");
+        psp.press(Key::ChangeView);
+        keep(psp, "filtered-list");
+        psp.press(Key::Sort);
+        choose("Genre", "Hack and slash/Beat 'em up");
+        choose("Players", "1-4");
+        psp.go_to("On this PSP").press({Key::Ok, Key::Ok}).go_to("Fits").press(Key::Ok);
+        keep(psp, "filter-much");
+        psp.press(Key::Back);
+        keep(psp, "filtered-much");
+        psp.press(Key::Sort).go_to("Only favourites").press({Key::Ok, Key::Back});
+        keep(psp, "filter-none");
+        psp.press(Key::Ok).press(Key::Sort).go_to("On this PSP").press(Key::Ok);
+        psp.app->key(Key::Back);
+        for (int i = 0; i < 20 && !has(psp.view().bar, "Looked at 25"); ++i) psp.app->work(Worker::Jobs);
+        CHECK(has(psp.view().bar, "Looked at 25"));
+        keep(psp, "filter-looks");
+        psp.settle();
+        keep(psp, "filter-here");
+        psp.press(Key::Sort).go_to("Only favourites").press(Key::Ok);
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.press(Key::Back);
+        keep(psp, "filter-offline");
+    }
+    {
+        Sample psp;
+        psp.open().press(Key::Sort).go_to("On this PSP").press({Key::Ok, Key::Back});  // so that all games are known
+        psp.files.noDrives = {"ms0:"};
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.press(Key::Sort).go_to("On this PSP").press({Key::Ok, Key::Ok}).go_to("Fits").press({Key::Ok, Key::Back});
+        CHECK(psp.view().message == "The free space can't be read now.");
+        keep(psp, "filter-no-space");
+    }
+    {
+        Sample psp;
+        psp.open();
+        psp.files.noDrives = {"ms0:"};
+        psp.press(Key::Sort).go_to("On this PSP").press({Key::Ok, Key::Back});
+        CHECK(psp.view().message == "The memory stick can't be read now.");
+        keep(psp, "filter-no-stick");
+    }
+
+    // ---- The consoles that all of it is for
+    {
+        Sample psp;
+        psp.open().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        psp.files.space = rb::spareBytes + 400 * MB;
+        psp.at(allCovers);
+        psp.app->key(Key::Ok);
+        keep(psp, "consoles-counting");
+        psp.settle();
+        keep(psp, "consoles-all");
+        psp.press({Key::Down, Key::Ok, Key::Down, Key::Down, Key::Ok});
+        keep(psp, "consoles-some");
+        psp.press({Key::Next, Key::Next, Key::Next});
+        keep(psp, "consoles-last");
+        for (int i = 0; i < 30; ++i) psp.press(Key::Up);
+        psp.press({Key::Ok, Key::Ok, Key::Downloads});
+        keep(psp, "consoles-none");
+        psp.press(Key::Ok);
+        psp.press(Key::Back);
+        psp.files.space = rb::spareBytes + 3 * MB;
+        psp.press(Key::Ok);
+        keep(psp, "consoles-no-room");
+    }
+    {
+        Sample psp;
+        psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":12034},
+            {"id":31,"slug":"genesis","name":"Mega Drive/Genesis: Sega's 16-bit console","rom_count":10021},
+            {"id":32,"slug":"nes","name":"Nintendo Entertainment System","rom_count":808},
+            {"id":33,"slug":"lynx","name":"TurboGrafx-16/PC Engine SuperGrafx CD-ROM","rom_count":1}])";
+        psp.open().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        psp.files.space = 28'000 * MB;
+        psp.at(byBoth).press({Key::Ok, Key::Down, Key::Down});
+        keep(psp, "consoles-long-names");
+        // The only one that is ticked is gone at the next start.
+        for (const Key key : {Key::Up, Key::Up, Key::Ok, Key::Down, Key::Ok, Key::Downloads, Key::Right, Key::Ok}) {
+            psp.app->key(key);
+            while (psp.app->work(Worker::Jobs)) {}
+        }
+        psp.site.platforms = R"([{"id":32,"slug":"nes","name":"Nintendo Entertainment System","rom_count":808}])";
+        psp.start();
+        psp.to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        keep(psp, "saved-no-console");
+    }
+    // The bar in the middle, with the time that is left, and at the end.
+    {
+        Sample psp;
+        for (int i = 100; i < 160; ++i) psp.add("Later " + std::to_string(i), 1 * MB);
+        psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":)" + std::to_string(psp.site.games.size() - 2) +
+                             R"(},{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":2}])";
+        psp.open().to_tab("Settings").go_to("Lists and covers").press(Key::Ok);
+        psp.at(allCovers).press({Key::Ok, Key::Downloads});
+        psp.app->key(Key::Right);
+        psp.app->key(Key::Ok);
+        const auto go = [&](int seconds) {
+            for (int i = 0; i < seconds; ++i) {
+                while (psp.app->work(Worker::Jobs)) {}
+                if (i % 2) psp.app->work(Worker::Covers);
+                ++psp.clock;
+                psp.app->tick();
+            }
+        };
+        go(70);
+        keep(psp, "covers-middle");
+        psp.app->key(Key::Back);
+        keep(psp, "saved-middle");
+        psp.app->key(Key::Back);
+        go(1);
+        keep(psp, "settings-covers-middle");
+        psp.app->key(Key::Back);
+        if (psp.view().kind != Kind::Home) psp.app->key(Key::Back);
+        go(1);
+        keep(psp, "home-covers-middle");
+        psp.settle();
+        psp.at(gameCovers);
+        keep(psp, "saved-done");
+        psp.keys_to(allCovers);
+        keep(psp, "covers-done");
+    }
+
+    // ---- Lists and covers, and its two pages
+    const auto agree = [](Sample& psp) {  // and nothing comes yet
+        psp.app->key(Key::Right);
+        psp.app->key(Key::Ok);
+        while (psp.app->work(Worker::Jobs)) {}
+        ++psp.clock;
+        psp.app->tick();
+    };
+    for (const bool room : {true, false}) {
+        Sample psp;
+        psp.open().at(byBoth);
+        psp.files.space = rb::spareBytes + (room ? 400 : 20) * MB;
+        psp.press({Key::Ok, Key::Downloads});
+        keep(psp, room ? "question-both" : "question-both-only-lists-fit");
+        if (!room) continue;
+        agree(psp);
+        keep(psp, "both-going");
+        psp.app->key(Key::Ok);
+        keep(psp, "question-stop-both");
+        psp.app->key(Key::Back);
+        psp.keys_to(allLists);
+        keep(psp, "lists-going");
+        psp.keys_to(allCovers);
+        keep(psp, "covers-next");
+    }
+    {
+        Sample psp;
+        psp.open().press(Key::ChangeView).press(Key::ChangeView);
+        psp.at(gameLists);
+        keep(psp, "saved");
+        psp.keys_to(allLists);
+        keep(psp, "lists");
+        psp.at(saveCovers).press(Key::Ok);
+        keep(psp, "covers-off");
+        psp.files.space = rb::spareBytes + 100 * MB;
+        for (const bool lists : {true, false}) {
+            const std::string name = lists ? "lists" : "covers";
+            psp.at(lists ? allLists : allCovers).press({Key::Ok, Key::Downloads});
+            keep(psp, ("question-" + name).c_str());
+            agree(psp);
+            if (!lists) {
+                keep(psp, "covers-going");
+                psp.app->hold("Battery is low. Connect the charger.");
+                psp.pass(1);
+                keep(psp, "covers-battery-low", {.battery = 12});
+                psp.app->hold("");
+            }
+            psp.site.nets[origin] = rb::Net::Offline;
+            psp.pass(2);
+            if (!lists) keep(psp, "covers-no-server");
+            psp.pass(200);
+            keep(psp, (name + "-stopped").c_str());
+            psp.keys_to(lists ? gameLists : gameCovers);
+            keep(psp, lists ? "saved-lists-stopped" : "saved-both-stopped");
+            psp.at(lists ? deleteLists : deleteCovers).press(Key::Ok);
+            keep(psp, ("question-" + name + "-delete").c_str());
+            psp.press(Key::Back);
+            psp.site.nets.clear();
+        }
+        psp.at(deleteCovers).press({Key::Ok, Key::Right, Key::Ok});
+        keep(psp, "covers-deleted");
+    }
+    {
+        Sample psp;
+        psp.start();
+        psp.open_library("Super Nintendo").to_game("Copper Kid 2").press({Key::Ok, Key::Ok});
+        psp.files.space = rb::spareBytes - 4 * MB;
+        psp.at(allCovers).press({Key::Ok, Key::Downloads});
+        keep(psp, "question-covers-no-room");
+        psp.press({Key::Right, Key::Ok}).pass(1);
+        keep(psp, "covers-after-games");
+        psp.press({Key::Back, Key::Back});
+        keep(psp, "settings-covers-left");
+        psp.press({Key::PreviousTab, Key::Select, Key::NextTab}).pass(3);
+        psp.at(gameCovers);
+        keep(psp, "saved-no-room");
+        psp.keys_to(allCovers);
+        keep(psp, "covers-no-room");
+        psp.at(allLists).press({Key::Ok, Key::Downloads, Key::Right, Key::Ok}).pass(3);
+        keep(psp, "lists-no-room");
+    }
+    // The longest numbers, while they load and after that.
+    {
+        Sample psp;
+        psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":123456}])";
+        psp.open().at(allCovers).press({Key::Ok, Key::Downloads});
+        keep(psp, "question-covers-long");
+        agree(psp);
+        keep(psp, "covers-long");
+        psp.keys_to(gameCovers);
+        keep(psp, "saved-long");
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.pass(200);
+        keep(psp, "saved-long-stopped");
+    }
+    // ---- Deleting games that are here
+    {
+        Sample psp;
+        psp.startsGames = true;
+        for (const char* name : {"Harbour Lights", "Moon Courier"}) {
+            psp.add(name, 9 * MB);
+            psp.put(std::string("ms0:/ISO/CAT_PSP/") + name + ".iso", an_iso("", 9 * MB));
+        }
+        psp.add("Desert Post: The Very Long Road Home and Back II", 6 * MB);
+        psp.put("ms0:/ISO/CAT_PSP/Desert Post: The Very Long Road Home and Back II.iso", an_iso("", 6 * MB));
+        psp.open().to_game("Moon Courier").press(Key::Ok).go_to("Delete from");
+        keep(psp, "delete-button");
+        psp.app->key(Key::Ok);
+        keep(psp, "delete-looking");
+        psp.settle();
+        keep(psp, "question-delete-game");
+        psp.press(Key::Right);
+        keep(psp, "question-delete-game-chosen");
+        psp.app->key(Key::Ok);
+        keep(psp, "delete-going");
+        psp.download();
+        keep(psp, "delete-done");
+        psp.press(Key::Back);
+        psp.to_game("Drift Garden").press(Key::Ok).go_to("Delete from").press(Key::Ok);
+        keep(psp, "delete-stays");
+        psp.press(Key::Back);
+        psp.to_game("Desert Post: The Very Long Road Home and Back II").press(Key::Ok).go_to("Delete from").press(Key::Ok);
+        keep(psp, "question-delete-long-name");
+        psp.press(Key::Right);
+        psp.put("ms0:/ISO/CAT_PSP/Desert Post: The Very Long Road Home and Back II.iso", "x");
+        psp.press(Key::Ok).download();
+        keep(psp, "question-delete-changed-since");
+    }
+    // Copies under other names, and several files.
+    {
+        Sample psp;
+        psp.startsGames = true;
+        const std::string id = " [ABCD-12345].iso", folder = "ms0:/ISO/CAT_PSP/";
+        Game& tram = psp.add("Silver Tram", 6 * MB);
+        tram.files[0].name = tram.fsName = "Silver Tram" + id;
+        psp.add("Paper Harbour", 9 * MB);
+        psp.put(folder + "Silver Tram" + id, an_iso("ABCD-12345", 6 * MB));
+        psp.put(folder + "Silver Tram translated by me.iso", an_iso("ABCD-12345", 6 * MB));
+        psp.put(folder + "Paper Harbour.iso", an_iso("", 9 * MB));
+        psp.put("ms0:/ISO/Paper Harbour.iso", an_iso("", 9 * MB));
+        psp.open().to_game("Silver Tram").press(Key::Ok).go_to("Delete from").press(Key::Ok);
+        keep(psp, "delete-stays-other-name");
+        psp.press(Key::Back);
+        psp.to_game("Paper Harbour").press(Key::Ok).go_to("Delete from").press(Key::Ok);
+        keep(psp, "question-delete-files");
+        psp.press({Key::Ok, Key::Back});
+        for (const char* name : {"Silver Tram", "Paper Harbour"}) psp.to_game(name).press(Key::Select);
+        psp.press(Key::Downloads).go_to("Delete from").press(Key::Ok);
+        keep(psp, "question-delete-files-ticked");
+        for (int i = 0; i < 20; ++i) psp.press(Key::Up);
+        keep(psp, "question-delete-files-ticked-top");
+    }
+    for (const int count : {3, 14}) {
+        Sample psp;
+        const auto name = [](int i) { return "Lantern Road Number " + std::to_string(10 + i); };
+        for (int i = 0; i < count; ++i) {
+            psp.add(name(i), 2 * MB);
+            if (i != 1) psp.put("ms0:/ISO/CAT_PSP/" + name(i) + ".iso", an_iso("", i % 5 == 2 ? 3 * MB : 2 * MB));
+        }
+        psp.open().to_game(name(0));
+        for (int i = 0; i < count; ++i) psp.press({Key::Select, Key::Down});
+        const std::string many = count > 3 ? "-many" : "";
+        const auto keep_it = [&](const std::string& shot) { keep(psp, (shot + many).c_str()); };
+        keep_it("delete-ticked");
+        psp.press(Key::Downloads).go_to("Delete from");
+        keep_it("delete-or-download");
+        psp.press(Key::Ok);
+        keep_it("question-delete-ticked");
+        for (int i = 0; i < 20; ++i) psp.press(Key::Up);
+        keep_it("question-delete-ticked-top");
+        psp.press({Key::Next, Key::Next, Key::Next, Key::Next, Key::Right});
+        psp.put("ms0:/ISO/CAT_PSP/" + name(0) + ".iso", "x");
+        psp.app->key(Key::Ok);
+        keep_it("delete-ticked-going");
+        psp.download();
+        keep_it("question-delete-ticked-end");
+        psp.press(Key::Ok);
+        keep_it("delete-ticked-done");
+    }
+    {
+        Sample psp;
+        psp.startsGames = true;
+        psp.put("ms0:/ROMs/snes/Copper Kid.zip", std::string(1 * MB, 'z'));
+        psp.start();
+        psp.open_platform("Super Nintendo");
+        psp.to_game("Copper Kid").press(Key::Ok);
+        keep(psp, "delete-zip-page");
+        psp.go_to("Delete from");
+        keep(psp, "delete-zip-button");
     }
     return shots;
 }

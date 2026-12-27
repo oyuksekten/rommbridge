@@ -36,23 +36,21 @@ Rect changed_area(const std::vector<Piece>& before, const std::vector<Piece>& no
 
 void Shell::ask_for_pictures(const rb::View& view, int64_t milliseconds) {
     std::erase_if(later_, [&](const auto& one) { return milliseconds >= one.second; });
-    for (auto& [wanted, pictures, later] : decoder_.take()) {
-        if (later) later_.emplace_back(std::move(wanted), milliseconds + memoryPause);
-        else (wanted.icon ? icons_ : covers_).put(std::move(wanted.name), std::move(pictures));
+    for (auto& [name, picture, later] : decoder_.take()) {
+        if (later) later_.emplace_back(std::move(name), milliseconds + memoryPause);
+        else icons_.put(std::move(name), {{}, std::move(picture)});
     }
-    std::vector<Wanted> wanted;
+    std::vector<std::string> wanted;
     const rb::View& page = view.under.empty() ? view : view.under.front();
     for (const rb::Tile& tile : page.tiles)
-        if (tile.iconReady && !icons_.find(tile.icon)) wanted.push_back({tile.icon, true});
+        if (tile.iconReady && !icons_.find(tile.icon) && !std::ranges::contains(later_, tile.icon, &std::pair<std::string, int64_t>::first))
+            wanted.push_back(tile.icon);
+    decoder_.want(std::move(wanted));
     const size_t at = page.kind == rb::Kind::Game ? 0 : page.cursor < 0 || page.asList ? page.cells.size() : static_cast<size_t>(page.cursor);
     const rb::Cell* cell = at < page.cells.size() ? &page.cells[at] : nullptr;
-    if (const std::string& name = cell ? cell->cover : std::string(); name != cover_) {
-        cover_ = name;
-        coverSince_ = milliseconds;
-    }
-    if (cell && cell->coverReady && !covers_.find(cover_) && milliseconds - coverSince_ >= coverPause) wanted.push_back({cover_, false});
-    std::erase_if(wanted, [&](const Wanted& one) { return std::ranges::contains(later_, one, &std::pair<Wanted, int64_t>::first); });
-    decoder_.want(std::move(wanted));
+    if (!cell || !cell->coverReady || covers_.find(cell->cover)) return;
+    // Empty when the app has let go of it since.
+    if (const std::string file = cover_(cell->cover); !file.empty()) covers_.put(cell->cover, unpack_cover(file));
 }
 
 bool Shell::draw(const rb::View& view, layout::Around around, int64_t milliseconds) {

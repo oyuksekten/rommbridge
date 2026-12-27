@@ -108,11 +108,11 @@ TEST(folders_left_empty_are_the_usual_ones_of_the_drive) {
 }
 
 TEST(eboots) {
-    const Placement result = placed("psx", {disc_id(file("Game.pbp"), "SCUS94154")});
-    CHECK(paths(result) == Names{"ms0:/PSP/GAME/CAT_PSX/SCUS94154/EBOOT.PBP"});
+    const Placement result = placed("psx", {disc_id(file("Game.pbp"), "WXYZ12344")});
+    CHECK(paths(result) == Names{"ms0:/PSP/GAME/CAT_PSX/WXYZ12344/EBOOT.PBP"});
     CHECK(result.whenReady == stick && result.files.at(0).second.check == Check::RomHash);
     CHECK(paths(placed("psp", {file("Game.PBP")})) == Names{"ms0:/PSP/GAME/A game/EBOOT.PBP"});
-    for (const char* id : {"", "SCUS9415", "SCUS-94154", "../../x", "scus94154"})
+    for (const char* id : {"", "WXYZ1234", "WXYZ-12344", "../../x", "wxyz12344"})
         CHECK(paths(placed("psx", {disc_id(file("Game.pbp"), id)})) == Names{"ms0:/PSP/GAME/CAT_PSX/A game/EBOOT.PBP"});
 }
 
@@ -129,8 +129,8 @@ TEST(a_game_name_becomes_a_folder_that_fat32_takes) {
 
 TEST(files_beside_an_eboot) {
     const Placement result = placed(
-        "psx", {disc_id(file("Game.pbp"), "SCUS94154"), file("KEYS.BIN"), file("document.dat"), file("README.txt")});
-    const std::string folder = "ms0:/PSP/GAME/CAT_PSX/SCUS94154/";
+        "psx", {disc_id(file("Game.pbp"), "WXYZ12344"), file("KEYS.BIN"), file("document.dat"), file("README.txt")});
+    const std::string folder = "ms0:/PSP/GAME/CAT_PSX/WXYZ12344/";
     CHECK(paths(result) == Names{folder + "EBOOT.PBP", folder + "KEYS.BIN", folder + "DOCUMENT.DAT"});
     CHECK(result.refused.size() == 1 && result.refused[0].first.name == "README.txt" && result.refused[0].second == badType);
     // Without an EBOOT they are nothing.
@@ -143,11 +143,11 @@ TEST(files_beside_an_eboot) {
 
 TEST(each_eboot_has_a_folder_of_its_own) {
     const Placement ids = placed(
-        "psx", {disc_id(file("one.pbp", "1"), "SCUS94154"), disc_id(file("two.pbp", "2"), "SCUS94155"),
+        "psx", {disc_id(file("one.pbp", "1"), "WXYZ12344"), disc_id(file("two.pbp", "2"), "WXYZ12345"),
                 file("KEYS.BIN", "2"), file("KEYS.BIN", "1")});
     const std::string base = "ms0:/PSP/GAME/CAT_PSX/";
-    CHECK(paths(ids) == Names{base + "SCUS94154/EBOOT.PBP", base + "SCUS94155/EBOOT.PBP", base + "SCUS94155/KEYS.BIN",
-                              base + "SCUS94154/KEYS.BIN"});
+    CHECK(paths(ids) == Names{base + "WXYZ12344/EBOOT.PBP", base + "WXYZ12345/EBOOT.PBP", base + "WXYZ12345/KEYS.BIN",
+                              base + "WXYZ12344/KEYS.BIN"});
     CHECK(paths(placed("psx", {file("one.pbp"), file("two.pbp")})) ==
           Names{base + "A game/EBOOT.PBP", base + "A game (2)/EBOOT.PBP"});
     // With several EBOOTs and none beside it, nobody knows whose it is.
@@ -194,7 +194,7 @@ TEST(a_game_name_never_takes_the_folder_of_a_program) {
     for (const auto& [name, safe] : changed) CHECK(folder(name) == base + safe + " (2)/EBOOT.PBP");
     for (const char* name : {"Arkade", "Parkour", "Dark Alpha", "Updated", "Catalog", "RetroArch 2"})
         CHECK(folder(name) == base + name + "/EBOOT.PBP");
-    CHECK(folder("ARK", "SCUS94154") == base + "SCUS94154/EBOOT.PBP");
+    CHECK(folder("ARK", "WXYZ12344") == base + "WXYZ12344/EBOOT.PBP");
     // A second disc of such a game counts on.
     CHECK(paths(rb::place({1, "ARK", "psx", "", {in(1, "a.pbp"), in(2, "b.pbp")}}, usual)) ==
           Names{base + "A_RK (2)/EBOOT.PBP", base + "A_RK (3)/EBOOT.PBP"});
@@ -226,7 +226,8 @@ TEST(retro_games) {
         std::string why;
         CHECK(rb::supported(slug, why) && why.empty());
     }
-    CHECK(placed("gba", {file("Game.gba")}).whenReady == retroArch);
+    for (const char* slug : {"gb", "gbc", "gba"}) CHECK(placed(slug, {file(std::string("Game.") + slug)}).whenReady == "Open it in GBAdhoc.");
+    CHECK(placed("nes", {file("Game.nes")}).whenReady == retroArch);
     CHECK(placed("snes", {file("Game.sfc")}).whenReady == retroArch + " " + slow);
     CHECK(placed("sfam", {file("Game.zip")}).whenReady == retroArch + " " + slow);
     CHECK(rb::is_unpacked(only("gba", file("Game.zip"))));
@@ -275,6 +276,7 @@ TEST(files_too_large_for_the_stick) {
     RomFile zip = file("Game.zip");
     zip.size = 4ull << 30;
     CHECK(refusal("gba", zip) == tooLarge);
+    CHECK(placed("gba", {zip}, rb::Folders{{}, "ef0:"}).refused.at(0).second == "The System Storage can't hold files of 4 GB or more.");
 }
 
 TEST(consoles_that_a_psp_has_nothing_for) {

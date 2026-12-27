@@ -41,9 +41,9 @@ From the same repository, commit `98a96612`:
 
 | Here | There | Changed |
 | --- | --- | --- |
-| `ps3/source/startup_mark.hpp`, `startup_mark.cpp` | `common/include/ps/startup_mark.hpp`, `common/source/startup_mark.cpp` | rewritten: only the timing, the colours and the light are SaveBridge's; the mark is that of `shared/logo.svg` |
-| `ps3/source/logo_player.hpp`, `tests/logo_player_test.cpp` | `ps3/include/ps3/logo_player.hpp`, `tests/ps3_logo_player_test.cpp` | a late flip ends it, it takes the console's events, and quitting works while the start hangs |
-| `ps3/source/fade.hpp`, `tests/fade_test.cpp` | `ps3/include/ps3/picture.hpp`, `fade_in` in `ps3/source/cellos/main.cpp`, `tests/ps3_picture_test.cpp` | only the fade, as a class of its own |
+| `core/include/rb/startup_mark.hpp`, `core/source/startup_mark.cpp` | `common/include/ps/startup_mark.hpp`, `common/source/startup_mark.cpp` | rewritten: only the timing, the colours and the light are SaveBridge's; the mark is that of `shared/logo.svg` |
+| `core/include/rb/logo_player.hpp`, `tests/logo_player_test.cpp` | `ps3/include/ps3/logo_player.hpp`, `tests/ps3_logo_player_test.cpp` | a late flip ends it, it takes the console's events, and quitting works while the start hangs; it can leave the whole mark still, as on the PSP |
+| `core/include/rb/fade.hpp`, `tests/fade_test.cpp` | `ps3/include/ps3/picture.hpp`, `fade_in` in `ps3/source/cellos/main.cpp`, `tests/ps3_picture_test.cpp` | only the fade, as a class of its own |
 
 ### For the PSP
 
@@ -51,12 +51,17 @@ From the branch `save-sharing`, commit `2ba2eb9c889847779481b6d4aa1b0df630e652c5
 
 | Here | There | Changed |
 | --- | --- | --- |
-| `shared/psp/include/psp/net.hpp`, `net_plan.hpp`, `dns.hpp`, `dns_message.hpp`, `clock.hpp` | `psp/include/psp/` | no |
+| `shared/psp/include/psp/net.hpp`, `net_plan.hpp`, `dns.hpp`, `dns_message.hpp`, `clock.hpp` | `psp/include/psp/` | a comment and `dns_name_missing` in `dns.hpp`, `dns_name_state` in `dns_message.hpp` |
 | `shared/psp/source/net.cpp` | `psp/source/pspos/net.cpp` | the network's memory is 256 KB, not 128 |
-| `shared/psp/source/dns.cpp`, `clock.cpp`, `entropy.cpp` | `psp/source/pspos/` | no |
-| `shared/psp/source/net_plan.cpp`, `dns_message.cpp` | `psp/source/` | no |
-| `shared/psp/source/ark_stubs.S` | `psp/plugin/ark_stubs.S` | no |
+| `shared/psp/source/dns.cpp` | `psp/source/pspos/dns.cpp` | each thread has its own answer, and a lookup has a time limit for all servers together and keeps whether the name is missing; `dns_threads.hpp` beside `dns.hpp` is new |
+| `shared/psp/source/clock.cpp` | `psp/source/pspos/clock.cpp` | no |
+| `shared/psp/source/entropy.cpp` | `psp/source/pspos/entropy.cpp` | `getentropy` fails when the firmware gives no random numbers; it declares the two calls that it uses itself, for the PC's test; `sctrlKernelRand` comes from the SDK's `libpspsystemctrl_user`, not from an `ark_stubs.S` |
+| `shared/psp/source/net_plan.cpp` | `psp/source/` | no |
+| `shared/psp/source/dns_message.cpp` | `psp/source/` | `dns_name_state` |
 | `licenses/pspsdk.txt` | same path | no |
+| `psp/app.mk` | same path | rewritten: other sources, no SDL, warnings are errors |
+| `psp/source/net_psp.cpp` | `psp/source/pspos/net.cpp` | new; only the order of the network's start and its numbers follow the original |
+| `psp/assets/ICON0.PNG` | none | `ps3/pkgfiles/ICON0.PNG`, made smaller |
 
 ## SaveBridge for Switch
 
@@ -68,11 +73,20 @@ SaveBridge's repository for Switch, branch `open-source`, commit `a301819cba051c
 | `shared/ui/sbui/theme.hpp`, `nav.hpp`, `nav.cpp` | `app/include/sbui/`, `app/source/sbui/` | no |
 | `shared/ui/sbui/qr.hpp`, `qr.cpp` | `app/include/sbui/`, `app/source/sbui/` | takes the size of the whole code |
 
+## Made here
+
+| Here | From | Copied code |
+| --- | --- | --- |
+| `psp/assets/PIC1.PNG` | our own drawing, `tools/psp_menu/back.py` | none |
+| `psp/assets/ICON1.PMF` | the app's own mark, drawn by `core/source/startup_mark.cpp` (above); encoded with ffmpeg's x264; put into the PSP's format by our own muxer, `tools/psp_menu/pmf.py` | none; the format is from public descriptions: ISO 13818-1, `docs/VIDEO.md` of github.com/ItsNoHax/pspbuild, MultimediaWiki, YAPSPD |
+
 ## Other sources
 
 | Here | From | Changed |
 | --- | --- | --- |
 | `shared/stb/stb_image.h` (2.30), `licenses/stb.txt` | github.com/nothings/stb, commit `4e9b368bfc071e97206ea5c6adba68dd0cbf8897` | no |
+| `shared/stb/stb_image_write.h` (1.16), only for the PSP | the PSP build image `sb-psp:2026.11`, SHA-256 `cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05` | `STBIW_JPG_HALVES_COLOUR`, so that a JPEG below quality 91 can keep its colours whole |
 | `ps3/assets/roots.pem` | Mozilla's root certificates as `certifi/cacert.pem` in github.com/certifi/python-certifi 2026.11.20, commit `bf6a4859116b0cba96673893e394298bbe529b1f`, SHA-256 `bb92c6ac31c92f4f553bffd6bf093db02c858c23e111b0b4df9bafa3fdbe00d1` | no |
+| `licenses/LGPL-2.1.txt` | `COPYING.LIB` of pthread-embedded, from the PSP build image | no |
 | `licenses/newlib.txt` | `COPYING.NEWLIB` of newlib 1.20.0, from the build image | no |
 | `licenses/MPL-2.0.txt` | mozilla.org/media/MPL/2.0/index.txt | no |

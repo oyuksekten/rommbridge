@@ -22,6 +22,7 @@ enum class State { Waiting, Downloading, Checking, Unpacking, Ready, Paused, Nee
 // Texts in Item::reason that the app does something with, such as adding advice.
 inline constexpr char badCertificate[] = "Check the " RB_DEVICE "'s date and time, then the server's certificate";
 inline constexpr char notEnoughSpace[] = "Not enough space";
+// On a PSP Go only the stick can be taken out.
 inline constexpr char driveAway[] = "The " RB_STORAGE " isn't there";
 struct Item {
     std::string id;  // see item_id
@@ -38,6 +39,9 @@ struct Item {
     int file = -1;         // the one in place.files that is downloaded or checked now; -1 when none is
     uint64_t checked = 0;  // bytes of it that were read back; while Unpacking, how much of unpackWork is done
     uint64_t unpackWork = 0;
+    // What a .part file has after the bytes that count as done. They are written over, so for them no more space is needed. Only
+    // without canShorten.
+    uint64_t oldBytes = 0;
     int silent = 0;        // seconds that the server has sent nothing, without the time that the PS3's drive took
 };
 // The game's id in RomM as text. A download of only a game's licence has "-licence" after it, so it stands in the queue
@@ -56,6 +60,13 @@ struct Finished {
     std::string name;               // the one that it has on the drive
     std::string id, cover, origin;  // as in its Item
     auto operator<=>(const Finished&) const = default;
+};
+// The same with its size, for what belongs to a game.
+struct PlacedFile {
+    int rom = 0;
+    std::string origin = {}, path = {};
+    uint64_t bytes = 0;
+    bool operator==(const PlacedFile&) const = default;
 };
 // Running also covers the wait after a game that the server didn't send although it answers. WaitingForNetwork also covers
 // a server that is busy or whose certificate is refused.
@@ -110,7 +121,7 @@ private:
 struct Unpacking {
     // Asked when a game has been unpacked: whether its zip is to stay, under its own name in its own folder. Without it, no.
     std::function<bool()> keepZips = {};
-    // Gets a short text for the log, without anything of the player's.
+    // Gets a short text for the log, without anything of the player's. On a PSP also where each request for a file starts.
     std::function<void(const char* what, long long value)> log = {};
 };
 
@@ -156,6 +167,18 @@ public:
     void add(std::vector<Item>, std::vector<Deletion>);
     // The games that are still ticked, in their order, as far as they aren't being deleted.
     std::vector<Deletion> deletions() const;
+
+    // With canDeleteGames: deletes these games, one after the other, also while a download goes on. The player has confirmed it.
+    // Each is looked at again right before: all of its parts have to be the same still, and neither of an unfinished download nor
+    // ticked. A finished download of it leaves the list. One that fails doesn't stop the others.
+    // They aren't in the record until their turn, so after a restart only one that was begun is deleted, or its rest. When the drive
+    // is out or the queue can't be saved, those that are left stay.
+    void delete_games(std::vector<GameToDelete>);
+    // What became of them, each one once.
+    std::vector<DeletedGame> take_deleted();
+    // The files of the finished downloads in the list, but for those that another one has replaced since.
+    std::vector<PlacedFile> placed() const;
+
     void pause(std::string_view id);
     // Until resume_all, nothing starts and unfinished items are shown as Paused. Items paused singly stay paused after it.
     void pause_all();

@@ -151,7 +151,9 @@ TEST(sleeps_once_and_only_after_two_quiet_minutes) {
 
 TEST(a_button_stops_only_the_psps_own_sleep) {
     Power power;
-    PowerState state = {.now = quietTime, .battery = 80, .online = true, .shouldSleep = true};
+    PowerState state = {.battery = 80, .online = true, .shouldSleep = true};
+    power.decide(state);
+    state.now = quietTime;
     CHECK(power.decide(state).hold == sleeping);
     state.shouldSleep = false;
     state.now = state.lastButton = quietTime + 100;
@@ -172,7 +174,9 @@ TEST(a_button_stops_only_the_psps_own_sleep) {
 
 TEST(a_battery_warning_at_the_end_is_no_new_end) {
     Power power;
-    PowerState state = {.now = quietTime, .battery = 80, .online = true, .holding = true, .shouldSleep = true};
+    PowerState state = {.battery = 80, .online = true, .holding = true, .shouldSleep = true};
+    power.decide(state);
+    state.now = quietTime;
     power.decide(state);
     CHECK(power.decide(state).sleep);
     state.woke = true;
@@ -298,6 +302,110 @@ TEST(joins_as_long_as_somebody_is_there_or_on_the_charger) {
     CHECK(sleeps(power, state, state.now + 20 * longestJoining) == 0 && power.decide(state).join);
     state.charger = false;
     CHECK(sleeps(power, state, state.now + 1000) == 1);
+}
+
+// Main's clock can count from the PSP's start.
+TEST(the_quiet_time_starts_with_the_app) {
+    Power power;
+    constexpr int64_t start = 90'000'000;
+    PowerState state = {.now = start, .battery = 80, .online = true, .holding = true, .shouldSleep = true};
+    CHECK(sleeps(power, state, start + quietTime) == 0);
+    CHECK(sleeps(power, state, start + quietTime + 1000) == 1);
+}
+
+namespace {
+
+// Woken where there is no Wi-Fi, until it gives up. The queue hasn't stopped yet.
+PowerState about_to_sleep_without_wifi(Power& power) {
+    PowerState state = working();
+    sleep_and_wake(power, state);
+    CHECK(sleeps(power, state, state.now + longestJoining) == 0);
+    CHECK(power.decide(state).hold == sleeping);
+    state.now += 100;
+    return state;
+}
+
+}  // namespace
+
+TEST(wifi_in_the_last_moment_ends_the_sleep_for_want_of_it) {
+    Power power;
+    PowerState state = about_to_sleep_without_wifi(power);
+    state.online = state.holding = true;
+    CHECK(power.decide(state) == (PowerDecision{.networkBack = true, .stayAwake = true}));
+    CHECK(sleeps(power, state, state.now + longestJoining) == 0);
+}
+
+TEST(the_charger_in_the_last_moment_ends_the_sleep_for_want_of_wifi) {
+    Power power;
+    PowerState state = about_to_sleep_without_wifi(power);
+    state.charger = state.holding = true;
+    CHECK(power.decide(state) == (PowerDecision{.hold = joining, .join = true, .stayAwake = true}));
+    CHECK(sleeps(power, state, state.now + 2 * longestJoining) == 0);
+}
+
+TEST(neither_ends_a_sleep_by_the_switch) {
+    for (const bool charger : {false, true}) {
+        Power power;
+        PowerState state = about_to_sleep_without_wifi(power);
+        state.switched = true;
+        power.decide(state);
+        state.switched = false;
+        state.charger = charger;
+        state.online = !charger;
+        CHECK(power.decide(state).hold == sleeping);
+        state.holding = true;
+        CHECK(power.decide(state).sleep);
+    }
+}
+
+TEST(the_charger_does_not_end_the_sleep_after_the_last_game) {
+    Power power;
+    PowerState state = {.battery = 80, .online = true, .shouldSleep = true};
+    power.decide(state);
+    state.now = quietTime;
+    CHECK(power.decide(state).hold == sleeping);
+    state.charger = state.holding = true;
+    CHECK(power.decide(state).sleep);
+}
+
+// Also with nothing to do, and when Settings says that it stays on.
+TEST(sleeps_when_wifi_is_gone_for_long_without_having_slept) {
+    for (const bool works : {true, false}) {
+        Power power;
+        PowerState state = working();
+        state.working = works;
+        CHECK(sleeps(power, state, 1'000'000) == 0);
+        state.online = false;
+        state.holding = true;
+        CHECK(sleeps(power, state, 1'000'000 + longestJoining) == 0);
+        CHECK(sleeps(power, state, 1'000'000 + longestJoining + 1000) == 1);
+    }
+    // Not when it comes back, on the charger or with somebody there.
+    for (int why = 0; why < 3; ++why) {
+        Power power;
+        PowerState state = working();
+        state.holding = true;
+        for (; state.now < 5 * longestJoining; state.now += 100) {
+            state.online = why == 0 && state.now % 300'000 == 0;
+            state.charger = why == 1;
+            if (why == 2 && state.now % 60'000 == 0) state.lastButton = state.now;
+            CHECK(!power.decide(state).sleep);
+        }
+    }
+}
+
+TEST(wifi_or_a_button_ends_that_sleep_too) {
+    for (const bool button : {false, true}) {
+        Power power;
+        PowerState state = working();
+        state.online = false;
+        CHECK(sleeps(power, state, longestJoining) == 0 && power.decide(state).hold == sleeping);
+        state.now += 100;
+        if (button) state.lastButton = state.now;
+        else state.online = true;
+        CHECK(power.decide(state) == PowerDecision{.stayAwake = true});  // main says that the network is back
+        CHECK(sleeps(power, state, 2 * longestJoining) == 0);
+    }
 }
 
 // All of it with the real App, whose should_sleep is false while it is held.

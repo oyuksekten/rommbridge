@@ -22,7 +22,8 @@ std::string time_of(Psp& psp, const std::string& game) {
     return psp.view().cells.at(static_cast<size_t>(psp.view().cursor)).time;
 }
 void choose_option(Psp& psp, const std::string& game, const std::string& option) {
-    psp.go_to(game).press(Key::Ok).go_to(option).press(Key::Ok);
+    psp.go_to(game);
+    psp.press(label(psp.view(), Key::Ok) == "Options" ? Key::Ok : Key::Select).go_to(option).press(Key::Ok);
 }
 
 }  // namespace
@@ -160,13 +161,19 @@ TEST(every_key_that_does_something_is_named) {
         {"a library", [](Psp& psp) { psp.open_library(); }},
         {"a library with a selection", [](Psp& psp) { psp.open_library().select({"Beta"}); }},
         {"a search", [](Psp& psp) { psp.open_library().press(Key::Search).type("a"); }},
-        {"the order", [](Psp& psp) { psp.open_library().press(Key::Sort); }},
+        {"the order", [](Psp& psp) { psp.press(Key::Search).type("a").press(Key::Sort); }},
+        {"sort and filter", [](Psp& psp) { psp.open_library().press(Key::Sort); }},
+        {"sort and filter with a change", [](Psp& psp) { psp.open_library().press({Key::Sort, Key::Down, Key::Ok}); }},
+        {"the order of a console", [](Psp& psp) { psp.open_library().press({Key::Sort, Key::Ok}); }},
+        {"no match", [](Psp& psp) { psp.open_library().press(Key::Sort).go_to("Only favourites").press({Key::Ok, Key::Back}); }},
         {"a game", [](Psp& psp) { psp.open_library().press(Key::Ok); }},
         {"a game that is here", [](Psp& psp) { psp.open_library().to_game("Mine").press(Key::Ok); }},
         {"no downloads", [](Psp& psp) { psp.to_tab("Downloads"); }},
         {"downloads", [](Psp& psp) { psp.download_one("Alpha"); }},
         {"a finished one", [](Psp& psp) { psp.download_one("Alpha").download(); }},
         {"options", [](Psp& psp) { psp.download_one("Alpha").press(Key::Ok); }},
+        {"the page of a finished one", [](Psp& psp) { psp.download_one("Alpha").download().press(Key::Ok); }},
+        {"the page of a waiting one", [](Psp& psp) { psp.download_one("Alpha").press(Key::Ok).go_to("Game page").press(Key::Ok); }},
         {"the summary", [](Psp& psp) { psp.open_library().select({"Alpha", "Beta"}).press(Key::Downloads); }},
         {"room", [](Psp& psp) { psp.download_one("Large"); }},
         {"the question", [](Psp& psp) { psp.download_one("Large").press({Key::Ok, Key::Downloads}); }},

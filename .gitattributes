@@ -2,4 +2,5 @@
 * text=auto eol=lf
 *.png binary
 *.PNG binary
+*.PMF binary
 *.ttf binary

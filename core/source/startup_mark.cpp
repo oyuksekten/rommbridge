@@ -1,4 +1,4 @@
-#include "startup_mark.hpp"
+#include "rb/startup_mark.hpp"
 
 #include <algorithm>
 #include <array>
@@ -19,7 +19,12 @@ constexpr float lineHalf = 1.0f, frameHalf = 0.8f;                       // half
 constexpr float frameSide = 13.0f, frameCorner = 7.0f;                   // half the side
 constexpr float glowDeviation = 1.2f, glowStrength = 0.5f;
 
-constexpr uint32_t groundColour = 0x11151B, markColour = 0x7FE3D4, lightColour = 0xE6FFFA;
+#ifdef RB_PSP
+constexpr uint32_t screen_colour(uint32_t colour) { return (colour & 255) << 16 | (colour & 0xFF00) | colour >> 16; }
+#else
+constexpr uint32_t screen_colour(uint32_t colour) { return colour; }
+#endif
+constexpr uint32_t groundColour = screen_colour(0x11151B), markColour = screen_colour(0x7FE3D4), lightColour = screen_colour(0xE6FFFA);
 constexpr float lightGlow = 2.0f, lightGlowStrength = 0.45f;  // around the bridge's stroke
 
 // When each part is drawn, in seconds.

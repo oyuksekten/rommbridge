@@ -110,25 +110,36 @@ struct DeafServer {
     }
 };
 
-// Stops the fetch a moment after `bodyBytes` have arrived, and checks that no others did.
-bool stops_quickly(Fetch request, size_t bodyBytes = 0) {
-    std::atomic<bool> stop = false;
+// Stops the fetch a moment after `bodyBytes` have arrived, and checks that no others did. from: that moment begins only in this
+// step. An https request first reads the certificates' file, and a busy disk can take seconds for that.
+bool stops_quickly(Fetch request, size_t bodyBytes = 0, rb::Step from = rb::Step::None) {
+    constexpr int longestWait = 10'000;  // milliseconds for the step
+    rb::Activity activity;
+    std::atomic<bool> stop = false, over = false;
+    bool begun = false;
     std::atomic<size_t> arrived = 0;
     request.stop = &stop;
     Clock::time_point asked;
     std::thread other([&] {
         for (int i = 0; i < 500 && arrived < bodyBytes; ++i) std::this_thread::sleep_for(10ms);
-        std::this_thread::sleep_for(200ms);
+        for (int i = 0; i < longestWait && !over && activity.now().step < from; ++i) std::this_thread::sleep_for(1ms);
+        begun = activity.now().step >= from;
+        if (begun) std::this_thread::sleep_for(200ms);
         asked = Clock::now();
         stop = true;
     });
-    const FetchEnd end = rb::curl_http(certificate("tls_good"))->fetch(request, [&](const char*, size_t size) {
+    const FetchEnd end = rb::curl_http(certificate("tls_good"), nullptr, &activity)->fetch(request, [&](const char*, size_t size) {
         arrived += size;
         return true;
     });
     const auto ended = Clock::now();
     const bool endedBeforeStop = !stop;
+    over = true;
     other.join();
+    if (!begun) {
+        std::printf("  the request %s step %d\n", endedBeforeStop ? "ended before" : "took more than 10 s to come to", static_cast<int>(from));
+        return false;
+    }
     return end == FetchEnd::Stopped && !endedBeforeStop && ended - asked < 1s && arrived == bodyBytes;
 }
 
@@ -408,6 +419,24 @@ TEST(proxy_settings_are_ignored) {
     CHECK(has(requests("/file/10/direct"), "GET /file/10/direct\n"));
 }
 
+// A name that can't be looked up, without asking the network.
+TEST(a_missing_name_is_told_apart) {
+    const std::string name = std::string(64, 'a') + ".example";
+    std::vector<std::string> asked;
+    bool missing = true;
+    const auto http = rb::curl_http("", nullptr, nullptr, [&](const std::string& one) { return asked.push_back(one), missing; });
+    rb::Reply reply;
+    CHECK(http->send({"GET", "http://" + name + ":8080/x", "", ""}, reply) == Net::Offline && reply.nameMissing);
+    missing = false;
+    CHECK(http->send({"GET", "http://" + name + "/", "", ""}, reply) == Net::Offline && !reply.nameMissing);
+    CHECK((asked == std::vector<std::string>{name, name}));
+    // Another reason, and an answer.
+    missing = true;
+    CHECK(http->send({"GET", "http://127.0.0.1:1/", "", ""}, reply) == Net::Offline && !reply.nameMissing);
+    CHECK(http->send({"GET", at("/file/10/named"), "", ""}, reply) == Net::Ok && !reply.nameMissing && asked.size() == 2);
+    CHECK(rb::curl_http("")->send({"GET", "http://" + name + "/", "", ""}, reply) == Net::Offline && !reply.nameMissing);
+}
+
 TEST(stop_flag) { CHECK(stops_quickly(file(at("/silent/file/10/a"), 10))); }
 TEST(stop_flag_mid_body) { CHECK(stops_quickly(file(at("/stall/400/file/1000/a"), 1000), 400)); }
 
@@ -421,7 +450,7 @@ TEST(stop_flag_while_connecting) {
 
 TEST(stop_flag_during_tls_handshake) {
     DeafServer server(8);
-    CHECK(stops_quickly(file("https://" + server.host() + "/", 10)));
+    CHECK(stops_quickly(file("https://" + server.host() + "/", 10), 0, rb::Step::Handshake));
 }
 
 // Every way in which a server can go silent, with the step in which the request then is. PS3 once hung in some of them.
@@ -530,6 +559,31 @@ TEST(activity_of_requests_that_work) {
     CHECK(http->send({"GET", url, "", ""}, reply) == Net::Offline);
     CHECK(activity.ended().number == 5 && activity.ended().step == rb::Step::Connect && activity.ended().code == 7);
     CHECK(activity.socketError == rb::Activity::unknown);  // only the PS3 has a setting to tell about
+}
+
+// A router forgets a connection that nothing uses, and tells nobody: a request on it gets no answer until its time is up.
+TEST(a_connection_that_rested_too_long_is_not_used_again) {
+    const auto http = rb::curl_http("", nullptr, nullptr, nullptr, 500ms);
+    for (const char* method : {"GET", "POST"}) {
+        const std::string path = std::string("/rested/500/connection/") + method;
+        const auto ask = [&] {
+            rb::Reply reply;
+            const auto start = Clock::now();
+            const Net net = http->send({method, at(path), "{}", "", 100, [&] { return Clock::now() - start < 2s; }}, reply);
+            return net == Net::Ok ? reply.body : "no answer";
+        };
+        const std::string first = ask(), second = ask();
+        CHECK(first != "no answer" && second == first);
+        std::this_thread::sleep_for(800ms);
+        const std::string third = ask();
+        CHECK(third != "no answer" && third != first);
+        CHECK(ask() == third);
+        const std::string got = requests(path);
+        size_t times = 0;
+        for (size_t place = 0; (place = got.find(std::string(method) + " /", place)) != got.npos; ++place) ++times;
+        CHECK(times == 4);  // none was sent again
+        std::this_thread::sleep_for(800ms);
+    }
 }
 
 TEST(stop_flag_before_start) {

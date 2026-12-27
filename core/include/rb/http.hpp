@@ -2,6 +2,7 @@
 #include "rb/url.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -21,6 +22,7 @@ struct Request {
 struct Reply {
     long status = 0;
     std::string body;
+    bool nameMissing = false;  // with Offline: the network said clearly that no server has this name. PSP only, see curl_http
 };
 enum class Net { Ok, Offline, BadCertificate, Stopped, TooLarge, Redirected, NoMemory };
 
@@ -101,6 +103,13 @@ public:
 };
 // While stop is set, send ends as Stopped within 0.1 seconds, but on PS3 not during a DNS lookup. fetch has its own.
 // activity: optional, and only for this Http.
-std::unique_ptr<Http> curl_http(std::string caFile, const std::atomic<bool>* stop = nullptr, Activity* activity = nullptr);
+// nameMissing: optional. Whether this thread's last lookup of the name got the clear answer that it doesn't exist: curl has only
+// one error for that and for a network that doesn't answer.
+// longestRest: when this Http had no request for longer, none of its connections is used again. A router or a server may have
+// dropped them without a word, and then a request gets no answer until its time is up. The consoles' curl, 7.64.1, has no such limit
+// of its own. It isn't counted for each connection: requests to one server also keep a rested connection to another one.
+std::unique_ptr<Http> curl_http(std::string caFile, const std::atomic<bool>* stop = nullptr, Activity* activity = nullptr,
+                                std::function<bool(const std::string& name)> nameMissing = nullptr,
+                                std::chrono::milliseconds longestRest = std::chrono::seconds(60));
 
 }  // namespace rb

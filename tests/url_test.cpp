@@ -58,4 +58,13 @@ TEST(file_addresses) {
     CHECK(rb::file_address(origin, 11, 101, "../../x?y") == origin + "/api/roms/11/content/..%2F..%2Fx%3Fy?file_ids=101");
 }
 
+TEST(names_that_only_a_home_network_may_know) {
+    for (const char* origin : {"https://nas:443", "http://nas.:80", "https://romm.local:443", "https://romm.lan:8443", "https://a.b.home:443",
+                               "https://romm.internal:443", "https://romm.home.arpa:443", "https://romm.lan.:443"})
+        CHECK(rb::may_be_a_home_name(origin));
+    for (const char* origin : {"https://romm.example.com:443", "https://lan.example.com:443", "https://mylan.com:443", "https://home.arpa.example:443",
+                               "https://romm.arpa:443", "https://notlocal.org:443", ""})
+        CHECK(!rb::may_be_a_home_name(origin));
+}
+
 TEST_MAIN

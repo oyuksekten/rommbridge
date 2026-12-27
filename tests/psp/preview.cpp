@@ -31,11 +31,12 @@ int main(int count, char** values) {
 
     std::vector<Pixel> screen(screenLine * screenHeight), label(screenLine * screenHeight);
     const Shot* shot = nullptr;
-    Decoder decoder([&](const Wanted& wanted) {
-        const auto found = shot->files.find(wanted.name);
+    const auto file = [&](const std::string& name) {
+        const auto found = shot->files.find(name);
         return found == shot->files.end() ? "" : found->second;
-    });
-    Shell shell(screen.data(), decoder);
+    };
+    Decoder decoder(file);
+    Shell shell(screen.data(), decoder, file);
     Fonts fonts;
     if (!shell.start(file_text("shared/fonts/IBMPlexSans-Regular.ttf"), file_text("shared/fonts/IBMPlexSans-SemiBold.ttf")) ||
         !fonts.start(file_text("shared/fonts/IBMPlexSans-Regular.ttf"), file_text("shared/fonts/IBMPlexSans-SemiBold.ttf")))
@@ -52,7 +53,7 @@ int main(int count, char** values) {
         clock += 1200 - clock % 1200 + 800;  // three dots
         shell.draw(shot->view, shot->around, clock);
         for (int round = 0; round < 2; ++round) {
-            do shell.draw(shot->view, shot->around, clock + coverPause);
+            do shell.draw(shot->view, shot->around, clock);
             while (decoder.work());
         }
         const std::string number = (i < 9 ? "0" : "") + std::to_string(i + 1);

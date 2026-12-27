@@ -43,6 +43,7 @@ struct Around {
     bool charger = false;  // it is plugged in
     bool circleIsOk = false;
     std::string notice = {};  // something the shell itself has to say, in place of the line at the bottom
+    bool covered = false;     // the PSP's keyboard or Wi-Fi window is open. They let the page through, so only its ground is drawn
     int dots = 3;             // from 1 to 3, after the message of a page that waits
 };
 // The decoded pictures; null or empty when there is none.

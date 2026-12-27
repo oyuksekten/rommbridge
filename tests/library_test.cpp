@@ -1,7 +1,9 @@
 #include "../core/source/library.hpp"
 #include "check.hpp"
+#include "short_memory.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <set>
 
 using rb::Game;
@@ -497,6 +499,15 @@ TEST(list_changed_and_became_smaller) {
     CHECK(list.total() == 5 && is(list, 4, 0));
 }
 
+TEST(pictures_around_the_cursor) {
+    GameList list = rows_of(1000, true);
+    CHECK((list.pictures_around(3, 2) == std::vector{0, 1, 2, 3}));
+    list.move(Move::Down);
+    list.move(Move::Down);
+    CHECK((list.pictures_around(3, 1) == std::vector{2, 3, 4, 5, 1}));
+    list.move(Move::Up);
+    CHECK((list.pictures_around(3, 2) == std::vector{1, 0, 2, 3}));  // the other way now
+}
 TEST(list_pictures) {
     GameList list = rows_of(1000, true);
     list.jump(true);
@@ -600,6 +611,170 @@ TEST(another_shape_before_the_first_part) {
     list.shape(rb::coverShape);
     list.jump(true);
     CHECK(is(list, 12, 10));
+}
+
+// ---- With the order of the whole list
+
+namespace {
+
+std::vector<int> numbers(int from, int to) {
+    std::vector<int> all;
+    for (int i = from; i < to; ++i) all.push_back(i);
+    return all;
+}
+Game a_game(int id) {
+    Game game{};
+    game.rom.id = id;
+    return game;
+}
+GameList ordered(std::vector<int> ids, rb::GameShape shape = rb::listShape) {
+    GameList list;
+    list.shape(shape);
+    list.order({std::move(ids)});
+    return list;
+}
+// Gives all that is looked for in the copy, which has these, and marks the others.
+int from_copy(GameList& list, const std::function<bool(int id)>& has, bool old = false) {
+    int parts = 0;
+    while (const auto wanted = list.wanted_from_copy()) {
+        if (++parts > 9) break;
+        std::vector<std::optional<Game>> games;
+        GameList::Marks ask;
+        for (size_t i = 0; i < wanted->ids.size(); ++i) {
+            games.emplace_back();
+            if (has(wanted->ids[i])) games.back() = a_game(wanted->ids[i]);
+            ask[i] = old || !games.back();
+        }
+        list.put(*wanted, std::move(games), ask);
+    }
+    return parts;
+}
+bool all_here(int) { return true; }
+int id_at(const GameList& list, int place) { return list.at(place) ? list.at(place)->rom.id : 0; }
+
+}  // namespace
+
+TEST(an_order_is_the_list) {
+    GameList list = ordered(numbers(1, 101));
+    CHECK(list.total() == 100 && list.ordered() && !list.loaded(0) && !list.wanted_from_server());
+    CHECK(list.wanted_from_copy()->first == 0 && list.wanted_from_copy()->ids == numbers(1, 26));
+    CHECK(from_copy(list, all_here) == 2 && id_at(list, 0) == 1 && id_at(list, 49) == 50 && !list.wanted_from_server());
+    CHECK(ordered({}).total() == 0 && !ordered({}).wanted_from_copy());
+    // The last part is a short one.
+    GameList end = ordered(numbers(1, 28));
+    end.page(true);
+    from_copy(end, all_here);
+    CHECK(id_at(end, 26) == 27 && !end.at(27));
+}
+
+TEST(what_the_copy_does_not_have) {
+    GameList list = ordered(numbers(1, 101));
+    from_copy(list, [](int id) { return id != 3 && id != 30; });
+    CHECK(id_at(list, 0) == 1 && !list.loaded(2) && !list.at(2));
+    auto wanted = list.wanted_from_server();
+    CHECK(wanted && wanted->ids == std::vector{3});
+    // Its order in the list doesn't matter, and the server can have lost it.
+    list.put(*wanted, {a_game(3)}, {});
+    CHECK(id_at(list, 2) == 3 && id_at(list, 1) == 2);
+    wanted = list.wanted_from_server();
+    CHECK(wanted && wanted->first == 25 && wanted->ids == std::vector{30});
+    list.put(*wanted, {std::nullopt}, {});
+    CHECK(list.loaded(29) && !list.at(29) && !list.wanted_from_server() && !list.wanted_from_copy());
+}
+
+TEST(perhaps_old_ones_are_shown_and_asked_for) {
+    GameList list = ordered(numbers(1, 26));
+    from_copy(list, [](int id) { return id != 3; }, true);
+    CHECK(id_at(list, 0) == 1 && list.wanted_from_server()->ids == numbers(1, 26));
+    list.forget_marks();
+    CHECK(list.wanted_from_server()->ids == std::vector{3});
+}
+
+TEST(the_cursor_stays_on_its_game) {
+    GameList list = ordered(numbers(1, 101));
+    list.page(true);
+    list.page(true);
+    go(list, Move::Down, 2);
+    from_copy(list, all_here);
+    const int before = list.cursor(), above = list.cursor() - list.first(), id = id_at(list, before);
+    // Ten new ones before it, and the third game is gone.
+    std::vector<int> ids = numbers(201, 211);
+    for (const int one : numbers(1, 101))
+        if (one != 3) ids.push_back(one);
+    const auto missing = list.missing_with({ids});
+    CHECK(!missing.empty() && missing.size() <= 35);
+    std::vector<Game> more;
+    for (const int one : missing) more.push_back(a_game(one));
+    list.order({ids, someLetters}, more);
+    CHECK(list.cursor() == before + 9 && list.cursor() - list.first() == above && id_at(list, list.cursor()) == id && list.total() == 109);
+    CHECK(!list.cursor_changed() && list.letters().size() == 4);
+    for (int place = list.first(); place < list.first() + 7; ++place) CHECK(id_at(list, place) == ids[static_cast<size_t>(place)]);
+    CHECK(list.missing_with({ids}).empty());
+    // To the start of the list.
+    list.order({{id, 901, 902}});
+    CHECK(is(list, 0, 0) && id_at(list, 0) == id && !list.loaded(1) && list.wanted_from_copy()->ids.size() == 3);
+}
+
+TEST(the_game_at_the_cursor_is_gone) {
+    GameList list = ordered(numbers(1, 101));
+    go(list, Move::Down, 5);
+    from_copy(list, all_here);
+    std::vector<int> ids = numbers(1, 101);
+    ids.erase(ids.begin() + 5);
+    list.order({ids});
+    CHECK(list.cursor() == 5 && id_at(list, 5) == 7 && list.cursor_changed());
+    list.order({ids});
+    CHECK(list.cursor_changed());  // not seen yet
+    list.cursor_seen();
+    list.order({ids});
+    CHECK(!list.cursor_changed());
+    list.order({{1, 2}});
+    CHECK(list.cursor() == 1 && list.cursor_changed());
+    list.order({});
+    CHECK(list.total() == 0 && list.cursor() == 0 && !list.at(0));
+}
+
+TEST(games_for_another_order) {
+    GameList list = ordered(numbers(1, 26));
+    const auto old = *list.wanted_from_copy();
+    std::vector<std::optional<Game>> games;
+    for (const int id : old.ids) games.push_back(a_game(id));
+    std::vector<int> ids = numbers(101, 126);
+    ids[4] = 9;
+    list.order({ids});
+    list.put(old, games, {});
+    CHECK(id_at(list, 4) == 9 && !list.loaded(0) && list.wanted_from_copy());  // only the one that is in both
+    list.order({});
+    list.put(old, games, {});
+    CHECK(list.total() == 0);
+}
+
+TEST(rows_of_covers_keep_their_height) {
+    GameList list = ordered(numbers(1, 201), {5, 15, 2});
+    go(list, Move::Down, 6);
+    go(list, Move::Right, 3);
+    const int id = list.ids()[static_cast<size_t>(list.cursor())], rows = (list.cursor() - 3 - list.first()) / 5;
+    std::vector<int> ids = numbers(301, 308);
+    for (const int one : numbers(1, 201)) ids.push_back(one);
+    list.order({ids});
+    CHECK(list.ids()[static_cast<size_t>(list.cursor())] == id && list.first() % 5 == 0 && (list.cursor() - list.cursor() % 5 - list.first()) / 5 == rows);
+}
+
+TEST(a_new_order_without_memory) {
+    for (int good = 0, done = 0; !done; ++good) {
+        GameList list = ordered(numbers(1, 101));
+        from_copy(list, all_here);
+        go(list, Move::Down, 3);
+        const rb::RomOrder order{numbers(50, 151)};
+        const std::vector<Game> more = {a_game(120)};
+        const ShortMemory memory(good);
+        try {
+            list.order(order, more);
+            done = 1;
+        } catch (const std::bad_alloc&) {
+            CHECK(list.cursor() == 3 && id_at(list, 3) == 4 && list.total() == 100 && id_at(list, 40) == 41);
+        }
+    }
 }
 
 TEST_MAIN

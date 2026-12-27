@@ -1,3 +1,4 @@
+#ifndef RB_PSP
 #include "options_card.hpp"
 
 #include "app_text.hpp"
@@ -42,3 +43,4 @@ bool follow_queue(OptionsCard& card, Page& page, const std::vector<Item>& items)
 }
 
 }  // namespace rb
+#endif

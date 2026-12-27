@@ -15,7 +15,7 @@
 namespace rb {
 namespace {
 
-constexpr uint64_t idAt = 0x8373;  // in an .iso: ten bytes such as "ULUS-10511"
+constexpr uint64_t idAt = 0x8373;  // in an .iso: ten bytes such as "ABCD-12345"
 constexpr size_t idBytes = 10;
 constexpr uint64_t largestIndex = 1 << 20;
 
@@ -216,7 +216,32 @@ bool can_hold_games(OnStick kind, std::string_view folder) {
     return kind == OnStick::Disc ? can_hold_discs(folder) : can_hold_eboots(folder);
 }
 
+namespace {
+
+// The player chooses the folders of these games, so any can be one but those of saves, of the PSP itself and of these two apps.
+bool can_be_retro(std::string_view path) {
+    const auto drive = std::ranges::find_if(gameDrives, [&](std::string_view one) { return same_name(drive_of(path), one); });
+    if (drive == std::end(gameDrives) || !path.substr(drive->size()).starts_with('/')) return false;
+    std::string_view rest = path.substr(drive->size() + 1), top;
+    for (int depth = 0;; ++depth) {
+        const auto [name, below] = split(rest, '/');
+        if (name.empty() || no_name(name)) return false;
+        const bool ofPsp = depth == 1 && same_text(top, "PSP");
+        if (!below) return depth > 0 && !ofPsp && !stem_of(name).empty() && retro_ending(lower(ending_of(name)));
+        const std::string small = lower(name);
+        if (small.contains("savebridge") || small.contains("rommbridge") || (depth == 0 && small == "seplugins") || (ofPsp && small != "game") ||
+            has_word("save saves savedata state states savestate savestates", small))
+            return false;
+        if (depth == 0) top = name;
+        rest = *below;
+    }
+}
+
+}  // namespace
+
 bool may_be_deleted(OnStick kind, std::string_view path) {
+    if (kind == OnStick::Retro) return can_be_retro(path);
+    if (kind == OnStick::Package) return false;
     const bool disc = kind == OnStick::Disc;
     for (const std::string_view drive : gameDrives) {
         const std::string root = std::string(drive) + (disc ? "/ISO/" : "/PSP/GAME/");
@@ -289,6 +314,9 @@ bool Stick::scan(const Folders& folders, const std::atomic<bool>& stop) {
     return walk.whole && !stop;
 }
 
+void Stick::forget(std::string_view path) {
+    std::erase_if(games_, [&](const Installed& game) { return same_name(game.path, path); });
+}
 const Installed* Stick::find(const GameKey& key) const {
     const auto game = std::ranges::find_if(games_, [&](const Installed& one) { return same_game(one.key, key); });
     return game == games_.end() ? nullptr : &*game;

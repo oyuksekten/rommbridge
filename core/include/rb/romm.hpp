@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -34,7 +35,7 @@ struct RomFile {
     bool missing;
     // The player doesn't want it: it is still a file of the game, but place() leaves it out.
     bool leftOut = false;
-    std::string discId = {};  // of an EBOOT.PBP, such as "ULUS10025". Empty until it is known
+    std::string discId = {};  // of an EBOOT.PBP, such as "ABCD12345". Empty until it is known
 };
 struct Rom {
     int id;
@@ -43,6 +44,7 @@ struct Rom {
     std::string console = {};  // the name of its platform, as in Platform::name. Can be empty
     std::string fsName = {};   // the game's file or folder name on the server
     std::string consoleFolder = {};  // of its platform, as in Platform::folder. Can be empty
+    std::string updatedAt = {};      // by the server's clock, as RomM sends it. Can be empty
 };
 // Where the games with this first letter begin.
 struct Letter {
@@ -52,16 +54,37 @@ struct Letter {
 };
 // Name A-Z, name Z-A, newest added, largest, newest released and best rated first.
 enum class Sort { NameUp, NameDown, Added, Largest, Released, Rated };
+inline constexpr Sort allSorts[] = {Sort::NameUp, Sort::NameDown, Sort::Added, Sort::Largest, Sort::Released, Sort::Rated};
+// Only games that have all of these. What is empty or false doesn't matter.
+struct RomFilter {
+    std::string genre = {}, players = {}, region = {};  // as in RomValues
+    bool favourites = false;                            // of the player, on the server
+    bool any() const { return *this != RomFilter(); }
+    bool operator==(const RomFilter&) const = default;
+};
+// What the games of a console have, each once and in the server's order.
+struct RomValues {
+    std::vector<std::string> genres = {}, players = {}, regions = {};  // players: such as "1-4"
+    bool operator==(const RomValues&) const = default;
+};
 struct RomQuery {
     std::vector<int> platformIds = {};  // empty: all consoles
     std::string search = {};
     Sort sort = Sort::NameUp;
     bool letters = false;  // ask for them too. RomM has them only for the two sorts by name
+    bool files = true;     // false: Rom::files stays empty, and the answer is much shorter
+    RomFilter filter = {};
 };
 struct RomPage {
     std::vector<Rom> items;
     int total;
     std::vector<Letter> letters = {};  // in the order of the list
+};
+// All games of a console in one of the orders.
+struct RomOrder {
+    std::vector<int> ids;  // of the games, each once
+    std::vector<Letter> letters = {};
+    bool operator==(const RomOrder&) const = default;
 };
 
 // SignedOut also covers a missing permission: the player can allow fewer than the two that are asked for.
@@ -82,6 +105,7 @@ enum class PairState { Waiting, SlowDown, Approved, Denied, Expired, Offline };
 // Talks only to the account's origin. Results are empty unless the answer is Ok. Use one per thread, like Http.
 // In the whole app, only one thread at a time may call a method that handles JSON: on PS3 json-c changes the process's
 // number format (LC_NUMERIC) while it reads. Only cover, icon, start_of, disconnect and file_url don't handle JSON.
+// On a PSP any thread may: there one waits while another reads.
 class Romm {
 public:
     // To pair, the account needs only its origin and installId (see install_id).
@@ -100,7 +124,28 @@ public:
     Api roms(const RomQuery&, int offset, int limit, RomPage&);
     // One game with fresh details. BadReply also when it is no longer on the server; gone says whether it is that.
     Api rom(int id, Rom&, bool* gone = nullptr);
-    // The picture file as it is, at most 1 MB. RomM names it .png, but it can also be a WebP.
+    // For a copy of the lists, all without a search:
+    static constexpr size_t mostIds = 1000000;
+    // The order of all games of the console, in one short answer. Nothing when this RomM doesn't give it. It is whole: a reply that
+    // has another number of games than it says, or one of them twice, is a BadReply.
+    Api order(int platform, Sort, std::optional<RomOrder>&);
+    // The same for a search or a filter. The letters come by themselves with a sort by name.
+    Api order(const RomQuery&, std::optional<RomOrder>&);
+    // What a filter can be for this console. BadReply also when this RomM doesn't say it.
+    Api values(int platform, RomValues&);
+    // When a game of the console was last changed, as Rom::updatedAt. Empty for a console without games.
+    Api newest_change(int platform, std::string& time);
+    // Those that were changed after a second before this time, the last changed one last, with their files. since: an updatedAt.
+    // The second is for what was still being written then. An empty since: all games. Games with the same time come by their ids.
+    // offset is only good for a list that hasn't changed: see changes.hpp.
+    Api changed(int platform, const std::string& since, int offset, int limit, RomPage&);
+    // The ids of all those, in the same order and in one short answer. BadReply also when this RomM doesn't give it.
+    Api changed_ids(int platform, const std::string& since, std::vector<int>& ids);
+    // A time as in Rom::updatedAt without its fraction, and a second earlier. Empty when it is something else.
+    static std::string second_before(std::string_view time);
+    // These, with their files and in no certain order. Those that are no longer on the server are left out.
+    Api games(const std::vector<int>& ids, std::vector<Rom>&);
+    // The picture file as it is, at most 1 MB. A PNG when RomM made it, but not surely.
     Api cover(const Rom&, std::string& png);
     // The console's picture as a PNG, at most 1 MB. Asked for without the token.
     // BadReply: there is none, don't ask again. Offline, BadCertificate, Busy and NoMemory: it isn't known yet.
@@ -113,11 +158,17 @@ public:
     Api disconnect();
     std::string file_url(const Rom&, const RomFile&) const;
 
+    // Whether the last answer was Offline because no server has the address's name. False when that isn't sure.
+    bool name_missing() const { return nameMissing_; }
+
 private:
     Api send(Request, Reply&);
+    Api read_page(const std::string& query, RomPage&);
+    Api read_order(const std::string& query, bool letters, bool down, std::optional<RomOrder>&);
 
     Http& http_;
     Account account_;
+    bool nameMissing_ = false;
     Api disconnected_ = Api::Ok;  // what the first disconnect returned
 };
 

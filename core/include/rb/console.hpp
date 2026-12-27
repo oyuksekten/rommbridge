@@ -32,6 +32,13 @@ inline constexpr uint64_t spareBytes = 64ull << 20;  // kept free on the drive
 inline constexpr uint64_t largestFile = 0xFFFFFFFF;  // FAT32
 inline constexpr bool ignoresCase = true;  // FAT32 takes "Game" and "game" for one name
 inline constexpr std::string_view gameDrives[] = {"ms0:", "ef0:"};  // the stick and a PSP Go's own storage
+// What the PSP's menu calls the drive of this path. `text` is a text about a memory stick.
+inline std::string about_drive(std::string text, std::string_view path) {
+    if (!path.starts_with("ef0:")) return text;
+    if (const size_t at = text.find("on the " RB_STORAGE); at != text.npos) text.replace(at, 2, "in");
+    if (const size_t at = text.find(RB_STORAGE); at != text.npos) text.replace(at, sizeof RB_STORAGE - 1, "System Storage");
+    return text;
+}
 // Whether a folder of the queue starts at a drive of games.
 inline bool on_a_drive(std::string_view folder) {
     for (const std::string_view drive : gameDrives)
@@ -49,11 +56,14 @@ inline constexpr bool findsGamesHere = true;
 inline constexpr bool listsWhatDoesntFit = false;  // before the player is asked to make room
 inline constexpr bool othersChangeFiles = false;
 inline constexpr bool canLoseDrive = true;  // the games' drive can be taken out while the app runs
+inline constexpr bool canShorten = false;   // whether Files::truncate works. Else there is append_at
 inline constexpr int noDataSeconds = 20;  // without a byte from the server, a request has failed
 inline constexpr bool remindsPowerOff = false;  // the player has to turn off the automatic power-off
 inline constexpr bool hasLicences = false, hasPs3gba = false;
 inline constexpr bool hasEboots = true;  // games are placed by the id in their EBOOT.PBP
 inline constexpr bool canKeepZips = false;  // whether a setting can keep the zips of unpacked games
+inline constexpr bool canStartGames = true;  // the app can end and start a game in its place
+inline constexpr bool canDeleteGames = true;  // the player can delete a game that is here, not only to make room
 // How many times its zip's size a game is taken to need before the zip is there. 0: only the zip itself counts.
 inline constexpr uint64_t unpackedZips = 2;
 
@@ -73,6 +83,7 @@ namespace rb {
 
 inline constexpr std::string_view data_folder() { return "/dev_hdd0/game/" RB_APP_ID "/USRDIR/data"; }
 inline std::string games_drive() { return "/dev_hdd0"; }
+inline std::string about_drive(std::string text, std::string_view) { return text; }  // it has only one
 
 inline constexpr char pairPlatform[] = "ps3";
 inline constexpr uint64_t spareBytes = 1ull << 30;  // kept free on the drive
@@ -90,11 +101,13 @@ inline constexpr bool sideMenu = true, smallFirst = false, canMakeRoom = true, a
 inline constexpr bool listsWhatDoesntFit = true;  // before the player is asked to make room
 inline constexpr bool findsGamesHere = false;  // whether the app looks for a game also where a download wouldn't put it
 inline constexpr bool othersChangeFiles = true;  // other programs can change the drive while the app runs, such as webMAN's FTP
-inline constexpr bool canLoseDrive = false;
+inline constexpr bool canLoseDrive = false, canShorten = true;
 inline constexpr int noDataSeconds = 30;  // without a byte from the server, a request has failed
 inline constexpr bool remindsPowerOff = true;
 inline constexpr bool hasLicences = true, hasPs3gba = true, hasEboots = false;
 inline constexpr bool canKeepZips = true;
+inline constexpr bool canStartGames = false;
+inline constexpr bool canDeleteGames = false;
 inline constexpr uint64_t unpackedZips = 0;
 
 }  // namespace rb

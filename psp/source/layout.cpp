@@ -51,6 +51,10 @@ public:
     Page(const View& view, const Around& around, const Fonts& fonts, const Shown& shown) : view_(view), around_(around), fonts_(fonts), shown_(shown) {}
 
     std::vector<Piece> all() {
+        if (around_.covered) {
+            fill({0, 0, screenWidth, screenHeight}, ground);
+            return std::move(out_);
+        }
         if (view_.kind != Kind::Card || view_.under.empty()) {
             draw_page(view_);
             draw_bar(view_);
@@ -129,6 +133,12 @@ private:
             right = write_to(right, 0, headerHeight, Style::SmallBold, accent, 100, std::string_view(detail).substr(number));
             right = write_to(right - 4, 0, headerHeight, Style::Small, quiet, 60, "chosen");
             right = write_to(right - 10, 0, headerHeight, Style::Small, quiet, 160, std::string_view(detail).substr(0, chosen));
+        } else if (const size_t games = detail.rfind(": "); view.kind == Kind::Library && !loads && games != detail.npos) {
+            // Of a filtered list. How many games there are stays whole.
+            const std::string_view all = detail;
+            const int end = right;
+            right = write_to(right, 0, headerHeight, Style::Small, quiet, 260, all.substr(games));
+            right = write_to(right, 0, headerHeight, Style::Small, quiet, 260 - (end - right), all.substr(0, games));
         } else if (!detail.empty()) {
             right = write_to(right, 0, headerHeight, Style::Small, quiet, view.kind == Kind::Game ? 180 : 260, detail);
         }
@@ -171,7 +181,7 @@ private:
             case Key::NextLetter: return {"", Symbol::Arrows, what};
             case Key::Downloads: return {"START", {}, what};
             case Key::ChangeView: return {"SELECT", {}, what};
-            case Key::Sort: return {"SELECT", {}, "hold: Sort"};
+            case Key::Sort: return {"SELECT", {}, what == "Sort" ? "hold: Sort" : "hold: Filter"};
             default: return {"L R", {}, what};
         }
     }
@@ -191,14 +201,16 @@ private:
     std::vector<Hint> hints(const View& view) const {
         std::vector<Hint> all;
         for (const auto& [key, what] : view.keys) {
-            // Beside the cover there is room for this one, and without games there is nothing to sort.
+            // Beside the cover there is room for this one. Without games there is nothing to sort, and the message tells of the filter.
             if (key == Key::Sort && (!view.asList || view.cells.empty())) continue;
             all.push_back(hint(key, what));
         }
         if (view.kind != Kind::Downloads) return all;
-        // START belongs to the shell there. After what the buttons do with the chosen game.
+        // START belongs to the shell there. After what the buttons do with the chosen game, and last when that one is finished: Square
+        // doesn't pause it then.
         const auto of_game = [](const auto& one) { return one.first == Key::Ok || one.first == Key::Select || one.first == Key::Search; };
-        auto at = std::ranges::contains(view.keys, Key::Select, &std::pair<Key, std::string>::first)
+        const auto square = std::ranges::find(view.keys, Key::Select, &std::pair<Key, std::string>::first);
+        auto at = square != view.keys.end() && square->second != "Options"
                       ? all.begin() + std::ranges::count_if(view.keys, of_game)
                       : all.end();
         all.insert(at, {"START", {}, "Screen off"});
@@ -372,7 +384,8 @@ private:
         if (!downloadable && !cell.state.empty()) what += (what.empty() ? "" : "\n") + cell.state;
         const std::vector<std::string> lines = wrap(Style::Small, widest, 2, what);
         write_lines(x, 192, 16, Style::Small, quiet, lines);
-        if (std::ranges::contains(view.keys, Key::Sort, &std::pair<Key, std::string>::first)) draw_hint(x, lines.size() > 1 ? 227 : 218, hint(Key::Sort, ""));
+        const auto sort = std::ranges::find(view.keys, Key::Sort, &std::pair<Key, std::string>::first);
+        if (sort != view.keys.end()) draw_hint(x, lines.size() > 1 ? 227 : 218, hint(Key::Sort, sort->second));
     }
     void draw_game_row(const rb::Cell& cell, Rect at, bool chosen, bool asList) {
         box(at, chosen);
@@ -416,14 +429,21 @@ private:
                           }});
     }
 
+    static constexpr std::string_view arrow = "\u203a";  // of a row that opens a page
+
     // One line, or two when there is height for them.
     void draw_item(const Row& row, Rect at, bool chosen, bool room) {
         box(at, chosen);
+        if (row.percent >= 0) {
+            draw_progress(at, row.percent);
+            at.h -= 4;
+        }
         int x = at.x + 8, right = at.right() - 8;
         if (row.tick != Tick::None) {
             check(x, at.y + (at.h - 14) / 2, row.tick == Tick::On, chosen);
             x += 22;
         }
+        if (row.opens) right = write_to(right, at.y, at.h, Style::Small, quiet, 20, arrow) - 6;
         if (view_.kind == Kind::Room && !row.detail.empty()) {
             write_to(right, at.y, at.h, Style::Small, quiet, 60, row.detail);
             right = write_to(right - 60, at.y, at.h, Style::Small, color_of(row.tone, quiet), 180, row.before) - 8;
@@ -442,9 +462,15 @@ private:
         if (!row.detail.empty()) right = write_to(right, at.y, at.h, Style::Small, quiet, detail, row.detail) - 12;
         write(x, at.y, at.h, Style::Bold, row.kind == RowKind::Plain || !row.detail.empty() ? text : quiet, right - x, row.text);
     }
+    // Along the lower edge of a box.
+    void draw_progress(Rect at, int percent) {
+        const Rect track = {at.x + 8, at.bottom() - 3, at.w - 16, 3};
+        round(track, 1, line);
+        if (percent > 0) round({track.x, track.y, std::max(3, track.w * std::min(percent, 100) / 100), 3}, 1, accent);
+    }
     bool wants_two_lines(const Row& row, int widest) const {
-        const int tick = row.tick != Tick::None ? 22 : 0;
-        return !row.detail.empty() && width(Style::Bold, row.text) + width(Style::Small, row.detail) + 12 + 16 + tick > widest;
+        const int more = (row.tick != Tick::None ? 22 : 0) + (row.opens ? width(Style::Small, arrow) + 6 : 0);
+        return !row.detail.empty() && width(Style::Bold, row.text) + width(Style::Small, row.detail) + 12 + 16 + more > widest;
     }
 
     void draw_download(const Row& row, Rect at, bool chosen) {
@@ -454,10 +480,7 @@ private:
         const int end = write_to(right, at.y, at.h - (progress ? 3 : 0), Style::Small, quiet, 150, row.detail) - 12;
         write(x, y, 16, Style::Bold, text, end - x, row.text);
         write(x, y + 16, 14, Style::Small, color_of(row.tone, quiet), end - x, row.note);
-        if (!progress) return;
-        const Rect track = {x, at.bottom() - 3, at.w - 16, 3};
-        round(track, 1, line);
-        if (row.percent > 0) round({track.x, track.y, std::max(3, track.w * std::min(row.percent, 100) / 100), 3}, 1, accent);
+        if (progress) draw_progress(at, row.percent);
     }
 
     // y: with the frame around it.
@@ -517,7 +540,9 @@ private:
                 const Row* next = view.asks && i + 1 < view.rows.size() ? &view.rows[i + 1] : nullptr;
                 const bool alone = !std::ranges::any_of(view.rows, [](const Row& one) { return one.kind != RowKind::Button; });
                 const int before = view.asks ? (alone ? 40 : 14) : i == 0 ? 0 : !game ? 11 : i == 1 ? 2 : 10, below = game ? 10 : 0;
-                const bool main = !view.asks && !(game && view.cells.front().onThisPs3), nextChosen = static_cast<int>(i) + 1 == view.cursor;
+                const bool here = game && view.cells.front().onThisPs3, first = i == 0 && view.first == 0;
+                const bool under = game && i > 0 && view.first == 0 && view.rows[0].kind == RowKind::Button;  // Play is above it
+                const bool main = !view.asks && (first || (!here && !under)), nextChosen = static_cast<int>(i) + 1 == view.cursor;
                 const bool wide = !view.asks && !game && i == 0;
                 blocks.push_back({before + 40 + below, 33, [=, this, &row](int y, int height) {
                                       const int spare = std::max(0, height - 40), top = y + 4 + (before + below > 0 ? spare * before / (before + below) : 0);

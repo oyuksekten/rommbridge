@@ -6,7 +6,6 @@
 #include "text.hpp"
 
 #include <algorithm>
-#include <cstdio>
 #include <utility>
 
 namespace rb {
@@ -116,9 +115,7 @@ std::string downloads_text(const std::vector<Item>& items, const Progress& progr
         uint64_t bytes = 0;
         for (const Item& item : items)
             if (unfinished(item) && item.state != State::Paused) bytes += left_of(item);
-        char speed[32];
-        std::snprintf(speed, sizeof speed, "%.2f MB/s, ", static_cast<double>(progress.speed) / (1 << 20));
-        return speed + about_time(bytes, progress.speed) + " left";
+        return decimals(rounded(progress.speed, 100, 20), 2) + " MB/s, " + about_time(bytes, progress.speed) + " left";
     }
     std::string text = queue_text(items);
     const size_t left = to_go(items);
@@ -154,6 +151,37 @@ std::vector<Row> summary_rows_psp(const BatchPlan& plan, const std::vector<std::
     others.nameClash = plan.nameClash;
     std::ranges::move(summary_rows(others, queued), std::back_inserter(rows));
     return rows;
+}
+
+std::string left_out_text(const std::vector<std::string>& unread, const std::vector<std::string>& gone) {
+    const size_t all = unread.size() + gone.size();
+    if (all == 0) return "";
+    if (all == 1) return unread.empty() ? "Left out, no longer on the server: " + gone[0] : "Left out, couldn't be checked: " + unread[0];
+    const std::string left = std::to_string(all) + " games are left out: ";
+    if (gone.empty()) return left + "they couldn't be checked.";
+    if (unread.empty()) return left + "they are no longer on the server.";
+    return left + std::to_string(unread.size()) + " couldn't be checked, " + std::to_string(gone.size()) + (gone.size() == 1 ? " is" : " are") +
+           " no longer on the server.";
+}
+
+std::vector<Row> left_out_rows(const std::vector<std::string>& unread, const std::vector<std::string>& gone) {
+    std::vector<Row> rows;
+    for (const auto& [text, names] : {std::pair("Couldn't be checked, try again later", &unread), std::pair("No longer on the server", &gone)}) {
+        if (!names->empty()) rows.push_back({.text = text, .kind = RowKind::Heading});
+        for (const std::string& name : *names) rows.push_back({name});
+    }
+    return rows;
+}
+
+std::string names_text(const std::vector<std::string>& names, size_t longest) {
+    std::string text;
+    size_t shown = 0;
+    for (const std::string& name : names) {
+        if (shown > 0 && text.size() + 2 + name.size() > longest) break;
+        text += (shown > 0 ? ", " : "") + name;
+        ++shown;
+    }
+    return shown < names.size() ? text + " and " + std::to_string(names.size() - shown) + " more" : text;
 }
 
 }  // namespace rb

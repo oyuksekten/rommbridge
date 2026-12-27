@@ -3,7 +3,7 @@
 # Each run installs libsdl2-dev from the network, inside its container.
 set -euo pipefail
 repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-out=${1:-E:/savebridge-tmp/rb-ui}
+out=${1:-$repo/out/preview}
 
 if [ -d /c ]; then
   free=$(df -k /c 2>/dev/null | awk 'END {print $4}') || free=
