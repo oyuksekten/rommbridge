@@ -7,8 +7,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rb {
@@ -76,13 +78,21 @@ public:
     void complete() { complete_ = true; }  // all of them were added
     void unreadable() { unread_ = true; }  // but for one: a game that isn't found can be that one, so it stays Unknown
     OnServer look(const Installed&) const;
+#ifdef RB_PSP
+    // Whether this app has downloaded that file for the game with this id. Asked for a copy that has only the disc's id in common with
+    // the server's game, because a changed game keeps its id: without this it isn't the server's.
+    void ask_placed(std::function<bool(int rom, const Installed&)> placed) { placed_ = std::move(placed); }
+#endif
 
 private:
 #ifdef RB_PSP
     struct Game {
+        int rom;
         GameKey key;
+        std::vector<std::string> names;  // other ones that its file can have, as in GameKey::stem
         bool usable, psp;
     };
+    std::function<bool(int rom, const Installed&)> placed_;
 #else
     struct Game {
         std::string name, console;
@@ -147,6 +157,7 @@ enum class Stays {
     Download,     // of an unfinished download, or perhaps
     Ticked,       // the queue may delete it to make room
     OtherSize,    // it isn't known to be RomM's or a download of this app
+    OtherName,    // the same, but only its name says so: a changed copy often keeps the disc id and the size
     OtherFiles,   // its folder holds something else too
     OtherFolder,  // nothing is deleted in the folder that it is in
     Changed,      // since the player was asked

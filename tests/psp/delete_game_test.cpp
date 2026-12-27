@@ -67,7 +67,7 @@ TEST(a_disc_by_its_name_or_its_id) {
     drive.put(iso + "Alpha.iso", an_iso("ABCD-12345", 50000));
     drive.put(iso + "Beta.iso", an_iso("ABCD-12346", 50000));
     CHECK(drive.goes(a_rom("psp", "Alpha", {a_file(1, "Alpha.iso", 50000)})) == iso + "Alpha.iso");
-    CHECK(drive.goes(a_rom("psp", "Alpha", {a_file(1, "Something [ABCD-12345].iso", 50000)})) == iso + "Alpha.iso");
+    CHECK(drive.goes(a_rom("psp", "Alpha", {a_file(1, "ALPHA.ISO", 50000, "ABCD12345")})) == iso + "Alpha.iso");
     // Another size, another id under the same name, another format, and the name of another game.
     CHECK(drive.goes(a_rom("psp", "Alpha", {a_file(1, "Alpha.iso", 50001)})) == otherSize + "Alpha.iso");
     CHECK(drive.goes(a_rom("psp", "Alpha", {a_file(1, "Alpha.iso", 50000, "ABCD99999")})) == otherSize + "Alpha.iso");
@@ -76,6 +76,41 @@ TEST(a_disc_by_its_name_or_its_id) {
     CHECK(drive.goes(a_rom("psx", "Alpha", {a_file(1, "Alpha.pbp", 50000)})) == "stays: not here any more");
     const Removal found = drive.look(a_rom("psp", "Alpha", {a_file(1, "Alpha.iso", 50000)}));
     CHECK(found.bytes == 50000 && found.game.rom == 7 && found.game.origin == home && found.game.parts[0].key.id == "ABCD12345");
+}
+
+// A changed game often keeps its disc id and its size.
+TEST(a_copy_with_another_name) {
+    const std::string mine = iso + "Alpha translated by me.iso", romms = iso + "Alpha [ABCD-12345].iso", stays = "stays: a file with another name: Alpha translated by me.iso";
+    const Rom rom = a_rom("psp", "Alpha", {a_file(1, "Alpha [ABCD-12345].iso", 50000)});
+    Drive drive;
+    drive.put(mine, an_iso("ABCD-12345", 50000));
+    CHECK(drive.goes(rom) == stays);
+    drive.put(romms, an_iso("ABCD-12345", 50000));
+    CHECK(drive.goes(rom) == stays);
+    // This app has put it there: only for this game, with this size.
+    drive.placed = {{7, home, mine, 50000}};
+    CHECK(drive.goes(rom) == romms + " " + mine);
+    for (const PlacedFile& other : {PlacedFile{8, home, mine, 50000}, PlacedFile{7, home, mine, 50001}, PlacedFile{7, home, romms, 50000}}) {
+        drive.placed = {other};
+        CHECK(drive.goes(rom) == stays);
+    }
+    drive.files.files.erase(mine);
+    CHECK(drive.goes(rom) == romms);
+}
+
+TEST(an_eboot_in_a_folder_with_another_name) {
+    const std::string content = an_eboot("ME", "SLUS00001");
+    const Rom rom = a_rom("psx", "Old", {a_file(1, "Old game.pbp", content.size(), "SLUS00001")});
+    const auto goes = [&](const std::string& folder, std::vector<PlacedFile> placed = {}) {
+        Drive drive;
+        drive.put(eboots + folder + "/EBOOT.PBP", content);
+        drive.placed = std::move(placed);
+        return drive.goes(rom);
+    };
+    // The id, also in another folder of games, and the name of its file.
+    for (const char* folder : {"SLUS00001", "CAT_PSX/SLUS00001", "Old game"}) CHECK(goes(folder) == eboots + folder);
+    CHECK(goes("Mine") == "stays: a file with another name: Mine");
+    CHECK(goes("Mine", {{7, home, eboots + "Mine/EBOOT.PBP", content.size()}}) == eboots + "Mine");
 }
 
 TEST(every_copy_has_to_be_certain) {

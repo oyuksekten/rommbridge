@@ -5068,6 +5068,9 @@ private:
         }
         std::ranges::sort(platforms);
         serverCheck_.begin(account_now().origin, std::move(platforms), now);
+#ifdef RB_PSP
+        serverCheck_.ask_placed([this](int rom, const Installed& game) { return has_placed(rom, game); });
+#endif
         return true;
     }
 #ifdef RB_PSP
@@ -5641,6 +5644,14 @@ private:
 
     // ---- Deleting games that are here, see delete_game.hpp. Nothing goes without a question.
 
+    // Whether this app has put the game there, from the server of this account.
+    bool has_placed(int rom, const Installed& game) {
+        const std::string file = game.kind == OnStick::Eboot ? game.path + "/EBOOT.PBP" : game.path;
+        uint64_t bytes = 0;
+        if (files_.size(file, bytes) != FileResult::Ok) return false;
+        const PlacedFile one{rom, account_now().origin, file, bytes};
+        return std::ranges::contains(queue_.placed(), one) || placed_.has(one);
+    }
     // What of these can be deleted now, for look_for_play.
     std::vector<NamedRemoval> plan_removals(std::vector<Rom> roms, const std::string& origin) {
         tell_disc_ids(origin, roms);

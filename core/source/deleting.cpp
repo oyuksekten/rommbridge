@@ -16,6 +16,17 @@ constexpr size_t firstNames = 80;  // the letters for the names in a question ab
 // What stays, whatever is deleted.
 const char* kept_text(bool ofPsp) { return ofPsp ? "Your saves stay, and so do installed updates and add-ons." : "Your saves and save states stay."; }
 
+std::string_view name_of(std::string_view path) { return path.substr(path.rfind('/') + 1); }
+bool is_named_like(const Rom& rom, std::string_view file) { return key_of_name(file).stem == key_of(rom).stem; }
+
+// One row for each file that goes, or none when the game's name says it all.
+void add_files(std::vector<Row>& rows, const NamedRemoval& one) {
+    const std::vector<Deletion>& parts = one.removal.game.parts;
+    if (parts.size() == 1 && is_named_like(one.rom, name_of(parts[0].path))) return;
+    for (const Deletion& part : parts)
+        rows.push_back({.text = std::string(name_of(part.path)), .detail = folder_text(std::string_view(part.path).substr(0, part.path.rfind('/')))});
+}
+
 }  // namespace
 
 DeleteQuestion question_for(const NamedRemoval& one, bool gone, std::string_view drive) {
@@ -26,6 +37,7 @@ DeleteQuestion question_for(const NamedRemoval& one, bool gone, std::string_view
     question.detail = "frees " + size_text(removal.bytes);
     question.message = about_drive(files > 1 ? "All " + std::to_string(files) + " files of " + one.rom.name + " go from the memory stick for good. "
                                              : one.rom.name + " goes from the memory stick for good. ", drive) + kept_text(of_psp(one.rom.platformSlug));
+    add_files(question.rows, one);
     if (gone) question.rows.push_back({.text = "Not on RomM any more, so it is gone for good.", .kind = RowKind::Fact, .tone = Tone::Warning});
     else question.message += " You can download it again while RomM has it.";
     return question;
@@ -48,17 +60,22 @@ DeleteQuestion question_for(const std::vector<NamedRemoval>& games, size_t leftO
     std::vector<std::string> names;
     std::vector<Row> stay;
     uint64_t bytes = 0;
-    bool psp = false, retro = false;
-    for (const auto& [rom, removal] : games) {
+    bool psp = false, retro = false, files = false;
+    for (const NamedRemoval& one : games) {
+        const auto& [rom, removal] = one;
         if (removal.stays == Stays::NotHere) {
             ++leftOut;
         } else if (removal.stays != Stays::No) {
             stay.push_back({.text = rom.name, .detail = stays_note(removal.stays)});
+            if (!removal.file.empty() && !is_named_like(rom, removal.file)) stay.push_back({.text = removal.file});
         } else {
             names.push_back(rom.name);
             bytes += removal.bytes;
             (of_psp(rom.platformSlug) ? psp : retro) = true;
             question.rows.push_back({.text = rom.name, .detail = size_text(removal.bytes)});
+            const size_t before = question.rows.size();
+            add_files(question.rows, one);
+            files = files || question.rows.size() > before;
         }
     }
     const std::string away = leftOut == 0 ? "" : " " + games_text(leftOut) + (leftOut == 1 ? " that you ticked isn't" : " that you ticked aren't") + " on this " RB_DEVICE ".";
@@ -75,7 +92,7 @@ DeleteQuestion question_for(const std::vector<NamedRemoval>& games, size_t leftO
     question.detail = "frees " + size_text(bytes);
     question.message = about_drive(some + (names.size() == 1 ? " goes" : " go") + " from the memory stick for good. ", drive) +
                        (psp && retro ? "Your saves and save states stay, and so do installed updates and add-ons." : kept_text(psp)) + away;
-    if (all && stay.empty()) question.rows.clear();
+    if (all && stay.empty() && !files) question.rows.clear();
     if (!stay.empty()) question.rows.push_back({.text = "These stay:", .kind = RowKind::Heading});
     std::ranges::move(stay, std::back_inserter(question.rows));
     return question;

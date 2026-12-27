@@ -69,7 +69,10 @@ private:
                 continue;
             }
             if (!eboot && bytes != game.bytes) return stay(Stays::Changed, game.path);
-            if (!is_of_romm(game, bytes) && !ours(file, bytes)) return stay(Stays::OtherSize, game.path);
+            if (!ours(file, bytes)) {
+                if (!is_of_romm(game, bytes)) return stay(Stays::OtherSize, game.path);
+                if (!has_its_name(game)) return stay(Stays::OtherName, game.path);
+            }
             add(deletion_of(game));
         }
         if (!missing.empty()) return stay(result_.game.parts.empty() ? Stays::NotHere : Stays::Changed, missing);
@@ -94,6 +97,16 @@ private:
             const std::string id = file.discId.empty() ? key_of_name(file.name).id : file.discId;
             return id.empty() || game.key.id.empty() || id == game.key.id;
         });
+    }
+
+    // Not when only the disc id says that it is this game.
+    bool has_its_name(const Installed& game) const {
+        return has_name(game, key_of(item_.rom).stem) || std::ranges::any_of(item_.place.files, [&](const auto& one) {
+                   const auto& [file, to] = one;
+                   if (beside(to)) return false;
+                   const std::string_view name = same_name(to.name, ebootName) ? name_of(to.folder) : std::string_view(to.name);
+                   return has_name(game, key_of_name(file.name).stem) || has_name(game, key_of_name(name).stem);
+               });
     }
 
     // ---- Of the other consoles
@@ -165,6 +178,7 @@ std::string stays_text(Stays why, const std::string& file, std::string_view driv
         case Stays::Download: return "It stays, because an unfinished download is this game or may be.";
         case Stays::Ticked: return "It stays, because it is ticked to make room for a download.";
         case Stays::OtherSize: return "It stays, because " + (file.empty() ? "its file" : file) + " may be something else: it doesn't match RomM's file.";
+        case Stays::OtherName: return "It stays, because " + (file.empty() ? "its file" : file) + " has another name than RomM's file. It may be your own version.";
         case Stays::OtherFiles: return "It stays, because its folder holds other files too.";
         case Stays::OtherFolder: return "It stays, because RomMBridge deletes nothing in its folder.";
         case Stays::Changed: return about_drive("It stays, because it has changed on the memory stick.", drive);
@@ -180,6 +194,7 @@ std::string stays_note(Stays why) {
         case Stays::Download: return "in your downloads";
         case Stays::Ticked: return "ticked to make room";
         case Stays::OtherSize: return "doesn't match RomM's";
+        case Stays::OtherName: return "a file with another name";
         case Stays::OtherFiles: return "other files in its folder";
         case Stays::OtherFolder: return "not in this folder";
         case Stays::Changed: return "it has changed";

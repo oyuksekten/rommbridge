@@ -922,6 +922,30 @@ inline std::vector<Shot> all_shots() {
         psp.press(Key::Ok).download();
         keep(psp, "question-delete-changed-since");
     }
+    // Copies under other names, and several files.
+    {
+        Sample psp;
+        psp.startsGames = true;
+        const std::string id = " [ABCD-12345].iso", folder = "ms0:/ISO/CAT_PSP/";
+        Game& tram = psp.add("Silver Tram", 6 * MB);
+        tram.files[0].name = tram.fsName = "Silver Tram" + id;
+        psp.add("Paper Harbour", 9 * MB);
+        psp.put(folder + "Silver Tram" + id, an_iso("ABCD-12345", 6 * MB));
+        psp.put(folder + "Silver Tram translated by me.iso", an_iso("ABCD-12345", 6 * MB));
+        psp.put(folder + "Paper Harbour.iso", an_iso("", 9 * MB));
+        psp.put("ms0:/ISO/Paper Harbour.iso", an_iso("", 9 * MB));
+        psp.open().to_game("Silver Tram").press(Key::Ok).go_to("Delete from").press(Key::Ok);
+        keep(psp, "delete-stays-other-name");
+        psp.press(Key::Back);
+        psp.to_game("Paper Harbour").press(Key::Ok).go_to("Delete from").press(Key::Ok);
+        keep(psp, "question-delete-files");
+        psp.press({Key::Ok, Key::Back});
+        for (const char* name : {"Silver Tram", "Paper Harbour"}) psp.to_game(name).press(Key::Select);
+        psp.press(Key::Downloads).go_to("Delete from").press(Key::Ok);
+        keep(psp, "question-delete-files-ticked");
+        for (int i = 0; i < 20; ++i) psp.press(Key::Up);
+        keep(psp, "question-delete-files-ticked-top");
+    }
     for (const int count : {3, 14}) {
         Sample psp;
         const auto name = [](int i) { return "Lantern Road Number " + std::to_string(10 + i); };

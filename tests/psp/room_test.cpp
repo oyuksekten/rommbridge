@@ -30,8 +30,9 @@ rb::Rom a_rom(const std::string& slug, const std::string& name, const std::strin
     rom.fsName = name;
     return rom;
 }
-OnServer look(const std::vector<rb::Rom>& roms, const Installed& game) {
+OnServer look(const std::vector<rb::Rom>& roms, const Installed& game, const std::string& placed = "") {
     rb::ServerGames server;
+    server.ask_placed([&](int rom, const Installed& one) { return rom == 1 && one.path == placed; });
     server.add(roms);
     CHECK(server.look(game) == OnServer::Unknown);
     server.complete();
@@ -91,13 +92,23 @@ TEST(rows_keep_their_order_and_say_what_the_server_has) {
 }
 
 TEST(the_server_has_it) {
-    CHECK(look({a_rom("psp", "Other [ABCD-12345].iso")}, disc("mine.iso", 1000, "ABCD12345")) == OnServer::Yes);
     CHECK(look({a_rom("psp", "Alpha.cso")}, disc("alpha.iso")) == OnServer::Yes);
     CHECK(look({a_rom("psp", "Alpha [ULES-00001].iso")}, disc("Alpha.iso", 1000, "ABCD12345")) == OnServer::No);
-    CHECK(look({a_rom("psx", "Alpha.pbp", "SLUS00001")}, eboot("Mine", "SLUS00001")) == OnServer::Yes);
+    CHECK(look({a_rom("psx", "Alpha.pbp", "SLUS00001")}, eboot("SLUS00001", "SLUS00001")) == OnServer::Yes);
+    CHECK(look({a_rom("psx", "Alpha.pbp", "SLUS00001")}, eboot("alpha", "SLUS00001")) == OnServer::Yes);
     CHECK(look({a_rom("psp", "Alpha.pbp", "EFGH12345")}, eboot("EFGH12345", "EFGH12345")) == OnServer::Yes);
     CHECK(look({}, disc("Alpha.iso")) == OnServer::No);
     CHECK(look({a_rom("psp", "Beta.iso"), a_rom("gba", "Alpha.gba")}, disc("Alpha.iso")) == OnServer::No);
+}
+
+// It can be a changed one, which nobody can download again.
+TEST(a_copy_with_another_name_is_not_the_servers) {
+    const rb::Rom rom = a_rom("psp", "Other [ABCD-12345].iso"), old = a_rom("psx", "Alpha.pbp", "SLUS00001");
+    const Installed mine = disc("mine.iso", 1000, "ABCD12345"), folder = eboot("Mine", "SLUS00001");
+    CHECK(look({rom}, mine) == OnServer::No && look({old}, folder) == OnServer::No);
+    CHECK(look({rom}, mine, mine.path) == OnServer::Yes && look({old}, folder, folder.path) == OnServer::Yes);
+    CHECK(look({rom}, mine, folder.path) == OnServer::No);
+    CHECK(look({rom}, disc("other [abcd-12345].iso", 1000, "ABCD12345")) == OnServer::Yes);
 }
 
 TEST(only_in_a_form_that_the_psp_cannot_use) {

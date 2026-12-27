@@ -1,4 +1,5 @@
 // "Delete from this PSP": what it asks, what goes, and that everything the player sees is right afterwards.
+#include "../../core/source/placed_files.hpp"
 #include "../zips.hpp"
 #include "shelf.hpp"
 
@@ -50,6 +51,16 @@ struct Owner : Shelf {
         Strings all;
         for (const Cell& cell : view().cells)
             if (cell.onThisPs3) all.push_back(cell.name);
+        return all;
+    }
+    // All of the list, from the top to "Keep", with what is beside each.
+    Strings names_in_question() {
+        Strings all;
+        for (int i = 0; i < 30; ++i) press(Key::Up);
+        for (int i = 0; i < 30 && row_at_cursor() != "Keep"; ++i) {
+            all.push_back(row_at_cursor() + ": " + view().rows.at(static_cast<size_t>(view().cursor)).detail);
+            press(Key::Down);
+        }
         return all;
     }
     // Only a scan of the stick looks into that folder.
@@ -444,6 +455,83 @@ TEST(ticked_ones_can_still_be_downloaded) {
     if (psp.view().title != "Downloads") psp.press(Key::Ok);
     psp.download();
     CHECK(psp.holds(iso + "A005.iso") && psp.holds(iso + "A001.iso"));
+}
+
+// ---- Copies of the player's own
+
+TEST(a_changed_copy_stays_and_is_named) {
+    for (const bool both : {false, true}) {
+        Owner psp;
+        psp.site.games[5].files[0].name = "A005 [ABCD-12345].iso";
+        psp.site.games[5].files[0].size = 40'000;
+        psp.site.games[5].fsName = psp.site.games[5].files[0].name;
+        psp.serve();
+        psp.put(iso + "Cat/My translation.iso", an_iso("ABCD-12345", 40'000));
+        if (both) psp.put(iso + "A005 [ABCD-12345].iso", an_iso("ABCD-12345", 40'000));
+        psp.start();
+        psp.open("A005");
+        // It counts as here, as before.
+        CHECK(psp.has_row("Play") && psp.offers());
+        psp.press_delete();
+        CHECK(!psp.view().asks && psp.view().message.starts_with("It stays, because My translation.iso has another name than RomM's file"));
+        psp.press(Key::Back);
+        psp.select({"A001", "A005"}).press(Key::Downloads).go_to(button).press(Key::Ok);
+        CHECK(psp.view().title == "Delete 1 game?");
+        CHECK((psp.names_in_question() == Strings{"A001: 39 KB", "A005: a file with another name", "My translation.iso: "}));
+        psp.answer_delete();
+        psp.download();
+        CHECK(psp.holds(iso + "Cat/My translation.iso") && psp.holds(iso + "A005 [ABCD-12345].iso") == both && !psp.holds(iso + "A001.iso"));
+    }
+}
+
+// RomM's name can have changed since the download. Also when the player makes room.
+TEST(what_this_app_has_put_there_can_have_another_name) {
+    for (const bool placed : {false, true}) {
+        Owner psp;
+        psp.site.games[5].files[0].name = psp.site.games[5].fsName = "A005 [ABCD-12345].iso";
+        psp.site.games[5].files[0].size = 40'000;
+        psp.site.games[6].files[0].size = 300'000;
+        psp.serve();
+        psp.put(iso + "Old name.iso", an_iso("ABCD-12345", 40'000));
+        if (placed) {
+            rb::PlacedFiles file(psp.files, placedFile);
+            file.learn({psp.site.games[5].id, origin, iso + "Old name.iso", 40'000});
+            file.save();
+        }
+        psp.files.space = rb::spareBytes + 100'000;
+        psp.start();
+        psp.download_one("A006");
+        CHECK(psp.view().kind == Kind::Room && row(psp.view(), "Old name").before == (placed ? "Also on RomM" : "Not on RomM"));
+        CHECK(row(psp.view(), "A001").before == "Also on RomM");
+        for (int i = 0; i < 4 && psp.view().kind != Kind::Library; ++i) psp.press(Key::Back);
+        psp.open("A005").press_delete();
+        CHECK(psp.view().asks == placed);
+        if (!placed) continue;
+        CHECK(row(psp.view(), "Old name.iso").detail == "ISO" && psp.row_at_cursor() == "Keep");
+        psp.answer_delete();
+        psp.download();
+        CHECK(!psp.holds(iso + "Old name.iso") && psp.holds(iso + "A001.iso"));
+    }
+}
+
+TEST(the_question_shows_the_files) {
+    Owner psp;
+    psp.put(iso + "Cat/a001.iso", an_iso("", 40'000));
+    psp.start();
+    psp.open("A001").press_delete();
+    CHECK(psp.view().asks && psp.view().message.starts_with("All 2 files of A001 go from the memory stick for good."));
+    CHECK(row(psp.view(), "A001.iso").detail == "ISO" && row(psp.view(), "a001.iso").detail == "ISO / Cat" && psp.row_at_cursor() == "Keep");
+    psp.press({Key::Back, Key::Back});
+    // One alone with its own name needs no list.
+    psp.open("A002").press_delete();
+    CHECK(psp.asks_about("A002") && psp.view().rows.size() == 2);
+    psp.press({Key::Back, Key::Back});
+    psp.select({"A001", "A002"}).press(Key::Downloads).go_to(button).press(Key::Ok);
+    CHECK(psp.view().title == "Delete 2 games?" && (psp.names_in_question() == Strings{"A001: 78 KB", "A001.iso: ISO", "a001.iso: ISO / Cat", "A002: 39 KB"}));
+    CHECK(psp.view().detail == "frees 117 KB" && psp.row_at_cursor() == "Keep");
+    psp.answer_delete();
+    psp.download();
+    CHECK(!psp.holds(iso + "A001.iso") && !psp.holds(iso + "Cat/a001.iso") && !psp.holds(iso + "A002.iso"));
 }
 
 // ---- From Downloads

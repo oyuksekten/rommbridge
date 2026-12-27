@@ -1,6 +1,6 @@
 // What of a game of the server is on the memory stick and may be deleted when the player says so. Only what is certainly that game: its
-// name or disc id says so, and its size is that of RomM's file or of what this app has put there. Saves, states, updates and other
-// add-ons are never among it. When one part of the game isn't certain, all of it stays, and the player is told why.
+// name says so, and its size is that of RomM's file; or this app has put it there. A copy that has only the disc id and the size of RomM's
+// can be the player's own version, so it isn't certain. Saves, states, updates and other add-ons are never among it. When one part of the game isn't certain, all of it stays, and the player is told why.
 #pragma once
 #ifdef RB_PSP
 #include "rb/queue.hpp"

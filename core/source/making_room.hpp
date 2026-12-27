@@ -21,6 +21,11 @@ bool same_as_ticked(const Installed&, const Deletion& ticked);
 // Whether it may go at all. served: the server has it.
 bool may_go(const Installed&, bool served);
 
+#ifdef RB_PSP
+// Whether the game on the stick has this name of the server's, or is an EBOOT in the folder of its id.
+bool has_name(const Installed&, const std::string& stem);
+#endif
+
 // Same: it is still the ticked game, or the rest of one whose deletion was started. Other: it is gone or something else, so
 // never delete it. Unread: it isn't known now.
 enum class Look { Same, Other, Unread };
