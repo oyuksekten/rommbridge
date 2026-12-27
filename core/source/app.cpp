@@ -5,6 +5,7 @@
 #include "changes.hpp"
 #include "consoles_page.hpp"
 #include "covers_page.hpp"
+#include "deleting.hpp"
 #include "disc_ids.hpp"
 #include "filter_log.hpp"
 #include "filter_page.hpp"
@@ -24,6 +25,7 @@
 #include "pace.hpp"
 #include "page.hpp"
 #include "place_names.hpp"
+#include "placed_files.hpp"
 #include "psp_text.hpp"
 #include "queue_game.hpp"
 #include "rb/account.hpp"
@@ -85,7 +87,7 @@ constexpr uint64_t restSeconds = 3;     // so long after the server's answer tha
 constexpr int mostChanges = 100;        // games. More of them aren't loaded at once while the player looks at the list
 constexpr uint64_t spaceSeconds = 10;   // between two looks at the free space while the list has only what fits
 constexpr uint64_t walkSeconds = 10;    // until the server is asked again for the games that a filter still has to look at
-constexpr uint64_t discIdSeconds = 10;   // between two tries to save the ids of downloaded EBOOTs
+constexpr uint64_t recordSeconds = 10;   // between two tries to save what is known of finished downloads
 constexpr uint64_t serverSeconds = 10;  // between two tries to get the server's games for making room
 
 #ifdef RB_PSP
@@ -494,7 +496,7 @@ public:
                     write(half->want);
                     write_notes(*half);
                 }
-                write_disc_ids();
+                write_records();
                 save_play_choices();
 #endif
                 delete_old_covers();  // the last, because it can take all of the time
@@ -564,12 +566,15 @@ public:
     bool holding() const {
         if (!ready()) return false;
         const std::lock_guard<Lock> guard(lock_);
-        return !held_.empty() && !queueRuns_ && !savesCover_ && !savesList_ && !savesNotes_ && !savesDiscIds_;
+        return !held_.empty() && !queueRuns_ && !savesCover_ && !savesList_ && !savesNotes_ && !savesRecords_;
     }
     bool should_sleep() const {
         if (!ready()) return false;
         const std::lock_guard<Lock> guard(lock_);
         if (stayOn_.value || !held_.empty() || any_unfinished() || covers_go_on()) return false;
+#ifdef RB_PSP
+        if (deleting_.any()) return false;
+#endif
         return (didSomething_ && queueDone_ && !items_.empty()) || all_ended();
     }
     void rejoin_with(std::function<void()> rejoin) { queue_.on_rejoin(std::move(rejoin)); }
@@ -663,7 +668,7 @@ private:
                 space = !server && std::exchange(spaceWanted_, false);
             }
             if (!job && !part && !server && !space)
-                return next_disc_ids() || next_saved_cover(Worker::Jobs) || next_to_filter() || next_notes() || next_count_of_all() || next_change();
+                return next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() || next_notes() || next_count_of_all() || next_change();
             begun = true;
             if (part) load(*part);
             else if (server) check_server();
@@ -2603,7 +2608,8 @@ private:
     static bool next_count_of_all() { return false; }
     static bool next_change() { return false; }
     static bool next_to_filter() { return false; }
-    static bool next_disc_ids() { return false; }
+    static bool next_deleted() { return false; }
+    static bool next_records() { return false; }
     static void note_answer() {}
     static bool next_of_all() { return false; }
     static bool covers_go_on() { return false; }
@@ -2909,52 +2915,58 @@ private:
     // For jobs. Before a look at the drive: the ids that the EBOOTs of these had when they were downloaded.
     void tell_disc_ids([[maybe_unused]] const std::string& origin, [[maybe_unused]] std::vector<Rom>& roms) {
 #ifdef RB_PSP
-        keep_new_disc_ids();
+        keep_new_records();
         for (Rom& rom : roms) discIds_.tell(origin, rom);
 #endif
     }
 #ifdef RB_PSP
     // Those of the downloads that have finished, because the player can remove them from the list. What isn't saved now, because the PSP
-    // is about to sleep or the stick is away, is with the next look, and next_disc_ids tries it again.
-    void keep_new_disc_ids() {
+    // is about to sleep or the stick is away, is with the next look, and next_records tries it again.
+    void keep_new_records() {
         std::vector<DiscId> fresh;
+        std::vector<PlacedFile> placed;
         {
             const std::lock_guard<Lock> guard(lock_);
-            if (newDiscIds_.empty() && !discIdsWait_) return;
-            discIdsWait_ = true;  // also when something throws
-            discIdsAgain_ = seconds_() + discIdSeconds;
+            if (newDiscIds_.empty() && newPlaced_.empty() && !recordsWait_) return;
+            recordsWait_ = true;  // also when something throws
+            recordsAgain_ = seconds_() + recordSeconds;
             fresh = newDiscIds_;
+            placed = newPlaced_;
         }
         for (const DiscId& one : fresh) discIds_.learn(one);
+        for (const PlacedFile& one : placed) placed_.learn(one);
         {
             const std::lock_guard<Lock> guard(lock_);
             newDiscIds_.erase(newDiscIds_.begin(), newDiscIds_.begin() + static_cast<std::ptrdiff_t>(fresh.size()));
-            discIdsWait_ = !discIds_.saved();
-            if (!held_.empty()) discIdsAgain_ = 0;
-            if (!discIdsWait_ || !held_.empty()) return;
-            savesDiscIds_ = true;  // so that holding waits
+            newPlaced_.erase(newPlaced_.begin(), newPlaced_.begin() + static_cast<std::ptrdiff_t>(placed.size()));
+            recordsWait_ = !records_saved();
+            if (!held_.empty()) recordsAgain_ = 0;
+            if (!recordsWait_ || !held_.empty()) return;
+            savesRecords_ = true;  // so that holding waits
         }
         struct Done {
             std::atomic<bool>& saves;
             ~Done() { saves = false; }
-        } const done{savesDiscIds_};
+        } const done{savesRecords_};
         discIds_.save();
+        placed_.save();
         const std::lock_guard<Lock> guard(lock_);
-        discIdsWait_ = !discIds_.saved();
+        recordsWait_ = !records_saved();
     }
+    bool records_saved() const { return discIds_.saved() && placed_.saved(); }
     // Locks. As soon as a download has finished, whatever the player looks at.
-    bool next_disc_ids() {
+    bool next_records() {
         {
             const std::lock_guard<Lock> guard(lock_);
-            if (!held_.empty() || (discIdsWait_ ? seconds_() < discIdsAgain_ : newDiscIds_.empty())) return false;
+            if (!held_.empty() || (recordsWait_ ? seconds_() < recordsAgain_ : newDiscIds_.empty() && newPlaced_.empty())) return false;
         }
-        keep_new_disc_ids();
+        keep_new_records();
         return true;
     }
     // Before the app closes. Doesn't throw.
-    void write_disc_ids() {
+    void write_records() {
         try {
-            keep_new_disc_ids();
+            keep_new_records();
         } catch (const std::exception&) {
             // The finished download is still in the queue's list, unless the player has just taken it out.
         }
@@ -4307,6 +4319,7 @@ private:
     void press_button(const GamePage& shown, GameRow::Kind kind) {
 #ifdef RB_PSP
         if (kind == GameRow::Play) return play(shown);
+        if (kind == GameRow::Delete) return delete_shown(shown);
 #endif
         if (kind == GameRow::Licence) download_licence();
         if (kind == GameRow::Download) choose({chosen(shown.game.rom)}, From::GamePage);
@@ -4689,6 +4702,7 @@ private:
         // Only what finished since the last time: a finished item can stay in the list after its files were deleted.
         const std::string origin = account_now().origin;
         bool lookAgain = false;
+        [[maybe_unused]] bool newlyPlaced = false;
         for (const Item& item : items) {
             if (item.state != State::Ready) continue;
             if (std::ranges::none_of(items_, [&](const Item& was) {
@@ -4697,12 +4711,17 @@ private:
                 if (item.origin == origin) arrived_.insert(item.id);  // of only a licence, this is no game's id
 #ifdef RB_PSP
                 std::ranges::move(disc_ids_of(item), std::back_inserter(newDiscIds_));
+                newlyPlaced = true;
                 if (item.origin == origin && local_.used()) looks_.newHere.push_back(rom_of(item));
 #endif
                 spaceWanted_ = ps3gbaLook_ = ps3gbaGo_ = true;
                 lookAgain = lookAgain || findsGamesHere || item.rom.platformSlug == "ps3";
             }
         }
+#ifdef RB_PSP
+        if (newlyPlaced) std::ranges::move(queue_.placed(), std::back_inserter(newPlaced_));
+        hear_of_deleted();
+#endif
         if (lookAgain) later([this] { look_at_games_again(); });
         look_for_deleted_games();
         didSomething_ = didSomething_ || something_done(items);
@@ -5347,6 +5366,7 @@ private:
                     const GameRow::Kind kind = shown.rows[page.cursor].kind;
                     if (kind == GameRow::Play) add(Key::Ok, "Play");
                     if (kind == GameRow::Queued) add(Key::Ok, "Open Downloads");
+                    if (kind == GameRow::Delete) add(Key::Ok, "Delete");
                     if (kind == GameRow::Download) add(Key::Ok, shown.game.onThisPs3 ? "Download again" : "Download");
                 }
                 if (pages) add(Key::Next, "Page");
@@ -5415,9 +5435,9 @@ private:
     void find_on_stick(Game& game, const Stick* stick, const BatchPlan& plan) const {
         const Installed* found = stick && game.onThisPs3 ? stick->find(game.rom) : nullptr;
         game.hereIn = found ? found->path.substr(0, found->path.rfind('/')) : "";
-        game.hereBytes = found ? found->bytes : 0;
         const auto zip = plan.onlyZip.find(game.rom.id);
         game.hereAsZip = zip != plan.onlyZip.end() && can_start(game.rom.platformSlug);
+        game.hereBytes = found ? found->bytes : game.hereAsZip ? zip->second.bytes : 0;
         game.zipDiffers = game.hereAsZip && zip->second.bytes > 0 && zip->second.bytes != zip->second.served;
         game.hereElsewhere = found ? is_elsewhere(*found, place(game.rom, folders_)) : plan.otherEnding.contains(game.rom.id);
     }
@@ -5428,8 +5448,8 @@ private:
         const Item* queued = queued_game(shown);
         const bool own = queueGame_ && &shown == &*queueGame_;
         const bool offered = !own || queueGame_->says.offered();
-        game_page(shown.game, place(shown.game.rom, folders_), queued, progress(), expected_speed(), offered, can_play(shown, queued), rows,
-                  gameRows);
+        game_page(shown.game, place(shown.game.rom, folders_), queued, progress(), expected_speed(), offered, can_play(shown, queued),
+                  deleting_.has(shown.game.rom.id, origin_of_page(shown)), rows, gameRows);
         show_game_rows(shown, std::move(rows), std::move(gameRows), own ? missing_text(queueGame_->says, queueGame_->origin) : "");
     }
 
@@ -5437,7 +5457,8 @@ private:
 
     // Only a game that is wholly here, or its zip.
     bool can_play(const GamePage& shown, const Item* queued) const {
-        return startsGames_ && !queued && shown.game.is_here() && can_start(shown.game.rom.platformSlug);
+        return startsGames_ && !queued && shown.game.is_here() && can_start(shown.game.rom.platformSlug) &&
+               !deleting_.has(shown.game.rom.id, origin_of_page(shown));
     }
     // Does `job` on the Jobs thread, and then `done` with what it gave, on the same page. Not when the drive was out or the player has
     // gone on.
@@ -5451,6 +5472,9 @@ private:
             const std::optional<Screen> at = screen_of(visit);
             if (!at) return;
             go_to(*at);
+            // What the server said meanwhile was dropped, because this was another visit.
+            if (*at == Screen::QueueGame && queueGame_->says.stage == ServerSays::Asking)
+                later([this, now = queueGame_->visit] { learn_about_queue_game(now); });
             if (!there) page(*at).message = about_drive("The " RB_STORAGE " can't be read now.", drive());
             else if (top() == *at) done(*at, found);
         });
@@ -5609,6 +5633,119 @@ private:
                 if (PlaySettingsPage* const list = own_page<PlaySettingsPage>()) list->set(slug, id);
             }));
         }));
+    }
+
+    // ---- Deleting games that are here, see delete_game.hpp. Nothing goes without a question.
+
+    // What of these can be deleted now, for look_for_play.
+    std::vector<NamedRemoval> plan_removals(std::vector<Rom> roms, const std::string& origin) {
+        tell_disc_ids(origin, roms);
+        const Stick* stick = stick_for(roms, false);
+        const std::vector<Item> items = queue_.items();
+        const std::vector<Deletion> ticked = queue_.deletions();
+        const std::vector<PlacedFile> now = queue_.placed();
+        const auto placed = [&](const PlacedFile& file) { return std::ranges::contains(now, file) || placed_.has(file); };
+        std::vector<NamedRemoval> found;
+        for (Rom& rom : roms) {
+            Removal removal = plan_removal(files_, rom, origin, {folders_, stick, saw_all(stick), placed, items, ticked});
+            found.push_back({std::move(rom), std::move(removal)});
+        }
+        return found;
+    }
+    void delete_shown(const GamePage& shown) {
+        const bool gone = game_is_open() && queueGame_->says.stage == ServerSays::Gone;
+        look_for_play(shown.screen, [this, rom = shown.game.rom, origin = origin_of_page(shown)] { return plan_removals({rom}, origin); },
+                      [this, gone](Screen at, const std::vector<NamedRemoval>& found) { ask_to_delete_one(at, found.at(0), gone); });
+    }
+    void ask_to_delete_one(Screen screen, const NamedRemoval& found, bool gone) {
+        const Removal& removal = found.removal;
+        if (removal.stays == Stays::No) return ask_to_delete(question_for(found, gone, drive()), {found});
+        page(screen).message = stays_text(removal.stays, removal.file, drive());
+        if (removal.stays == Stays::NotHere || removal.stays == Stays::Changed) later([this] { look_at_games_again(); });
+    }
+    // A second press of X finds "Keep" chosen, so only the player's way to the other answer deletes.
+    void ask_to_delete(DeleteQuestion question, std::vector<NamedRemoval> games) {
+        ask(std::move(question.title), std::move(question.message),
+            {{"Keep", nullptr}, {"Delete", [this, games = std::move(games)] { delete_now(games); }}}, std::move(question.detail), std::move(question.rows));
+    }
+    void delete_now(const std::vector<NamedRemoval>& games) {
+        Deleting deleting = deleting_;
+        deleting.begin(games);
+        std::vector<GameToDelete> parts;
+        for (const NamedRemoval& one : games)
+            if (!deleting_.has(one.rom.id, one.removal.game.origin)) parts.push_back(one.removal.game);
+        queue_.delete_games(std::move(parts));
+        // Nothing throws from here until both know it.
+        deleting_ = std::move(deleting);
+        deletedFrom_ = visit_of(open_screen());
+        list_open_games();
+    }
+    int visit_of(Screen screen) const { return screen == Screen::QueueGame ? queueGame_->visit : visit_; }
+
+    // For refresh: what the queue has done since.
+    void hear_of_deleted() {
+        if (deleting_.any() && deleting_.heard().empty()) deleting_.hear(queue_.take_deleted());
+        if (!answers_.empty() || keyboard_) return;
+        const std::optional<Deleting::Report> report = deleting_.report();
+        if (!report) return;
+        const std::optional<Screen> from = screen_of(deletedFrom_);
+        if (from && *from == open_screen()) page(*from).message = gone_text(*report);
+        if (report->stayed.empty()) return;
+        DeleteQuestion question = stayed_question(*report, drive());
+        ask(std::move(question.title), std::move(question.message), {{"Go back", nullptr}}, "", std::move(question.rows));
+    }
+    // For the Jobs thread. Locks. Makes the marks, the filter and the free space right, with a look only at these games.
+    bool next_deleted() {
+        std::vector<DeletedGame> heard;
+        std::vector<std::pair<std::string, std::vector<Rom>>> roms;  // by their server
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            heard = deleting_.heard();
+            if (heard.empty() || !held_.empty()) return false;
+            for (const DeletedGame& game : heard)
+                if (!std::ranges::contains(roms, game.origin, &std::pair<std::string, std::vector<Rom>>::first))
+                    roms.emplace_back(game.origin, deleting_.roms_heard(game.origin));
+        }
+        keep_new_records();
+        for (const DeletedGame& game : heard) {
+            for (const std::string& path : game.gone) {
+                stick_.forget(path);
+                placed_.forget(path);
+            }
+            // The last scan was wrong about these, or it isn't known what is left of them.
+            if (game.stays != Stays::No && game.stays != Stays::Download && game.stays != Stays::Ticked) stickScanned_ = stickTried_ = false;
+        }
+        for (auto& [origin, games] : roms) {
+            const Looked looked = look_for(std::move(games), origin);
+            const std::lock_guard<Lock> guard(lock_);
+            const bool here = origin == account_now().origin;
+            const auto tell = [&](Game& game) {
+                const auto of_it = [&](const DeletedGame& one) { return one.rom == game.rom.id && one.origin == origin; };
+                const auto one = std::ranges::find_if(heard, of_it);
+                if (one == heard.end()) return;
+                if (looked.there) looked.tell(game, game.rom.id);
+                else if (one->stays == Stays::No) take_place(game, Game());
+            };
+            if (here) {
+                for (const DeletedGame& game : heard)
+                    if (game.origin == origin && !game.gone.empty()) arrived_.erase(std::to_string(game.rom));
+                games_.each(tell);
+                std::ranges::for_each(selected_, tell);
+                tell(library_.game);
+                if (local_.used() && learn(looked)) show_matching();
+            }
+            if (queueGame_ && queueGame_->origin == origin) tell(queueGame_->game);
+            if (looked.free) freeBytes_ = *looked.free;
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        if (!records_saved()) {
+            recordsWait_ = true;
+            recordsAgain_ = 0;
+        }
+        deleting_.taken(heard.size());
+        spaceWanted_ = true;
+        refresh();
+        return true;
     }
 
     // Empty when it isn't known.
@@ -6387,6 +6524,7 @@ private:
     // These are for the Jobs thread.
     Stick stick_{files_};
     DiscIds discIds_{files_, std::string(data_folder()) + "/eboot-ids.tsv"};
+    PlacedFiles placed_{files_, std::string(data_folder()) + "/placed.tsv"};
     SavedCovers saved_{files_, std::string(data_folder()) + "/covers", seconds_};  // for any thread, see there
     SavedLists lists_{files_, std::string(data_folder()) + "/lists", seconds_};    // the same
     bool stickScanned_ = false;  // all of it, and nothing is known to have changed since
@@ -6408,7 +6546,7 @@ private:
     std::atomic<bool> savesCover_ = false;  // see Saving; only on a PSP
     std::atomic<bool> savesList_ = false;   // the same on the Jobs thread
     std::atomic<bool> savesNotes_ = false;  // the same for WalkNotes
-    std::atomic<bool> savesDiscIds_ = false;  // the same for DiscIds
+    std::atomic<bool> savesRecords_ = false;  // the same for DiscIds
     std::atomic<bool> coversAsk_ = false;   // the Covers thread waits for the server
     std::atomic<bool> queueDone_ = false;  // the last run that had something to do ended by itself; only on a PSP
 
@@ -6500,9 +6638,12 @@ private:
     // Ids of the items that finished since this list was opened, until a look at the drive has found out whether they are there.
     std::set<std::string> arrived_;
 #ifdef RB_PSP
-    std::vector<DiscId> newDiscIds_;  // of the downloads that have finished, until discIds_ has them
-    bool discIdsWait_ = false;        // discIds_ has some that aren't saved
-    uint64_t discIdsAgain_ = 0;       // the second for trying that again
+    std::vector<DiscId> newDiscIds_;     // of the downloads that have finished, until discIds_ has them
+    std::vector<PlacedFile> newPlaced_;  // the same for placed_
+    bool recordsWait_ = false;           // these two have something that isn't saved
+    uint64_t recordsAgain_ = 0;          // the second for trying that again
+    Deleting deleting_;
+    int deletedFrom_ = 0;  // the number of the visit on which the player said so
 #endif
 
     std::optional<OptionsCard> options_;  // while the card is open, over Downloads

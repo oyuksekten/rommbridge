@@ -301,7 +301,7 @@ TEST(the_page_of_a_game) {
     CHECK(view.rows.at(0).text == "On this PSP" && view.rows[0].tone == rb::Tone::Good);
     CHECK(has(view.rows.at(1).text, " in ISO / CAT_PSP"));
     for (const Row& row : view.rows) CHECK(!has(row.text, "Download"));
-    CHECK(label(view, Key::Ok).empty() && about_a_psp(view));  // it would be a second one
+    CHECK(label(view, Key::Ok) == "Delete" && about_a_psp(view));  // it would be a second one
     psp.put("ms0:/ISO/Alpha.iso", an_iso("", 200'000));
     psp.start();
     psp.open_library().press(Key::Ok);

@@ -880,5 +880,49 @@ inline std::vector<Shot> all_shots() {
         psp.pass(200);
         keep(psp, "saved-long-stopped");
     }
+    // ---- Deleting games that are here
+    {
+        Sample psp;
+        psp.startsGames = true;
+        for (const char* name : {"Harbour Lights", "Moon Courier"}) {
+            psp.add(name, 9 * MB);
+            psp.put(std::string("ms0:/ISO/CAT_PSP/") + name + ".iso", an_iso("", 9 * MB));
+        }
+        psp.add("Desert Post: The Very Long Road Home and Back II", 6 * MB);
+        psp.put("ms0:/ISO/CAT_PSP/Desert Post: The Very Long Road Home and Back II.iso", an_iso("", 6 * MB));
+        psp.open().to_game("Moon Courier").press(Key::Ok).go_to("Delete from");
+        keep(psp, "delete-button");
+        psp.app->key(Key::Ok);
+        keep(psp, "delete-looking");
+        psp.settle();
+        keep(psp, "question-delete-game");
+        psp.press(Key::Right);
+        keep(psp, "question-delete-game-chosen");
+        psp.app->key(Key::Ok);
+        keep(psp, "delete-going");
+        psp.download();
+        keep(psp, "delete-done");
+        psp.press(Key::Back);
+        psp.to_game("Drift Garden").press(Key::Ok).go_to("Delete from").press(Key::Ok);
+        keep(psp, "delete-stays");
+        psp.press(Key::Back);
+        psp.to_game("Desert Post: The Very Long Road Home and Back II").press(Key::Ok).go_to("Delete from").press(Key::Ok);
+        keep(psp, "question-delete-long-name");
+        psp.press(Key::Right);
+        psp.put("ms0:/ISO/CAT_PSP/Desert Post: The Very Long Road Home and Back II.iso", "x");
+        psp.press(Key::Ok).download();
+        keep(psp, "question-delete-changed-since");
+    }
+    {
+        Sample psp;
+        psp.startsGames = true;
+        psp.put("ms0:/ROMs/snes/Copper Kid.zip", std::string(1 * MB, 'z'));
+        psp.start();
+        psp.open_platform("Super Nintendo");
+        psp.to_game("Copper Kid").press(Key::Ok);
+        keep(psp, "delete-zip-page");
+        psp.go_to("Delete from");
+        keep(psp, "delete-zip-button");
+    }
     return shots;
 }

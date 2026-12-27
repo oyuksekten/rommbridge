@@ -1,0 +1,345 @@
+// "Delete from this PSP": what it asks, what goes, and that everything the player sees is right afterwards.
+#include "../zips.hpp"
+#include "shelf.hpp"
+
+namespace {
+
+const std::string button = "Delete from this PSP", away = "The memory stick can't be read now.";
+const std::string iso = "ms0:/ISO/", snes = "ms0:/ROMs/snes/", placedFile = data + "/placed.tsv";
+
+struct Owner : Shelf {
+    // One disc of 40 KB, and one of the same name with another size.
+    Owner() : Shelf(12) {
+        startsGames = true;
+        for (const int i : {1, 2, 3}) {
+            site.games[static_cast<size_t>(i)].files[0].size = 40'000;
+            put_on_stick({i});
+        }
+        put(iso + "A004.iso", an_iso("", 40'000));  // RomM's has 1000
+        serve();
+        files.space = 100 * MB;
+    }
+    bool has_row(const std::string& text) const { return std::ranges::contains(view().rows, text, &Row::text); }
+    bool offers() const { return has_row(button); }
+    Owner& open(const std::string& name) {
+        if (view().kind == Kind::Home) open_library();
+        to_game(name).press(Key::Ok);
+        CHECK(view().kind == Kind::Game && view().title == name);
+        return *this;
+    }
+    Owner& press_delete() {
+        go_to(button).press(Key::Ok);
+        return *this;
+    }
+    bool asks_about(const std::string& name) const { return view().asks && view().title == "Delete this game?" && view().message.starts_with(name + " goes from the memory stick for good."); }
+    bool told_of(const std::string& name) const { return view().asks && view().title == "The game wasn't deleted" && view().message.starts_with(name + "\n"); }
+    void answer_delete() {
+        CHECK(view().asks);
+        press(Key::Right);
+        CHECK(row_at_cursor() == "Delete");
+        press(Key::Ok);
+        CHECK(!view().asks);
+    }
+    Owner& open_retro(const std::string& ending, uint64_t size, const std::string& name = "Retro") {
+        add(name, size, "snes", ending);
+        start();
+        open_library("Super Nintendo").to_game(name).press(Key::Ok);
+        return *this;
+    }
+    Strings marked() {
+        Strings all;
+        for (const Cell& cell : view().cells)
+            if (cell.onThisPs3) all.push_back(cell.name);
+        return all;
+    }
+    // Only a scan of the stick looks into that folder.
+    int scans() const { return lists; }
+    int lists = 0;
+    void count_scans() {
+        files.before = [this](std::string_view name, const std::string& path) { lists += name.starts_with("list") && path == "ms0:/PSP/GAME"; };
+    }
+};
+
+}  // namespace
+
+TEST(it_always_asks_and_keep_is_chosen) {
+    Owner psp;
+    psp.start();
+    psp.open("A001");
+    CHECK(row(psp.view(), button).detail == "39 KB" && psp.row_at_cursor() == "Play");
+    psp.go_to(button);
+    CHECK(label(psp.view(), Key::Ok) == "Delete");
+    psp.press(Key::Ok);
+    CHECK(psp.asks_about("A001") && psp.view().detail == "frees 39 KB" && psp.row_at_cursor() == "Keep");
+    CHECK(has(psp.view().message, "Your saves stay") && has(psp.view().message, "updates and add-ons") && has(psp.view().message, "download it again"));
+    psp.press(Key::Ok);
+    CHECK(!psp.view().asks && psp.view().title == "A001" && psp.row_at_cursor() == button);
+    psp.download();
+    CHECK(psp.holds(iso + "A001.iso"));
+    // Circle keeps it too.
+    psp.press(Key::Ok).press({Key::Right, Key::Back});
+    psp.download();
+    CHECK(!psp.view().asks && psp.holds(iso + "A001.iso"));
+}
+
+// Pressed twice, before the look at the stick is done or after it.
+TEST(a_double_press_deletes_nothing) {
+    Owner psp;
+    psp.start();
+    psp.open("A001").go_to(button);
+    for (int i = 0; i < 3; ++i) psp.app->key(Key::Ok);
+    CHECK(!psp.view().asks);
+    psp.settle();
+    CHECK(psp.asks_about("A001"));
+    psp.app->key(Key::Ok);
+    psp.app->key(Key::Ok);
+    psp.settle();
+    CHECK(psp.asks_about("A001") && psp.row_at_cursor() == "Keep");
+    psp.press(Key::Back);
+    psp.download();
+    CHECK(psp.holds(iso + "A001.iso"));
+}
+
+TEST(everything_is_right_afterwards_without_a_new_scan) {
+    Owner psp;
+    psp.start();
+    psp.open_library();
+    CHECK((psp.marked() == Strings{"A001", "A002", "A003", "A004"}));
+    psp.filter().set("On this PSP").show();
+    CHECK((psp.names() == Strings{"A001", "A002", "A003", "A004"}));
+    psp.open("A002").press_delete();
+    psp.count_scans();
+    psp.answer_delete();
+    CHECK(psp.has_row("Being deleted from this PSP") && !psp.offers() && !psp.has_row("Play") && !psp.has_row("Download"));
+    const std::string free = psp.view().bar;
+    psp.files.space += 50 * MB;
+    psp.download();
+    CHECK(!psp.holds(iso + "A002.iso") && psp.holds(iso + "A001.iso") && psp.holds(iso + "A003.iso") && psp.holds(iso + "A004.iso"));
+    CHECK(psp.view().title == "A002" && psp.view().message == "Deleted A002, 39 KB is free again" && psp.has_row("Download") && !psp.offers());
+    CHECK(psp.view().bar != free && psp.scans() == 0);
+    psp.press(Key::Back);
+    CHECK((psp.names() == Strings{"A001", "A003", "A004"}));
+    CHECK(psp.site.count("DELETE") == 0 && std::ranges::none_of(psp.site.asked, [](const rb::Request& one) { return one.method == "DELETE"; }));
+}
+
+TEST(what_is_not_certain_stays_and_the_page_says_why) {
+    Owner psp;
+    psp.start();
+    psp.open("A004").press_delete();
+    CHECK(!psp.view().asks && psp.view().message == "It stays, because A004.iso may be something else: it doesn't match RomM's file.");
+    psp.press(Key::Back);
+    psp.open("A000");
+    CHECK(!psp.offers());
+    // It was swapped after the scan, and then it is gone.
+    psp.press(Key::Back);
+    psp.open("A001");
+    psp.put(iso + "A001.iso", an_iso("ABCD-00001", 40'000));
+    psp.press_delete();
+    CHECK(!psp.view().asks && psp.view().message == "It stays, because it has changed on the memory stick." && psp.holds(iso + "A001.iso"));
+    psp.press(Key::Back);
+    psp.open("A003");
+    psp.files.files.erase(iso + "A003.iso");
+    psp.press_delete();
+    CHECK(!psp.view().asks && psp.view().message == "This game isn't on the memory stick any more." && !psp.offers());
+}
+
+// Between the question and the answer.
+TEST(it_is_looked_at_again_when_it_is_deleted) {
+    Owner psp;
+    psp.start();
+    psp.open("A001").press_delete();
+    psp.put(iso + "A001.iso", an_iso("ABCD-00001", 40'000));
+    psp.answer_delete();
+    psp.download();
+    CHECK(psp.holds(iso + "A001.iso") && psp.told_of("A001") && has(psp.view().message, "it has changed"));
+    psp.press(Key::Ok);
+    CHECK(!psp.view().asks && psp.view().title == "A001");
+}
+
+TEST(saves_and_states_beside_a_rom_stay) {
+    Owner psp;
+    psp.put(snes + "Retro.sfc", std::string(1000, 'r'));
+    const Strings others = {"Retro.srm", "Retro.sav", "Retro.state", "Retro.state1", "Retro.state.auto", "Retro.png", "Retro 2.sfc"};
+    for (const std::string& name : others) psp.put(snes + name, std::string(1000, 's'));
+    psp.put("ms0:/PSP/SAVEDATA/ABCD12345/DATA.BIN", "save");
+    psp.put("ms0:/PSP/PPSSPP_STATE/a.ppst", "state");
+    psp.open_retro(".sfc", 1000).press_delete();
+    CHECK(psp.asks_about("Retro") && has(psp.view().message, "saves and save states stay") && psp.view().detail == "frees 1000 B");
+    psp.answer_delete();
+    psp.download();
+    CHECK(!psp.holds(snes + "Retro.sfc") && psp.has_row("Download") && psp.view().message.starts_with("Deleted Retro"));
+    for (const std::string& name : others) CHECK(psp.holds(snes + name));
+    CHECK(psp.holds("ms0:/PSP/SAVEDATA/ABCD12345/DATA.BIN") && psp.holds("ms0:/PSP/PPSSPP_STATE/a.ppst") && psp.holds(accountFile));
+}
+
+TEST(a_zip_that_is_the_game_goes) {
+    Owner psp;
+    psp.put(snes + "Retro.zip", std::string(1000, 'z'));
+    psp.open_retro(".zip", 1000);
+    CHECK(psp.has_row("Its zip is on this PSP") && psp.has_row("Download"));
+    psp.go_to(button);
+    CHECK(row(psp.view(), button).detail == "1000 B");
+    psp.press_delete().answer_delete();
+    psp.download();
+    CHECK(!psp.holds(snes + "Retro.zip") && !psp.offers() && psp.has_row("Download"));
+}
+
+// RomM only knows the size of the zip. The app knows what it has unpacked, also after the download has left the list and a restart.
+TEST(a_game_that_this_app_has_unpacked) {
+    Owner psp;
+    const std::string zip = zip_of({{"Retro.sfc", std::string(5000, 'g')}});
+    psp.add("Retro", zip.size(), "snes", ".zip");
+    psp.serve_as(psp.site.games.back(), zip);
+    psp.start();
+    psp.open_library("Super Nintendo").to_game("Retro").press({Key::Ok, Key::Ok});
+    psp.download();
+    CHECK(psp.holds(snes + "Retro.sfc"));
+    psp.to_tab("Downloads").press(Key::ChangeView);
+    CHECK(psp.view().rows.empty() && psp.holds(placedFile));
+    psp.start();
+    psp.open_library("Super Nintendo").to_game("Retro").press(Key::Ok);
+    psp.press_delete();
+    CHECK(psp.asks_about("Retro") && psp.view().detail == "frees 4.9 KB");
+    psp.answer_delete();
+    psp.download();
+    CHECK(!psp.holds(snes + "Retro.sfc"));
+    CHECK(!has(psp.files.files.at(placedFile).data, "Retro"));
+    // The player's own one with its name isn't known.
+    psp.put(snes + "Retro.sfc", std::string(5001, 'g'));
+    psp.start();
+    psp.open_library("Super Nintendo").to_game("Retro").press(Key::Ok);
+    psp.press_delete();
+    CHECK(!psp.view().asks && has(psp.view().message, "It stays, because Retro.sfc may be something else"));
+}
+
+// A finished download, still in the list: that goes too, and the game can be downloaded again.
+TEST(a_game_that_was_just_downloaded) {
+    Owner psp;
+    psp.start();
+    psp.open("A005").press(Key::Ok);
+    psp.download();
+    psp.to_tab("Downloads").press(Key::Ok);
+    psp.press_delete();
+    CHECK(psp.asks_about("A005"));
+    psp.answer_delete();
+    psp.download();
+    CHECK(!psp.holds(iso + "A005.iso") && psp.view().title == "A005" && psp.has_row("Download") && !psp.offers());
+    psp.press(Key::Back);
+    CHECK(psp.view().title == "Downloads" && psp.view().rows.empty());
+}
+
+TEST(not_under_a_download_or_what_makes_room) {
+    Owner psp;
+    psp.start();
+    psp.open("A001");
+    // "Download again" for the one that is here.
+    psp.go_to("Download again").press(Key::Ok);
+    while (psp.view().asks) psp.press(Key::Right).press(Key::Ok);
+    if (psp.view().title == "Downloads") psp.press(Key::Back);
+    if (psp.view().title != "A001") psp.open("A001");
+    CHECK(!psp.offers() && psp.has_row("In your downloads"));
+}
+
+TEST(the_stick_is_out_before_or_after_the_question) {
+    Owner psp;
+    psp.start();
+    psp.open("A001").go_to(button);
+    psp.files.losePowerAt = psp.files.calls + 1;
+    psp.press(Key::Ok);
+    CHECK(!psp.view().asks && psp.view().message == away);
+    psp.files.restart();
+    psp.press(Key::Ok);
+    CHECK(psp.asks_about("A001"));
+    psp.press(Key::Right);
+    psp.files.losePowerAt = psp.files.calls + 1;
+    psp.app->key(Key::Ok);
+    psp.download();
+    CHECK(psp.told_of("A001") && has(psp.view().message, "can't be read now"));
+    psp.files.restart();
+    psp.press(Key::Ok);
+    psp.pass(3);
+    CHECK(psp.holds(iso + "A001.iso"));
+    // Nothing was kept that would delete it later.
+    psp.download();
+    CHECK(psp.holds(iso + "A001.iso") && psp.offers());
+}
+
+// The PSP is about to sleep: nothing starts, and it goes on after it.
+TEST(asleep_in_between) {
+    Owner psp;
+    psp.start();
+    psp.open("A001").press_delete();
+    psp.press(Key::Right);
+    psp.app->key(Key::Ok);
+    psp.app->hold("Asleep");
+    psp.download();
+    CHECK(psp.holds(iso + "A001.iso") && psp.has_row("Being deleted from this PSP"));
+    psp.app->hold("");
+    psp.download();
+    CHECK(!psp.holds(iso + "A001.iso") && psp.view().message.starts_with("Deleted A001"));
+}
+
+TEST(the_player_has_gone_on) {
+    Owner psp;
+    psp.start();
+    psp.open("A001").press_delete();
+    psp.answer_delete();
+    psp.app->key(Key::Back);
+    psp.download();
+    CHECK(psp.view().kind == Kind::Library && psp.view().message.empty() && (psp.marked() == Strings{"A002", "A003", "A004"}));
+    // One that stays is told anywhere.
+    psp.open("A002").press_delete();
+    psp.put(iso + "A002.iso", "other");
+    psp.answer_delete();
+    psp.app->key(Key::Back);
+    psp.download();
+    CHECK(psp.told_of("A002"));
+    psp.press(Key::Ok);
+    CHECK(psp.view().kind == Kind::Library);
+}
+
+TEST(without_a_server) {
+    Owner psp;
+    psp.start();
+    psp.open("A005").press(Key::Ok);
+    psp.download();
+    psp.site.nets["https://"] = rb::Net::Offline;
+    psp.start();
+    psp.to_tab("Downloads").press(Key::Ok);
+    CHECK(psp.view().title == "A005" && psp.offers());
+    psp.press_delete().answer_delete();
+    psp.download();
+    CHECK(!psp.holds(iso + "A005.iso"));
+}
+
+// Pressed before the server has answered.
+TEST(while_the_page_still_asks_the_server) {
+    Owner psp;
+    psp.start();
+    psp.open("A005").press(Key::Ok);
+    psp.download();
+    psp.to_tab("Downloads");
+    psp.app->key(Key::Ok);
+    Held asking(psp);
+    psp.keys_to(button);
+    psp.app->key(Key::Ok);
+    asking.release();
+    psp.settle();
+    CHECK(psp.asks_about("A005"));
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "A005" && !psp.view().waiting && psp.offers() && psp.has_row("Download again"));
+}
+
+TEST(one_that_romm_no_longer_has) {
+    Owner psp;
+    psp.start();
+    psp.open("A005").press(Key::Ok);
+    psp.download();
+    std::erase_if(psp.site.games, [](const Game& game) { return game.name == "A005"; });
+    psp.to_tab("Downloads").press(Key::Ok);
+    psp.press_delete();
+    CHECK(psp.asks_about("A005") && psp.has_row("Not on RomM any more, so it is gone for good.") && psp.row_at_cursor() == "Keep");
+    CHECK(!has(psp.view().message, "again"));
+}
+
+TEST_MAIN

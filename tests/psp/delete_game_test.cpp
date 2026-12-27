@@ -209,6 +209,7 @@ TEST(a_stick_that_changed_or_cannot_be_read) {
     drive.put(iso + "Alpha.iso", an_iso("ABCD-12345", 50000));
     drive.put(snes + "Retro.sfc", std::string(1000, 'r'));
     CHECK(drive.look(alpha, [&] { drive.put(iso + "Alpha.iso", an_iso("ABCD-12346", 50000)); }).stays == Stays::Changed);
+    CHECK(drive.look(alpha, [&] { drive.files.files.erase(iso + "Alpha.iso"); }).stays == Stays::NotHere);
     drive.put(iso + "Alpha.iso", an_iso("ABCD-12345", 50000));
     CHECK(drive.look(alpha, [&] { drive.files.losePowerAt = drive.files.calls + 1; }).stays == Stays::Unread);
     drive.files.restart();

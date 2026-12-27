@@ -47,6 +47,8 @@ public:
     bool scan(const Folders&, const std::atomic<bool>& stop);
     // Largest first. Empty before the first scan.
     const std::vector<Installed>& games() const { return games_; }
+    // This one was deleted since.
+    void forget(std::string_view path);
     // Null when it isn't there.
     const Installed* find(const GameKey&) const;
     // The same for a PSP or PS1 game of the server. The ids in its files say more than its name.

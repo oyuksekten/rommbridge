@@ -54,19 +54,25 @@ private:
 
     void of_the_stick() {
         if (!look_.stick || !look_.whole) return stay(Stays::Unread);
+        std::string missing;  // one that the scan saw
         for (const Installed& game : look_.stick->games()) {
             // A disc is always a PSP's, also when a PS1 game has the same name.
             if (game.kind == OnStick::Disc && item_.rom.platformSlug == "psx") continue;
             if (!in_download(item_, game.path, game.key)) continue;
-            uint64_t bytes = game.bytes;
+            uint64_t bytes = 0;
             const bool eboot = game.kind == OnStick::Eboot;
             const std::string file = eboot ? game.path + "/" + std::string(ebootName) : game.path;
-            if (eboot)
-                if (const FileResult found = files_.size(file, bytes); found != FileResult::Ok)
-                    return stay(found == FileResult::Failed ? Stays::Unread : Stays::Changed, game.path);
+            const FileResult found = files_.size(file, bytes);
+            if (found == FileResult::Failed) return stay(Stays::Unread);
+            if (found == FileResult::Missing) {
+                missing = game.path;
+                continue;
+            }
+            if (!eboot && bytes != game.bytes) return stay(Stays::Changed, game.path);
             if (!is_of_romm(game, bytes) && !ours(file, bytes)) return stay(Stays::OtherSize, game.path);
             add(deletion_of(game));
         }
+        if (!missing.empty()) return stay(result_.game.parts.empty() ? Stays::NotHere : Stays::Changed, missing);
         // The scan leaves out a folder that holds something else too, such as an update.
         for (const auto& [file, to] : item_.place.files) {
             const bool eboot = same_name(to.name, ebootName);

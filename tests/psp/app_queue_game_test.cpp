@@ -343,7 +343,7 @@ TEST(no_longer_on_the_server) {
         open(psp, "Alpha");
         CHECK(psp.view().message == gone && !psp.view().waiting && !shows(psp, "Download again"));
         CHECK(finished ? shows(psp, "On this PSP") : shows(psp, queued));
-        CHECK(finished == label(psp.view(), Key::Ok).empty());
+        CHECK(label(psp.view(), Key::Ok) == (finished ? "Delete" : "Open Downloads"));
     }
 }
 

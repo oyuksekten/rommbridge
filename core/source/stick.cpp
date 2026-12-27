@@ -314,6 +314,9 @@ bool Stick::scan(const Folders& folders, const std::atomic<bool>& stop) {
     return walk.whole && !stop;
 }
 
+void Stick::forget(std::string_view path) {
+    std::erase_if(games_, [&](const Installed& game) { return same_name(game.path, path); });
+}
 const Installed* Stick::find(const GameKey& key) const {
     const auto game = std::ranges::find_if(games_, [&](const Installed& one) { return same_game(one.key, key); });
     return game == games_.end() ? nullptr : &*game;

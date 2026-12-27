@@ -1,5 +1,6 @@
 // The queue on the PSP's Files on a real folder: with a power loss at every single call to the memory stick, and with a stick that
 // is taken out, put back or exchanged.
+#include "games.hpp"
 #include "stick_files.hpp"
 
 namespace {
@@ -399,5 +400,113 @@ TEST(a_stick_without_an_id) {
     }
 }
 
+// ---- Games that the player deletes
+
+namespace {
+
+const std::string eboot = "ms0:/PSP/GAME/Old", ebootSave = "ms0:/PSP/SAVEDATA/Old/DATA.BIN";
+
+// A game with two files, one with a folder of its own, and what has to stay.
+struct Deletes {
+    Psp psp;
+    FakeHttp http;
+    uint64_t clock = 1000;
+    std::unique_ptr<Console> console;
+    const std::string content = an_eboot("ME", "SLUS00001");
+
+    Deletes() {
+        psp.disk.put(data + "/install-id.txt", std::string(32, 'a'));
+        for (const char* name : {"a.sfc", "b.sfc", "a.srm", "a.state", "a2.sfc"}) psp.disk.put(games + name, bytes(200, 1));
+        psp.disk.put(eboot + "/EBOOT.PBP", content);
+        psp.disk.put(eboot + "/KEYS.BIN", "keys");
+        psp.disk.put(ebootSave, "save");
+        start();
+    }
+    void start() { console = std::make_unique<Console>(*psp.files, http, clock); }
+    void ask() {
+        rb::Stick stick(*psp.files);
+        const std::atomic<bool> never = false;
+        CHECK(stick.scan({}, never) && stick.games().size() == 1);
+        console->queue.delete_games({{1, "", {{.kind = rb::OnStick::Retro, .path = games + "a.sfc", .bytes = 200}, {.kind = rb::OnStick::Retro, .path = games + "b.sfc", .bytes = 200}}},
+                                     {2, "", {rb::deletion_of(stick.games().at(0))}}});
+    }
+    void seconds(int count) {
+        for (int i = 0; i < count; ++i) {
+            console->run();
+            ++clock;
+        }
+    }
+    bool here(const std::string& path) { return psp.disk.content(path) != "nothing there"; }
+    // Each file is whole or gone, and nothing else is touched.
+    bool right() {
+        const auto whole = [&](const std::string& path, const std::string& was) {
+            const std::string now = psp.disk.content(path);
+            return now == was || now == "nothing there";
+        };
+        for (const char* name : {"a.srm", "a.state", "a2.sfc"})
+            if (psp.disk.content(games + name) != bytes(200, 1)) return false;
+        return psp.disk.content(ebootSave) == "save" && whole(games + "a.sfc", bytes(200, 1)) && whole(games + "b.sfc", bytes(200, 1)) &&
+               whole(eboot + "/EBOOT.PBP", content);
+    }
+    // Whether what it calls deleted is gone. A stick that is just taken out can delete a file and say that it didn't.
+    bool told_truly() {
+        for (const rb::DeletedGame& game : console->queue.take_deleted()) {
+            const bool any = game.rom == 1 ? here(games + "a.sfc") || here(games + "b.sfc") : here(eboot + "/EBOOT.PBP");
+            if (game.stays == rb::Stays::No && any) return false;
+        }
+        return true;
+    }
+};
+
+enum class Trouble { PowerLoss, Out, Moment, Sleep };
+
+}  // namespace
+
+TEST(deleting_with_trouble_at_each_call) {
+    int calls = 0;
+    {
+        Deletes one;
+        one.ask();
+        one.psp.disk.calls = 0;
+        one.seconds(2);
+        calls = one.psp.disk.calls;
+        CHECK(one.right() && one.told_truly() && !one.here(games + "a.sfc") && !one.here(games + "b.sfc") && !one.here(eboot + "/EBOOT.PBP") && !one.psp.disk.has(eboot));
+    }
+    CHECK(calls > 20);
+    int wrong = 0;
+    for (const Trouble trouble : {Trouble::PowerLoss, Trouble::Out, Trouble::Moment, Trouble::Sleep})
+        for (int at = 1; at <= calls; ++at) {
+            constexpr int variants[] = {0, 7, 11, 13, 14};
+            Deletes one;
+            one.ask();
+            one.psp.disk.calls = 0;
+            if (trouble != Trouble::Sleep) lose_power(one.psp.disk, at, variants[at % 5]);
+            one.psp.disk.before = [&](std::string_view) {
+                if (trouble == Trouble::Moment && one.psp.disk.calls >= at + 2) one.psp.disk.put_in();
+                if (trouble == Trouble::Sleep && one.psp.disk.calls == at) one.psp.disk.sleep(at % 2);
+            };
+            one.seconds(2);
+            one.psp.disk.before = {};
+            bool good = trouble == Trouble::PowerLoss || trouble == Trouble::Out || one.told_truly();
+            if (trouble == Trouble::PowerLoss) {
+                one.console = nullptr;
+                one.psp.restart();
+                one.clock += 60;
+                one.start();
+            } else {
+                one.psp.disk.put_in();
+            }
+            good = good && one.right();
+            one.seconds(12);
+            // What was begun is finished: no folder without its game, and nothing more goes after it.
+            good = good && one.right() && (one.here(eboot + "/EBOOT.PBP") || !one.here(eboot + "/KEYS.BIN"));
+            const bool a = one.here(games + "a.sfc"), b = one.here(games + "b.sfc"), old = one.here(eboot + "/EBOOT.PBP");
+            one.seconds(12);
+            good = good && a == one.here(games + "a.sfc") && b == one.here(games + "b.sfc") && old == one.here(eboot + "/EBOOT.PBP");
+            if (good) continue;
+            if (++wrong < 5) std::printf("  trouble %d, call %d\n", static_cast<int>(trouble), at);
+        }
+    CHECK(wrong == 0);
+}
 
 TEST_MAIN

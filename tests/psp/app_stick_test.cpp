@@ -46,7 +46,7 @@ TEST(a_retro_game_with_another_ending_is_here) {
     psp.put("ms0:/ROMs/snes/Kid.zip", "PKxx");
     psp.start();
     psp.open_library("Super Nintendo").press(Key::Ok);
-    CHECK(row(psp.view(), "On this PSP").text == "On this PSP" && label(psp.view(), Key::Ok).empty());
+    CHECK(row(psp.view(), "On this PSP").text == "On this PSP" && label(psp.view(), Key::Ok) == "Delete");
     for (const Row& row : psp.view().rows) CHECK(row.text != "Download again");
     psp.press(Key::Ok).download().download();
     CHECK(!psp.holds("ms0:/ROMs/snes/Kid.sfc"));
