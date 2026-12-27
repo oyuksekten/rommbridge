@@ -53,6 +53,12 @@ struct Owner : Shelf {
             if (cell.onThisPs3) all.push_back(cell.name);
         return all;
     }
+    Strings ticked() const {
+        Strings all;
+        for (const Cell& cell : view().cells)
+            if (cell.selected) all.push_back(cell.name);
+        return all;
+    }
     // All of the list, from the top to "Keep", with what is beside each.
     Strings names_in_question() {
         Strings all;
@@ -545,7 +551,7 @@ TEST(two_games_with_the_same_file) {
     CHECK((psp.marked() == Strings{"A001", "A002", "A003", "A004", "A005"}));
     psp.select({"A001", "A002", "A005"}).press(Key::Downloads).go_to(inList).press(Key::Ok);
     CHECK(psp.view().title == "Delete 2 games?" && psp.view().detail == "frees 78 KB");
-    CHECK((psp.names_in_question() == Strings{"A001: 39 KB", "A002: 39 KB", "A005: the same file as another"}));
+    CHECK((psp.names_in_question() == Strings{"A001: 39 KB", "A002: 39 KB", "A005: its file goes with another game"}));
     psp.answer_delete();
     psp.download();
     CHECK(!psp.view().asks && psp.view().message == "Deleted 2 games, 78 KB is free again");
@@ -557,6 +563,47 @@ TEST(two_games_with_the_same_file) {
     psp.download();
     psp.press(Key::Back);
     CHECK((psp.marked() == Strings{"A003", "A004"}));
+}
+
+// Only one of them has the file's name, so for the other one it isn't certain. It goes all the same.
+TEST(no_file_is_named_as_staying_that_goes) {
+    for (const uint64_t size : {40'000, 50'000}) {
+        for (const bool from_its_page : {false, true}) {
+            Owner psp;
+            psp.site.games[5].files[0].name = psp.site.games[5].fsName = "A005 [ABCD-12345].iso";
+            psp.site.games[5].files[0].size = size;
+            psp.serve();
+            psp.put(iso + "A001.iso", an_iso("ABCD-12345", 40'000));
+            psp.start();
+            psp.open_library();
+            CHECK((psp.marked() == Strings{"A001", "A002", "A003", "A004", "A005"}));
+            if (from_its_page) {
+                psp.open("A001").press_delete();
+            } else {
+                psp.select({"A001", "A005"}).press(Key::Downloads).go_to(button).press(Key::Ok);
+                CHECK(psp.view().title == "Delete 1 game?" && psp.view().detail == "frees 39 KB");
+                CHECK((psp.names_in_question() == Strings{"A001: 39 KB", "A005: its file goes with another game"}));
+            }
+            psp.answer_delete();
+            psp.download();
+            CHECK(!psp.view().asks && !psp.holds(iso + "A001.iso") && psp.view().message == "Deleted A001, 39 KB is free again");
+        }
+    }
+}
+
+// The same name in another folder is another file, and that one stays.
+TEST(a_file_that_stays_is_named_beside_one_that_goes) {
+    Owner psp;
+    psp.site.games[5].files[0].name = psp.site.games[5].fsName = "A005 [ABCD-12345].iso";
+    psp.site.games[5].files[0].size = 40'000;
+    psp.serve();
+    psp.put(iso + "Cat/A001.iso", an_iso("ABCD-12345", 41'000));
+    psp.start();
+    psp.open_library().select({"A002", "A005"}).press(Key::Downloads).go_to(button).press(Key::Ok);
+    CHECK((psp.names_in_question() == Strings{"A002: 39 KB", "A005: doesn't match RomM's", "A001.iso: "}));
+    psp.answer_delete();
+    psp.download();
+    CHECK(psp.holds(iso + "Cat/A001.iso") && (psp.ticked() == Strings{"A005"}));
 }
 
 // ---- From Downloads
