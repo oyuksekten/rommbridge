@@ -16,6 +16,7 @@
 #include "library.hpp"
 #include "lock.hpp"
 #include "making_room.hpp"
+#include "moved_server.hpp"
 #include "options_card.hpp"
 #include "options_page.hpp"
 #include "play.hpp"
@@ -26,6 +27,7 @@
 #include "page.hpp"
 #include "place_names.hpp"
 #include "placed_files.hpp"
+#include "problem_report.hpp"
 #include "psp_text.hpp"
 #include "queue_game.hpp"
 #include "rb/account.hpp"
@@ -39,6 +41,7 @@
 #include "room_page.hpp"
 #include "saved_covers.hpp"
 #include "saved_lists.hpp"
+#include "server_page.hpp"
 #include "sfo.hpp"
 #include "text.hpp"
 #include "walk_notes.hpp"
@@ -397,6 +400,9 @@ public:
 #endif
         if (stored) {
             set_account(*stored);
+#ifndef RB_PSP
+            follow_server(stored->origin);
+#endif
             show_home("");
         } else {
             typed_ = std::move(typed);
@@ -590,6 +596,9 @@ private:
     bool ready() const { return lock_.ready() && accountLock_.ready() && queue_.ready() && covers_ready(); }
 
     void take_text(std::string text) {
+#ifndef RB_PSP
+        if (own_page<ServerPage>()) return look_for_new_server(text);
+#endif
         if (screen_ == Screen::Games) {
             if (text.empty() && all_consoles()) leave_games();
             else show_games(platform_, std::move(text));
@@ -668,7 +677,7 @@ private:
                 space = !server && std::exchange(spaceWanted_, false);
             }
             if (!job && !part && !server && !space)
-                return next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() || next_notes() || next_count_of_all() || next_change();
+                return next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() || next_notes() || next_count_of_all() || next_change() || next_moved();
             begun = true;
             if (part) load(*part);
             else if (server) check_server();
@@ -3321,6 +3330,7 @@ private:
                                  {"Version", appVersion},
                                  {showAllText, showAll ? "On" : "Off"}};
         if (canKeepZips) rows.push_back({deleteZipsText, keepZips ? "Off" : "On"});
+        rows.push_back({reportText});
         rows.push_back({disconnectText});
         return rows;
     }
@@ -3396,6 +3406,10 @@ private:
         if (key == Key::Ok && on_setting(networkText)) return chooseNetwork_();
         if (key == Key::Ok && on_setting(showAllText)) return change(showAll_, !showAll_.value, &Work::show_all);
         if (key == Key::Ok && on_setting(deleteZipsText)) return change(keepZips_, !keepZips_.value, &Work::keep_zips);
+#ifndef RB_PSP
+        if (key == Key::Ok && on_setting(serverText)) return open_server();
+        if (key == Key::Ok && on_setting(reportText)) return save_report();
+#endif
         // Another server on a PSP too: there the first line says which one it is.
         if (key != Key::Ok || (!on_setting(disconnectText) && (sideMenu || !on_setting(serverText)))) return;
         ask("Disconnect from RomM?",
@@ -3404,6 +3418,225 @@ private:
                           : about_drive(". Games on the " RB_STORAGE " stay. Unfinished downloads wait until you pair again.", drive())),
             {{"Stay connected", nullptr}, {"Disconnect", [this] { disconnect(); }}});
     }
+
+#ifndef RB_PSP
+    // ---- The player's server has another address. Only on a PS3: on a PSP the saved lists and covers have the address in their
+    // folder's name.
+
+    void open_server() {
+        own_.push_back(std::make_unique<ServerPage>(shown_address(account_now().origin), [this] {
+            keyboard_ = Keyboard{"The new address of your RomM server", shown_address(account_now().origin)};
+            if (ServerPage* const shown = own_page<ServerPage>(); shown && shown->waits()) {
+                ++ownVisit_;  // ends the one that is being tried: its question would come under the keyboard
+                shown->tell("");
+            }
+        }));
+        page(Screen::Settings).message.clear();
+    }
+    // visit: ownVisit_ when the page began to wait. Needs lock_ held.
+    ServerPage* server_page(int visit) const { return visit == ownVisit_ ? own_page<ServerPage>() : nullptr; }
+
+    void look_for_new_server(const std::string& address) {
+        if (address.empty()) return;
+        ServerPage& shown = *own_page<ServerPage>();
+        const bool schemeGiven = address.find("://") != address.npos;
+        const std::string origin = origin_of(schemeGiven ? address : "https://" + address), now = account_now().origin;
+        const std::string other = schemeGiven ? "" : origin_of("http://" + address);
+        std::string text;
+        if (origin.empty()) text = "This isn't an address the " RB_DEVICE " can use: " + address;
+        else if (origin == now || other == now) text = "That is the address it already uses.";
+        if (!text.empty()) {
+            ++ownVisit_;  // for one that is being tried
+            return shown.tell(std::move(text));
+        }
+        text = "Connecting to " + shown_server(origin);
+        later([this, origin, other, visit = ownVisit_ + 1] { find_new_server(origin, other, visit); });
+        ++ownVisit_;
+        shown.wait(std::move(text));
+    }
+    // Asks without the sign-in, because it can be anybody's server. httpOrigin: tried when there is no answer, unless empty.
+    void find_new_server(std::string origin, const std::string& httpOrigin, int visit) {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!server_page(visit)) return;
+        }
+        std::string version;
+        Romm first(*jobsHttp_, {origin, "", "", installId_, 0});
+        Api api = first.version(version);
+        const bool noName = first.name_missing();
+        if (api == Api::Offline && !httpOrigin.empty() && (!noName || may_be_a_home_name(origin))) {
+            const Api second = Romm(*jobsHttp_, {httpOrigin, "", "", installId_, 0}).version(version);
+            if (second != Api::Offline) {
+                api = second;
+                origin = httpOrigin;
+            }
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        ServerPage* const shown = server_page(visit);
+        if (!shown) return;
+        if (api != Api::Ok) return shown->tell(new_server_problem(api, noName, origin, version));
+        std::string text = "RomM answers at " + shown_address(origin) + ". If you go on, the " RB_DEVICE " sends its sign-in there, to see whether it is the server that you paired with. " +
+                           "Do that only if this server is yours.";
+        if (origin.starts_with("http:")) text += " It uses HTTP: anyone on your network can read what the " RB_DEVICE " sends, including its sign-in to RomM.";
+        shown->tell("");
+        after_question([this, origin, visit, text = std::move(text)] {
+            if (server_page(visit)) ask("Is this your server?", text, {{"Go back", nullptr}, {"It is mine", [this, origin] { try_new_server(origin); }}});
+        });
+    }
+    void try_new_server(const std::string& origin) {
+        ServerPage* const shown = own_page<ServerPage>();
+        if (!shown) return;
+        std::string text = "Signing in at " + shown_server(origin);
+        later([this, origin, visit = ownVisit_ + 1] { move_to_server(origin, visit); });
+        ++ownVisit_;
+        shown->wait(std::move(text));
+    }
+    void move_to_server(const std::string& origin, int visit) {
+        const Account old = account_now();
+        Account account = old;
+        account.origin = origin;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!server_page(visit)) return;
+        }
+        // An answer means that this server knows the sign-in, so it is the same one.
+        std::vector<Platform> found;
+        const Api api = Romm(*jobsHttp_, account).platforms(found);
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            ServerPage* const shown = server_page(visit);
+            if (!shown || account_now() != old) return;
+            if (api != Api::Ok)
+                return shown->tell((api == Api::SignedOut ? "This server doesn't know the " RB_DEVICE "'s sign-in, so it isn't the one you paired with. "
+                                                            "To use it, disconnect first and pair again."
+                                                          : problem_text(api, origin)) + " Nothing has changed.");
+        }
+        const bool saved = save_moved_server(files_, {old.origin, origin}) && save_account(files_, account);
+        const std::lock_guard<Lock> guard(lock_);
+        if (account_now() != old) return;  // disconnected: the next job deletes the file
+        if (!saved) {
+            if (ServerPage* const shown = server_page(visit)) shown->tell("The " RB_DEVICE " couldn't save the new address. Nothing has changed.");
+            return;
+        }
+        std::string text = "Your server is now at " + shown_address(origin);
+        typed_ = shown_address(origin);
+        {
+            const std::lock_guard<Lock> account_guard(accountLock_);
+            account_ = std::move(account);
+            queueToken_.clear();
+            refusedToken_.clear();  // that was the old address
+        }
+        askedAgainFor_.clear();
+        // After the account, so that the queue never asks the old address for something of the new one.
+        queue_.move_server(old.origin, origin);
+        queue_.network_back();
+        movedToDelete_ = true;
+        ps3gbaLook_ = ps3gbaGo_ = true;
+        close_all_own();
+        forget_offers();
+        show_home("");
+        list_settings();
+        page(Screen::Settings).message = std::move(text);
+        refresh();
+    }
+    // At the start. The PS3 can have been switched off before queue.tsv had the new address.
+    void follow_server(const std::string& origin) {
+        const auto moved = load_moved_server(files_);
+        if (moved && moved->to == origin) queue_.move_server(moved->from, moved->to);
+        movedToDelete_ = true;
+    }
+    bool next_moved() {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!movedToDelete_ || !queue_.saved()) return false;
+            movedToDelete_ = false;
+        }
+        files_.remove(moved_server_path());
+        return true;
+    }
+
+    // ---- The problem report
+
+    void save_report() {
+        if (reporting_) return;
+        std::string text = "Saving the problem report";
+        later([this] { write_report(); });
+        page(Screen::Settings).message = std::move(text);
+        reporting_ = true;
+    }
+    void write_report() {
+        struct Done {
+            Work& work;
+            ~Done() {
+                const std::lock_guard<Lock> guard(work.lock_);
+                work.reporting_ = false;
+            }
+        };
+        std::string text;
+        {
+            const Done done{*this};
+            text = save_report_now();
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        page(Screen::Settings).message = std::move(text);
+    }
+    // What to tell the player.
+    std::string save_report_now() {
+        const Account account = account_now();
+        ProblemReport report;
+        std::vector<std::string> secrets = {account.token, account.deviceId, installId_, shown_address(account.origin), host_of(account.origin)};
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            report.consoles = consoles_.size();
+            report.playable = static_cast<size_t>(std::ranges::count_if(consoles_, playable));
+            report.settings = {{"show all consoles", showAll_.value ? "yes" : "no"},
+                               {"keep zips", keepZips_.value ? "yes" : "no"},
+                               {"games as a list", asList_.value ? "yes" : "no"},
+                               {"sort", sort_text(sort_.value)}};
+        }
+        report.signedIn = !account.token.empty();
+        report.https = account.origin.starts_with("https:");
+        report.line = queue_.line();
+        report.items = queue_.items();
+        uint64_t free = 0;
+        if (files_.free_bytes(std::string(data_folder()), free) == FileResult::Ok) report.freeBytes = free;
+        if (report.signedIn) report.server = Romm(*jobsHttp_, {account.origin, "", "", installId_, 0}).version(report.romm);
+        for (const char* name : {"app.old2.log", "app.old.log", "app.log"}) {
+            std::string log = end_of(std::string(data_folder()) + "/" + name);
+            if (!log.empty()) report.logs.emplace_back(name, std::move(log));
+        }
+        const std::string content = report_text(report, secrets);
+        for (char port = '0'; port < '8'; ++port) {
+            const std::string drive = std::string("/dev_usb00") + port, path = drive + "/" + reportName;
+            std::vector<std::string> names;
+            if (files_.list(drive, names) != FileResult::Ok) continue;
+            if (files_.remove(path) && files_.append(path, content) && files_.flush(path))
+                return std::string("The report is on the USB drive, as ") + reportName + ". It has no address, names or sign-in.";
+        }
+        const std::string path = std::string(data_folder()) + "/" + reportName;
+        if (!files_.write_atomic(path, content)) return "The " RB_DEVICE " couldn't save the report.";
+        return "The report is on this " RB_DEVICE ": " + path + ". With a USB drive in the " RB_DEVICE ", it is saved there instead.";
+    }
+    // The last part of a log, from the start of a line on.
+    std::string end_of(const std::string& path) {
+        constexpr uint64_t most = 48 << 10;
+        uint64_t size = 0;
+        if (files_.size(path, size) != FileResult::Ok) return {};
+        const uint64_t from = size > most ? size - most : 0;
+        std::string text(static_cast<size_t>(size - from), '\0');
+        size_t got = 0;
+        if (files_.read(path, from, text.data(), text.size(), got) != FileResult::Ok) return {};
+        text.resize(got);
+        if (from > 0) text.erase(0, text.find('\n') + 1);
+        return text;
+    }
+    static std::string host_of(const std::string& origin) {
+        const std::string server = shown_server(origin);
+        return server.substr(0, server.starts_with('[') ? server.find(']') + 1 : server.find(':'));
+    }
+#else
+    static bool next_moved() { return false; }
+#endif
 
     // ---- Questions
 
@@ -3522,16 +3755,13 @@ private:
             std::string& message = page(screen_).message;
             if (api == Api::Ok)
                 show_code(origin, std::move(code));
-            else if (api == Api::Offline && romm.name_missing() && !may_be_a_home_name(origin))
-                message = "This address doesn't exist. Check the spelling.";  // over HTTP it doesn't either
-            else if (api == Api::Offline && !httpOrigin.empty())
+            // Without its name the server isn't there over HTTP either.
+            else if (api == Api::Offline && !httpOrigin.empty() && (!romm.name_missing() || may_be_a_home_name(origin)))
                 after_question([this, origin, httpOrigin] { ask_for_http(origin, httpOrigin); });
-            else if (api == Api::TooOld)
-                message = "This server has RomM " + version + ". " + appName + " needs RomM 5.5.2 or newer.";
-            else if (api == Api::BadReply || api == Api::SignedOut)
-                message = found ? "The server didn't give a code for pairing." : "There is no RomM server at this address.";
+            else if (found && (api == Api::BadReply || api == Api::SignedOut))
+                message = "The server didn't give a code for pairing.";
             else
-                message = problem_text(api, origin);
+                message = new_server_problem(api, romm.name_missing(), origin, version);
         });
         pairing_.reset();
         pairOrigin_ = std::move(copy);
@@ -6349,6 +6579,11 @@ private:
 
     // ---- What the View adds
 
+#ifdef RB_PSP
+    static bool shows_room() { return false; }
+#else
+    bool shows_room() const { return own_page<RoomPage>() != nullptr; }
+#endif
     // One page, without what is below or on top of it.
     View view_of(Screen screen) const {
         View view;
@@ -6358,7 +6593,7 @@ private:
         if (sideMenu && has_menu()) {
             for (const auto& [place, text] : menuPlaces)
                 view.menu.push_back({text, place == MenuPlace::Downloads ? static_cast<int>(to_go(items_)) : 0});
-            view.place = static_cast<int>(own_.empty() ? place_ : MenuPlace::Downloads);  // the page for making room is for those
+            view.place = static_cast<int>(shows_room() ? MenuPlace::Downloads : place_);  // the page for making room is for those
             view.inMenu = in_menu();
             view.who = shown_server(origin);
         }
@@ -6524,7 +6759,8 @@ private:
                 add(Key::Back, "Menu");
                 return keys;
             case Screen::Settings:
-                if (on_setting(showAllText) || on_setting(deleteZipsText)) add(Key::Ok, "Change");
+                if (on_setting(serverText) || on_setting(showAllText) || on_setting(deleteZipsText)) add(Key::Ok, "Change");
+                if (on_setting(reportText)) add(Key::Ok, "Save");
                 if (on_setting(disconnectText)) add(Key::Ok, "Choose");
                 add(Key::Back, "Menu");
                 return keys;
@@ -6599,6 +6835,8 @@ private:
     static constexpr char deleteZipsText[] = "Delete zips after unpacking";
     static constexpr char disconnectText[] = "Disconnect from RomM";
     static constexpr char serverText[] = "RomM server";
+    static constexpr char reportName[] = "RomMBridge-report.txt";
+    static constexpr char reportText[] = "Save a problem report";  // only on a PS3
     // These are only on a PSP.
     static constexpr char networkText[] = "Wi-Fi connection";
     static constexpr char whenDoneText[] = "When downloads are done";
@@ -6631,6 +6869,8 @@ private:
     // These two are for the Jobs thread: what the last look at the drive found that may be deleted, and whether that was all.
     std::vector<Installed> removable_;
     bool allRemovable_ = false;
+    bool movedToDelete_ = false;  // the file of moved_server.hpp, once queue.tsv has the new address
+    bool reporting_ = false;
 #endif
     ServerCheck serverCheck_;  // for the Jobs thread
     std::atomic<bool> stop_ = false;

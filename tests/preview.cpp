@@ -447,6 +447,17 @@ void home(Preview& preview) {
         preview.draw("settings-show-all", ps3);
         ps3.go_to("Delete zips");
         preview.draw("settings-zips", ps3);
+        ps3.go_to("Save a problem report").press(Key::Ok);
+        preview.draw("settings-report", ps3);
+        ps3.go_to("RomM server").press(Key::Ok);
+        preview.draw("server-page", ps3);
+        ps3.press(Key::Ok).type("games.example.com");
+        preview.draw("server-question", ps3);
+        ps3.press(Key::Ok).site.nets["https://games.example.com"] = ps3.site.nets["http://games.example.com"] = rb::Net::Offline;
+        ps3.press(Key::Ok).type("games.example.com");
+        preview.draw("server-gone", ps3);
+        ps3.site.nets.clear();
+        ps3.press(Key::Back).go_to("Delete zips");
         ps3.press({Key::Ok, Key::Down});
         ps3.go_to("Show all consoles").press({Key::Ok, Key::Next});
         preview.draw("settings", ps3);
