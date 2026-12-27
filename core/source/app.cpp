@@ -4527,6 +4527,7 @@ private:
         game.hereBytes = now.hereBytes;
         game.hereElsewhere = now.hereElsewhere;
         game.hereAsZip = now.hereAsZip;
+        game.zipDiffers = now.zipDiffers;
     }
     bool replaceable(const Rom& rom, const Offer& offer) {
         const Game here = found_again(rom, offer);
@@ -5415,7 +5416,9 @@ private:
         const Installed* found = stick && game.onThisPs3 ? stick->find(game.rom) : nullptr;
         game.hereIn = found ? found->path.substr(0, found->path.rfind('/')) : "";
         game.hereBytes = found ? found->bytes : 0;
-        game.hereAsZip = plan.onlyZip.contains(game.rom.id);
+        const auto zip = plan.onlyZip.find(game.rom.id);
+        game.hereAsZip = zip != plan.onlyZip.end() && can_start(game.rom.platformSlug);
+        game.zipDiffers = game.hereAsZip && zip->second.bytes > 0 && zip->second.bytes != zip->second.served;
         game.hereElsewhere = found ? is_elsewhere(*found, place(game.rom, folders_)) : plan.otherEnding.contains(game.rom.id);
     }
 
@@ -5434,7 +5437,7 @@ private:
 
     // Only a game that is wholly here, or its zip.
     bool can_play(const GamePage& shown, const Item* queued) const {
-        return startsGames_ && !queued && (shown.game.onThisPs3 || shown.game.hereAsZip) && can_start(shown.game.rom.platformSlug);
+        return startsGames_ && !queued && shown.game.is_here() && can_start(shown.game.rom.platformSlug);
     }
     // Does `job` on the Jobs thread, and then `done` with what it gave, on the same page. Not when the drive was out or the player has
     // gone on.
@@ -5767,7 +5770,7 @@ private:
             return false;
         }
         std::vector<LocalFilter::Found> found;
-        for (const auto& [id, game] : looked.games) found.push_back({game.rom, game.onThisPs3, need_of(game.rom)});
+        for (const auto& [id, game] : looked.games) found.push_back({game.rom, game.is_here(), need_of(game.rom)});
         local_.found(found, looked.sure);
         if (looked.sure) local_.look_again_at_unsure();
         return true;
@@ -6208,7 +6211,7 @@ private:
         if (const Item* item = download_of(*game, origin)) {
             result.state = in_list(*item);
             result.inDownloads = true;
-        } else if (game->onThisPs3) {
+        } else if (game->is_here()) {
             result.state = "On this " RB_DEVICE;
         } else if (!game->downloadable) {
             result.state = "Can't be downloaded";
@@ -6229,7 +6232,7 @@ private:
                 .size = game.downloadable ? size_text(game.bytes) : "Can't be downloaded",
                 .cover = game.rom.cover,
                 .coverReady = cover_ready(game.rom.cover),
-                .onThisPs3 = game.onThisPs3,
+                .onThisPs3 = game.is_here(),
                 .selected = std::ranges::any_of(selected_, [&](const Game& g) { return g.rom.id == game.rom.id; }),
                 .console = all_consoles() ? short_console(game.rom.console) : "",
                 .time = time_for(game)};

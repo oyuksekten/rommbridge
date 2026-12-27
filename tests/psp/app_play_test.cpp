@@ -9,6 +9,7 @@ namespace {
 
 const std::string stopped = "Downloads stop while you play. They go on when you open RomMBridge again.";
 const std::string away = "The memory stick can't be read now.";
+const std::string otherZip = "It has another size than RomM's";
 const std::string playFile = data + "/play-with.txt";
 
 struct Player : Psp {
@@ -365,13 +366,18 @@ TEST(without_locks_it_can_still_be_stopped) {
     CHECK(has(psp.message(), "start it again"));
 }
 
-// For everything else the game isn't here: it can be downloaded, and has no mark.
+// It counts as here, and can still be downloaded: then it is unpacked.
 TEST(only_a_zip_is_there) {
     Player psp;
     psp.put_retroarch();
-    psp.open_retro(".zip");
+    psp.add("Retro", 1000, "snes", ".zip");
+    psp.put("ms0:/ROMs/snes/Retro.zip", std::string(1000, 'z'));
+    psp.start();
+    psp.open_library("Super Nintendo");
+    CHECK(psp.view().cells.at(0).onThisPs3 && psp.view().cells.at(0).state == "On this PSP");
+    psp.press(Key::Ok);
     CHECK(psp.view().title == "Retro" && psp.chosen() && holds_row(psp.view(), "Its zip is on this PSP") && holds_row(psp.view(), "Download"));
-    CHECK(holds_row(psp.view(), "Play opens it in RetroArch") && !holds_row(psp.view(), "On this PSP") && !psp.view().cells.at(0).onThisPs3);
+    CHECK(holds_row(psp.view(), "Play opens it in RetroArch") && psp.view().cells.at(0).onThisPs3 && !holds_row(psp.view(), otherZip));
     psp.press(Key::Ok);
     const auto start = psp.wanted();
     CHECK(start && start->kind == StartKind::RetroArch && start->from.path == "ms0:/ROMs/snes/Retro.zip");
@@ -379,6 +385,51 @@ TEST(only_a_zip_is_there) {
     psp.files.files.erase("ms0:/ROMs/snes/Retro.zip");
     psp.press(Key::Ok);
     CHECK(psp.message() == "This game isn't on the memory stick any more." && !psp.wanted());
+}
+
+// It was packed again, or copied only in part. Play leaves that to the player.
+TEST(a_zip_of_another_size) {
+    Player psp;
+    psp.put_retroarch();
+    psp.open_retro(".zip");
+    CHECK(psp.chosen() && holds_row(psp.view(), "Its zip is on this PSP") && row(psp.view(), otherZip).tone == rb::Tone::Warning);
+    psp.press(Key::Ok);
+    CHECK(psp.wanted().has_value());
+}
+
+TEST(an_empty_zip_is_no_game) {
+    Player psp;
+    psp.put_retroarch();
+    psp.add("Retro", 1000, "snes", ".zip");
+    psp.put("ms0:/ROMs/snes/Retro.zip", "");
+    psp.start();
+    psp.open_library("Super Nintendo");
+    CHECK(!psp.view().cells.at(0).onThisPs3);
+    psp.press(Key::Ok);
+    CHECK(!psp.plays() && holds_row(psp.view(), "Download") && !holds_row(psp.view(), "Its zip is on this PSP"));
+}
+
+TEST(a_zip_while_its_game_is_queued) {
+    Player psp;
+    psp.put_retroarch();
+    psp.open_retro(".zip");
+    psp.go_to("Download").press(Key::Ok);
+    psp.press(Key::Back);
+    CHECK(psp.view().title == "Retro" && !psp.plays() && holds_row(psp.view(), "In your downloads") && !holds_row(psp.view(), "Its zip is on this PSP"));
+    psp.press(Key::Back);
+    CHECK(psp.view().kind == Kind::Library && psp.view().cells.at(0).inDownloads && psp.view().cells.at(0).state != "On this PSP");
+}
+
+TEST(a_zip_and_the_stick_is_out) {
+    Player psp;
+    psp.put_retroarch();
+    psp.open_retro(".zip");
+    psp.files.losePowerAt = psp.files.calls + 1;
+    psp.press(Key::Ok);
+    CHECK(psp.message() == away && !psp.wanted() && psp.chosen());
+    psp.files.restart();
+    psp.press(Key::Ok);
+    CHECK(psp.wanted().has_value());
 }
 
 TEST(a_zip_that_gbadhoc_cannot_open) {

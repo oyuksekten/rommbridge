@@ -258,6 +258,23 @@ TEST(the_same_games_as_with_a_dot) {
     CHECK(psp.names() == dots && dots.size() == 2);
 }
 
+// Of another console a zip is enough, because Play can start it.
+TEST(a_game_that_has_only_its_zip_here) {
+    Shelf psp;
+    for (const char* name : {"Packed", "Plain", "Away", "Empty"}) psp.add(name, 1000, "snes", ".zip");
+    psp.put("ms0:/ROMs/snes/Packed.zip", "zip");
+    psp.put("ms0:/ROMs/snes/Plain.sfc", "game");
+    psp.put("ms0:/ROMs/snes/Empty.zip", "");
+    psp.start();
+    psp.open_library("Super Nintendo");
+    Strings marked;
+    for (const Cell& cell : psp.view().cells)
+        if (cell.onThisPs3) marked.push_back(cell.name);
+    CHECK((marked == Strings{"Packed", "Plain"}));
+    psp.filter().set("On this PSP").show();
+    CHECK(psp.view().detail == "On this PSP: 2 games" && psp.names() == marked);
+}
+
 TEST(it_shows_what_it_has_found_and_goes_on) {
     Shelf psp(330);
     psp.put_on_stick({2, 30, 31, 200});

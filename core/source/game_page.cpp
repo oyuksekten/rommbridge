@@ -39,8 +39,9 @@ void game_page(const Game& game, const Placement& placed, const Item* queued, co
         }
     };
     if (plays) add({.text = "Play", .kind = RowKind::Button}, GameRow::Play);
-    const bool asZip = plays && !game.onThisPs3;
+    const bool asZip = !queued && game.hereAsZip && !game.onThisPs3;
     if (asZip) fact("Its zip is on this " RB_DEVICE, Tone::Good);
+    if (asZip && game.zipDiffers) fact("It has another size than RomM's", Tone::Warning);
     if (queued) {
         Row row = download_rows({*queued}, progress)[0];
         row.text = "In your downloads";

@@ -24,7 +24,11 @@ struct Game {
     std::string hereIn = {};
     uint64_t hereBytes = 0;
     bool hereElsewhere = false;  // not where a download would put it, so that would be a second one
-    bool hereAsZip = false;      // it isn't on this PSP, but a zip with its name is where a download would put it
+    // onThisPs3 is false, but a zip with its name is where a download would put it, and Play can start that.
+    bool hereAsZip = false;
+    bool zipDiffers = false;  // that one hasn't the size of RomM's
+    // For the player.
+    bool is_here() const { return onThisPs3 || hereAsZip; }
 };
 
 struct GamePart {

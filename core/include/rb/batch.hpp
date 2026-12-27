@@ -2,6 +2,7 @@
 #include "rb/queue.hpp"
 
 #include <cstdint>
+#include <map>
 #include <set>
 #include <string>
 #include <utility>
@@ -31,8 +32,13 @@ struct BatchPlan {
     bool spaceKnown = false;  // whether freeBytes was read
     // On a PSP: ids of games of other consoles that are there only with another ending, so a download wouldn't replace them.
     std::set<int> otherEnding;
-    // On a PSP: ids of games of other consoles that count as not there, but the folder has a zip with their name.
-    std::set<int> onlyZip;
+    // On a PSP: games of other consoles that a download would unpack, by id, when only a zip with their name is in the folder.
+    struct Zip {
+        std::string path;
+        uint64_t bytes = 0;   // 0 when it couldn't be read
+        uint64_t served = 0;  // the size of RomM's
+    };
+    std::map<int, Zip> onlyZip;
 };
 
 // Only looks at the files. existing stays empty with replaceExisting. origin: the server of the games. It tells a queued
