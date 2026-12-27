@@ -164,9 +164,13 @@ RomOrder MyGames::order(MySort sort, const MyFilter& filter, std::string_view se
         if (!holds_words(name, words)) continue;
         keys.push_back({sort == MySort::Played ? turn_of(one.id) : 0, sort == MySort::Console ? lower(console) : "", std::move(name), one.id});
     }
-    std::ranges::sort(keys, [](const Key& a, const Key& b) { return std::tie(b.turn, a.console, a.name, a.id) < std::tie(a.turn, b.console, b.name, b.id); });
+    std::vector<const Key*> sorted;
+    sorted.reserve(keys.size());
+    for (const Key& key : keys) sorted.push_back(&key);
+    std::ranges::sort(sorted, [](const Key* a, const Key* b) { return std::tie(b->turn, a->console, a->name, a->id) < std::tie(a->turn, b->console, b->name, b->id); });
     RomOrder result;
-    for (const Key& key : keys) {
+    for (const Key* const place : sorted) {
+        const Key& key = *place;
         if (sort == MySort::Name) {
             const char letter = letter_of(key.name);
             // A name such as "É..." stands behind Z.

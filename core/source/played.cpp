@@ -33,8 +33,7 @@ void PlayedGames::take(std::string_view content) {
         one.file = from.text();
         one.program = from.text();
     }
-    if (!from.done()) all.clear();
-    std::ranges::sort(all, std::greater(), &Played::turn);
+    if (!from.done() || !std::ranges::is_sorted(all, std::greater(), &Played::turn)) all.clear();
     std::vector<Played> since = std::exchange(games_, std::move(all));
     known_ = true;
     const bool changed = !since.empty();
