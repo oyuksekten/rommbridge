@@ -206,6 +206,7 @@ public:
     void run() {
         heap_.measure();
         log_.add("---- start, PSP model, 0 is 1000, 1 is 2000, 2 is 3000, 4 is Go:", kuKernelGetModel());
+        log_.add(ark_is_here() ? "Play is on, ARK's version:" : "Play is off, it needs ARK's version 4 or 5, and this is:", ark_version());
         if (callbacks_.exit < 0) log_.add("FAIL the callback for the end:", callbacks_.exit);
         if (callbacks_.power < 0) log_.add("FAIL the callback for power, so the switch isn't locked:", callbacks_.power);
         note_memory();
