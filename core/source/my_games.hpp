@@ -33,6 +33,7 @@ class MyGames {
 public:
     static constexpr size_t most = 4000;           // games; more of them aren't listed
     static constexpr size_t longest = 32 << 10;    // bytes of one. A game with many hundreds of files isn't listed
+    static constexpr size_t mostBytes = 3 << 20;   // of all, so that the file is never too large to be read again
 
     // Of another server, see server_mark: none of them is known.
     void begin(std::string server);
@@ -61,9 +62,10 @@ public:
     void looked_at(const std::vector<int>& ids);
 
     // ---- Games that nobody has downloaded with this app are found by looking for all games of the saved lists. That takes long, so it is
-    // only done when a console's games on the stick or in the list have changed since: then its mark is another one.
+    // only done when a console's games on the stick or in the list have changed since: then its mark is another one. A mark says that all of
+    // them are here, so drop forgets it: the same file can come back, and then the stick looks as it did before.
     uint32_t mark_of(int console) const;
-    void set_mark(int console, uint32_t mark);
+    void set_mark(int console, const std::string& slug, uint32_t mark);
     void forget_marks();
 
     size_t bytes() const;  // in memory
@@ -80,6 +82,11 @@ private:
         bool looked;
         std::string data;  // first its name
     };
+    struct Mark {
+        std::string slug;
+        uint32_t mark;
+    };
+    static size_t bytes_in_file(size_t data) { return data + 16; }
     const One* find(int id) const;
     std::string pack(const Game&) const;
     std::optional<Game> unpack(const One&) const;
@@ -88,7 +95,8 @@ private:
     bool known_ = false, changed_ = false;
     std::vector<Console> consoles_;
     std::vector<One> games_;  // by their ids
-    std::map<int, uint32_t> marks_;  // by Platform::id
+    size_t inFile_ = 0;       // bytes_in_file of all of them
+    std::map<int, Mark> marks_;  // by Platform::id
 };
 
 // For jobs. Nothing when the file can't be read now.

@@ -90,7 +90,7 @@ TEST(a_damaged_index_counts_as_none) {
     MemoryFiles files;
     MyGames games = empty();
     for (int id = 1; id < 4; ++id) games.put(a_game(id, "Alpha " + std::to_string(id)), "Super Nintendo");
-    games.set_mark(2, 77);
+    games.set_mark(2, "snes", 77);
     const std::string content = games.to_write();
     MyGames other = games;
     other.written(true);
@@ -188,6 +188,41 @@ TEST(a_game_with_very_many_files_is_left_out) {
     games.put(game, "Super Nintendo");
     for (int i = 0; i < 2000; ++i) game.rom.files.push_back({.id = i, .name = "file " + std::to_string(i), .folder = "x", .category = "", .size = 1, .updatedAt = "", .sha1 = "", .md5 = "", .missing = false});
     CHECK(games.put(game, "Super Nintendo") && games.size() == 0);
+}
+
+// A mark says that all games of its list are here.
+TEST(a_game_that_goes_takes_its_consoles_mark_along) {
+    MemoryFiles files;
+    MyGames games = empty();
+    games.put(a_game(1, "Alpha"), "Super Nintendo");
+    games.put(a_game(2, "Beta", "psp"), "PSP");
+    games.set_mark(5, "snes", 77);
+    games.set_mark(6, "psp", 78);
+    CHECK(rb::write_my_games(files, home, games.to_write()));
+    MyGames after = read(files);
+    CHECK(after.mark_of(5) == 77 && after.mark_of(6) == 78);
+    CHECK(!after.drop(3) && after.mark_of(5) == 77);
+    CHECK(after.drop(1) && after.mark_of(5) == 0 && after.mark_of(6) == 78 && after.has(2) && after.size() == 1);
+}
+
+// Otherwise the next start would call the file damaged.
+TEST(the_file_is_never_too_large_to_be_read) {
+    MemoryFiles files;
+    MyGames games = empty();
+    for (int id = 1; id <= 200; ++id) {
+        Game game = a_game(id, "Alpha " + std::to_string(id));
+        for (int file = 0; file < 300; ++file)
+            game.rom.files.push_back({.id = 1000 + file, .name = "A file with quite a long name, " + std::to_string(10'000 + file), .folder = "disc", .category = "game", .size = 1, .updatedAt = "", .sha1 = "", .md5 = "", .missing = false});
+        games.put(game, "Super Nintendo");
+    }
+    const std::string content = games.to_write();
+    CHECK(games.size() > 100 && games.size() < 200 && content.size() < MyGames::mostBytes + 1000);
+    CHECK(rb::write_my_games(files, home, content) && read(files).size() == games.size());
+    // The room of one that goes is free again, also after a restart.
+    MyGames after = read(files);
+    CHECK(!after.put(a_game(500, std::string(30'000, 'n')), "Super Nintendo"));
+    CHECK(after.drop(1) && after.put(a_game(500, "Small"), "Super Nintendo"));
+    CHECK(!rb::write_my_games(files, other, std::string((4 << 20) + 1, 'x')) && files.files.size() == 1);
 }
 
 TEST(a_thousand_games_are_small) {

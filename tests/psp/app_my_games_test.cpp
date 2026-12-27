@@ -41,6 +41,22 @@ struct Mine : Psp {
         start();
         return *this;
     }
+    void end() {
+        app->stop();
+        while (app->work(Worker::Jobs)) {}
+    }
+    // The PSP sleeps, and somebody can take the stick meanwhile.
+    Mine& wake() {
+        app->hold("sleep");
+        app->hold("");
+        pass(15);
+        return *this;
+    }
+    void other_stick() {
+        for (const char* name : {"Alpha", "Beta", "Gamma"}) files.files.erase(std::string("ms0:/ISO/") + name + ".iso");
+        put(data + "/install-id.txt", std::string(32, 'b'));
+    }
+    void lists_off() { files.write_atomic(data + "/save-lists.txt", "don't save\n"); }
     void off(bool isOff = true) {
         site.nets.clear();
         if (isOff) site.nets[origin] = rb::Net::Offline;
@@ -337,6 +353,19 @@ TEST(another_stick) {
     psp.files.files = first;
     psp.start();
     CHECK(psp.tile().detail == "4 games");
+}
+
+// The same file as before, so the stick is as it was when all games of the list were in the index.
+TEST(a_deleted_game_that_is_copied_back) {
+    Mine psp;
+    psp.seen();
+    const auto file = psp.files.files.at("ms0:/ISO/Beta.iso");
+    psp.open().to_page("Beta").go_to("Delete").press({Key::Ok, Key::Down, Key::Ok}).download();
+    CHECK(!psp.holds("ms0:/ISO/Beta.iso") && psp.home().tile().detail == "3 games");
+    psp.end();
+    psp.files.files["ms0:/ISO/Beta.iso"] = file;
+    psp.start();
+    CHECK(psp.tile().detail == "4 games" && psp.again(false).tile().detail == "4 games");
 }
 
 TEST(sort_filter_and_search) {

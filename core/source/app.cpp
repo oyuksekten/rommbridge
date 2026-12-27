@@ -6346,8 +6346,12 @@ private:
         std::vector<int> ids;
         for (const auto& [id, game] : looked.games) {
             ids.push_back(id);
-            if (game.is_here()) changed = myGames_.put(game, console_name_of(game.rom)) || changed;
-            else if (looked.sure) changed = myGames_.drop(id) || changed;
+            if (game.is_here()) {
+                changed = myGames_.put(game, console_name_of(game.rom)) || changed;
+            } else if (looked.sure && myGames_.drop(id)) {
+                changed = true;
+                through_.sure = false;  // the list that is looked through now can have it, and that is past it
+            }
         }
         myGames_.looked_at(ids);
         if (changed) list_my_games();
@@ -6424,7 +6428,7 @@ private:
         }
         const auto done = [&](bool all) {
             const std::lock_guard<Lock> guard(lock_);
-            if (all) myGames_.set_mark(console.id, through_.mark);
+            if (all) myGames_.set_mark(console.id, console.slug, through_.mark);
             through_ = {};
             std::erase_if(my_.consoles, [&](const Platform& one) { return one.id == console.id; });
             if (my_.consoles.empty()) list_my_games();

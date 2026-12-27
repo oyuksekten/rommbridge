@@ -14,7 +14,7 @@
 namespace rb {
 namespace {
 
-constexpr std::string_view kind = "RBMG1";
+constexpr std::string_view kind = "RBMG2";
 constexpr size_t largest = 4 << 20;
 constexpr uint8_t whole = 1, asZip = 2, elsewhere = 4, zipDiffers = 8;  // One::flags
 std::string path_of(const std::string& server) { return data_folder() + "/my-games-" + server + ".dat"; }
@@ -127,6 +127,9 @@ bool MyGames::put(const Game& found, const std::string& name) {
     const bool here = at != games_.end() && at->id == rom.id;
     if (here && at->console == place && at->flags == flags && at->data == data) return false;
     if (!here && (games_.size() >= most || consoles_.size() >= 0xFFFF)) return false;
+    const size_t bytes = inFile_ - (here ? bytes_in_file(at->data.size()) : 0) + bytes_in_file(data.size());
+    if (bytes > mostBytes) return drop(rom.id);
+    inFile_ = bytes;
     if (place == consoles_.size()) consoles_.push_back(std::move(console));
     One one{rom.id, place, flags, here && at->looked, std::move(data)};
     if (here) *at = std::move(one);
@@ -134,7 +137,11 @@ bool MyGames::put(const Game& found, const std::string& name) {
     return changed_ = true;
 }
 bool MyGames::drop(int id) {
-    if (std::erase_if(games_, [&](const One& one) { return one.id == id; }) == 0) return false;
+    const One* const found = find(id);
+    if (!found) return false;
+    std::erase_if(marks_, [&](const auto& mark) { return mark.second.slug == consoles_[found->console].slug; });
+    inFile_ -= bytes_in_file(found->data.size());
+    games_.erase(games_.begin() + (found - games_.data()));
     return changed_ = true;
 }
 
@@ -204,11 +211,11 @@ void MyGames::forget_marks() {
 }
 uint32_t MyGames::mark_of(int console) const {
     const auto found = marks_.find(console);
-    return found == marks_.end() ? 0 : found->second;
+    return found == marks_.end() ? 0 : found->second.mark;
 }
-void MyGames::set_mark(int console, uint32_t mark) {
+void MyGames::set_mark(int console, const std::string& slug, uint32_t mark) {
     if (mark_of(console) == mark) return;
-    marks_[console] = mark;
+    marks_[console] = {slug, mark};
     changed_ = true;
 }
 
@@ -231,7 +238,8 @@ std::string MyGames::to_write() const {
     to.number(marks_.size(), 2);
     for (const auto& [console, mark] : marks_) {
         to.number(static_cast<uint32_t>(console), 4);
-        to.number(mark, 4);
+        to.text(mark.slug);
+        to.number(mark.mark, 4);
     }
     to.number(games_.size(), 4);
     for (const One& one : games_) {
@@ -253,7 +261,8 @@ void MyGames::take(std::string_view content) {
     }
     for (uint64_t left = from.number(2); left > 0 && from.good(); --left) {
         const int console = from.whole();
-        read.marks_[console] = static_cast<uint32_t>(from.number(4));
+        std::string slug = from.text();
+        read.marks_[console] = {std::move(slug), static_cast<uint32_t>(from.number(4))};
     }
     const uint64_t count = from.number(4);
     bool good = count <= most;
@@ -261,12 +270,14 @@ void MyGames::take(std::string_view content) {
     for (uint64_t left = count; left > 0 && good && from.good(); --left) {
         One one{from.whole(), static_cast<uint16_t>(from.number(2)), static_cast<uint8_t>(from.number(1)), false, {}};
         one.data = from.view();
+        read.inFile_ += bytes_in_file(one.data.size());
         good = one.console < read.consoles_.size() && (read.games_.empty() || read.games_.back().id < one.id);
         read.games_.push_back(std::move(one));
     }
     if (!good || !from.done()) {
         read.consoles_.clear();
         read.marks_.clear();
+        read.inFile_ = 0;
         read.games_.clear();
     }
     *this = std::move(read);
@@ -278,7 +289,7 @@ std::optional<std::string> read_my_games(Files& files, const std::string& server
     return std::move(file.content);
 }
 bool write_my_games(Files& files, const std::string& server, std::string content) {
-    return write_kept(files, path_of(server), kind, std::move(content));
+    return content.size() <= largest && write_kept(files, path_of(server), kind, std::move(content));
 }
 
 }  // namespace rb
