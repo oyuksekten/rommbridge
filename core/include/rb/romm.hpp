@@ -87,7 +87,15 @@ struct Collection {
     std::string name = {};
     int games = 0;            // of all consoles
     bool favourites = false;  // what RomFilter::favourites finds
+#ifdef RB_PSP
+    std::string made = {};    // when, as RomM sends it. Another one with the same number was made at another time
+    bool operator==(const Collection&) const = default;
+#endif
 };
+#ifdef RB_PSP
+// What is kept of the server's list.
+inline constexpr size_t mostCollections = 1000, longestCollectionName = 100, longestMade = 40;
+#endif
 struct RomQuery {
     std::vector<int> platformIds = {};  // empty: all consoles
     std::string search = {};
@@ -188,8 +196,8 @@ public:
     Api icon(const Platform&, std::string& png);
     // The first bytes of a file, all of a smaller one. For the PARAM.SFO of an EBOOT.PBP. Ends as Offline once stop is set.
     Api start_of(const Rom&, const RomFile&, size_t bytes, std::string& data, const std::atomic<bool>* stop = nullptr);
-    // SignedOut also when the player didn't allow them at pairing.
-    Api collections(std::vector<Collection>&);
+    // SignedOut also when the player didn't allow them at pairing. notAllowed says whether it is that.
+    Api collections(std::vector<Collection>&, bool* notAllowed = nullptr);
     // The BIOS files of all platforms. SignedOut also when the player didn't allow them at pairing.
     Api firmware(std::vector<Firmware>&);
     // A whole one, checked by its size and its hash. BadReply also for one over mostFirmware bytes.

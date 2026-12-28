@@ -30,6 +30,7 @@ constexpr size_t maxPictureBytes = 1 << 20, maxIconBytes = 256 << 10;
 constexpr size_t maxRomsBytes = 16 << 20;
 #ifdef RB_PSP
 constexpr size_t maxAboutBytes = 512 << 10;  // most games have 5 KB. The parsed copy is there beside it
+constexpr size_t maxCollectionsBytes = 2 << 20;  // about 7 bytes for each game of each collection
 #endif
 constexpr size_t maxValuesBytes = 1 << 20;  // the names of all companies and series of a console come with them
 
@@ -210,6 +211,46 @@ std::optional<std::pair<size_t, size_t>> find_list(std::string_view json, std::s
     }
     return {};
 }
+#ifdef RB_PSP
+// Empties the lists of numbers with this name in the objects of the outermost list, for the same reason. Any other list with that name
+// stays as it is.
+void empty_lists(std::string& json, std::string_view name) {
+    size_t kept = 0;
+    const auto keep = [&](size_t from, size_t end) {
+        std::copy(json.begin() + static_cast<std::ptrdiff_t>(from), json.begin() + static_cast<std::ptrdiff_t>(end), json.begin() + static_cast<std::ptrdiff_t>(kept));
+        kept += end - from;
+    };
+    int depth = 0;
+    size_t begun = 0;  // of what is kept next
+    for (size_t at = 0; at < json.size(); ++at) {
+        const char c = json[at];
+        if (c == '{' || c == '[') ++depth;
+        if (c == '}' || c == ']') --depth;
+        if (c != '"') continue;
+        const size_t start = ++at;
+        while (at < json.size() && json[at] != '"') at += json[at] == '\\' ? 2 : 1;
+        if (depth != 2 || at >= json.size() || std::string_view(json).substr(start, at - start) != name) continue;
+        const size_t colon = json.find_first_not_of(blanks, at + 1);
+        if (colon == json.npos || json[colon] != ':') continue;  // it is a value
+        const size_t list = json.find_first_not_of(blanks, colon + 1);
+        if (list == json.npos || json[list] != '[') continue;
+        const size_t end = json.find_first_not_of(" \t\r\n,0123456789", list + 1);
+        if (end == json.npos || json[end] != ']') continue;
+        keep(begun, list + 1);
+        begun = end;
+        at = end - 1;
+        ++depth;  // the "]" comes next
+    }
+    keep(begun, json.size());
+    json.resize(kept);
+}
+// No longer than this, and not in the middle of a letter.
+void shorten(std::string& text, size_t most) {
+    if (text.size() <= most) return;
+    while (most > 0 && (static_cast<uint8_t>(text[most]) & 0xC0) == 0x80) --most;
+    text.resize(most);
+}
+#endif
 // Of "[1, 2]". False for anything else than whole numbers from 1 on.
 bool read_ids(std::string_view list, std::vector<int>& ids) {
     const auto skip_blanks = [&] { list.remove_prefix(std::min(list.find_first_not_of(blanks), list.size())); };
@@ -394,15 +435,20 @@ Api Romm::pair_start(PairCode& code) {
         add("client", "rommbridge");
         add("platform", pairPlatform);
         add("client_version", appVersion);
-        json_object* scopes = json_object_new_array();
-        // The PSP doesn't use the last two yet. It asks for them all the same, so that it needn't be paired again once it does.
-        for (const char* scope : {"platforms.read", "roms.read", "collections.read", "firmware.read"})
-            json_object_array_add(scopes, json_object_new_string(scope));
-        json_object_object_add(body.get(), "requested_scopes", scopes);
+        const auto ask = [&](std::initializer_list<const char*> rights, Reply& reply) {
+            json_object* scopes = json_object_new_array();
+            for (const char* scope : rights) json_object_array_add(scopes, json_object_new_string(scope));
+            json_object_object_add(body.get(), "requested_scopes", scopes);
+            return send({"POST", account_.origin + "/api/auth/device/init", json_object_to_json_string(body.get()), ""}, reply);
+        };
 
         Reply reply;
-        const Api api =
-            send({"POST", account_.origin + "/api/auth/device/init", json_object_to_json_string(body.get()), ""}, reply);
+        // The PSP doesn't use the last one yet. It asks for it all the same, so that it needn't be paired again once it does.
+        Api api = ask({"platforms.read", "roms.read", "collections.read", "firmware.read"}, reply);
+#ifdef RB_PSP
+        // A server that doesn't know one of them refuses them all. Without the last two only the collections aren't there.
+        if (api == Api::BadReply && (reply.status == 400 || reply.status == 422)) api = ask({"platforms.read", "roms.read"}, reply);
+#endif
         if (api != Api::Ok) return api;
         const Json root = parse_json(reply.body);
         PairCode read;
@@ -738,23 +784,41 @@ Api Romm::start_of(const Rom& rom, const RomFile& file, size_t bytes, std::strin
     });
 }
 
-Api Romm::collections(std::vector<Collection>& result) {
+Api Romm::collections(std::vector<Collection>& result, bool* notAllowed) {
     result.clear();
+    if (notAllowed) *notAllowed = false;
     return guarded(Api::BadReply, [&] {
+#ifdef RB_PSP
+        constexpr size_t most = maxCollectionsBytes;
+#else
+        constexpr size_t most = maxRomsBytes;
+#endif
         std::vector<Collection> read;
         for (const bool smart : {false, true}) {
             Reply reply;
             // The numbers of all their games come with them.
-            const Api api = send({"GET", account_.origin + "/api/collections" + (smart ? "/smart" : ""), "", account_.token, maxRomsBytes}, reply);
+            const Api api = send({"GET", account_.origin + "/api/collections" + (smart ? "/smart" : ""), "", account_.token, most}, reply);
+            if (notAllowed) *notAllowed = reply.status == 403 && !is_html(reply.body);  // a page is from something before RomM
             if (api != Api::Ok) return api;
+#ifdef RB_PSP
+            empty_lists(reply.body, "rom_ids");
+#endif
             const auto one = [&](json_object* from, Collection& collection) {
                 collection.id.smart = smart;
                 json_object* const favourites = member(from, "is_favorite", json_type_boolean);
                 collection.favourites = favourites && json_object_get_boolean(favourites);
+#ifdef RB_PSP
+                collection.made = optional_text(from, "created_at");
+                shorten(collection.made, longestMade);
+#endif
                 return number(from, "id", 1, collection.id.id) && text(from, "name", collection.name) && number(from, "rom_count", 0, collection.games);
             };
             if (!items(parse_json(reply.body).get(), read, one)) return Api::BadReply;
         }
+#ifdef RB_PSP
+        for (Collection& one : read) shorten(one.name, longestCollectionName);
+        if (read.size() > mostCollections) read.resize(mostCollections);
+#endif
         result = std::move(read);
         return Api::Ok;
     });
