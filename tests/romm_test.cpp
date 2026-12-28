@@ -189,9 +189,11 @@ TEST(pair_start_request) {
     CHECK(text("client_version") == rb::appVersion);
     CHECK(!text("name").empty());
     json_object* scopes = json_object_object_get(body, "requested_scopes");
-    CHECK(json_object_array_length(scopes) == 2);
-    CHECK(json_object_get_string(json_object_array_get_idx(scopes, 0)) == std::string("platforms.read"));
-    CHECK(json_object_get_string(json_object_array_get_idx(scopes, 1)) == std::string("roms.read"));
+    std::vector<std::string> asked;
+    for (size_t i = 0; i < json_object_array_length(scopes); ++i)
+        asked.push_back(json_object_get_string(json_object_array_get_idx(scopes, i)));
+    // Only to read: RomMBridge changes nothing on the server.
+    CHECK((asked == std::vector<std::string>{"platforms.read", "roms.read", "collections.read", "firmware.read"}));
     json_object_put(body);
 }
 
@@ -656,6 +658,32 @@ TEST(filtered_games) {
     CHECK(romm.order({.platformIds = {1}, .sort = rb::Sort::NameUp, .filter = {.genre = "Puzzle"}}, order) == Api::Ok);
     CHECK((order->letters == std::vector<rb::Letter>{{'E', 0}, {'F', 1}}));
     CHECK(!rb::RomFilter().any() && rb::RomFilter{.players = "1"}.any() && rb::RomFilter{.favourites = true}.any());
+}
+
+TEST(collections) {
+    const auto read = [](const std::string& body, std::vector<rb::Collection>& found, long status = 200) {
+        Canned http(body, status);
+        return rb::Romm(http, paired(publicOrigin)).collections(found);
+    };
+    std::vector<rb::Collection> found;
+    // The same answer for both kinds.
+    CHECK(read(R"([{"id":4,"name":"Racing","rom_count":2,"is_favorite":true,"rom_ids":[1,2]}])", found) == Api::Ok);
+    CHECK(found.size() == 2 && found.at(0).name == "Racing" && found[0].games == 2 && found[0].favourites);
+    CHECK((found.at(0).id == rb::CollectionId{4, false}) && (found.at(1).id == rb::CollectionId{4, true}));
+    for (const char* bad : {"{}", "[{}]", R"([{"id":0,"name":"A","rom_count":1}])", R"([{"id":1,"name":null,"rom_count":1}])"})
+        CHECK(read(bad, found) == Api::BadReply && found.empty());
+    CHECK(read("{}", found, 403) == Api::SignedOut);
+}
+
+TEST(bios_files_of_the_server) {
+    const auto read = [](const std::string& body, std::vector<rb::Firmware>& found, long status = 200) {
+        Canned http(body, status);
+        return rb::Romm(http, paired(publicOrigin)).firmware(found);
+    };
+    std::vector<rb::Firmware> found;
+    CHECK(read(R"([{"id":7,"platform_id":2,"file_name":"a.bin","file_size_bytes":3,"sha1_hash":"","md5_hash":"","missing_from_fs":true}])", found) == Api::Ok);
+    CHECK(found.size() == 1 && found.at(0).id == 7 && found[0].platform == 2 && found[0].name == "a.bin" && found[0].size == 3 && found[0].missing);
+    CHECK(read("[{}]", found) == Api::BadReply && found.empty() && read("{}", found, 403) == Api::SignedOut);
 }
 
 TEST(values_to_filter_by) {

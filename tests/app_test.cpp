@@ -369,7 +369,7 @@ TEST(disconnect_just_before_the_app_closes) {
     ps3.site.nets.clear();
     ps3.app->key(Key::Ok);  // asks for the consoles again
     Held held(ps3);
-    for (const Key key : {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok}) ps3.app->key(key);
+    for (const Key key : {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok}) ps3.app->key(key);
     CHECK(has(ps3.view().message, "Disconnecting"));
     ps3.app->stop();
     held.release();
@@ -603,22 +603,436 @@ TEST(settings_page) {
     ps3.files.space = 120 * GB;
     ps3.start().open_settings();
     const View view = ps3.view();
-    CHECK(view.title == "Settings" && view.rows.size() == 5 && view.bar == "120 GB free");
+    CHECK(view.title == "Settings" && view.rows.size() == 7 && view.bar == "120 GB free");
     CHECK(view.rows.at(0).text == "RomM server" && view.rows.at(0).detail == "romm.example.com");
     CHECK(view.rows.at(1).text == "Version" && view.rows.at(1).detail == "0.1");
     CHECK(view.rows.at(2).text == "Show all consoles" && view.rows.at(2).detail == "Off");
     CHECK(view.rows.at(3).text == "Delete zips after unpacking" && view.rows.at(3).detail == "On");
-    CHECK(view.rows.at(4).text == "Disconnect from RomM");
-    for (const char* text : {"RomM server", "Version"}) {
-        ps3.go_to(text);
-        const View before = ps3.view();
-        CHECK(label(before, Key::Ok).empty() && ps3.press(Key::Ok).view() == before);
-    }
+    CHECK(view.rows.at(4).text == "Emulators and BIOS files" && view.rows.at(5).text == "Save a problem report");
+    CHECK(view.rows.at(6).text == "Disconnect from RomM");
+    ps3.go_to("Version");
+    const View before = ps3.view();
+    CHECK(label(before, Key::Ok).empty() && ps3.press(Key::Ok).view() == before);
     ps3.go_to("Disconnect");
     CHECK(label(ps3.view(), Key::Ok) == "Choose" && label(ps3.view(), Key::Back) == "Menu");
     ps3.press(Key::Ok);
     CHECK(ps3.view().title == "Disconnect from RomM?" && ps3.view().rows.at(0).text == "Stay connected");
     CHECK(ps3.press(Key::Back).view().title == "Settings");
+}
+
+// ---- Another address of the same server
+
+const std::string newOrigin = "https://new.example.com:443";
+rb::Account stored(Ps3& ps3) { return rb::load_account(ps3.files).value_or(rb::Account{}); }
+const std::string movedFile = data + "/moved-server.txt";
+// The old address doesn't answer any more.
+Ps3& type_new_server(Ps3& ps3, const std::string& address) {
+    if (ps3.view().title != "RomM server") ps3.open_settings().go_to("RomM server").press(Key::Ok);
+    return ps3.press(Key::Ok).type(address);
+}
+
+TEST(another_address_of_the_same_server) {
+    Ps3 ps3;
+    ps3.start().open_platform("Super Nintendo").press({Key::Ok, Key::Downloads, Key::Ok});
+    ps3.site.nets[origin] = rb::Net::Offline;
+    ps3.press({Key::Back, Key::Back, Key::Back});
+    ps3.open_settings().go_to("RomM server");
+    CHECK(label(ps3.view(), Key::Ok) == "Change");
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().title == "RomM server" && ps3.view().rows.at(0).detail == "https://romm.example.com");
+    CHECK(has(ps3.view().message, "stays signed in") && ps3.view().place == 2);
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().keyboard && ps3.view().keyboard->text == "https://romm.example.com");
+    const size_t before = ps3.site.asked.size();
+    ps3.type("new.example.com");
+    // First without the sign-in: it can be anybody's server.
+    CHECK(ps3.site.asked.size() == before + 1 && ps3.site.asked.back().bearer.empty());
+    CHECK(ps3.view().title == "Is this your server?" && has(ps3.view().message, "https://new.example.com") && !has(ps3.view().message, "HTTP:"));
+    CHECK(ps3.view().rows.at(static_cast<size_t>(ps3.view().cursor)).text == "Go back");
+    CHECK(stored(ps3).origin == origin);
+    ps3.go_to("It is mine").press(Key::Ok);
+    CHECK(ps3.view().title == "Settings" && has(ps3.view().message, "now at https://new.example.com"));
+    CHECK(ps3.view().rows.at(0).detail == "new.example.com");
+    CHECK(stored(ps3).origin == newOrigin && stored(ps3).token == oldToken && stored(ps3).deviceId == "device-7");
+    CHECK(ps3.files.files.contains(movedFile));
+    for (const Game& game : ps3.site.games)
+        for (const GameFile& f : game.files) ps3.downloads.served[rb::file_address(newOrigin, game.id, f.id, f.name)] = {bytes(f.size, f.id)};
+    ps3.download();
+    CHECK(!ps3.files.files.contains(movedFile));
+    CHECK(!ps3.downloads.fetches.empty());
+    for (const rb::Fetch& fetch : ps3.downloads.fetches) CHECK(fetch.url.starts_with(newOrigin + "/"));
+    ps3.press({Key::Left, Key::Up, Key::Up});
+    CHECK(ps3.view().title == "Your consoles" && ps3.view().tiles.size() > 1);
+    ps3.start();
+    CHECK(ps3.view().title == "Your consoles" && ps3.view().tiles.size() > 1);
+}
+
+TEST(a_server_that_is_not_the_same) {
+    Ps3 ps3;
+    ps3.start();
+    ps3.site.replies["https://new.example.com:443/api/platforms"] = {401, "{}"};
+    type_new_server(ps3, "new.example.com").go_to("It is mine").press(Key::Ok);
+    CHECK(ps3.view().title == "RomM server" && has(ps3.view().message, "isn't the one you paired with"));
+    CHECK(has(ps3.view().message, "Nothing has changed") && stored(ps3).origin == origin && !ps3.files.files.contains(movedFile));
+    ps3.press(Key::Back);
+    CHECK(ps3.view().title == "Settings" && ps3.view().rows.at(0).detail == "romm.example.com");
+    ps3.pass(3);  // and the sign-in still counts
+    CHECK(ps3.view().title == "Settings");
+}
+
+TEST(new_addresses_that_do_not_work) {
+    Ps3 ps3;
+    ps3.start();
+    const size_t before = ps3.site.asked.size();
+    type_new_server(ps3, "not an address");
+    CHECK(has(ps3.view().message, "isn't an address"));
+    for (const char* same : {"romm.example.com", "https://romm.example.com/", "ROMM.example.com"})
+        CHECK(has(type_new_server(ps3, same).view().message, "already uses"));
+    CHECK(type_new_server(ps3, "").view().title == "RomM server");
+    CHECK(ps3.site.asked.size() == before);
+    ps3.site.replies["new.example.com"] = {404, "<html>"};
+    CHECK(has(type_new_server(ps3, "new.example.com").view().message, "no RomM server"));
+    ps3.site.nets["https://gone.example.com"] = ps3.site.nets["http://gone.example.com"] = rb::Net::Offline;
+    CHECK(has(type_new_server(ps3, "gone.example.com").view().message, "can't be reached"));
+    ps3.site.missingNames = {"nowhere.example.com"};
+    CHECK(has(type_new_server(ps3, "nowhere.example.com").view().message, "doesn't exist"));
+    CHECK(ps3.site.count("http://nowhere") == 0);
+    CHECK(stored(ps3).origin == origin);
+    for (const rb::Request& request : ps3.site.asked) CHECK(request.bearer.empty() || request.url.starts_with(origin));
+}
+
+TEST(a_new_address_over_http) {
+    Ps3 ps3;
+    ps3.start();
+    ps3.site.nets["https://new.example.com"] = rb::Net::Offline;
+    type_new_server(ps3, "new.example.com");
+    CHECK(has(ps3.view().message, "http://new.example.com") && has(ps3.view().message, "anyone on your network can read"));
+    ps3.press(Key::Ok);  // the safe answer
+    CHECK(ps3.view().title == "RomM server" && stored(ps3).origin == origin);
+    for (const rb::Request& request : ps3.site.asked) CHECK(request.bearer.empty() || request.url.starts_with(origin));
+    type_new_server(ps3, "http://new.example.com").go_to("It is mine").press(Key::Ok);
+    CHECK(stored(ps3).origin == "http://new.example.com:80");
+}
+
+TEST(leaving_while_a_new_address_is_tried) {
+    Ps3 ps3;
+    ps3.start().open_settings().go_to("RomM server").press({Key::Ok, Key::Ok});
+    ps3.app->text("new.example.com");
+    {
+        Held held(ps3);
+        CHECK(ps3.view().waiting && has(ps3.view().message, "Connecting to new.example.com"));
+        ps3.app->key(Key::Back);
+        held.release();
+    }
+    ps3.settle();
+    CHECK(ps3.view().title == "Settings" && stored(ps3).origin == origin);
+    // Another one in place of the one being tried.
+    ps3.go_to("RomM server").press({Key::Ok, Key::Ok});
+    ps3.app->text("new.example.com");
+    {
+        Held held(ps3);
+        ps3.app->key(Key::Ok);
+        CHECK(ps3.view().keyboard.has_value());
+        held.release();
+    }
+    ps3.type("third.example.com");
+    CHECK(has(ps3.view().message, "third.example.com") && ps3.view().title == "Is this your server?");
+}
+
+TEST(a_new_address_that_cannot_be_saved) {
+    Ps3 ps3;
+    ps3.start();
+    type_new_server(ps3, "new.example.com").go_to("It is mine");
+    ps3.files.space = 0;
+    ps3.press(Key::Ok);
+    ps3.files.space = 1ull << 40;
+    CHECK(ps3.view().title == "RomM server" && has(ps3.view().message, "couldn't save"));
+    CHECK(stored(ps3).origin == origin);
+}
+
+TEST(a_power_loss_before_the_queue_has_the_new_address) {
+    for (const bool same : {true, false}) {
+        Ps3 ps3;
+        ps3.start().open_platform("Super Nintendo").press({Key::Ok, Key::Downloads, Key::Ok});
+        ps3.app->work(Worker::Jobs);
+        ps3.downloads.next = {rb::FetchEnd::Missing};
+        ps3.download();
+        rb::Account account = stored(ps3);
+        account.origin = newOrigin;
+        CHECK(rb::save_account(ps3.files, account));
+        ps3.files.write_atomic(movedFile, "RomMBridge moved server 1\n" + origin + "\n" + (same ? newOrigin : "https://other.example.com:443") + "\n");
+        ps3.start().download();
+        CHECK(!ps3.files.files.contains(movedFile));
+        CHECK(has(ps3.files.files.at(data + "/queue.tsv").data, "new.example.com") == same);
+    }
+}
+
+// ---- What the menu and the tiles say about the server and the consoles
+
+TEST(whether_the_server_answers) {
+    using rb::Connection;
+    Ps3 ps3;
+    ps3.make();
+    CHECK(ps3.view().connection == Connection::Unknown);
+    ps3.settle();
+    CHECK(ps3.view().connection == Connection::Good);
+    ps3.show_all_consoles();
+    ps3.site.nets[origin] = rb::Net::Offline;
+    ps3.open_platform("Super Nintendo");
+    CHECK(ps3.view().connection == Connection::Lost);
+    // Another server that answers says nothing about this one.
+    type_new_server(ps3.press(Key::Back), "new.example.com").press(Key::Ok);
+    CHECK(ps3.view().title == "RomM server" && ps3.view().connection == Connection::Lost);
+    ps3.site.nets.clear();
+    ps3.press({Key::Back, Key::Left, Key::Up, Key::Up, Key::Right});
+    ps3.open_platform("PlayStation 3");
+    CHECK(ps3.view().connection == Connection::Good);
+    ps3.site.replies["/api/roms?"] = {502, "bad gateway"};
+    ps3.press(Key::Back).open_platform("Super Nintendo");
+    CHECK(ps3.view().connection == Connection::Lost);
+    ps3.site.replies.clear();
+    if (ps3.view().kind != Kind::Home) ps3.press(Key::Back);
+    ps3.open_platform("Super Nintendo");
+    CHECK(ps3.view().connection == Connection::Good);
+}
+
+TEST(programs_on_tiles) {
+    Ps3 ps3;
+    ps3.start().show_all_consoles();
+    for (const Tile& tile : ps3.view().tiles)
+        CHECK(tile.program == (tile.name == "Super Nintendo" ? "RetroArch" : ""));
+}
+
+// ---- The problem report
+
+TEST(the_problem_report) {
+    for (const bool usb : {false, true}) {
+        Ps3 ps3;
+        ps3.start().open_platform("Super Nintendo").press({Key::Ok, Key::Downloads, Key::Ok, Key::Back, Key::Back});
+        if (usb) ps3.files.write_atomic("/dev_usb001/photo.jpg", "x");
+        ps3.files.write_atomic(data + "/app.log", "     12 ms  start 1\n     13 ms  romm.example.com " + oldToken + " 2\n");
+        const size_t before = ps3.site.asked.size();
+        ps3.open_settings().go_to("Save a problem report");
+        CHECK(label(ps3.view(), Key::Ok) == "Save");
+        ps3.press(Key::Ok);
+        const std::string path = usb ? "/dev_usb001/RomMBridge-report.txt" : data + "/RomMBridge-report.txt";
+        CHECK(has(ps3.view().message, usb ? "on the USB drive" : path));
+        CHECK(ps3.files.files.contains(path));
+        const std::string text = ps3.files.files.at(path).data;
+        CHECK(has(text, "signed in: yes") && has(text, "RomM: 5.5.2") && has(text, "downloads: 1") && has(text, "start 1"));
+        for (const std::string& never : {std::string("example"), oldToken, std::string("Alpha"), std::string("alpha"), std::string("device-7"), std::string(32, 'a')})
+            CHECK(!has(text, never));
+        for (size_t i = before; i < ps3.site.asked.size(); ++i) CHECK(ps3.site.asked[i].bearer.empty());
+        ps3.press(Key::Ok);  // again, over the old one
+        // Only the free space differs: the first report takes some.
+        const auto after_free = [](const std::string& report) { return report.substr(report.find("consoles: ")); };
+        CHECK(after_free(ps3.files.files.at(path).data) == after_free(text));
+    }
+}
+
+TEST(a_problem_report_without_the_server) {
+    Ps3 ps3;
+    ps3.site.nets["https://"] = rb::Net::Offline;
+    ps3.start().open_settings().go_to("Save a problem report").press(Key::Ok);
+    CHECK(has(ps3.files.files.at(data + "/RomMBridge-report.txt").data, "server: can't be reached"));
+    ps3.files.space = 0;
+    ps3.press(Key::Ok);
+    CHECK(has(ps3.view().message, "couldn't save the report"));
+}
+
+TEST(playing_a_game) {
+    const std::string retro = "/dev_hdd0/game/SSNE10001/USRDIR/cores/", ask = "/dev_hdd0/tmp/wm_request";
+    Ps3 ps3;
+    ps3.startsGames = true;
+    ps3.site.nets["http://127.0.0.1"] = rb::Net::Stopped;
+    ps3.site.games = {{11, "Alpha", "ps3", {{111, "alpha.iso", 1000}}}, {12, "Beta", "ps3", {{121, "beta.iso", 1000}}}, {13, "Gamma", "snes", {{131, "gamma.sfc", 1000}}}};
+    ps3.files.write_atomic("/dev_hdd0/PS3ISO/alpha.iso", "x");
+    ps3.start().open_platform("PlayStation 3").press(Key::Ok);
+    CHECK(ps3.view().rows.at(0).text == "Play" && label(ps3.view(), Key::Ok) == "Play" && !ps3.app->take_start());
+    ps3.press(Key::Ok);
+    CHECK(has(ps3.view().message, "Starting Alpha") && ps3.files.files.at(ask).data == "/play.ps3/dev_hdd0/PS3ISO/alpha.iso");
+    const std::optional<rb::Ps3Start> disc = ps3.app->take_start();
+    CHECK(disc && disc->program.empty() && !ps3.app->take_start());
+    // No webMAN: the app goes on.
+    ps3.site.nets["http://127.0.0.1"] = rb::Net::Offline;
+    ps3.press(Key::Ok);
+    CHECK(has(ps3.view().message, "webMAN MOD doesn't answer") && !ps3.app->take_start() && !ps3.files.files.contains(ask));
+    ps3.press({Key::Back, Key::Right, Key::Ok});
+    CHECK(ps3.view().rows.at(0).text == "Download");  // it isn't here
+
+    // Two emulators: the player says which, and that stays.
+    ps3.press({Key::Back, Key::Back});
+    rb::Rom gamma{};
+    gamma.id = 13;
+    gamma.name = "Gamma";
+    gamma.platformSlug = "snes";
+    rb::RomFile file{};
+    file.id = 131;
+    file.name = "gamma.sfc";
+    file.size = 1000;
+    gamma.files = {file};
+    const rb::Placement placed = rb::place(gamma, {});
+    const std::string game = placed.files.at(0).second.folder + "/gamma.sfc";
+    ps3.files.write_atomic(game, "x");
+    ps3.open_platform("Super Nintendo").press({Key::Ok, Key::Ok});
+    CHECK(has(ps3.view().message, "Install an emulator") && !ps3.app->take_start());
+    ps3.files.write_atomic(retro + "snes9x_libretro_psl1ght.SELF", "x");
+    ps3.files.write_atomic(retro + "snes9x2010_libretro_psl1ght.SELF", "x");
+    ps3.press(Key::Ok).go_to("RetroArch: Snes9x 2010").press(Key::Ok);
+    const std::optional<rb::Ps3Start> core = ps3.app->take_start();
+    CHECK(core && core->program == retro + "snes9x2010_libretro_psl1ght.SELF" && core->argument == game && !ps3.files.files.contains(ask));
+}
+
+TEST(emulators_and_bios_files) {
+    const std::string retro = "/dev_hdd0/game/SSNE10001/USRDIR", bios = origin + "/api/firmware/7/content/BS-X.bin";
+    const auto list = [](const std::string& hash) {
+        return R"([{"id":7,"platform_id":1,"file_name":"BS-X.bin","file_size_bytes":7,"sha1_hash":")" + hash + R"(","md5_hash":"","missing_from_fs":false}])";
+    };
+    Ps3 ps3;
+    ps3.site.replies["/api/firmware"] = {200, list("")};
+    ps3.downloads.served[bios] = {"content", "v1"};
+    ps3.files.write_atomic(retro + "/cores/snes9x_libretro_psl1ght.SELF", "x");
+    ps3.files.write_atomic(retro + "/cores/snes9x2010_libretro_psl1ght.SELF", "x");
+    ps3.start().open_settings().go_to("Emulators and BIOS files").press(Key::Ok);
+    CHECK(ps3.view().title == "Emulators and BIOS files" && ps3.view().message.empty());
+    ps3.go_to("Super Nintendo");
+    CHECK(has(all_text(ps3.view()), "2 emulators") && has(all_text(ps3.view()), "1 more BIOS file on RomM"));
+    ps3.press(Key::Ok).go_to("RetroArch: Snes9x 2010").press(Key::Ok).go_to("BS-X.bin");
+    CHECK(label(ps3.view(), Key::Ok) == "Download" && has(all_text(ps3.view()), "Not needed for all games"));
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().message == "The BIOS file is on this PS3 now." && ps3.files.files.at(retro + "/system/BS-X.bin").data == "content");
+    CHECK(has(all_text(ps3.view()), "On this PS3") && label(ps3.view(), Key::Ok).empty());
+    ps3.press(Key::Back);
+    CHECK(has(all_text(ps3.view()), "RetroArch: Snes9x 2010") && !has(all_text(ps3.view()), "on RomM"));
+    // The choice stays, and the console's tile names it.
+    ps3.press({Key::Back, Key::Back, Key::Up, Key::Up});
+    ps3.start();
+    CHECK(std::ranges::any_of(ps3.view().tiles, [](const rb::Tile& tile) { return tile.program == "RetroArch: Snes9x 2010"; }));
+
+    // A file that isn't what RomM says is never saved.
+    Ps3 other;
+    other.site.replies["/api/firmware"] = {200, list(std::string(40, 'a'))};
+    other.downloads.served[bios] = {"content", "v1"};
+    other.files.write_atomic(retro + "/cores/snes9x_libretro_psl1ght.SELF", "x");
+    other.start().open_settings().go_to("Emulators and BIOS files").press(Key::Ok).go_to("Super Nintendo").press(Key::Ok).go_to("BS-X.bin").press(Key::Ok);
+    CHECK(has(other.view().message, "didn't arrive as RomM describes it") && !other.files.files.contains(retro + "/system/BS-X.bin"));
+
+    // Without the permission the emulators are still shown.
+    Ps3 refused;
+    refused.site.replies["/api/firmware"] = {403, "{}"};
+    refused.start().open_settings().go_to("Emulators and BIOS files").press(Key::Ok);
+    CHECK(has(refused.view().message, "may not read your BIOS files") && has(all_text(refused.view()), "No emulator found"));
+}
+
+TEST(row_above_the_consoles) {
+    Ps3 ps3;
+    ps3.site.platforms = many_consoles(8);
+    ps3.start();
+    CHECK(ps3.view().shelf.size() == 3 && ps3.view().shelfCursor == -1 && ps3.view().cursor == 0);
+    ps3.press(Key::Up);
+    CHECK(ps3.view().shelfCursor == 0 && ps3.view().cursor == -1 && label(ps3.view(), Key::Ok) == "Open");
+    CHECK(ps3.press(Key::Up).view().shelfCursor == 0);
+    CHECK(ps3.press({Key::Right, Key::Right, Key::Right}).view().shelfCursor == 2);
+    CHECK(ps3.press(Key::Down).view().shelfCursor == -1 && ps3.view().cursor == 2);
+    CHECK(ps3.press({Key::Right, Key::Up}).view().shelfCursor == 2);
+    CHECK(ps3.press({Key::Left, Key::Left, Key::Left}).view().inMenu);
+    CHECK(ps3.press(Key::Right).view().shelfCursor == 0);
+}
+
+TEST(games_on_this_ps3) {
+    Ps3 ps3;
+    for (int i = 0; i < 200; ++i) {
+        const std::string number = std::to_string(1000 + i);
+        ps3.site.games.push_back({1000 + i, "Game " + number, i % 2 ? "snes" : "ps3", {{5000 + i, number + (i % 2 ? ".sfc" : ".iso"), 4}}});
+    }
+    const std::string first = "/dev_hdd0/ROMS/snes/1001.sfc", last = "/dev_hdd0/ROMS/snes/1199.sfc";
+    ps3.files.files[first] = ps3.files.files[last] = {"game", 4, true};
+    ps3.start().press({Key::Up, Key::Ok});
+    CHECK(ps3.view().title == "On this PS3" && ps3.view().cells.size() == 2 && label(ps3.view(), Key::Sort).empty());
+    CHECK(ps3.view().cells.at(0).name == "Game 1001" && ps3.view().cells.at(1).name == "Game 1199" && ps3.view().cells[1].onThisPs3);
+    CHECK(ps3.view().cells[0].console == "Super Nintendo");
+    // The second time only the drive is looked at.
+    const int asked = ps3.site.count("/api/roms?");
+    ps3.files.files.erase(first);
+    ps3.press({Key::Back, Key::Ok});
+    CHECK(ps3.view().cells.size() == 1 && ps3.view().cells[0].name == "Game 1199" && ps3.site.count("/api/roms?") == asked);
+    ps3.press(Key::Back);
+    CHECK(ps3.view().kind == Kind::Home && ps3.view().shelfCursor == 0);
+
+    // After a failure it goes on where it was.
+    Ps3 away;
+    away.site.games = ps3.site.games;
+    away.files.files[last] = {"game", 4, true};
+    away.site.afterPage = [&] { away.site.nets["https://"] = rb::Net::Offline; };
+    away.start().press({Key::Up, Key::Ok});
+    CHECK(away.view().cells.empty() && !away.view().waiting && !away.view().message.empty());
+    const int before = away.site.count("offset=0");
+    away.site.nets.clear();
+    away.site.afterPage = {};
+    away.press(Key::Ok);
+    CHECK(away.view().cells.size() == 1 && away.site.count("offset=0") == before);
+
+    Ps3 none;
+    none.start().press({Key::Up, Key::Ok});
+    CHECK(has(none.view().message, "is on this PS3 yet") && !none.view().waiting);
+}
+
+TEST(favourites_and_collections) {
+    Ps3 ps3;
+    ps3.site.games = {{11, "Alpha", "ps3", {{111, "alpha.iso", 1000}}}, {12, "Beta", "snes", {{121, "beta.sfc", 1000}}}, {13, "Gamma", "snes", {{131, "gamma.sfc", 1000}}}};
+    ps3.site.games[1].favourite = true;
+    ps3.site.games[0].collections = {"4"};
+    ps3.site.games[2].smartCollections = {"4"};
+    ps3.site.collections = R"([{"id":3,"name":"Favourites","rom_count":1,"is_favorite":true},{"id":5,"name":"zero","rom_count":0,"is_favorite":false},
+        {"id":4,"name":"Racing","rom_count":1,"is_favorite":false}])";
+    ps3.site.smartCollections = R"([{"id":4,"name":"Short ones","rom_count":1}])";
+    ps3.start().press({Key::Up, Key::Right, Key::Ok});
+    CHECK(ps3.view().title == "Favourites" && ps3.view().cells.size() == 1 && ps3.view().cells.at(0).name == "Beta");
+    ps3.press({Key::Back, Key::Right, Key::Ok});
+    CHECK(ps3.view().title == "Collections" && ps3.view().rows.size() == 3 && ps3.view().rows.at(0).text == "Racing");
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().title == "Racing" && ps3.view().cells.size() == 1 && ps3.view().cells.at(0).name == "Alpha" && label(ps3.view(), Key::Back) == "Collections");
+    // Back is the list of collections again, at the same one, without asking for it.
+    const int asked = ps3.site.count("/api/collections");
+    ps3.press(Key::Back).press({Key::Down, Key::Ok});
+    CHECK(ps3.view().title == "Short ones" && ps3.view().cells.size() == 1 && ps3.view().cells.at(0).name == "Gamma");
+    ps3.press(Key::Back);
+    CHECK(ps3.view().title == "Collections" && ps3.view().cursor == 1 && ps3.site.count("/api/collections") == asked);
+    ps3.press({Key::Down, Key::Ok});
+    CHECK(has(ps3.view().message, "has no games for these consoles"));
+    ps3.press({Key::Back, Key::Back});
+    CHECK(ps3.view().kind == Kind::Home && ps3.view().shelfCursor == 2);
+
+    // An old pairing doesn't have the permission. The player stays signed in.
+    Ps3 refused;
+    refused.site.replies["/api/collections"] = {403, "{}"};
+    refused.start().press({Key::Up, Key::Right, Key::Right, Key::Ok});
+    CHECK(has(refused.view().message, "may not see your collections") && refused.view().rows.empty());
+    CHECK(refused.press(Key::Back).view().kind == Kind::Home);
+}
+
+TEST(games_found_by_their_own_id) {
+    Ps3 ps3;
+    ps3.site.games = {{11, "Alpha", "ps3", {{111, "alpha.pkg", 1000}}}, {12, "Bravo", "ps3", {{121, "bravo.iso", 1000}}},
+                      {13, "Gamma", "ps3", {{131, "gamma.iso", 1000}}}};
+    ps3.site.games[0].titleId = "BLUS00001";
+    ps3.site.games[1].titleId = "BLUS-00002";
+    ps3.files.write_atomic("/dev_hdd0/game/BLUS00001/PARAM.SFO", a_sfo("BLUS00001"));
+    ps3.files.write_atomic("/dev_hdd0/game/BLUS00001/USRDIR/EBOOT.BIN", "program");
+    std::string disc(0x9000, '\0');
+    ps3.files.write_atomic("/dev_hdd0/PS3ISO/my disc.iso", disc.replace(0x810, 10, "BLUS-00002"));
+    ps3.start().open_platform("PlayStation 3");
+    CHECK(ps3.view().cells.size() == 3);
+    CHECK(ps3.view().cells[0].onThisPs3 && ps3.view().cells[1].onThisPs3 && !ps3.view().cells[2].onThisPs3);
+    ps3.press(Key::Ok);
+    CHECK(has(all_text(ps3.view()), "installed on this PS3. Start it from the home screen") && !has(ps3.view().message, "Package Manager"));
+    ps3.press({Key::Back, Key::Right, Key::Ok});
+    CHECK(has(all_text(ps3.view()), "on this PS3 as my disc.iso"));
+    // Only a yes downloads it again, and then beside the other one.
+    ps3.go_to("Download again").press(Key::Ok);
+    CHECK(ps3.app->view().title != "Downloads" && has(all_text(ps3.view()), "Download again what is already on this PS3"));
+    CHECK(!has(all_text(ps3.view()), "Replace"));
+    CHECK(ps3.files.files.contains("/dev_hdd0/PS3ISO/my disc.iso"));
 }
 
 TEST(search_all) {
@@ -2013,13 +2427,13 @@ int badge(const View& view) { return view.menu.at(1).badge; }
 TEST(a_summary_never_comes_under_a_question) {
     Ps3 ps3;
     ask_for_a_summary(ps3);
-    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok});
+    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok});
     CHECK(ps3.settle().view().title == "Disconnect from RomM?");
     CHECK(ps3.press(Key::Ok).view().title == "Settings");  // stay connected
     CHECK(is_summary(ps3.press({Key::Left, Key::Up, Key::Up, Key::Right}).view()));
 
     ask_for_a_summary(ps3);
-    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok});
+    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok});
     ps3.settle().press({Key::Down, Key::Ok});
     CHECK(ps3.view().title == "Your RomM server" && ps3.view().message == "Disconnected");
     CHECK(ps3.press(Key::Ok).view().keyboard.has_value());
@@ -3079,7 +3493,7 @@ TEST(what_a_retry_asks_waits_for_its_page) {
         Ps3 ps3;  // disconnected before the server has answered
         retry(ps3);
         Held held(ps3);
-        keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
+        keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
         held.release();
         CHECK(ps3.settle().view().title == "Your RomM server");
         CHECK(ps3.press(Key::Downloads).view().title == "Downloads");
@@ -4946,7 +5360,7 @@ TEST(start_in_settings_loads_an_empty_home_too) {
 
 TEST(a_kept_request_ends_with_the_pairing) {
     const auto disconnect = [](Ps3& ps3) {
-        keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
+        keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
         CHECK(ps3.view().title == "Your RomM server");
     };
     const auto refused = [](Ps3& ps3) {

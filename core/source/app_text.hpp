@@ -42,6 +42,8 @@ inline constexpr char noConsolesYet[] = "Your consoles aren't loaded yet. Open H
 std::string certificate_text(std::string_view origin);
 // What to tell the player when the server at `origin` didn't give what was asked. Not for Ok, SignedOut and TooOld.
 std::string problem_text(Api, std::string_view origin);
+// The same for a server that the player has just typed, after Romm::version. noName: Romm::name_missing. version: what it has.
+std::string new_server_problem(Api, bool noName, std::string_view origin, const std::string& version);
 
 int percent(uint64_t done, uint64_t total);  // 0 to 100
 // "2.9 GB", or "1.1 of 2.9 GB" when a part is there or on its way. Empty when the total isn't known.

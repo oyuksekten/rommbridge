@@ -1,5 +1,8 @@
 #include "app_text.hpp"
 
+#include "rb/name.hpp"
+#include "rb/url.hpp"
+
 #include <algorithm>
 
 namespace rb {
@@ -137,6 +140,14 @@ std::string problem_text(Api api, std::string_view origin) {
         case Api::NoMemory: return outOfMemory;
         default: return "The server's answer couldn't be read.";
     }
+}
+
+std::string new_server_problem(Api api, bool noName, std::string_view origin, const std::string& version) {
+    // With a name server of the player's own it can still be a name of their network.
+    if (api == Api::Offline && noName && !may_be_a_home_name(origin)) return "This address doesn't exist. Check the spelling.";
+    if (api == Api::TooOld) return "This server has RomM " + version + ". " + appName + " needs RomM 5.5.2 or newer.";
+    if (api == Api::BadReply || api == Api::SignedOut) return "There is no RomM server at this address.";
+    return problem_text(api, origin);
 }
 
 bool unfinished(const Item& item) { return item.state != State::Ready && item.state != State::NeedsAttention; }

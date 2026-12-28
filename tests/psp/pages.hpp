@@ -381,6 +381,8 @@ inline std::vector<Shot> all_shots() {
         keep(psp, "continue-looking");
         psp.settle();
         keep(psp, "continue-starting");
+        close();
+        psp.start();
         play("Lighthouse Keeper");
         play(longOne);
         psp.files.files.erase("ms0:/ISO/CAT_PSP/" + longOne + ".iso");

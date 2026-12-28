@@ -100,9 +100,9 @@ bool can_have(const Place& place, std::string_view folder, std::string_view name
 }
 
 struct Change {
-    enum Kind { Add, Pause, Resume, Remove, Top, PauseAll, ResumeAll, Clear, Tick } kind;
-    std::string id;
-    Item item;  // for Add
+    enum Kind { Add, Pause, Resume, Remove, Top, PauseAll, ResumeAll, Clear, Tick, Move } kind;
+    std::string id;  // for Move, the old address
+    Item item;       // for Add, and for Move its origin: the new address
     std::set<std::string> ids = {};  // for Clear
     std::vector<Deletion> deletions = {};  // for Tick
 };
@@ -554,6 +554,10 @@ private:
             tick(change.deletions);
             return;
         }
+        if (change.kind == Change::Move) {
+            move(change.id, change.item.origin);
+            return;
+        }
         const auto found = std::ranges::find_if(
             entries_, [&](const auto& entry) { return !entry->removed && entry->item.id == change.id; });
         Entry* entry = found == entries_.end() ? nullptr : found->get();
@@ -593,6 +597,21 @@ private:
             entry->item.reason.clear();
             check_clash(*entry, clashReason);
         }
+    }
+
+    // Needs lock_ held. All or nothing, also when it throws.
+    void move(const std::string& from, const std::string& to) {
+        std::vector<std::string*> old;
+        const auto look = [&](std::string& origin) {
+            if (origin == from) old.push_back(&origin);
+        };
+        for (const auto& entry : entries_) look(entry->item.origin);
+        for (Cleared& one : cleared_) look(one.game.origin);
+        for (GameToDelete& game : toDelete_) look(game.origin);
+        std::vector<std::string> addresses(old.size(), to);
+        for (size_t i = 0; i < old.size(); ++i) old[i]->swap(addresses[i]);
+        for (const auto& entry : entries_)
+            if (entry->item.origin == to && entry->item.reason == otherServer) entry->item.reason.clear();
     }
 
     // Only these stay ticked. Needs lock_ held. All or nothing, also when it throws.
@@ -991,7 +1010,7 @@ private:
             }
             const Account account = known_ = account_();
             const std::string origin = origin_of(account.origin);
-            const bool signedOut = account.token.empty() || account.token == refusedToken_ || origin.empty();
+            const bool signedOut = account.token.empty() || (account.token == refusedToken_ && origin == refusedAt_) || origin.empty();
             if (!signedOut && !fill_in_origin(origin)) return false;
             soon_ = false;
             Entry* entry = next(signedOut ? "" : origin);
@@ -1049,6 +1068,12 @@ private:
             entry->item.reason = failed ? blocked : "";
         }
         return nullptr;
+    }
+
+    // For run's thread, because move can change it at any time.
+    std::string origin_now(const Entry& entry) const {
+        const std::lock_guard<Lock> guard(lock_);
+        return entry.item.origin;
     }
 
     // For items that were added while there was no account.
@@ -1592,7 +1617,8 @@ private:
 
         for (;;) {
             const Account account = account_();
-            const bool ours = origin_of(account.origin) == entry.item.origin;
+            const std::string origin = origin_of(account.origin);
+            const bool ours = origin == origin_now(entry);
             // The main loop finds out what to do about it.
             if (!ours || account.token.empty()) return false;
             if (failures_ == 0) {
@@ -1607,7 +1633,7 @@ private:
             bool threw = false;
             try {
                 Fetch request;
-                request.url = file_address(entry.item.origin, entry.item.rom.id, file.id, file.name);
+                request.url = file_address(origin, entry.item.rom.id, file.id, file.name);
                 request.bearer = account.token;
                 request.offset = received.length();
                 request.expectedSize = file.size;
@@ -1656,6 +1682,7 @@ private:
             switch (end) {
                 case FetchEnd::Unauthorized:
                     refusedToken_ = account.token;
+                    refusedAt_ = origin;
                     return false;
                 case FetchEnd::Missing:
                     return needs_attention(entry, about(place, gone));
@@ -1715,7 +1742,7 @@ private:
         show(entry, State::Waiting);
         set_line(Line::WaitingForNetwork);
         const bool again = brought || outage_;
-        const Answer answer = ask_server(entry.item.origin);
+        const Answer answer = ask_server(origin_now(entry));
         if (!going()) return false;
         if (answer == Answer::Good) {
             if (again) failures_ = 0;  // for the shortest wait
@@ -1739,7 +1766,7 @@ private:
         on_file(entry, -1);
         set_current(nullptr);
         set_line(Line::Running);
-        wait_longer(false, [&] { return next(entry.item.origin, &entry) != nullptr; });
+        wait_longer(false, [&] { return next(origin_now(entry), &entry) != nullptr; });
         return false;
     }
 
@@ -1763,7 +1790,7 @@ private:
     // An item whose file at `place` the server keeps refusing. False when it no longer comes first.
     bool try_others_first(Entry& entry, const Place& place) {
         if (entry.movedAt && downloads_ > *entry.movedAt) return needs_attention(entry, about(place, refused));
-        if (!next(entry.item.origin, &entry)) return true;
+        if (!next(origin_now(entry), &entry)) return true;
         entry.busy = 0;
         if (!entry.movedAt) entry.movedAt = downloads_;
         move_to_end(entry, true);
@@ -2385,7 +2412,7 @@ private:
     int offline_ = 0;
     bool outage_ = false;  // since the server's last answer, a question to it got none
     uint64_t downloads_ = 0;  // files completed with bytes from the server, not from the disk
-    std::string refusedToken_;
+    std::string refusedToken_, refusedAt_;  // and the address of the server that did
 };
 
 Queue::Queue(Files& files, Http& http, Lease& lease, std::function<Account()> account,
@@ -2423,6 +2450,12 @@ void Queue::remove(std::string_view id) {
 }
 void Queue::clear_finished(std::set<std::string> ids) {
     if (ready()) work_->clear_finished(std::move(ids));
+}
+void Queue::move_server(const std::string& from, const std::string& to) {
+    if (!ready() || from.empty() || to.empty()) return;
+    Change moved{Change::Move, from, {}};
+    moved.item.origin = to;
+    work_->change(std::move(moved));
 }
 void Queue::network_back() {
     if (ready()) work_->network_back();

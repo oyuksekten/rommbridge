@@ -122,6 +122,21 @@ Picture smaller(const Picture& picture, int boxWidth, int boxHeight) {
     }
 }
 
+uint32_t tint_of(const Picture& picture) {
+    uint64_t sums[3] = {}, all = 0;
+    for (size_t i = 0; i < picture.pixels.size(); i += 5) {  // enough of them, and no single column
+        const uint32_t pixel = picture.pixels[i], red = pixel >> 16 & 255, green = pixel >> 8 & 255, blue = pixel & 255;
+        const uint32_t weight = 8 + std::max({red, green, blue}) - std::min({red, green, blue});
+        sums[0] += red * weight;
+        sums[1] += green * weight;
+        sums[2] += blue * weight;
+        all += weight;
+    }
+    const uint64_t most = std::max({sums[0], sums[1], sums[2]});
+    if (all == 0 || most / all < 8) return 0;
+    return static_cast<uint32_t>(sums[0] * 255 / most << 16 | sums[1] * 255 / most << 8 | sums[2] * 255 / most);
+}
+
 std::string small_cover(std::string_view file) {
     const std::optional<Size> size = size_of(file);
     if (!size) return {};

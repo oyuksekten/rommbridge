@@ -559,4 +559,10 @@ TEST(names_of_covers_for_ps3gba) {
     for (const char* other : {"Tetra.zip", "Tetra.7z", "Tetra", "gb", ""}) CHECK(rb::ps3gba_covers(other).empty());
 }
 
+TEST(programs_that_play_the_games) {
+    CHECK(rb::played_with("ps3").empty() && rb::played_with("psx").empty() && rb::played_with("psp").empty() && rb::played_with("switch").empty());
+    CHECK(rb::played_with("snes") == "RetroArch" && rb::played_with("arcade") == "RetroArch");
+    CHECK(rb::played_with("gb") == "ps3gba" && rb::played_with("gba") == "ps3gba" && rb::played_with("nds") == "SalsaDS");
+}
+
 TEST_MAIN

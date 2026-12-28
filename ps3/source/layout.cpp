@@ -119,9 +119,13 @@ int rows_that_fit(const std::vector<int>& heights, int first, int area) {
 
 Rect menu_item(int index) { return {-menuRadius, 84 + index * 42, 264 + menuRadius, 42}; }
 
+Rect shelf_button(int index) {
+    constexpr int width = 294, gap = 17;
+    return {mainLeft + index * (width + gap), contentTop, width, shelfHeight};
+}
 Rect tile(int index) {
-    constexpr int width = 217, height = 168, gap = 16;
-    return {mainLeft + index % rb::tileColumns * (width + gap), contentTop + index / rb::tileColumns * (height + gap), width, height};
+    constexpr int width = 217, height = 148, gap = 14, columnGap = 16, top = contentTop + shelfHeight + 16;
+    return {mainLeft + index % rb::tileColumns * (width + columnGap), top + index / rb::tileColumns * (height + gap), width, height};
 }
 TileName tile_name(const Measure& measure, std::string_view name, bool withIcon) {
     constexpr int width = 201, size = 21, step = 27, countLine = 23;
@@ -130,11 +134,11 @@ TileName tile_name(const Measure& measure, std::string_view name, bool withIcon)
         const int height = static_cast<int>(lines.size()) * step + countLine;
         return {std::move(lines), size, step, (tile(0).h - height) / 2};
     }
-    if (measure(size, name) <= width) return {{std::string(name)}, size, step, 109};
-    return {wrap(measure, 18, width, 2, name), 18, 21, 90};
+    if (measure(size, name) <= width) return {{std::string(name)}, size, step, 89};
+    return {wrap(measure, 18, width, 2, name), 18, 21, 72};
 }
 Rect tile_icon(const Rect& tile, size_t nameLines) {
-    const int side = nameLines > 1 ? 76 : 92;
+    const int side = nameLines > 1 ? 58 : 74;
     return {tile.x + (tile.w - side) / 2, tile.y + 10, side, side};
 }
 

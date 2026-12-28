@@ -229,4 +229,20 @@ TEST(small_covers_beside_the_decoder) {
     thread.join();
 }
 
+TEST(tint_of_a_cover) {
+    const auto picture = [](std::vector<uint32_t> pixels) {
+        Picture result{static_cast<int>(pixels.size()), 1, {}};
+        for (int i = 0; i < 5; ++i)  // each one five times: it doesn't look at all of them
+            for (const uint32_t pixel : pixels) result.pixels.push_back(pixel);
+        result.height = 5;
+        return result;
+    };
+    CHECK(tint_of(picture({0xFF800000, 0xFF800000, 0xFF800000})) == 0xFF0000);
+    CHECK(tint_of(Picture{}) == 0 && tint_of(picture({0xFF000000, 0xFF030303})) == 0);
+    CHECK(tint_of(picture({0xFF808080, 0xFF808080})) == 0xFFFFFF);
+    // One strong blue among three greys is still blue.
+    const uint32_t blue = tint_of(picture({0xFF808080, 0xFF808080, 0xFF2040C0, 0xFF808080}));
+    CHECK((blue & 255) == 255 && (blue >> 16) < 160);
+}
+
 TEST_MAIN

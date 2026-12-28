@@ -3,11 +3,13 @@
 #include "all_covers.hpp"
 #include "app_text.hpp"
 #include "changes.hpp"
+#include "collections_page.hpp"
 #include "consoles_page.hpp"
 #include "continue_game.hpp"
 #include "covers_page.hpp"
 #include "deleting.hpp"
 #include "disc_ids.hpp"
+#include "emulators_page.hpp"
 #include "filter_log.hpp"
 #include "filter_page.hpp"
 #include "folder_page.hpp"
@@ -22,10 +24,13 @@
 #include "making_room.hpp"
 #include "my_games.hpp"
 #include "my_games_page.hpp"
+#include "moved_server.hpp"
+#include "noting_http.hpp"
 #include "options_card.hpp"
 #include "options_page.hpp"
 #include "play.hpp"
 #include "play_page.hpp"
+#include "play_ps3.hpp"
 #include "play_with.hpp"
 #include "own_finder.hpp"
 #include "own_games.hpp"
@@ -36,6 +41,7 @@
 #include "place_names.hpp"
 #include "placed_files.hpp"
 #include "played.hpp"
+#include "problem_report.hpp"
 #include "psp_text.hpp"
 #include "queue_game.hpp"
 #include "rb/account.hpp"
@@ -49,6 +55,8 @@
 #include "room_page.hpp"
 #include "saved_covers.hpp"
 #include "saved_lists.hpp"
+#include "same_ids.hpp"
+#include "server_page.hpp"
 #include "sfo.hpp"
 #include "text.hpp"
 #include "updater.hpp"
@@ -279,6 +287,12 @@ struct WantedPart {
     int visit = 0, networkReturns = 0;  // listVisit_ and networkReturns_ when it was asked for
     int first = 0;
     RomQuery query = {};
+    bool here = false;  // only those that are on this PS3
+};
+// Whose games a list has.
+struct Source {
+    enum Kind { Console, Here, Favourites, Collection } kind = Console;  // Console: also a search over all of them
+    CollectionId collection = {};
 };
 
 struct PictureFile {
@@ -380,9 +394,9 @@ public:
               return goesOn;
           }, std::move(outside.lookupsEnd))),
 #else
-          jobsHttp_(outside.http()),
+          jobsHttp_(noting(outside.http())),
 #endif
-          coversHttp_(outside.http()), queueHttp_(outside.http()),
+          coversHttp_(noting(outside.http())), queueHttp_(noting(outside.http())),
 #ifdef RB_PSP
           log_(outside.log), filterLog_(outside.log, std::move(outside.freeMemory)),
           installId_(install_id(files_, outside.random, &idUnread_)),
@@ -396,8 +410,9 @@ public:
           networkName_(std::move(outside.networkName)), chooseNetwork_(std::move(outside.chooseNetwork)),
           smallCover_(std::move(outside.smallCover)), coverCounts_(outside.covers), packCover_(std::move(outside.packCover)),
           unpackCover_(std::move(outside.unpackCover)),
+          startsGames_(canStartGames && outside.startsGames),
 #ifdef RB_PSP
-          startsGames_(canStartGames && outside.startsGames), extraMemoryOff_(std::move(outside.extraMemoryOff)),
+          extraMemoryOff_(std::move(outside.extraMemoryOff)),
           updater_(files_, std::move(outside.updates), appVersion, seconds_, log_),
 #endif
           lastSecond_(seconds_()) {
@@ -412,6 +427,8 @@ public:
         if (auto folders = load_folders(files_, foldersUnread_)) folders_ = chosenFolders_ = std::move(*folders);
         else foldersKnown_ = foldersUnread_;
         foldersKnown_ = foldersKnown_ || !folders_.drive.empty();
+#else
+        const auto moved = stored ? load_moved_server(files_) : std::nullopt;
 #endif
         const std::lock_guard<Lock> guard(lock_);
         // First, so before the consoles or a library are there.
@@ -436,9 +453,16 @@ public:
         if (updater_.on()) later([this] { read(updatesByItself_, &Work::look_for_updates); });
 #else
         later([this] { load_speeds(); });
+        later([this] {
+            load_play_choices();
+            learn_emulators();
+        });
 #endif
         if (stored) {
             set_account(*stored);
+#ifndef RB_PSP
+            follow_server(moved, stored->origin);
+#endif
             show_home("");
         } else {
             typed_ = std::move(typed);
@@ -546,9 +570,9 @@ public:
                     write_notes(*half);
                 }
                 write_records();
-                save_play_choices();
                 write_my_games_at_end();
 #endif
+                save_play_choices();
                 delete_old_covers();  // the last, because it can take all of the time
             }
             return false;
@@ -638,21 +662,26 @@ public:
     void rejoin_with(std::function<void()> rejoin) { queue_.on_rejoin(std::move(rejoin)); }
 #ifdef RB_PSP
     std::optional<GameStart> take_start() {
+#else
+    std::optional<Ps3Start> take_start() {
+#endif
         if (!ready()) return {};
         const std::lock_guard<Lock> guard(lock_);
         return std::exchange(start_, std::nullopt);
     }
-#endif
 
 private:
     bool ready() const { return lock_.ready() && accountLock_.ready() && queue_.ready() && covers_ready(); }
 
     void take_text(std::string text) {
+#ifndef RB_PSP
+        if (own_page<ServerPage>()) return look_for_new_server(text);
+#endif
         if (screen_ == Screen::Games) {
-            if (text.empty() && all_consoles()) leave_games();
+            if (text.empty() && search_everywhere()) leave_games();
             else show_games(platform_, std::move(text));
         } else if (screen_ == Screen::Home) {
-            if (!text.empty()) show_games({.id = 0, .slug = "", .name = "All consoles", .romCount = 0}, std::move(text));
+            if (!text.empty()) show_games({.id = 0, .slug = "", .name = "All consoles", .romCount = 0}, std::move(text), Source());
         } else if (screen_ == Screen::Address) {
             use_address(text);
         }
@@ -666,8 +695,21 @@ private:
     }
     void set_account(Account account) {
         const std::lock_guard<Lock> guard(accountLock_);
+        if (account.origin != account_.origin) connection_ = Connection::Unknown;
         account_ = std::move(account);
     }
+#ifdef RB_PSP
+    static std::unique_ptr<Http> noting(std::unique_ptr<Http> http) { return http; }
+#else
+    std::unique_ptr<Http> noting(std::unique_ptr<Http> http) {
+        return std::make_unique<NotingHttp>(std::move(http), [this](const std::string& url, bool answered) {
+            const std::lock_guard<Lock> guard(accountLock_);
+            // Not for a server that the player only tries.
+            const std::string& ours = account_.origin;
+            if (!ours.empty() && url.starts_with(ours) && url.substr(ours.size(), 1) == "/") connection_ = answered ? Connection::Good : Connection::Lost;
+        });
+    }
+#endif
     Account account_for_queue() {
         const std::lock_guard<Lock> guard(accountLock_);
         // Both or neither: a token that the queue didn't get must not count as refused.
@@ -764,7 +806,7 @@ private:
             }
             if (!job && !part && !server && !space)
                 return next_update() || next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() || next_my_games() ||
-                       next_notes() || next_count_of_all() || next_change();
+                       next_notes() || next_count_of_all() || next_change() || next_moved();
             begun = true;
             if (part) load(*part);
             else if (server) check_server();
@@ -3164,13 +3206,13 @@ private:
         const std::vector<Item> queued = queue_.items();
         const bool keepZips = keeps_zips();
         const Stick* stick = stick_for(roms, true);
-        offer.keep = plan_batch(roms, folders_, files_, queued, false, origin, keepZips, stick, !listsWhatDoesntFit);
+        offer.keep = plan_batch(roms, folders_, files_, queued, false, origin, keepZips, stick, !listsWhatDoesntFit, same_ids());
         if (!offer.keep.existing.empty())
-            offer.replace = plan_batch(roms, folders_, files_, queued, true, origin, keepZips, stick, !listsWhatDoesntFit);
+            offer.replace = plan_batch(roms, folders_, files_, queued, true, origin, keepZips, stick, !listsWhatDoesntFit, same_ids());
 #ifndef RB_PSP
         const auto all = [&](const BatchPlan& plan, bool replaces) -> std::shared_ptr<const RoomWish> {
             if (plan.noSpace.empty()) return {};
-            BatchPlan whole = plan_batch(roms, folders_, files_, queued, replaces, origin, keepZips, stick, true);
+            BatchPlan whole = plan_batch(roms, folders_, files_, queued, replaces, origin, keepZips, stick, true, same_ids());
             return std::make_shared<const RoomWish>(RoomWish{.items = std::move(whole.start), .drive = drive()});
         };
         offer.keepRoom = all(offer.keep, false);
@@ -3529,6 +3571,10 @@ private:
                                  {"Version", appVersion},
                                  {showAllText, showAll ? "On" : "Off"}};
         if (canKeepZips) rows.push_back({deleteZipsText, keepZips ? "Off" : "On"});
+#ifndef RB_PSP
+        rows.push_back({emulatorsText});
+#endif
+        rows.push_back({reportText});
         rows.push_back({disconnectText});
         return rows;
     }
@@ -3608,6 +3654,11 @@ private:
         if (key == Key::Ok && on_setting(networkText)) return chooseNetwork_();
         if (key == Key::Ok && on_setting(showAllText)) return change(showAll_, !showAll_.value, &Work::show_all);
         if (key == Key::Ok && on_setting(deleteZipsText)) return change(keepZips_, !keepZips_.value, &Work::keep_zips);
+#ifndef RB_PSP
+        if (key == Key::Ok && on_setting(serverText)) return open_server();
+        if (key == Key::Ok && on_setting(emulatorsText)) return open_emulators();
+        if (key == Key::Ok && on_setting(reportText)) return save_report();
+#endif
         // Another server on a PSP too: there the first line says which one it is.
         if (key != Key::Ok || (!on_setting(disconnectText) && (sideMenu || !on_setting(serverText)))) return;
         ask("Disconnect from RomM?",
@@ -3616,6 +3667,457 @@ private:
                           : about_drive(". Games on the " RB_STORAGE " stay. Unfinished downloads wait until you pair again.", drive())),
             {{"Stay connected", nullptr}, {"Disconnect", [this] { disconnect(); }}});
     }
+
+    // ---- The programs that the player has set, see play_with.hpp
+
+    // These two lock, and are for the Jobs thread.
+    void load_play_choices() {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (playChoices_.known()) return;
+        }
+        const std::optional<std::string> file = read_play_choices(files_);
+        const std::lock_guard<Lock> guard(lock_);
+        if (file) playChoices_.take(*file);
+    }
+    // After a failure it is tried again with the next change, and when the app closes. Doesn't throw.
+    void save_play_choices() {
+        std::optional<std::string> text;
+        try {
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                if (!playChoices_.changed()) return;
+            }
+            load_play_choices();
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                text = playChoices_.to_write();
+            }
+            if (!text || write_play_choices(files_, *text)) return;
+        } catch (const std::exception&) {
+            if (!text) return;
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        playChoices_.not_written();
+    }
+    void set_program(const std::string& slug, const std::string& id) {
+        later([this] { save_play_choices(); });  // does nothing when the next line throws
+        playChoices_.choose(slug, id);
+    }
+#ifndef RB_PSP
+    // ---- The emulators, see emulators_page.hpp
+
+    // Takes the lock.
+    void learn_emulators() {
+        Emulators found = load_emulators(files_);
+        const std::lock_guard<Lock> guard(lock_);
+        emulators_ = std::move(found);
+    }
+    // Needs lock_ held.
+    std::string program_of(const std::string& slug) const {
+        const std::string set = program_name(emulators_.all, playChoices_.of(slug));
+        return set.empty() ? std::string(played_with(slug)) : set;
+    }
+    void open_emulators() {
+        later([this, visit = ownVisit_] { look_for_emulators(visit); });
+        own_.push_back(std::make_unique<EmulatorsPage>([this](const EmulatorConsole& console) {
+            own_.push_back(std::make_unique<EmulatorPage>(console, [this, slug = console.slug](const std::string& id) {
+                set_program(slug, id);
+                if (EmulatorPage* const page = own_page<EmulatorPage>()) {
+                    page->set(id);
+                    tell_emulators(*page);
+                }
+            }, [this](const std::vector<BiosFile>& files) { fetch_bios(files); }));
+        }));
+        page(Screen::Settings).message.clear();
+    }
+    void tell_emulators(const EmulatorPage& page) {
+        if (EmulatorsPage* const list = own_page<EmulatorsPage>()) list->change(page.console());
+    }
+    // For the Jobs thread. visit: ownVisit_ when the page was opened.
+    void look_for_emulators(int visit) {
+        load_play_choices();
+        learn_emulators();
+        const Account account = account_now();
+        std::vector<Emulator> all;
+        std::string problem;
+        std::vector<EmulatorConsole> consoles;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            all = emulators_.all;
+            problem = emulators_.problem;
+            for (const Console& console : consoles_)
+                if (needs_program(console.platform.slug) && !std::ranges::contains(consoles, console.platform.slug, &EmulatorConsole::slug))
+                    consoles.push_back({.platform = console.platform.id, .slug = console.platform.slug, .name = console.platform.name,
+                                        .set = playChoices_.of(console.platform.slug)});
+        }
+        std::vector<Firmware> server;
+        const Api api = Romm(*jobsHttp_, account).firmware(server);
+        if (api == Api::SignedOut) problem = "This " RB_DEVICE " may not read your BIOS files. To allow it, disconnect and pair again.";
+        else if (api != Api::Ok) problem = "RomM's BIOS files couldn't be loaded. " + problem_text(api, account.origin);
+        for (EmulatorConsole& console : consoles) {
+            if (stop_) return;
+            console.programs = installed_for(files_, all, console.slug);
+            if (!console.set.empty() && !std::ranges::contains(console.programs, console.set, &Program::id)) {
+                console.gone = program_name(all, console.set);
+                if (console.gone.empty()) console.gone = "The chosen emulator";
+            }
+            console.bios = bios_files(bios_for(files_, console.programs), server, console.platform);
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        EmulatorsPage* const shown = own_page<EmulatorsPage>();
+        if (shown && visit == ownVisit_) shown->fill(std::move(consoles), std::move(problem));
+    }
+    void fetch_bios(const std::vector<BiosFile>& files) {
+        EmulatorPage* const shown = own_page<EmulatorPage>();
+        if (!shown || files.empty()) return;
+        later([this, visit = ownVisit_, files] {
+            size_t saved = 0;
+            std::string problem;
+            for (const BiosFile& file : files) {
+                {
+                    const std::lock_guard<Lock> guard(lock_);
+                    EmulatorPage* const page = own_page<EmulatorPage>();
+                    if (stop_ || !page || visit != ownVisit_) return;  // the player has left it
+                    page->fetching(file.wanted.name);
+                }
+                std::string data;
+                const Account account = account_now();
+                const Api api = Romm(*jobsHttp_, account).firmware_file(*file.server, data, &stop_);
+                if (api == Api::BadReply) {
+                    problem = file.wanted.name + " didn't arrive as RomM describes it. Scan it in RomM again.";
+                    continue;
+                }
+                if (api != Api::Ok) {
+                    problem = problem_text(api, account.origin);
+                    break;
+                }
+                if (!save_bios(files_, file.wanted.path, data)) {
+                    problem = file.wanted.name + " couldn't be saved.";
+                    continue;
+                }
+                ++saved;
+                const std::lock_guard<Lock> guard(lock_);
+                if (EmulatorPage* const page = own_page<EmulatorPage>(); page && visit == ownVisit_) {
+                    page->arrived(file.wanted.path);
+                    tell_emulators(*page);
+                }
+            }
+            const std::lock_guard<Lock> guard(lock_);
+            EmulatorPage* const page = own_page<EmulatorPage>();
+            if (!page || visit != ownVisit_) return;
+            page->done(!problem.empty() ? problem : saved == 1 ? "The BIOS file is on this " RB_DEVICE " now." : "The BIOS files are on this " RB_DEVICE " now.");
+        });
+        shown->fetching(files[0].wanted.name);
+    }
+
+    // ---- The player's server has another address. Only on a PS3: on a PSP the saved lists and covers have the address in their
+    // folder's name.
+
+    void open_server() {
+        own_.push_back(std::make_unique<ServerPage>(shown_address(account_now().origin), [this] {
+            keyboard_ = Keyboard{"The new address of your RomM server", shown_address(account_now().origin)};
+            if (ServerPage* const shown = own_page<ServerPage>(); shown && shown->waits()) {
+                ++ownVisit_;  // ends the one that is being tried: its question would come under the keyboard
+                shown->tell("");
+            }
+        }));
+        page(Screen::Settings).message.clear();
+    }
+    // visit: ownVisit_ when the page began to wait. Needs lock_ held.
+    ServerPage* server_page(int visit) const { return visit == ownVisit_ ? own_page<ServerPage>() : nullptr; }
+
+    void look_for_new_server(const std::string& address) {
+        if (address.empty()) return;
+        ServerPage& shown = *own_page<ServerPage>();
+        const bool schemeGiven = address.find("://") != address.npos;
+        const std::string origin = origin_of(schemeGiven ? address : "https://" + address), now = account_now().origin;
+        const std::string other = schemeGiven ? "" : origin_of("http://" + address);
+        std::string text;
+        if (origin.empty()) text = "This isn't an address the " RB_DEVICE " can use: " + address;
+        else if (origin == now || other == now) text = "That is the address it already uses.";
+        if (!text.empty()) {
+            ++ownVisit_;  // for one that is being tried
+            return shown.tell(std::move(text));
+        }
+        text = "Connecting to " + shown_server(origin);
+        later([this, origin, other, visit = ownVisit_ + 1] { find_new_server(origin, other, visit); });
+        ++ownVisit_;
+        shown.wait(std::move(text));
+    }
+    // Asks without the sign-in, because it can be anybody's server. httpOrigin: tried when there is no answer, unless empty.
+    void find_new_server(std::string origin, const std::string& httpOrigin, int visit) {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!server_page(visit)) return;
+        }
+        std::string version;
+        Romm first(*jobsHttp_, {origin, "", "", installId_, 0});
+        Api api = first.version(version);
+        const bool noName = first.name_missing();
+        if (api == Api::Offline && !httpOrigin.empty() && (!noName || may_be_a_home_name(origin))) {
+            const Api second = Romm(*jobsHttp_, {httpOrigin, "", "", installId_, 0}).version(version);
+            if (second != Api::Offline) {
+                api = second;
+                origin = httpOrigin;
+            }
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        ServerPage* const shown = server_page(visit);
+        if (!shown) return;
+        if (api != Api::Ok) return shown->tell(new_server_problem(api, noName, origin, version));
+        std::string text = "RomM answers at " + shown_address(origin) + ". If you go on, the " RB_DEVICE " sends its sign-in there, to see whether it is the server that you paired with. " +
+                           "Do that only if this server is yours.";
+        if (origin.starts_with("http:")) text += " It uses HTTP: anyone on your network can read what the " RB_DEVICE " sends, including its sign-in to RomM.";
+        shown->tell("");
+        after_question([this, origin, visit, text = std::move(text)] {
+            if (server_page(visit)) ask("Is this your server?", text, {{"Go back", nullptr}, {"It is mine", [this, origin] { try_new_server(origin); }}});
+        });
+    }
+    void try_new_server(const std::string& origin) {
+        ServerPage* const shown = own_page<ServerPage>();
+        if (!shown) return;
+        std::string text = "Signing in at " + shown_server(origin);
+        later([this, origin, visit = ownVisit_ + 1] { move_to_server(origin, visit); });
+        ++ownVisit_;
+        shown->wait(std::move(text));
+    }
+    void move_to_server(const std::string& origin, int visit) {
+        const Account old = account_now();
+        Account account = old;
+        account.origin = origin;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!server_page(visit)) return;
+        }
+        // An answer means that this server knows the sign-in, so it is the same one.
+        std::vector<Platform> found;
+        const Api api = Romm(*jobsHttp_, account).platforms(found);
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            ServerPage* const shown = server_page(visit);
+            if (!shown || account_now() != old) return;
+            if (api != Api::Ok)
+                return shown->tell((api == Api::SignedOut ? "This server doesn't know the " RB_DEVICE "'s sign-in, so it isn't the one you paired with. "
+                                                            "To use it, disconnect first and pair again."
+                                                          : problem_text(api, origin)) + " Nothing has changed.");
+        }
+        const bool saved = save_moved_server(files_, {old.origin, origin}) && save_account(files_, account);
+        const std::lock_guard<Lock> guard(lock_);
+        if (account_now() != old) return;  // disconnected: the next job deletes the file
+        if (!saved) {
+            if (ServerPage* const shown = server_page(visit)) shown->tell("The " RB_DEVICE " couldn't save the new address. Nothing has changed.");
+            return;
+        }
+        std::string text = "Your server is now at " + shown_address(origin);
+        typed_ = shown_address(origin);
+        {
+            const std::lock_guard<Lock> account_guard(accountLock_);
+            account_ = std::move(account);
+            queueToken_.clear();
+            refusedToken_.clear();  // that was the old address
+            connection_ = Connection::Good;
+        }
+        askedAgainFor_.clear();
+        // After the account, so that the queue never asks the old address for something of the new one.
+        queue_.move_server(old.origin, origin);
+        queue_.network_back();
+        movedToDelete_ = true;
+        ps3gbaLook_ = ps3gbaGo_ = true;
+        close_all_own();
+        forget_offers();
+        show_home("");
+        list_settings();
+        page(Screen::Settings).message = std::move(text);
+        refresh();
+    }
+    // At the start. The PS3 can have been switched off before queue.tsv had the new address.
+    void follow_server(const std::optional<MovedServer>& moved, const std::string& origin) {
+        if (moved && moved->to == origin) queue_.move_server(moved->from, moved->to);
+        movedToDelete_ = true;
+    }
+    bool next_moved() {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!movedToDelete_ || !queue_.saved()) return false;
+            movedToDelete_ = false;
+        }
+        files_.remove(moved_server_path());
+        return true;
+    }
+
+    // ---- Play, see play_ps3.hpp. The app only says what it wants to start: the shell ends the app and does it.
+
+    // Only a game that is wholly here.
+    bool can_play(const GamePage& shown, const Item* queued) const {
+        return startsGames_ && !queued && shown.game.onThisPs3 && can_start(shown.game.rom.platformSlug);
+    }
+    // Does `job` on the Jobs thread, and then `done` with what it gave, on the same page. Not when the player has gone on.
+    template <typename Job, typename Done>
+    void look_for_play(std::string message, Job job, Done done) {
+        wait_for(Screen::Game, std::move(message), [this, job = std::move(job), done = std::move(done)](int visit) {
+            const auto found = job();
+            const std::lock_guard<Lock> guard(lock_);
+            if (visit != visit_) return;
+            go_to(Screen::Game);
+            done(found);
+        });
+    }
+    void play(const GamePage& shown) {
+        const auto look = [this, rom = shown.game.rom, placed = place(shown.game.rom, folders_), other = shown.game.otherName] {
+            return find_game_files(files_, rom, placed, other);
+        };
+        look_for_play("Looking for the game", look, [this, rom = shown.game.rom](const GameFiles& found) {
+            if (found.files.empty()) {
+                page(Screen::Game).message = found.problem;
+            } else if (found.files.size() == 1) {
+                choose_program(rom, found.files[0]);
+            } else {
+                own_.push_back(std::make_unique<PlayPage>(rom.name, found.files, [this, rom](const GameFile& file) {
+                    close_own();
+                    if (open_screen() == Screen::Game) choose_program(rom, file);
+                }));
+            }
+        });
+    }
+    // The one of the setting, or the only one. Else the player says which.
+    void choose_program(const Rom& rom, const GameFile& file) {
+        if (!needs_program(rom.platformSlug)) return prepare_start(rom, file, {});
+        const auto look = [this, rom, file] {
+            load_play_choices();
+            learn_emulators();
+            std::string set;
+            std::vector<Emulator> all;
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                set = playChoices_.of(rom.platformSlug);
+                all = emulators_.all;
+            }
+            return find_programs(files_, all, rom, file, set);
+        };
+        look_for_play("Looking for your emulators", look, [this, rom, file](const Programs& found) {
+            const std::string set = playChoices_.of(rom.platformSlug);
+            const auto chosen = std::ranges::find(found.programs, set, &Program::id);
+            if (found.programs.empty()) {
+                page(Screen::Game).message = found.problem;
+            } else if (chosen != found.programs.end()) {
+                prepare_start(rom, file, *chosen);
+            } else if (set.empty() && found.programs.size() == 1) {
+                prepare_start(rom, file, found.programs[0]);
+            } else {
+                own_.push_back(std::make_unique<PlayWithPage>(rom.name, found, set, [this, rom, file](const Program& program, bool always) {
+                    close_own();
+                    if (open_screen() != Screen::Game) return;
+                    if (always) set_program(rom.platformSlug, program.id);
+                    prepare_start(rom, file, program);
+                }));
+            }
+        });
+    }
+    void prepare_start(const Rom& rom, const GameFile& file, const std::optional<Program>& program) {
+        look_for_play("Looking for the game", [this, rom, file, program] { return how_to_start(files_, rom, file, program ? &*program : nullptr); },
+                      [this](const HowToStart& how) {
+                          if (!how.problem.empty()) page(Screen::Game).message = how.problem;
+                          else ask_before_start(how);
+                      });
+    }
+    void ask_before_start(const HowToStart& how) {
+        std::string text = how.hint;
+        if (to_go(items_) > 0) text += std::string(text.empty() ? "" : " ") + stopsDownloads;
+        if (text.empty()) return end_for(how);
+        ask("Play " + how.start.game + "?", std::move(text), {{"Back", nullptr}, {"Play", [this, how] { end_for(how); }}});
+    }
+    void end_for(const HowToStart& how) {
+        if (open_screen() != Screen::Game) return;
+        const auto tell = [this, how] { return how.webman.empty() ? std::string() : ask_webman(files_, *jobsHttp_, seconds_, how.webman); };
+        look_for_play("Starting " + how.start.game, tell, [this, start = how.start](const std::string& problem) {
+            page(Screen::Game).message = problem.empty() ? "Starting " + start.game : problem;
+            if (problem.empty()) start_ = start;
+        });
+    }
+
+    // ---- The problem report
+
+    void save_report() {
+        if (reporting_) return;
+        std::string text = "Saving the problem report";
+        later([this] { write_report(); });
+        page(Screen::Settings).message = std::move(text);
+        reporting_ = true;
+    }
+    void write_report() {
+        struct Done {
+            Work& work;
+            ~Done() {
+                const std::lock_guard<Lock> guard(work.lock_);
+                work.reporting_ = false;
+            }
+        };
+        std::string text;
+        {
+            const Done done{*this};
+            text = save_report_now();
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        page(Screen::Settings).message = std::move(text);
+    }
+    // What to tell the player.
+    std::string save_report_now() {
+        const Account account = account_now();
+        ProblemReport report;
+        std::vector<std::string> secrets = {account.token, account.deviceId, installId_, shown_address(account.origin), host_of(account.origin)};
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            report.consoles = consoles_.size();
+            report.playable = static_cast<size_t>(std::ranges::count_if(consoles_, playable));
+            report.settings = {{"show all consoles", showAll_.value ? "yes" : "no"},
+                               {"keep zips", keepZips_.value ? "yes" : "no"},
+                               {"games as a list", asList_.value ? "yes" : "no"},
+                               {"sort", sort_text(sort_.value)}};
+        }
+        report.signedIn = !account.token.empty();
+        report.https = account.origin.starts_with("https:");
+        report.line = queue_.line();
+        report.items = queue_.items();
+        uint64_t free = 0;
+        if (files_.free_bytes(std::string(data_folder()), free) == FileResult::Ok) report.freeBytes = free;
+        if (report.signedIn) report.server = Romm(*jobsHttp_, {account.origin, "", "", installId_, 0}).version(report.romm);
+        for (const char* name : {"app.old2.log", "app.old.log", "app.log"}) {
+            std::string log = end_of(std::string(data_folder()) + "/" + name);
+            if (!log.empty()) report.logs.emplace_back(name, std::move(log));
+        }
+        const std::string content = report_text(report, secrets);
+        for (char port = '0'; port < '8'; ++port) {
+            const std::string drive = std::string("/dev_usb00") + port, path = drive + "/" + reportName;
+            std::vector<std::string> names;
+            if (files_.list(drive, names) != FileResult::Ok) continue;
+            if (files_.remove(path) && files_.append(path, content) && files_.flush(path))
+                return std::string("The report is on the USB drive, as ") + reportName + ". It has no address, names or sign-in.";
+        }
+        const std::string path = std::string(data_folder()) + "/" + reportName;
+        if (!files_.write_atomic(path, content)) return "The " RB_DEVICE " couldn't save the report.";
+        return "The report is on this " RB_DEVICE ": " + path + ". With a USB drive in the " RB_DEVICE ", it is saved there instead.";
+    }
+    // The last part of a log, from the start of a line on.
+    std::string end_of(const std::string& path) {
+        constexpr uint64_t most = 48 << 10;
+        uint64_t size = 0;
+        if (files_.size(path, size) != FileResult::Ok) return {};
+        const uint64_t from = size > most ? size - most : 0;
+        std::string text(static_cast<size_t>(size - from), '\0');
+        size_t got = 0;
+        if (files_.read(path, from, text.data(), text.size(), got) != FileResult::Ok) return {};
+        text.resize(got);
+        if (from > 0) text.erase(0, text.find('\n') + 1);
+        return text;
+    }
+    static std::string host_of(const std::string& origin) {
+        const std::string server = shown_server(origin);
+        return server.substr(0, server.starts_with('[') ? server.find(']') + 1 : server.find(':'));
+    }
+#else
+    static bool next_moved() { return false; }
+#endif
 
     // ---- Questions
 
@@ -3734,16 +4236,13 @@ private:
             std::string& message = page(screen_).message;
             if (api == Api::Ok)
                 show_code(origin, std::move(code));
-            else if (api == Api::Offline && romm.name_missing() && !may_be_a_home_name(origin))
-                message = "This address doesn't exist. Check the spelling.";  // over HTTP it doesn't either
-            else if (api == Api::Offline && !httpOrigin.empty())
+            // Without its name the server isn't there over HTTP either.
+            else if (api == Api::Offline && !httpOrigin.empty() && (!romm.name_missing() || may_be_a_home_name(origin)))
                 after_question([this, origin, httpOrigin] { ask_for_http(origin, httpOrigin); });
-            else if (api == Api::TooOld)
-                message = "This server has RomM " + version + ". " + appName + " needs RomM 5.5.2 or newer.";
-            else if (api == Api::BadReply || api == Api::SignedOut)
-                message = found ? "The server didn't give a code for pairing." : "There is no RomM server at this address.";
+            else if (found && (api == Api::BadReply || api == Api::SignedOut))
+                message = "The server didn't give a code for pairing.";
             else
-                message = problem_text(api, origin);
+                message = new_server_problem(api, romm.name_missing(), origin, version);
         });
         pairing_.reset();
         pairOrigin_ = std::move(copy);
@@ -3919,6 +4418,10 @@ private:
         else if (homeCursor_ >= own_tiles()) homeCursor_ = harmless_tile();
         homeFirst_ = 0;
         consoles_.clear();
+#ifndef RB_PSP
+        shelfCursor_ = -1;
+        collections_.clear();
+#endif
         icons_.clear();
         noIcon_.clear();
         ++iconTries_;
@@ -4016,6 +4519,13 @@ private:
         view.first = homeFirst_;
         if (count == 0) return;
         view.cursor = homeCursor_ - homeFirst_;
+#ifndef RB_PSP
+        for (const char* name : {"On this " RB_DEVICE, "Favourites", "Collections"}) view.shelf.push_back({.name = name, .detail = ""});
+        if (shelfCursor_ >= 0) {
+            view.shelfCursor = shelfCursor_;
+            view.cursor = -1;
+        }
+#endif
         for (int place = homeFirst_; place < std::min(homeFirst_ + tilesShown, count); ++place) {
 #ifdef RB_PSP
             if (homeRow_.has(place)) {
@@ -4032,9 +4542,12 @@ private:
                                   .icon = none ? "" : console.icon(),
                                   .iconReady = here,
                                   .usable = console.why.empty()});
+#ifndef RB_PSP
+            if (console.why.empty()) view.tiles.back().program = program_of(console.platform.slug);
+#endif
         }
         if (!sideMenu) return;  // the free space is there
-        view.detail = console_at_cursor()->why;
+        view.detail = on_shelf() ? "" : console_at_cursor()->why;
         if (!view.detail.empty() && !in_menu()) return;
         size_t games = 0;
         for (const Console& console : consoles_) games += static_cast<size_t>(console.platform.romCount);
@@ -4053,6 +4566,26 @@ private:
                                 : key == Key::Down ? sbui::Move::Down
                                 : key == Key::Left ? sbui::Move::Left
                                                    : sbui::Move::Right;
+#ifndef RB_PSP
+        if (on_shelf()) {
+            if (move == sbui::Move::Up) return;
+            if (move == sbui::Move::Down) {
+                // The console below it, in the first row.
+                homeCursor_ = std::min(shelfCursor_ * tileColumns / shelfButtons, count - 1);
+                homeFirst_ = 0;
+                shelfCursor_ = -1;
+                return;
+            }
+            const int button = sbui::grid_move(shelfCursor_, shelfButtons, shelfButtons, move);
+            if (button < 0) return open_menu();
+            shelfCursor_ = button;
+            return;
+        }
+        if (move == sbui::Move::Up && homeCursor_ < tileColumns) {
+            shelfCursor_ = homeCursor_ * shelfButtons / tileColumns;
+            return;
+        }
+#endif
         const int next = sbui::grid_move(homeCursor_, count, tileColumns, move);
         if (next < 0) return open_menu();
         homeCursor_ = next;
@@ -4073,12 +4606,113 @@ private:
 #ifdef RB_PSP
         if (std::exchange(homeChanged_, false)) return;
 #endif
+#ifndef RB_PSP
+        if (on_shelf()) return open_shelf();
+#endif
         const Console& console = *console_at_cursor();
-        if (console.why.empty()) show_games(console.platform, "");
+        if (console.why.empty()) show_games(console.platform, "", Source());
     }
+
+#ifdef RB_PSP
+    static constexpr bool on_shelf() { return false; }
+#else
+    // ---- The row above the consoles
+
+    static constexpr int shelfButtons = 3;
+    bool on_shelf() const { return shelfCursor_ >= 0; }
+
+    void open_shelf() {
+        if (shelfCursor_ == 2) return open_collections({});
+        const bool here = shelfCursor_ == 0;
+        show_games({.id = 0, .slug = "", .name = here ? "On this " RB_DEVICE : "Favourites", .romCount = 0}, "", Source{here ? Source::Here : Source::Favourites});
+    }
+
+    // chosen: the one that the player comes back from. Then the list is still known.
+    void open_collections(std::optional<CollectionId> chosen) {
+        const bool known = chosen && !collections_.empty();
+        if (!known) later([this, visit = ownVisit_] { ask_for_collections(visit); });
+        own_.push_back(std::make_unique<CollectionsPage>([this](const Collection& one) {
+            Platform all{.id = 0, .slug = "", .name = one.name, .romCount = 0};
+            const Source source{Source::Collection, one.id};
+            close_all_own();
+            show_games(std::move(all), "", source);
+        }));
+        if (known) own_page<CollectionsPage>()->fill(collections_, chosen, "");
+    }
+    void ask_for_collections(int visit) {
+        const Account account = account_now();
+        std::vector<Collection> found;
+        const Api api = Romm(*jobsHttp_, account).collections(found);
+        std::string problem;
+        if (api == Api::SignedOut) problem = "This " RB_DEVICE " may not see your collections. To allow it, disconnect in Settings and pair again.";
+        else if (api != Api::Ok) problem = "Your collections couldn't be loaded. " + problem_text(api, account.origin);
+        const std::lock_guard<Lock> guard(lock_);
+        CollectionsPage* const shown = own_page<CollectionsPage>();
+        if (!shown || visit != ownVisit_) return;
+        collections_ = found;
+        shown->fill(std::move(found), {}, std::move(problem));
+    }
+
+    // The part of the list "On this PS3". The first time, it looks for all games of the server on the drive, page by page. An
+    // answer without a value: the player has left the list. Only for the Jobs thread.
+    std::optional<Api> read_here(Romm& romm, const WantedPart& part, ReadPart& read) {
+        std::string origin = account_now().origin;
+        if (here_.origin != origin || here_.consoles != part.query.platformIds)
+            here_ = {.origin = origin, .consoles = part.query.platformIds};
+        while (!here_.done) {
+            ReadPart some;
+            const std::optional<Api> answer =
+                read_games(romm, {.first = here_.next, .query = {.platformIds = here_.consoles}}, [&] { return of_use(part); }, some);
+            if (answer != Api::Ok) return answer;
+            std::vector<Rom> roms;
+            for (std::optional<Rom>& rom : some.roms)
+                if (rom && !std::ranges::contains(here_.roms, rom->id, &Rom::id)) roms.push_back(std::move(*rom));
+            keep_those_here(origin, roms);
+            std::ranges::move(roms, std::back_inserter(here_.roms));
+            here_.next += GameList::perLoad;
+            here_.done = here_.next >= some.total;
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                hereSeen_ = here_.done ? std::pair(0, 0) : std::pair(here_.next, some.total);
+            }
+            if (!of_use(part)) return {};
+        }
+        // What was downloaded or deleted since then.
+        if (here_.visit != part.visit) {
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                for (const Item& item : items_)
+                    if (item.state == State::Ready && item.origin == origin && !is_licence_only(item) &&
+                        !std::ranges::contains(here_.roms, item.rom.id, &Rom::id)) {
+                        here_.roms.push_back(item.rom);
+                        if (here_.roms.back().files.empty())
+                            for (const auto& [file, to] : item.place.files) here_.roms.back().files.push_back(file);
+                    }
+            }
+            keep_those_here(origin, here_.roms);
+            std::ranges::stable_sort(here_.roms, {}, [](const Rom& rom) { return lower(rom.name); });
+            here_.visit = part.visit;
+        }
+        const std::string wanted = lower(part.query.search);
+        for (const Rom& rom : here_.roms) {
+            if (!lower(rom.name).contains(wanted)) continue;
+            if (read.total >= part.first && read.total < part.first + GameList::perLoad) read.roms.push_back(rom);
+            ++read.total;
+        }
+        return Api::Ok;
+    }
+    void keep_those_here(const std::string& origin, std::vector<Rom>& roms) {
+        tell_disc_ids(origin, roms);
+        const BatchPlan plan = plan_batch(roms, folders_, files_, {}, false, {}, false, stick_for(roms, false), false, same_ids());
+        std::erase_if(roms, [&](const Rom& rom) {
+            return !std::ranges::contains(plan.existing, rom.id, &Rom::id) && !plan.otherNames.contains(rom.id);
+        });
+    }
+#endif
 
     // Whether the games are what a search over all consoles found.
     bool all_consoles() const { return platform_.id == 0; }
+    bool search_everywhere() const { return all_consoles() && source_.kind == Source::Console; }
 
     // Whether games_ is in use, also when something else is on top of it.
     bool list_open() const {
@@ -4108,14 +4742,20 @@ private:
 
     // The games of a console that a search finds, or all without one, from the first one. The Jobs thread sees by itself
     // which parts are missing.
-    void show_games(Platform platform, std::string search) {
+    // Without a source it is the one before.
+    void show_games(Platform platform, std::string search, std::optional<Source> newSource = {}) {
+        const Source source = newSource.value_or(source_);
         std::string title = search.empty() ? platform.name : sideMenu ? platform.name + ", search: " + search : "Search: " + search;
         const bool byName = platform.id != myGamesId && (sort_.value == Sort::NameUp || sort_.value == Sort::NameDown);
-        GameList games(search.empty() && byName);
+        GameList games(search.empty() && byName && source.kind != Source::Here);
         games.shape(shape());
         std::vector<int> asked;
         if (platform.id != 0) {
             asked = {platform.id};  // of My games nothing is asked
+        } else if (source.kind == Source::Here) {
+            for (const Console& console : consoles_)
+                if (playable(console)) asked.push_back(console.platform.id);
+            if (asked.empty()) games.put(0, {});
         } else if (const auto count = static_cast<size_t>(shown_consoles()); count < consoles_.size()) {
             for (size_t i = 0; i < count; ++i) asked.push_back(consoles_[i].platform.id);
             if (asked.empty()) games.put(0, {});  // nothing to find, and without a number the server looks everywhere
@@ -4125,6 +4765,7 @@ private:
 #endif
         close_list();
         platform_ = std::move(platform);
+        source_ = source;
         platformsAsked_ = std::move(asked);
         search_ = std::move(search);
         games_ = std::move(games);
@@ -4155,6 +4796,10 @@ private:
 #ifdef RB_PSP
         if (cannot_filter()) return {};
         part.query.filter = filter_.server;
+#else
+        part.here = source_.kind == Source::Here;
+        part.query.filter.favourites = source_.kind == Source::Favourites;
+        if (source_.kind == Source::Collection) part.query.collection = source_.collection;
 #endif
         return part;
     }
@@ -4168,11 +4813,33 @@ private:
         return part.visit == listVisit_ && part.networkReturns == networkReturns_ && games_.wanted() == part.first;
     }
 
+    // Only for the Jobs thread.
+    SameIds* same_ids() {
+#ifdef RB_PSP
+        return nullptr;
+#else
+        if (std::string origin = account_now().origin; origin != idsOrigin_) {
+            sameIds_.forget_games();  // another server numbers its games anew
+            idsOrigin_ = std::move(origin);
+        }
+        return &sameIds_;
+#endif
+    }
+    static std::optional<OtherName> other_name(const BatchPlan& plan, int id) {
+        const auto found = plan.otherNames.find(id);
+        return found == plan.otherNames.end() ? std::nullopt : std::optional(found->second);
+    }
     // Asks the server and looks at the drive, so only for the Jobs thread.
     void load(const WantedPart& part) {
         ReadPart read;
         Romm romm(*jobsHttp_, account_now());
-        const std::optional<Api> answer = read_games(romm, part, [&] { return of_use(part); }, read);
+        const auto ask = [&] {
+#ifndef RB_PSP
+            if (part.here) return read_here(romm, part, read);
+#endif
+            return read_games(romm, part, [&] { return of_use(part); }, read);
+        };
+        const std::optional<Api> answer = ask();
         if (!answer) return;
         const Api api = *answer;
         if (api != Api::Ok) {
@@ -4194,7 +4861,7 @@ private:
         tell_disc_ids(account_now().origin, roms);
         // With an empty queue this only finds out what is on the drive.
         const Stick* stick = stick_for(roms, false);
-        const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick);
+        const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick, false, same_ids());
         const bool sure = saw_all(stick);
         GamePart loaded{.games = {}, .total = read.total, .letters = {}};
         if (part.query.letters) loaded.letters = std::move(read.letters);
@@ -4204,6 +4871,7 @@ private:
             game = Game{.rom = std::move(*rom)};
             game->rom.files = std::ranges::find(roms, game->rom.id, &Rom::id)->files;  // with their ids
             game->onThisPs3 = std::ranges::contains(here.existing, game->rom.id, &Rom::id);
+            game->otherName = other_name(here, game->rom.id);
             find_on_stick(*game, stick, here);
             game->licences = licences_of(game->rom);
             game->licencesHere = licences_here(game->licences);
@@ -4268,8 +4936,20 @@ private:
         if (cannot_filter() || (filter_.any() && games_.total() == 0)) return filter_message();
         if (my_games() && games_.total() == 0) return my_games_message();
 #endif
-        if (games_.total() == 0) return search_.empty() ? "This console has no games." : "No games found.";
+        if (games_.total() == 0) {
+            if (!search_.empty()) return "No games found.";
+            switch (source_.kind) {
+                case Source::Here: return "No game from your RomM server is on this " RB_DEVICE " yet.";
+                case Source::Favourites: return "No favourites for these consoles yet. Mark games as favourites in RomM.";
+                case Source::Collection: return "This collection has no games for these consoles.";
+                case Source::Console: return "This console has no games.";
+            }
+        }
         if (!games_missing()) return "";
+#ifndef RB_PSP
+        if (listProblem_.empty() && source_.kind == Source::Here)
+            return "Looking for your games on this " RB_DEVICE + (hereSeen_.second > 0 ? ": " + std::to_string(hereSeen_.first) + " of " + games_text(static_cast<size_t>(hereSeen_.second)) : "");
+#endif
         return listProblem_.empty() ? "Loading the games" : listProblem_;
     }
 
@@ -4308,11 +4988,11 @@ private:
 
     void key_on_games(Key key) {
         if (key == Key::Back) {
-            if (search_.empty() || all_consoles()) return leave_games();
+            if (search_.empty() || search_everywhere()) return leave_games();
             return show_games(platform_, "");
         }
         if (key == Key::Search) {
-            keyboard_ = Keyboard{all_consoles() ? searchAll : my_games() ? "Search my games" : "Search " + short_console(platform_.name), search_};
+            keyboard_ = Keyboard{search_everywhere() ? searchAll : my_games() ? "Search my games" : "Search " + short_console(platform_.name), search_};
             return;
         }
         if (key == Key::ChangeView) return change(asList_, !asList_.value, &Work::show_as_list);
@@ -4320,6 +5000,7 @@ private:
         if (key == Key::Sort && my_games()) return open_my_filter();
         if (key == Key::Sort && !all_consoles()) return open_filter();
 #endif
+        if (key == Key::Sort && source_.kind == Source::Here) return;  // it is always by name
         if (key == Key::Sort) return open_sort();
         if (key == Key::Downloads && selected_.empty()) return open_downloads();
         if (key == Key::Next || key == Key::Previous || key == Key::NextLetter || key == Key::PreviousLetter)
@@ -4367,6 +5048,9 @@ private:
         go_to(Screen::Home);
         if (!sideMenu && consoles_.empty()) return show_home("");  // they were still on their way, or didn't come
         try_icons_again();
+#ifndef RB_PSP
+        if (source_.kind == Source::Collection) open_collections(source_.collection);
+#endif
     }
 
     // The game without what the player left out.
@@ -4472,6 +5156,10 @@ private:
         std::string note;
         bool howIsSaid = false;
         std::optional<JobSeconds> time;  // of the button Download
+        if (can_play(shown, queued)) {
+            rows.push_back({.text = "Play", .kind = RowKind::Button});
+            gameRows.push_back({GameRow::Play});
+        }
         if (queued) {
             rows.push_back(timed_row(*queued, whole_, speeds_, speed_, stalled_));
             rows.back().text = "In your downloads";
@@ -4492,7 +5180,10 @@ private:
             }
             if (game.onThisPs3) {
                 const std::string& how = (onlyLicence ? placed : wanted).whenReady;
-                note = "This game is on this " RB_DEVICE "." + (how.empty() ? "" : " " + how);
+                if (game.otherName && game.otherName->installed)
+                    note = "This game is installed on this " RB_DEVICE ". Start it from the home screen.";
+                else
+                    note = "This game is on this " RB_DEVICE + (game.otherName ? " as " + game.otherName->name : "") + "." + (how.empty() ? "" : " " + how);
                 howIsSaid = true;
             }
             if (onlyLicence && licences == 0)
@@ -4603,8 +5294,8 @@ private:
         return {};
     }
     void press_button(const GamePage& shown, GameRow::Kind kind) {
-#ifdef RB_PSP
         if (kind == GameRow::Play) return play(shown);
+#ifdef RB_PSP
         if (kind == GameRow::Delete) return delete_shown(shown);
 #endif
         if (kind == GameRow::Licence) download_licence();
@@ -4684,9 +5375,10 @@ private:
         Game game;
         BatchPlan here;
         if (api == Api::Ok) {
-            here = plan_batch({rom}, folders_, files_, {}, false);
+            here = plan_batch({rom}, folders_, files_, {}, false, {}, false, nullptr, false, same_ids());
             game = Game{.rom = std::move(rom)};
             game.onThisPs3 = !here.existing.empty();
+            game.otherName = other_name(here, game.rom.id);
             game.licences = licences_of(game.rom);
             game.licencesHere = licences_here(game.licences);
         }
@@ -4896,7 +5588,8 @@ private:
         }
 #endif
         if (!offer.keep.existing.empty()) {
-            rows.push_back({.text = "Replace the games that are already on this " RB_DEVICE,
+            rows.push_back({.text = offer.keep.otherNames.empty() ? "Replace the games that are already on this " RB_DEVICE
+                                                                 : "Download again what is already on this " RB_DEVICE,
                             .tick = offer.replacing ? Tick::On : Tick::Off});
             choices.push_back(Choice::Replace);
         }
@@ -5027,7 +5720,9 @@ private:
         set_rows(shown, std::move(rows));
 
         const auto mark = [&](Game& game) {
-            if (arrived_.contains(std::to_string(game.rom.id))) game.onThisPs3 = true;
+            if (!arrived_.contains(std::to_string(game.rom.id))) return;
+            game.onThisPs3 = true;
+            game.otherName.reset();  // now it has its own name
         };
         games_.each(mark);
         mark(library_.game);
@@ -5276,7 +5971,9 @@ private:
                 offer->retried = item.id;
                 offer->replacing = findsGamesHere && item.replace && replaceable(fresh, *offer);
                 const Placement now = place(fresh, folders_);
-                if (same_files(now, item.place, findsGamesHere) && (item.replace || offer->keep.existing.empty())) offer.reset();
+                // One with another name isn't in its way.
+                const bool free = offer->keep.existing.empty() || !offer->keep.otherNames.empty();
+                if (same_files(now, item.place, findsGamesHere) && (item.replace || free)) offer.reset();
                 // Its licence is gone or no longer good. Trying again says so.
                 if (is_licence_only(item) && now.files.empty()) offer.reset();
             }
@@ -6059,42 +6756,6 @@ private:
                            .arguments = program, .game = appName, .from = {.path = program}};
     }
 
-    // ---- The programs that the player has set, see play_with.hpp
-
-    // These two lock, and are for the Jobs thread.
-    void load_play_choices() {
-        {
-            const std::lock_guard<Lock> guard(lock_);
-            if (playChoices_.known()) return;
-        }
-        const std::optional<std::string> file = read_play_choices(files_);
-        const std::lock_guard<Lock> guard(lock_);
-        if (file) playChoices_.take(*file);
-    }
-    // After a failure it is tried again with the next change, and when the app closes. Doesn't throw.
-    void save_play_choices() {
-        std::optional<std::string> text;
-        try {
-            {
-                const std::lock_guard<Lock> guard(lock_);
-                if (!playChoices_.changed()) return;
-            }
-            load_play_choices();
-            {
-                const std::lock_guard<Lock> guard(lock_);
-                text = playChoices_.to_write();
-            }
-            if (!text || write_play_choices(files_, *text)) return;
-        } catch (const std::exception&) {
-            if (!text) return;
-        }
-        const std::lock_guard<Lock> guard(lock_);
-        playChoices_.not_written();
-    }
-    void set_program(const std::string& slug, const std::string& id) {
-        later([this] { save_play_choices(); });  // does nothing when the next line throws
-        playChoices_.choose(slug, id);
-    }
     // Those on Home that need a program, and those with a setting.
     std::vector<PlayConsole> consoles_to_play() const {
         std::vector<PlayConsole> consoles;
@@ -6506,7 +7167,7 @@ private:
 #endif
         tell_disc_ids(origin, roms);
         const Stick* stick = patient && stickTried_ ? stick_for_psp(roms) : stick_for(roms, false);
-        const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick, true);
+        const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick, true, same_ids());
         Looked looked{.sure = saw_all(stick)};
         looked.there = here.spaceKnown && drive_is_there();
         if (here.spaceKnown) looked.free = here.freeBytes;
@@ -6514,6 +7175,7 @@ private:
             const int id = rom.id;
             Game& game = looked.games[id] = {.rom = std::move(rom)};
             game.onThisPs3 = std::ranges::contains(here.existing, id, &Rom::id);
+            game.otherName = other_name(here, id);
             find_on_stick(game, stick, here);
         }
         note_my_games(looked, origin);
@@ -6660,7 +7322,7 @@ private:
     bool my_games() const { return platform_.id == myGamesId; }
     void open_my_games() {
         if (my_.gaveUp) seek_own_games();
-        show_games({.id = myGamesId, .slug = "", .name = "My games", .romCount = 0}, "");
+        show_games({.id = myGamesId, .slug = "", .name = "My games", .romCount = 0}, "", Source());
     }
     // Of all of them. Empty while nobody knows it.
     std::string my_games_text() const {
@@ -7583,6 +8245,11 @@ private:
 
     // ---- What the View adds
 
+#ifdef RB_PSP
+    static bool shows_room() { return false; }
+#else
+    bool shows_room() const { return own_page<RoomPage>() != nullptr; }
+#endif
     // One page, without what is below or on top of it.
     View view_of(Screen screen) const {
         View view;
@@ -7603,9 +8270,10 @@ private:
         if (sideMenu && has_menu()) {
             for (const auto& [place, text] : menuPlaces)
                 view.menu.push_back({text, place == MenuPlace::Downloads ? static_cast<int>(to_go(items_)) : 0});
-            view.place = static_cast<int>(own_.empty() ? place_ : MenuPlace::Downloads);  // the page for making room is for those
+            view.place = static_cast<int>(shows_room() ? MenuPlace::Downloads : place_);  // the page for making room is for those
             view.inMenu = in_menu();
             view.who = shown_server(origin);
+            view.connection = connection_;
         }
         view.title = page.title;
         view.message = screen == Screen::Downloads ? downloads_message() : page.message;
@@ -7777,12 +8445,14 @@ private:
             // On the pages with the menu, that shows Downloads.
             case Screen::Home:
                 if (!busy_ && shown_consoles() == 0) add(Key::Ok, "Try again");
-                if (console_at_cursor() && console_at_cursor()->why.empty()) add(Key::Ok, "Open");
+                if (console_at_cursor() && (on_shelf() || console_at_cursor()->why.empty())) add(Key::Ok, "Open");
                 if (shown_consoles() > 0) add(Key::Search, "Search all");
                 add(Key::Back, "Menu");
                 return keys;
             case Screen::Settings:
-                if (on_setting(showAllText) || on_setting(deleteZipsText)) add(Key::Ok, "Change");
+                if (on_setting(serverText) || on_setting(showAllText) || on_setting(deleteZipsText)) add(Key::Ok, "Change");
+                if (on_setting(emulatorsText)) add(Key::Ok, "Open");
+                if (on_setting(reportText)) add(Key::Ok, "Save");
                 if (on_setting(disconnectText)) add(Key::Ok, "Choose");
                 add(Key::Back, "Menu");
                 return keys;
@@ -7795,16 +8465,17 @@ private:
                 }
                 add(Key::Search, "Search");
                 add(Key::ChangeView, asList_.value ? "Covers" : "List");
-                add(Key::Sort, "Sort");
+                if (source_.kind != Source::Here) add(Key::Sort, "Sort");
                 if (games_.total() > shape().page()) add(Key::Next, "Page");
                 if (!games_.letters().empty()) add(Key::NextLetter, "Letter");
                 // Without a selection Start opens Downloads here too. The bar has no room to say so.
                 if (!selected_.empty()) add(Key::Downloads, "Download");
-                add(Key::Back, search_.empty() || all_consoles() ? "Home" : "End the search");
+                add(Key::Back, !search_.empty() && !search_everywhere() ? "End the search" : source_.kind == Source::Collection ? "Collections" : "Home");
                 return keys;
             case Screen::Game:
                 if (at_row(library_)) {
                     const GameRow::Kind kind = library_.rows[at].kind;
+                    if (kind == GameRow::Play) add(Key::Ok, "Play");
                     if (kind == GameRow::Choice) add(Key::Select, "Choose");
                     if (kind == GameRow::Queued) add(Key::Ok, "Open Downloads");
                     if (kind == GameRow::Licence || kind == GameRow::Download) add(Key::Ok, "Download");
@@ -7858,6 +8529,9 @@ private:
     static constexpr char deleteZipsText[] = "Delete zips after unpacking";
     static constexpr char disconnectText[] = "Disconnect from RomM";
     static constexpr char serverText[] = "RomM server";
+    static constexpr char reportName[] = "RomMBridge-report.txt";
+    static constexpr char emulatorsText[] = "Emulators and BIOS files";  // only on a PS3
+    static constexpr char reportText[] = "Save a problem report";  // only on a PS3
     // These are only on a PSP.
     static constexpr char networkText[] = "Wi-Fi connection";
     static constexpr char whenDoneText[] = "When downloads are done";
@@ -7907,6 +8581,9 @@ private:
     // These two are for the Jobs thread: what the last look at the drive found that may be deleted, and whether that was all.
     std::vector<Installed> removable_;
     bool allRemovable_ = false;
+    bool movedToDelete_ = false;  // the file of moved_server.hpp, once queue.tsv has the new address
+    bool reporting_ = false;
+    std::optional<Ps3Start> start_;  // needs lock_ held: what take_start gives
 #endif
     ServerCheck serverCheck_;  // for the Jobs thread
     std::atomic<bool> stop_ = false;
@@ -7923,6 +8600,7 @@ private:
 
     mutable Lock accountLock_;
     Account account_;
+    std::atomic<Connection> connection_ = Connection::Unknown;  // with that server; changes only under accountLock_
     std::string queueToken_, refusedToken_;  // the last one the queue got, and the last one of those that was refused
 
 #ifdef RB_PSP
@@ -7937,8 +8615,8 @@ private:
     const std::function<std::string(std::string_view)> smallCover_;  // see Outside
     CoverCounts* const coverCounts_;
     const std::function<std::string(const std::string&, bool&)> packCover_, unpackCover_;  // see Outside
-#ifdef RB_PSP
     const bool startsGames_;                        // the same
+#ifdef RB_PSP
     const std::function<bool()> extraMemoryOff_;    // the same
     Updater updater_;  // has its own locks
 #endif
@@ -7975,9 +8653,24 @@ private:
                                .known = !canKeepZips};  // without the setting the file is never read, and no zip stays
     int homeCursor_ = 0, homeFirst_ = 0;        // places among Home's tiles
     bool homeTouched_ = false;                  // the player has used the cursor there
+#ifndef RB_PSP
+    int shelfCursor_ = -1;                      // in the row above them; -1 when the cursor isn't there
+    std::vector<Collection> collections_;       // that the page Collections had last
+    std::pair<int, int> hereSeen_ = {};         // of the look for the games on this PS3: how many of how many. Zeros when it doesn't go on
+    // What that look found. Only for the Jobs thread. It stays until the app ends, so a second look is quick.
+    struct HereGames {
+        std::string origin = {};
+        std::vector<int> consoles = {};
+        int next = 0;  // the place in all games of these consoles where it goes on
+        bool done = false;
+        int visit = 0;  // of the list that it was last brought up to date for
+        std::vector<Rom> roms = {};
+    } here_;
+#endif
     std::map<std::string, PictureFile> icons_;  // by Console::icon, at most iconsKept
     std::set<std::string> noIcon_;              // those that the server doesn't have. Never written to the drive
     int iconTries_ = 0;                         // another one each time that failed icons may be asked for again
+    Source source_ = {};   // of the list; where it isn't Console, platform_ only has the title
     Platform platform_{};  // whose games are listed. Its id is 0 in a search over all consoles
     std::vector<int> platformsAsked_;  // the same for the server, chosen when the list was opened: empty for all consoles
     std::string search_;
@@ -8038,6 +8731,10 @@ private:
     std::vector<Choice> choices_;
 
     std::vector<std::unique_ptr<OwnPage>> own_;  // the pages of their own that are open, the one on top last
+#ifndef RB_PSP
+    SameIds sameIds_{files_};  // these two only for the Jobs thread
+    std::string idsOrigin_;    // the server of the games in it
+#endif
     int ownVisit_ = 0;                           // another one each time that one of them is closed
     std::optional<uint64_t> serverFailed_;       // the second when the server last didn't give its games for making room
     bool roomChecked_ = false;                   // the open page for making room knows what the server has
@@ -8096,7 +8793,11 @@ private:
     bool tidyNow_ = false;         // the Jobs thread is to look for what an update has left
     uint64_t tidyAt_ = 0;          // the second for the next time
     int tidies_ = 5;               // how many more
+#endif
     PlayChoices playChoices_;    // which program starts the games of a console
+#ifndef RB_PSP
+    Emulators emulators_;        // the list
+#else
     CoreInfos coreInfos_;        // only for the Jobs thread
     Folders chosenFolders_;      // what folders_ is or will be
     bool foldersKnown_ = false;  // the player has seen the page about them, or can have
@@ -8201,6 +8902,8 @@ bool App::should_sleep() const { return work_->should_sleep(); }
 void App::rejoin_with(std::function<void()> rejoin) { work_->rejoin_with(std::move(rejoin)); }
 #ifdef RB_PSP
 std::optional<GameStart> App::take_start() { return work_->take_start(); }
+#else
+std::optional<Ps3Start> App::take_start() { return work_->take_start(); }
 #endif
 
 }  // namespace rb

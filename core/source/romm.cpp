@@ -2,8 +2,11 @@
 
 #include "ico.hpp"
 #include "json.hpp"
+#include "lock.hpp"
+#include "md5.hpp"
 #include "rb/console.hpp"
 #include "rb/name.hpp"
+#include "rb/sha1.hpp"
 #include "rb/url.hpp"
 #include "text.hpp"
 
@@ -121,6 +124,7 @@ bool read_rom(json_object* from, Rom& rom) {
     rom.fsName = std::move(fileName);
     rom.consoleFolder = optional_text(from, "platform_fs_slug");
     rom.updatedAt = optional_text(from, "updated_at");
+    rom.titleId = optional_text(from, "title_id");
     return true;
 }
 
@@ -366,8 +370,9 @@ Api Romm::pair_start(PairCode& code) {
         add("platform", pairPlatform);
         add("client_version", appVersion);
         json_object* scopes = json_object_new_array();
-        json_object_array_add(scopes, json_object_new_string("platforms.read"));
-        json_object_array_add(scopes, json_object_new_string("roms.read"));
+        // The PSP doesn't use the last two yet. It asks for them all the same, so that it needn't be paired again once it does.
+        for (const char* scope : {"platforms.read", "roms.read", "collections.read", "firmware.read"})
+            json_object_array_add(scopes, json_object_new_string(scope));
         json_object_object_add(body.get(), "requested_scopes", scopes);
 
         Reply reply;
@@ -450,6 +455,7 @@ static std::string which(const RomQuery& query) {
     add("&player_counts=", query.filter.players);
     add("&regions=", query.filter.region);
     if (query.filter.favourites) url += "&favorite=true";
+    if (query.collection) url += (query.collection->smart ? "&smart_collection_id=" : "&collection_id=") + std::to_string(query.collection->id);
     return url;
 }
 
@@ -676,6 +682,81 @@ Api Romm::start_of(const Rom& rom, const RomFile& file, size_t bytes, std::strin
             case FetchEnd::ServerBusy: return Api::Busy;
             default: return Api::BadReply;
         }
+    });
+}
+
+Api Romm::collections(std::vector<Collection>& result) {
+    result.clear();
+    return guarded(Api::BadReply, [&] {
+        std::vector<Collection> read;
+        for (const bool smart : {false, true}) {
+            Reply reply;
+            // The numbers of all their games come with them.
+            const Api api = send({"GET", account_.origin + "/api/collections" + (smart ? "/smart" : ""), "", account_.token, maxRomsBytes}, reply);
+            if (api != Api::Ok) return api;
+            const auto one = [&](json_object* from, Collection& collection) {
+                collection.id.smart = smart;
+                json_object* const favourites = member(from, "is_favorite", json_type_boolean);
+                collection.favourites = favourites && json_object_get_boolean(favourites);
+                return number(from, "id", 1, collection.id.id) && text(from, "name", collection.name) && number(from, "rom_count", 0, collection.games);
+            };
+            if (!items(parse_json(reply.body).get(), read, one)) return Api::BadReply;
+        }
+        result = std::move(read);
+        return Api::Ok;
+    });
+}
+
+Api Romm::firmware(std::vector<Firmware>& result) {
+    result.clear();
+    return guarded(Api::BadReply, [&] {
+        Reply reply;
+        const Api api = send({"GET", account_.origin + "/api/firmware", "", account_.token}, reply);
+        if (api != Api::Ok) return api;
+        std::vector<Firmware> read;
+        const auto one = [](json_object* from, Firmware& file) {
+            file.sha1 = hash(from, "sha1_hash", 40);
+            file.md5 = hash(from, "md5_hash", 32);
+            return number(from, "id", 1, file.id) && number(from, "platform_id", 1, file.platform) && text(from, "file_name", file.name) &&
+                   number(from, "file_size_bytes", 0, INT64_MAX, file.size) && boolean(from, "missing_from_fs", file.missing);
+        };
+        if (!items(parse_json(reply.body).get(), read, one)) return Api::BadReply;
+        result = std::move(read);
+        return Api::Ok;
+    });
+}
+
+Api Romm::firmware_file(const Firmware& file, std::string& data, const std::atomic<bool>* stop) {
+    data.clear();
+    return guarded(Api::BadReply, [&] {
+        if (account_.origin.empty() || file.size == 0 || file.size > mostFirmware) return Api::BadReply;
+        const std::string url = account_.origin + "/api/firmware/" + std::to_string(file.id) + "/content/" + percent_encode(file.name);
+        std::string whole;
+        whole.reserve(static_cast<size_t>(file.size));
+        const FetchEnd end = http_.fetch({.url = url, .bearer = account_.token, .expectedSize = file.size, .stop = stop},
+                                         [&](const char* part, size_t size) {
+            if (size > file.size - whole.size()) return false;
+            whole.append(part, size);
+            return true;
+        });
+        switch (end) {
+            case FetchEnd::Complete: break;
+            case FetchEnd::Offline:
+            case FetchEnd::Stopped: return Api::Offline;
+            case FetchEnd::BadCertificate: return Api::BadCertificate;
+            case FetchEnd::Unauthorized: return Api::SignedOut;
+            case FetchEnd::ServerBusy: return Api::Busy;
+            default: return Api::BadReply;
+        }
+        const auto matches = [&](auto hash, const std::string& wanted) {
+            hash.add(whole.data(), whole.size());
+            const auto digest = hash.done();
+            return hex(digest.data(), digest.size()) == wanted;
+        };
+        const bool good = whole.size() == file.size && (!file.sha1.empty() ? matches(Sha1(), file.sha1) : file.md5.empty() || matches(Md5(), file.md5));
+        if (!good) return Api::BadReply;
+        data = std::move(whole);
+        return Api::Ok;
     });
 }
 

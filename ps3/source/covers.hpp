@@ -27,6 +27,9 @@ struct Picture {
 Picture decode_cover(std::string_view file, int boxWidth, int boxHeight);
 // Like decode_cover, but keeps transparency.
 Picture decode_icon(std::string_view file, int boxWidth, int boxHeight);
+// The colour that a cover has most of, as 0xRRGGBB and as bright as it can be. Strong colours count more than grey ones. 0, which
+// stands for none, for a black one and without a picture.
+uint32_t tint_of(const Picture&);
 // A cover once more, for a smaller box. Empty when there is no memory for it.
 Picture smaller(const Picture&, int boxWidth, int boxHeight);
 

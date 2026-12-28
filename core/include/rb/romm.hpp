@@ -22,6 +22,14 @@ struct Platform {
     int romCount;
     std::string folder = {};  // its name in the library, which can differ from slug. Can be empty
 };
+// A BIOS file, as RomM keeps them for each platform.
+struct Firmware {
+    int id = 0, platform = 0;
+    std::string name = {};
+    uint64_t size = 0;
+    std::string sha1 = {}, md5 = {};  // as in RomFile
+    bool missing = false;
+};
 // Never use a name or folder from the server as a path on the disk before cleaning them: both can hold "/" and "..".
 struct RomFile {
     int id;
@@ -45,6 +53,7 @@ struct Rom {
     std::string fsName = {};   // the game's file or folder name on the server
     std::string consoleFolder = {};  // of its platform, as in Platform::folder. Can be empty
     std::string updatedAt = {};      // by the server's clock, as RomM sends it. Can be empty
+    std::string titleId = {};        // the console's own id for the game, such as BLUS-00001, as RomM read it from the file. Can be empty
 };
 // Where the games with this first letter begin.
 struct Letter {
@@ -67,6 +76,18 @@ struct RomValues {
     std::vector<std::string> genres = {}, players = {}, regions = {};  // players: such as "1-4"
     bool operator==(const RomValues&) const = default;
 };
+// A collection of the player, or a public one of somebody else.
+struct CollectionId {
+    int id = 0;
+    bool smart = false;  // RomM chooses its games by a filter, and numbers these by themselves
+    bool operator==(const CollectionId&) const = default;
+};
+struct Collection {
+    CollectionId id = {};
+    std::string name = {};
+    int games = 0;            // of all consoles
+    bool favourites = false;  // what RomFilter::favourites finds
+};
 struct RomQuery {
     std::vector<int> platformIds = {};  // empty: all consoles
     std::string search = {};
@@ -74,6 +95,7 @@ struct RomQuery {
     bool letters = false;  // ask for them too. RomM has them only for the two sorts by name
     bool files = true;     // false: Rom::files stays empty, and the answer is much shorter
     RomFilter filter = {};
+    std::optional<CollectionId> collection = {};  // only its games
 };
 struct RomPage {
     std::vector<Rom> items;
@@ -87,7 +109,7 @@ struct RomOrder {
     bool operator==(const RomOrder&) const = default;
 };
 
-// SignedOut also covers a missing permission: the player can allow fewer than the two that are asked for.
+// SignedOut also covers a missing permission: the player can allow fewer than are asked for.
 // NoMemory: the PS3 ran out of it, which says nothing about the server.
 enum class Api { Ok, Offline, BadCertificate, SignedOut, TooOld, Busy, BadReply, NoMemory };
 
@@ -152,6 +174,13 @@ public:
     Api icon(const Platform&, std::string& png);
     // The first bytes of a file, all of a smaller one. For the PARAM.SFO of an EBOOT.PBP. Ends as Offline once stop is set.
     Api start_of(const Rom&, const RomFile&, size_t bytes, std::string& data, const std::atomic<bool>* stop = nullptr);
+    // SignedOut also when the player didn't allow them at pairing.
+    Api collections(std::vector<Collection>&);
+    // The BIOS files of all platforms. SignedOut also when the player didn't allow them at pairing.
+    Api firmware(std::vector<Firmware>&);
+    // A whole one, checked by its size and its hash. BadReply also for one over mostFirmware bytes.
+    static constexpr uint64_t mostFirmware = 16u << 20;
+    Api firmware_file(const Firmware&, std::string& data, const std::atomic<bool>* stop = nullptr);
     // Revokes the token on the server and forgets it here. Ok also when the server had revoked it before.
     // Anything else means the server could not be told. The token is gone after the first call, so a second one doesn't
     // ask again and returns the same. Call delete_account next, in every case.

@@ -594,6 +594,77 @@ TEST(new_account_during_a_download) {
     CHECK(world->state("1") == State::Waiting && world->item("1").done == 200);
 }
 
+const std::string moved = "https://moved.example:443";
+void serve_moved(World& world, const Item& item, const std::string& file) {
+    world.http.served[moved + address(item).substr(server.size())] = {file};
+}
+
+TEST(a_server_with_another_address) {
+    World world;
+    Item other = game(world.http, 4);
+    other.origin = "https://other.example";
+    const Item first = game(world.http, 1), second = game(world.http, 2);
+    world->queue.add({game(world.http, 3)});
+    world->run();
+    world->queue.clear_finished({"3"});
+    world->queue.add({first, second, other});
+    world->queue.pause("2");
+    world.http.dropAfter = 200;
+    // While a download waits for the old address.
+    world->onWait = [&] {
+        world.http.dropAfter = 0;
+        serve_moved(world, first, bytes(1000, 1));
+        world->account.origin = moved;
+        world->queue.move_server(server, moved);
+        world->onWait = {};
+    };
+    world->run();
+    CHECK(world->state("1") == State::Ready && world->item("1").origin == moved && world->reason("1").empty());
+    const rb::Fetch& last = world.http.fetches.back();
+    CHECK(last.offset == 200 && last.url.starts_with(moved + "/"));
+    CHECK(world->state("2") == State::Paused && world->item("2").origin == moved);
+    CHECK(world->item("4").origin == "https://other.example:443");
+    const auto finished = world->queue.finished_in(world->item("1").place.files.at(0).second.folder);
+    CHECK(finished.size() == 2);
+    for (const rb::Finished& one : finished) CHECK(one.origin == moved);
+    CHECK(world->queue.saved());
+
+    world.start();
+    world->account.origin = moved;
+    CHECK(world->item("1").origin == moved && world->item("2").origin == moved);
+    world->queue.move_server(server, moved);  // again, as after a power loss
+    world->run();
+    CHECK(world->item("1").origin == moved && world->item("4").origin == "https://other.example:443" && world->queue.saved());
+}
+
+TEST(a_server_with_another_address_before_the_queue_was_read_again) {
+    World world;
+    const Item item = game(world.http, 1);
+    world->queue.add({item});
+    world->account.origin = moved;
+    world->run();
+    CHECK(world->reason("1") == "This game is on another RomM server");
+    world->queue.move_server(server, moved);
+    CHECK(world->item("1").origin == moved && world->reason("1").empty() && !world->queue.saved());
+    serve_moved(world, item, bytes(1000, 1));
+    world->run();  // which reads queue.tsv, where the old address still is
+    CHECK(world->all_ready() && world->item("1").origin == moved);
+}
+
+TEST(a_sign_in_that_the_old_address_refused) {
+    World world;
+    const Item item = game(world.http, 1);
+    world->queue.add({item});
+    world.http.next = {FetchEnd::Unauthorized};
+    world->run();
+    CHECK(world->queue.line() == Line::SignedOut);
+    serve_moved(world, item, bytes(1000, 1));
+    world->account.origin = moved;
+    world->queue.move_server(server, moved);
+    world->run();
+    CHECK(world->all_ready());
+}
+
 // ---- Files
 
 TEST(damaged) {

@@ -51,6 +51,9 @@ inline constexpr int menuRadius = 8;
 Rect menu_item(int index);
 
 // Home.
+// A button above the consoles, and a console.
+inline constexpr int shelfHeight = 44;
+Rect shelf_button(int index);
 Rect tile(int index);
 // A console's name, always in letters of the same weight. y: of its first line, from the top of the tile. The number of
 // games has the line below the name.

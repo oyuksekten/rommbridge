@@ -28,6 +28,8 @@ public:
     }
 
 private:
+    uint32_t wanted_tint();
+    void draw_ground();
     void draw_menu();
     void draw_pairing();
     void draw_home();
@@ -66,6 +68,7 @@ private:
         // Only of a library's cover: the same for a row of the list.
         sb::gfx::Image small;
         int smallWidth = 0, smallHeight = 0;
+        uint32_t tint = 0;  // see tint_of; not of an icon
     };
 
     CoverDecoder& decoder_;
@@ -75,6 +78,7 @@ private:
     rb::View view_;                 // the page
     std::optional<rb::View> card_;  // the Card over it, without View::under
     std::string notice_;
+    uint32_t tint_ = 0;  // of the background; 0 without one
     int dotCount_ = 1;
     int firstRow_ = 0;
     bool drawn_ = false;

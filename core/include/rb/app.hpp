@@ -4,6 +4,7 @@
 #include "rb/files.hpp"
 #include "rb/http.hpp"
 #include "rb/play.hpp"
+#include "rb/play_ps3.hpp"
 #include "rb/updates.hpp"
 
 #include <array>
@@ -88,6 +89,7 @@ struct Tile {
     RowIcon symbol = RowIcon::None;  // of a tile that isn't a console's, only on a PSP
     std::string cover = {};          // the same: for App::cover, in place of the symbol once that is there
     bool coverReady = false;
+    std::string program = {};  // that plays its games, such as "RetroArch"; empty when the console does it itself. Only on the PS3
     bool operator==(const Tile&) const = default;
 };
 struct MenuItem {
@@ -110,6 +112,9 @@ struct SpaceBar {
     bool enough = false;
     bool operator==(const SpaceBar&) const = default;
 };
+// Whether the player's server answered the last request.
+enum class Connection { Unknown, Good, Lost };
+
 // All there is to draw. It holds only what fits on the screen, and never the token or the device code. Only a game's page on a PSP can
 // have more rows: the shell draws those around the cursor that fit.
 struct View {
@@ -118,12 +123,15 @@ struct View {
     int place = -1;              // the menu's current item
     bool inMenu = false;         // the arrows move in the menu, so draw no cursor in the page
     std::string who;             // below the menu
+    Connection connection = Connection::Unknown;  // for the dot beside it; only on the PS3
     std::string title;
     std::string detail;  // at the right end of the title's line, such as "48 games"
     // A list, a grid of games or consoles, or on a game's own page a list and one cell, that game.
     std::vector<Row> rows;
     std::vector<Cell> cells;
     std::vector<Tile> tiles;
+    std::vector<Tile> shelf;   // buttons above the consoles, only on the PS3
+    int shelfCursor = -1;      // the chosen one of them; then no tile is
     bool asList = false;       // the games are to be drawn as a list
     int cursor = -1;           // index in rows, or without rows in cells or tiles; -1 without any
     int first = 0, total = 0;  // the place of rows[0], cells[0] or tiles[0] in the whole list, and the length of that
@@ -177,7 +185,8 @@ struct Outside {
     std::function<std::string(const std::string& saved, bool& later)> unpackCover = {};
     // Only on a PSP and for the log: the free bytes. Called by any thread.
     std::function<uint64_t()> freeMemory = {};
-    // Only on a PSP: its custom firmware can start a game in place of this app, see App::take_start. Without it no page has "Play".
+    // The console can start a game in place of this app, see App::take_start: a PSP with custom firmware, and a PS3. Without it no page
+    // has "Play".
     bool startsGames = false;
     // Whether the custom firmware is known to give programs no extra memory. Called by the main or the Jobs thread, one at a time.
     std::function<bool()> extraMemoryOff = {};
@@ -235,9 +244,11 @@ public:
     bool should_sleep() const;
     // Given to Queue::on_rejoin, so it is called by the Downloads thread. Call this before the first work(Worker::Downloads).
     void rejoin_with(std::function<void()>);
-#ifdef RB_PSP
     // The game that the player wants to start in place of the app, once each time: end the app, and start it as the last step.
+#ifdef RB_PSP
     std::optional<GameStart> take_start();
+#else
+    std::optional<Ps3Start> take_start();
 #endif
 
     // Does one piece of work, which can take long. After false there was nothing left to do: wait before the next call, about

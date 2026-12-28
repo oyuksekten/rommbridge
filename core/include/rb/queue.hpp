@@ -194,6 +194,9 @@ public:
     // Takes those of these ids that are Ready off the list, in one change. The games stay, and finished_in still knows them
     // as long as this Queue lives.
     void clear_finished(std::set<std::string> ids);
+    // The player's own server has another address now, and the account has it already: all that came from the old one belongs to
+    // the new one, and unfinished downloads go on there. Both as origin_of gives them. Doing it again changes nothing.
+    void move_server(const std::string& from, const std::string& to);
     // The PS3's network works again: a wait because the server could not be reached ends within a second, or within
     // five when the wait before it ended this way too, and the next waits are short again. It also counts during an attempt,
     // for the wait after it. Call it once each time the network comes back. It does nothing at other times.

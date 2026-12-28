@@ -1,4 +1,5 @@
 // RomMBridge for PS3: starts the console's parts, reads the pad, shows App's View and runs App's threads.
+#include "counting_http.hpp"
 #include "covers.hpp"
 #include "disk.hpp"
 #include "files_ps3.hpp"
@@ -450,7 +451,8 @@ std::string small_file(const std::string& path) {
 class Program {
 public:
     explicit Program(Log& log) : log_(log) {}
-    void run() {
+    // What to start in place of the app, if anything.
+    std::optional<rb::Ps3Start> run() {
         log_.step("start, next are SDL and the memory for the screen:");
         ps3::Keyboard::set_log([](const char* line) { theLog->add(line); });
         const bool screen = screen_.start([this] { logo_.start(); });
@@ -483,6 +485,7 @@ public:
         // trace: the next run can come right after this one, and the console may still be busy with what this one leaves.
         log_.event("quit, all is closed, after ms:", now() - exitAskedAt);
         log_.write();
+        return std::move(start_);
     }
 
 private:
@@ -496,7 +499,12 @@ private:
         log_.step("start, next are the account and the queue:");
         app_ = std::make_unique<rb::App>(rb::Outside{
             .files = files_,
-            .http = [this, next = size_t{0}]() mutable { return rb::curl_http(rootsPath, &stopping_, &activities_.at(next++)); },
+            .http = [this, next = size_t{0}]() mutable -> std::unique_ptr<rb::Http> {
+                const size_t thread = next++;
+                auto http = rb::curl_http(rootsPath, &stopping_, &activities_.at(thread));
+                if (thread != static_cast<size_t>(rb::Worker::Downloads)) return http;
+                return std::make_unique<CountingHttp>(std::move(http), downloaded_);
+            },
             .seconds =
                 [] {
                     u64 seconds = 0, nanoseconds = 0;
@@ -506,7 +514,8 @@ private:
             .wait = [](int seconds) { sleep(static_cast<unsigned>(seconds)); },
             .random = random,
             .log = [this](const char* what, long long value) { log_.add(what, value); },
-            .smallCover = [this](std::string_view file) { return decoder_.small_cover(file); }});
+            .smallCover = [this](std::string_view file) { return decoder_.small_cover(file); },
+            .startsGames = true});
         log_.step("start, next are the threads:");
         if (!decoder_.ready() || !start_threads())
             problem_ = std::string("The PS3 has no room left to run ") + appName + ". Close " + appName + " and start it again.";
@@ -570,6 +579,12 @@ private:
             watch_network(time);
             for (const rb::Key key : keys) app_->key(key, buttons_.repeated(key));
             app_->tick();
+            if (std::optional<rb::Ps3Start> start = app_->take_start(); start && !exitAsked) {
+                start_ = std::move(start);
+                exitAskedAt = time;
+                exitAsked = true;
+                log_.event("quit, to start a game, 1 with webMAN:", start_->program.empty());
+            }
             view = app_->view();
             if (use_keyboard(view, time)) view = app_->view();
         } else {
@@ -649,6 +664,9 @@ private:
         log_.add("slowest small write in ms:", static_cast<long long>(atomic));
         log_.add("slowest flush in ms:", static_cast<long long>(flush));
         log_.add("slowest frame in ms:", slowestFrame_);
+        // Together these two say whether drawing slows a download down.
+        if (const uint32_t bytes = downloaded_.exchange(0); bytes > 0) log_.add("downloaded in this minute, KB:", bytes >> 10);
+        log_.add("frames drawn:", drawn_);
         if (drawn_ > 0) log_.add("average frame in ms:", allFrames_ / drawn_);  // of those that were drawn
         log_.add("free memory in KB:", free_kilobytes());
         slowestFrame_ = allFrames_ = drawn_ = 0;
@@ -699,12 +717,14 @@ private:
     Log& log_;
     std::array<rb::Activity, 3> activities_;  // in the order of rb::Worker
     RequestLog requests_{activities_};
+    std::atomic<uint32_t> downloaded_{0};  // bytes since the last report
     Screen screen_{log_};
     StartLogo logo_{screen_, log_};
     Ps3Files files_;
     std::atomic<bool> stopping_{false};
     std::unique_ptr<rb::App> app_;
     std::string problem_;
+    std::optional<rb::Ps3Start> start_;
     CoverDecoder decoder_{[this](const Cover& cover) { return cover.icon ? app_->icon(cover.name) : app_->cover(cover.name); }};
     const bool circleIsOk_ = circle_is_ok();
     Shell shell_{decoder_, circleIsOk_};
@@ -735,7 +755,14 @@ int main() {
     log.step("start, next are the pads:");
     ioPadInit(7);
     log.step("start, next are the program's parts:");
-    Program(log).run();
+    const std::optional<rb::Ps3Start> start = Program(log).run();
+    if (start && !start->program.empty()) {
+        // As RetroArch starts one of its cores. The program itself becomes argv[0]. Comes back only when it can't be started.
+        const char* arguments[] = {start->argument.c_str(), nullptr};
+        sysProcessExitSpawn2(start->program.c_str(), arguments, nullptr, nullptr, 0, 1000, SYS_PROCESS_SPAWN_STACK_SIZE_1M);
+        log.event("FAIL the emulator didn't start:", 0);
+        log.write();
+    }
     return 0;
 }
 #endif
