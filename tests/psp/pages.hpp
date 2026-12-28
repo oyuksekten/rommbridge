@@ -464,6 +464,11 @@ inline std::vector<Shot> all_shots() {
         mark("My games", "Lighthouse Keeper");
         keep(psp, "favourite-game-own");
         psp.home().open_platform("PSP");
+        psp.press(Key::Sort).go_to("Favourites").press(Key::Ok);
+        keep(psp, "favourite-library-filter");
+        psp.press(Key::Back);
+        keep(psp, "favourite-library-filtered");
+        psp.press(Key::Sort).go_to("Clear filters").press({Key::Ok, Key::Back});
         psp.to_game("Dawn Riders");
         keep(psp, "favourite-library-cover");
         psp.press(Key::ChangeView);
@@ -479,6 +484,14 @@ inline std::vector<Shot> all_shots() {
         keep(psp, "favourites-list", {.wifi = Wifi::Off});
         psp.press(Key::ChangeView).press(Key::Sort);
         keep(psp, "favourites-sort-and-filter");
+        psp.press(Key::Back);
+        psp.home().open_platform("My games");
+        psp.press(Key::Sort).go_to("Favourites").press(Key::Ok);
+        keep(psp, "favourites-my-games-filter");
+        psp.press(Key::Back);
+        keep(psp, "favourites-my-games-filtered");
+        psp.home().open_platform("Favourites");
+        psp.press(Key::Sort);
         psp.press(Key::Back);
         for (const char* name : {"Copper Kid", "Crystal Harbour", "Lighthouse Keeper"}) psp.to_game(name).press({Key::Ok, Key::Select, Key::Back});
         psp.to_game(longOne).press({Key::Ok, Key::Select, Key::Back});
@@ -1060,7 +1073,7 @@ inline std::vector<Shot> all_shots() {
         keep(psp, "filter-much");
         psp.press(Key::Back);
         keep(psp, "filtered-much");
-        psp.press(Key::Sort).go_to("Only favourites").press({Key::Ok, Key::Back});
+        psp.press(Key::Sort).go_to("Favourites in RomM").press({Key::Ok, Key::Back});
         keep(psp, "filter-none");
         psp.press(Key::Ok).press(Key::Sort).go_to("On this PSP").press(Key::Ok);
         psp.app->key(Key::Back);
@@ -1069,7 +1082,7 @@ inline std::vector<Shot> all_shots() {
         keep(psp, "filter-looks");
         psp.settle();
         keep(psp, "filter-here");
-        psp.press(Key::Sort).go_to("Only favourites").press(Key::Ok);
+        psp.press(Key::Sort).go_to("Favourites in RomM").press(Key::Ok);
         psp.site.nets[origin] = rb::Net::Offline;
         psp.press(Key::Back);
         keep(psp, "filter-offline");

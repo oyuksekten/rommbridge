@@ -41,7 +41,7 @@ TEST(a_list_without_a_filter_says_nothing) {
 
 TEST(a_filter_of_the_server) {
     Told psp;
-    psp.begin().filter().set("Genre", "Puzzle").set("Only favourites").show();
+    psp.begin().filter().set("Genre", "Puzzle").set("Favourites in RomM").show();
     CHECK(psp.lines.size() == 3 && psp.said(games) == 2 && psp.said(filters) == 2 && psp.said(made) >= 0);
     for (int i = 0; i < 5; ++i) psp.press(Key::Down);
     psp.pass(60);

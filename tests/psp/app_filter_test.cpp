@@ -12,7 +12,7 @@ TEST(each_filter_of_the_server) {
         {"Genre", "Role-playing (RPG)", "&genres=Role-playing%20%28RPG%29", "Role-playing (RPG): 20 games", [](int i) { return i % 3 == 0; }},
         {"Players", "1-2", "&player_counts=1-2", "1-2 players: 12 games", [](int i) { return i % 5 == 0; }},
         {"Region", "Türkiye", "&regions=T%C3%BCrkiye", "Türkiye: 30 games", [](int i) { return i % 2 == 1; }},
-        {"Only favourites", "", "&favorite=true", "Favourites: 6 games", [](int i) { return i % 10 == 0; }},
+        {"Favourites in RomM", "", "&favorite=true", "Favourites in RomM: 6 games", [](int i) { return i % 10 == 0; }},
     };
     for (const One& one : all) {
         Shelf psp;
@@ -48,13 +48,14 @@ TEST(several_at_once_and_clearing) {
 
 TEST(no_match) {
     Shelf psp;
-    psp.begin().filter().set("Genre", "Action").set("Only favourites").set("Region", "Türkiye").show();
+    psp.begin().filter().set("Genre", "Action").set("Favourites in RomM").set("Region", "Türkiye").show();
     CHECK(psp.view().total == 0 && has(psp.view().message, noMatch) && has(psp.view().message, "Hold SELECT") && !psp.view().waiting);
-    CHECK(psp.view().detail == "Action, Türkiye, Favourites: 0 games" && psp.ok() == "Clear filters");
+    CHECK(psp.view().detail == "Action, Türkiye, Favourites in RomM: 0 games" && psp.ok() == "Clear filters");
     psp.press(Key::Ok);
     CHECK(psp.view().total == 60 && psp.view().detail == "60 games");
     psp.filter();
-    CHECK(row(psp.view(), "Genre").detail == "Any" && row(psp.view(), "Only favourites").detail == "Off");
+    CHECK(row(psp.view(), "Genre").detail == "Any");
+    CHECK(row(psp.go_to("Favourites in RomM").view(), "Favourites in RomM").detail == "Off");
 }
 
 TEST(a_search_within_a_filter) {
@@ -66,7 +67,7 @@ TEST(a_search_within_a_filter) {
     // Changing the filter keeps the search, and clearing it too.
     psp.filter().set("Genre", "Action").show();
     CHECK(psp.view().total == 7 && psp.view().title == "Search: B0");
-    psp.filter().set("Region", "Türkiye").set("Only favourites").show();
+    psp.filter().set("Region", "Türkiye").set("Favourites in RomM").show();
     CHECK(psp.view().total == 0 && psp.ok() == "Clear filters");
     psp.press(Key::Ok);
     CHECK(psp.view().total == 10 && psp.view().title == "Search: B0" && psp.view().detail == "10 games");
@@ -90,7 +91,7 @@ TEST(letters_within_a_filter) {
             if (i % 10 == 7 && i != 27) psp.put_on_stick({i});
         psp.begin().filter();
         if (local) psp.set("On this PSP");
-        else psp.set("Only favourites");
+        else psp.set("Favourites in RomM");
         psp.show();
         CHECK(psp.view().letters == (local ? "ABDEF" : "ABCDEF"));
         psp.press({Key::Right, Key::Right});
@@ -154,8 +155,8 @@ TEST(a_server_without_the_values) {
     Shelf psp;
     psp.site.filterValues = false;
     psp.begin().filter();
-    CHECK((psp.row_texts() == Strings{"Sort by", "On this PSP", "Fits in the free space", "Only favourites", "Clear filters"}));
-    psp.set("Only favourites").show();
+    CHECK((psp.row_texts() == Strings{"Sort by", "On this PSP", "Fits in the free space", "Favourites", "Favourites in RomM", "Clear filters"}));
+    psp.set("Favourites in RomM").show();
     CHECK(psp.view().total == 6);
     // It isn't asked for them again while the console is open.
     const int asked = psp.site.count("filter-values");
@@ -166,11 +167,11 @@ TEST(a_server_without_the_values) {
     other.begin();
     other.site.nets[origin + "/api/roms/filter-values"] = rb::Net::Offline;
     other.filter();
-    CHECK(other.view().rows.size() == 5);
+    CHECK(other.view().rows.size() == 6);
     other.show();
     other.site.nets.clear();
     other.filter();
-    CHECK(other.view().rows.size() == 7 && other.view().total == 8 && row(other.view(), "Region").detail == "Any");
+    CHECK(other.view().rows.size() == 7 && other.view().total == 9 && row(other.view(), "Region").detail == "Any");
 }
 
 TEST(without_the_server) {
@@ -522,7 +523,7 @@ TEST(offline_with_the_saved_list) {
     psp.start();
     psp.open_library();
     psp.filter();
-    CHECK((psp.row_texts() == Strings{"Sort by", "On this PSP", "Fits in the free space", "Only favourites", "Clear filters"}));
+    CHECK((psp.row_texts() == Strings{"Sort by", "On this PSP", "Fits in the free space", "Favourites", "Favourites in RomM", "Clear filters"}));
     psp.set("On this PSP").show();
     CHECK(psp.view().total >= 1 && psp.view().cells.at(0).name == "A002" && has(psp.view().detail, " so far"));
     CHECK(has(psp.view().bar, " of 100 games are known") && psp.view().message.empty());

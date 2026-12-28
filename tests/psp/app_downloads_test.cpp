@@ -165,7 +165,7 @@ TEST(every_key_that_does_something_is_named) {
         {"sort and filter", [](Psp& psp) { psp.open_library().press(Key::Sort); }},
         {"sort and filter with a change", [](Psp& psp) { psp.open_library().press({Key::Sort, Key::Down, Key::Ok}); }},
         {"the order of a console", [](Psp& psp) { psp.open_library().press({Key::Sort, Key::Ok}); }},
-        {"no match", [](Psp& psp) { psp.open_library().press(Key::Sort).go_to("Only favourites").press({Key::Ok, Key::Back}); }},
+        {"no match", [](Psp& psp) { psp.open_library().press(Key::Sort).go_to("Favourites in RomM").press({Key::Ok, Key::Back}); }},
         {"a game", [](Psp& psp) { psp.open_library().press(Key::Ok); }},
         {"a game that is here", [](Psp& psp) { psp.open_library().to_game("Mine").press(Key::Ok); }},
         {"no downloads", [](Psp& psp) { psp.to_tab("Downloads"); }},

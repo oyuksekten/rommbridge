@@ -48,6 +48,7 @@ std::string my_sort_text(MySort sort) {
 
 std::string filter_text(const MyFilter& filter, const std::string& console) {
     std::string text = console;
+    if (filter.favourites) text += text.empty() ? "Favourites" : ", favourites";
     if (filter.notInRomm) text += text.empty() ? notInRommText : ", not in RomM";
     return text;
 }

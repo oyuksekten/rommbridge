@@ -45,10 +45,11 @@ void FilterPage::list() {
     add(What::Sort, "Sort by", sort_text(now_.sort), true);
     add(What::Here, "On this PSP", filter.here == Here::Any ? any : filter.here == Here::Yes ? "Yes" : "No");
     add(What::Fits, "Fits in the free space", filter.fits ? "Yes" : any);
+    add(What::Favourites, "Favourites", filter.favourites ? "Yes" : any);
     add_values(What::Genre, "Genre", filter.server.genre, values_.genres);
     add_values(What::Players, "Players", filter.server.players, values_.players);
     add_values(What::Region, "Region", filter.server.region, values_.regions);
-    add(What::Favourites, "Only favourites", filter.server.favourites ? "On" : "Off");
+    add(What::OnServer, "Favourites in RomM", filter.server.favourites ? "On" : "Off");
     add(What::Clear, "Clear filters", "");
     size_t cursor = 0;
     if (page_.cursor < what_.size()) {
@@ -111,7 +112,8 @@ OwnPage::Action FilterPage::press(Key key) {
         case What::Region: return pick(Pick::Region);
         case What::Here: filter.here = filter.here == Here::Any ? Here::Yes : filter.here == Here::Yes ? Here::No : Here::Any; break;
         case What::Fits: filter.fits = !filter.fits; break;
-        case What::Favourites: filter.server.favourites = !filter.server.favourites; break;
+        case What::Favourites: filter.favourites = !filter.favourites; break;
+        case What::OnServer: filter.server.favourites = !filter.server.favourites; break;
         case What::Clear: filter = {}; break;
     }
     list();

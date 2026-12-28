@@ -25,6 +25,7 @@ enum class MySort { Played, Name, Console };
 std::string my_sort_text(MySort);  // "Last played"
 struct MyFilter {
     std::string console = {};  // its name; empty: all of them
+    bool favourites = false;   // MyGames doesn't know them: see `wanted` there
     bool notInRomm = false;    // only those that RomM doesn't have
     bool any() const { return *this != MyFilter(); }
     bool operator==(const MyFilter&) const = default;

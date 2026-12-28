@@ -40,7 +40,7 @@ public:
     Action leave() override;
 
 private:
-    enum class What { Sort, Here, Fits, Genre, Players, Region, Favourites, Clear };
+    enum class What { Sort, Here, Fits, Favourites, Genre, Players, Region, OnServer, Clear };  // OnServer: the favourites there
     Values values(Pick) const;
     void list();
 

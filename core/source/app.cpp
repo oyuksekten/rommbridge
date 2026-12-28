@@ -1600,6 +1600,8 @@ private:
     // Whether what the copy has of a game is the newest.
     bool as_on_server(int game) const { return (copy_.sure && !copy_.old.contains(game)) || copy_.fresh.contains(game); }
 
+    void choose_locally() { local_.choose(filter_.here, filter_.fits, filter_.favourites ? std::optional(favouriteIds_) : std::nullopt); }
+
     // An order of the server, or the saved one.
     void take_order(RomOrder order, std::vector<Game> more = {}) {
         looks_.stuck = false;
@@ -1698,7 +1700,7 @@ private:
     bool cannot_filter() const { return filter_.local() && !copy_waits(); }
     // Why the list is empty.
     std::string filter_message() const {
-        if (cannot_filter()) return "This server gives no list of all games, so they can't be filtered by what is on this PSP or fits.";
+        if (cannot_filter()) return "This server gives no list of all games, so they can't be filtered by favourites, what is on this PSP or what fits.";
         switch (walking()) {
             case Walking::No:
                 if (filter_.fits && !looks_.spaceRead) return "The free space can't be read now.";
@@ -4135,7 +4137,7 @@ private:
         if (!asList_.value) listOpened_ = milliseconds();
         filter_ = std::move(filter);
         local_.open(std::max(platform_.id, 0));
-        local_.choose(filter_.here, filter_.fits);
+        choose_locally();
         filterLog_.open(filter_.count(), milliseconds());
         looks_.spaceAgain = looks_.again = 0;
         spaceWanted_ = spaceWanted_ || filter_.fits;  // before the games are looked at
@@ -6698,7 +6700,7 @@ private:
             return turn == turns.end() ? 0 : turn->second;
         };
         if (favourites_open()) return myGames_.order(mySort_.value, my_filter(), search_, turn_of, &moreFavourites_, only_favourites());
-        return myGames_.order(mySort_.value, my_filter(), search_, turn_of, &ownGames_);
+        return myGames_.order(mySort_.value, my_filter(), search_, turn_of, &ownGames_, myFilter_.favourites ? only_favourites() : nullptr);
     }
     // Of the one of these lists that is open.
     const MyFilter& my_filter() const { return favourites_open() ? favouriteFilter_ : myFilter_; }
@@ -6756,7 +6758,7 @@ private:
     void open_my_filter() {
         const bool favourites = favourites_open();
         own_.push_back(std::make_unique<MyFilterPage>(
-            platform_.name, MyView{mySort_.value, my_filter()},
+            platform_.name, !favourites, MyView{mySort_.value, my_filter()},
             favourites ? myGames_.consoles(&moreFavourites_, only_favourites()) : myGames_.consoles(&ownGames_),
             [this](const MyFilterPage::Values& all) {
                 own_.push_back(std::make_unique<PickPage>(all.title, all.names, all.chosen, [this, all](size_t place) {
@@ -7047,6 +7049,10 @@ private:
         const bool row = ids.empty() != favouriteIds_.empty();
         favouriteIds_ = std::move(ids);
         if (row) show_own_tiles(continue_);
+        if (!my_games() && filter_.favourites) {
+            choose_locally();
+            show_matching();
+        }
         list_my_games();
     }
 

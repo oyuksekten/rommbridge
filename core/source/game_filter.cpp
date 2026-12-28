@@ -35,10 +35,11 @@ std::string filter_text(const GameFilter& filter) {
     };
     if (filter.here != GameFilter::Here::Any) add(filter.here == GameFilter::Here::Yes ? "On this PSP" : "Not on this PSP");
     if (filter.fits) add("Fits");
+    if (filter.favourites) add("Favourites");
     add(filter.server.genre);
     if (!filter.server.players.empty()) add(filter.server.players + (filter.server.players == "1" ? " player" : " players"));
     add(filter.server.region);
-    if (filter.server.favourites) add("Favourites");
+    if (filter.server.favourites) add("Favourites in RomM");
     return text;
 }
 
@@ -50,9 +51,11 @@ void LocalFilter::open(int console) {
     console_ = console;
 }
 
-void LocalFilter::choose(GameFilter::Here here, bool fits) {
+void LocalFilter::choose(GameFilter::Here here, bool fits, std::optional<std::vector<int>> favourites) {
     here_ = here;
     fits_ = fits;
+    favourites_ = std::move(favourites);
+    looked_.reset();
 }
 
 const LocalFilter::Fact* LocalFilter::fact(int id) const {
@@ -60,6 +63,7 @@ const LocalFilter::Fact* LocalFilter::fact(int id) const {
     return found == facts_.end() || found->id != id ? nullptr : &*found;
 }
 bool LocalFilter::knows(int id) const {
+    if (favourites_ && (!looks() || !std::ranges::binary_search(*favourites_, id))) return true;
     const Fact* const known = fact(id);
     return known && !known->again;
 }
@@ -143,8 +147,11 @@ std::vector<Rom> LocalFilter::games_here() {
 }
 
 bool LocalFilter::matches(int id) const {
+    if (favourites_ && !std::ranges::binary_search(*favourites_, id)) return false;
     const Fact* const known = fact(id);
-    if (!known || known->out) return false;
+    if (known && known->out) return false;
+    if (favourites_ && !looks()) return true;
+    if (!known) return false;
     if (here_ != GameFilter::Here::Any && known->here != (here_ == GameFilter::Here::Yes)) return false;
     if (!fits_) return true;
     if (const auto queued = queued_.find(id); queued != queued_.end()) return queued->second;

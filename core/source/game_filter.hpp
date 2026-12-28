@@ -1,5 +1,5 @@
 // Which games of a console's list a PSP shows. RomM looks after what it knows itself, see RomFilter. What only this PSP knows, whether a
-// game is here and whether it fits, is found out game by game.
+// game is here and whether it fits, is found out game by game. Which ones are the player's favourites it knows without a look.
 #pragma once
 #ifdef RB_PSP
 #include "rb/romm.hpp"
@@ -18,12 +18,13 @@ struct GameFilter {
     enum class Here { Any, Yes, No };
     Here here = Here::Any;
     bool fits = false;
+    bool favourites = false;  // of the player on this PSP; RomM's own are in server
     RomFilter server = {};
 
-    bool local() const { return here != Here::Any || fits; }
+    bool local() const { return here != Here::Any || fits || favourites; }
     bool any() const { return local() || server.any(); }
     int count() const {
-        return (here != Here::Any) + fits + !server.genre.empty() + !server.players.empty() + !server.region.empty() + server.favourites;
+        return (here != Here::Any) + fits + favourites + !server.genre.empty() + !server.players.empty() + !server.region.empty() + server.favourites;
     }
     bool operator==(const GameFilter&) const = default;
 };
@@ -47,8 +48,9 @@ public:
     // Forgets everything, unless it is about this console already. 0: about none.
     void open(int console);
     int console() const { return console_; }
-    void choose(GameFilter::Here here, bool fits);
-    bool on() const { return here_ != GameFilter::Here::Any || fits_; }
+    // favourites: only these games, sorted by their ids.
+    void choose(GameFilter::Here here, bool fits, std::optional<std::vector<int>> favourites = {});
+    bool on() const { return here_ != GameFilter::Here::Any || fits_ || favourites_; }
     // The games that it chooses from. An order can come again and again.
     void list(RomOrder all) {
         all_ = std::move(all);
@@ -95,6 +97,7 @@ private:
     };
     const Fact* fact(int id) const;
     Fact* fact(int id) { return const_cast<Fact*>(std::as_const(*this).fact(id)); }
+    bool looks() const { return here_ != GameFilter::Here::Any || fits_; }  // whether the drive has a say
     bool knows(int id) const;
     bool matches(int id) const;
     void add(std::vector<Fact>);
@@ -102,6 +105,7 @@ private:
     int console_ = 0;
     GameFilter::Here here_ = GameFilter::Here::Any;
     bool fits_ = false;
+    std::optional<std::vector<int>> favourites_;
     std::optional<uint64_t> room_;
     std::map<int, bool> queued_;
     RomOrder all_;

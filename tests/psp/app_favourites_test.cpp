@@ -339,4 +339,48 @@ TEST(sort_search_and_filter_of_the_list) {
     CHECK(psp.open("My games").names() == Strings({"My disc"}) && psp.view().detail == "1 game");
 }
 
+TEST(the_filter_of_my_games) {
+    Fav psp;
+    psp.put("ms0:/ISO/Mine.iso", a_named_disc("My disc"));
+    psp.put("ms0:/ISO/Alpha.iso", an_iso("", 40'000));
+    psp.put("ms0:/ISO/Beta.iso", an_iso("", 40'000));
+    psp.begin();
+    psp.mark("PSP", "Alpha").mark("PSP", "Gamma").mark("My games", "My disc");
+    psp.open("My games");
+    CHECK(psp.names() == Strings({"Alpha", "Beta", "My disc"}));
+    psp.press(Key::Sort).go_to("Favourites").press({Key::Ok, Key::Back});
+    CHECK(psp.names() == Strings({"Alpha", "My disc"}) && psp.view().detail == "Favourites: 2 games");
+    // One that is taken away leaves the list.
+    psp.to_page("Alpha").change();
+    CHECK(psp.press(Key::Back).view().title == "My games" && psp.names() == Strings({"My disc"}));
+    psp.press(Key::Sort).go_to("Clear filters").press({Key::Ok, Key::Back});
+    CHECK(psp.names().size() == 3);
+}
+
+TEST(the_filter_of_a_library) {
+    Fav psp;
+    psp.put("ms0:/ISO/Alpha.iso", an_iso("", 40'000));
+    psp.begin();
+    psp.mark("PSP", "Alpha").mark("PSP", "Gamma").home();
+    psp.open_platform("PSP");
+    psp.press(Key::Sort).go_to("Favourites").press({Key::Ok, Key::Back});
+    psp.settle();
+    CHECK(psp.names() == Strings({"Alpha", "Gamma"}) && psp.view().detail == "Favourites: 2 games" && psp.view().bar.empty());
+    // The server hasn't been asked for its own ones.
+    CHECK(psp.site.count("favorite") == 0);
+    psp.to_page("Gamma").change();
+    psp.press(Key::Back);
+    CHECK(psp.names() == Strings({"Alpha"}));
+    psp.to_page("Alpha").change();
+    psp.press(Key::Back);
+    CHECK(psp.names().empty() && has(psp.view().message, "No game matches the filters"));
+    psp.press(Key::Ok);
+    psp.to_page("Alpha").change();
+    psp.press(Key::Back);
+    psp.to_page("Beta").change();
+    psp.press(Key::Back).press(Key::Sort).go_to("Favourites").press(Key::Ok).go_to("On this PSP").press({Key::Ok, Key::Ok, Key::Back});
+    psp.settle();
+    CHECK(psp.names() == Strings({"Beta"}) && psp.view().detail == "Not on this PSP, Favourites: 1 game");
+}
+
 TEST_MAIN
