@@ -22,6 +22,14 @@ struct Platform {
     int romCount;
     std::string folder = {};  // its name in the library, which can differ from slug. Can be empty
 };
+// A BIOS file, as RomM keeps them for each platform.
+struct Firmware {
+    int id = 0, platform = 0;
+    std::string name = {};
+    uint64_t size = 0;
+    std::string sha1 = {}, md5 = {};  // as in RomFile
+    bool missing = false;
+};
 // Never use a name or folder from the server as a path on the disk before cleaning them: both can hold "/" and "..".
 struct RomFile {
     int id;
@@ -153,6 +161,11 @@ public:
     Api icon(const Platform&, std::string& png);
     // The first bytes of a file, all of a smaller one. For the PARAM.SFO of an EBOOT.PBP. Ends as Offline once stop is set.
     Api start_of(const Rom&, const RomFile&, size_t bytes, std::string& data, const std::atomic<bool>* stop = nullptr);
+    // The BIOS files of all platforms. SignedOut also when the player didn't allow them at pairing.
+    Api firmware(std::vector<Firmware>&);
+    // A whole one, checked by its size and its hash. BadReply also for one over mostFirmware bytes.
+    static constexpr uint64_t mostFirmware = 16u << 20;
+    Api firmware_file(const Firmware&, std::string& data, const std::atomic<bool>* stop = nullptr);
     // Revokes the token on the server and forgets it here. Ok also when the server had revoked it before.
     // Anything else means the server could not be told. The token is gone after the first call, so a second one doesn't
     // ask again and returns the same. Call delete_account next, in every case.

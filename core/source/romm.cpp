@@ -2,8 +2,10 @@
 
 #include "ico.hpp"
 #include "lock.hpp"
+#include "md5.hpp"
 #include "rb/console.hpp"
 #include "rb/name.hpp"
+#include "rb/sha1.hpp"
 #include "rb/url.hpp"
 #include "text.hpp"
 
@@ -723,6 +725,59 @@ Api Romm::start_of(const Rom& rom, const RomFile& file, size_t bytes, std::strin
             case FetchEnd::ServerBusy: return Api::Busy;
             default: return Api::BadReply;
         }
+    });
+}
+
+Api Romm::firmware(std::vector<Firmware>& result) {
+    result.clear();
+    return guarded(Api::BadReply, [&] {
+        Reply reply;
+        const Api api = send({"GET", account_.origin + "/api/firmware", "", account_.token}, reply);
+        if (api != Api::Ok) return api;
+        std::vector<Firmware> read;
+        const auto one = [](json_object* from, Firmware& file) {
+            file.sha1 = hash(from, "sha1_hash", 40);
+            file.md5 = hash(from, "md5_hash", 32);
+            return number(from, "id", 1, file.id) && number(from, "platform_id", 1, file.platform) && text(from, "file_name", file.name) &&
+                   number(from, "file_size_bytes", 0, INT64_MAX, file.size) && boolean(from, "missing_from_fs", file.missing);
+        };
+        if (!items(parse(reply.body).get(), read, one)) return Api::BadReply;
+        result = std::move(read);
+        return Api::Ok;
+    });
+}
+
+Api Romm::firmware_file(const Firmware& file, std::string& data, const std::atomic<bool>* stop) {
+    data.clear();
+    return guarded(Api::BadReply, [&] {
+        if (account_.origin.empty() || file.size == 0 || file.size > mostFirmware) return Api::BadReply;
+        const std::string url = account_.origin + "/api/firmware/" + std::to_string(file.id) + "/content/" + percent_encode(file.name);
+        std::string whole;
+        whole.reserve(static_cast<size_t>(file.size));
+        const FetchEnd end = http_.fetch({.url = url, .bearer = account_.token, .expectedSize = file.size, .stop = stop},
+                                         [&](const char* part, size_t size) {
+            if (size > file.size - whole.size()) return false;
+            whole.append(part, size);
+            return true;
+        });
+        switch (end) {
+            case FetchEnd::Complete: break;
+            case FetchEnd::Offline:
+            case FetchEnd::Stopped: return Api::Offline;
+            case FetchEnd::BadCertificate: return Api::BadCertificate;
+            case FetchEnd::Unauthorized: return Api::SignedOut;
+            case FetchEnd::ServerBusy: return Api::Busy;
+            default: return Api::BadReply;
+        }
+        const auto matches = [&](auto hash, const std::string& wanted) {
+            hash.add(whole.data(), whole.size());
+            const auto digest = hash.done();
+            return hex(digest.data(), digest.size()) == wanted;
+        };
+        const bool good = whole.size() == file.size && (!file.sha1.empty() ? matches(Sha1(), file.sha1) : file.md5.empty() || matches(Md5(), file.md5));
+        if (!good) return Api::BadReply;
+        data = std::move(whole);
+        return Api::Ok;
     });
 }
 

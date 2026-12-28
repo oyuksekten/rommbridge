@@ -369,7 +369,7 @@ TEST(disconnect_just_before_the_app_closes) {
     ps3.site.nets.clear();
     ps3.app->key(Key::Ok);  // asks for the consoles again
     Held held(ps3);
-    for (const Key key : {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok}) ps3.app->key(key);
+    for (const Key key : {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok}) ps3.app->key(key);
     CHECK(has(ps3.view().message, "Disconnecting"));
     ps3.app->stop();
     held.release();
@@ -603,13 +603,13 @@ TEST(settings_page) {
     ps3.files.space = 120 * GB;
     ps3.start().open_settings();
     const View view = ps3.view();
-    CHECK(view.title == "Settings" && view.rows.size() == 6 && view.bar == "120 GB free");
+    CHECK(view.title == "Settings" && view.rows.size() == 7 && view.bar == "120 GB free");
     CHECK(view.rows.at(0).text == "RomM server" && view.rows.at(0).detail == "romm.example.com");
     CHECK(view.rows.at(1).text == "Version" && view.rows.at(1).detail == "0.1");
     CHECK(view.rows.at(2).text == "Show all consoles" && view.rows.at(2).detail == "Off");
     CHECK(view.rows.at(3).text == "Delete zips after unpacking" && view.rows.at(3).detail == "On");
-    CHECK(view.rows.at(4).text == "Save a problem report");
-    CHECK(view.rows.at(5).text == "Disconnect from RomM");
+    CHECK(view.rows.at(4).text == "Emulators and BIOS files" && view.rows.at(5).text == "Save a problem report");
+    CHECK(view.rows.at(6).text == "Disconnect from RomM");
     ps3.go_to("Version");
     const View before = ps3.view();
     CHECK(label(before, Key::Ok).empty() && ps3.press(Key::Ok).view() == before);
@@ -838,6 +838,47 @@ TEST(a_problem_report_without_the_server) {
     ps3.files.space = 0;
     ps3.press(Key::Ok);
     CHECK(has(ps3.view().message, "couldn't save the report"));
+}
+
+TEST(emulators_and_bios_files) {
+    const std::string retro = "/dev_hdd0/game/SSNE10001/USRDIR", bios = origin + "/api/firmware/7/content/BS-X.bin";
+    const auto list = [](const std::string& hash) {
+        return R"([{"id":7,"platform_id":1,"file_name":"BS-X.bin","file_size_bytes":7,"sha1_hash":")" + hash + R"(","md5_hash":"","missing_from_fs":false}])";
+    };
+    Ps3 ps3;
+    ps3.site.replies["/api/firmware"] = {200, list("")};
+    ps3.downloads.served[bios] = {"content", "v1"};
+    ps3.files.write_atomic(retro + "/cores/snes9x_libretro_psl1ght.SELF", "x");
+    ps3.files.write_atomic(retro + "/cores/snes9x2010_libretro_psl1ght.SELF", "x");
+    ps3.start().open_settings().go_to("Emulators and BIOS files").press(Key::Ok);
+    CHECK(ps3.view().title == "Emulators and BIOS files" && ps3.view().message.empty());
+    ps3.go_to("Super Nintendo");
+    CHECK(has(all_text(ps3.view()), "2 emulators") && has(all_text(ps3.view()), "1 more BIOS file on RomM"));
+    ps3.press(Key::Ok).go_to("RetroArch: Snes9x 2010").press(Key::Ok).go_to("BS-X.bin");
+    CHECK(label(ps3.view(), Key::Ok) == "Download" && has(all_text(ps3.view()), "Not needed for all games"));
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().message == "The BIOS file is on this PS3 now." && ps3.files.files.at(retro + "/system/BS-X.bin").data == "content");
+    CHECK(has(all_text(ps3.view()), "On this PS3") && label(ps3.view(), Key::Ok).empty());
+    ps3.press(Key::Back);
+    CHECK(has(all_text(ps3.view()), "RetroArch: Snes9x 2010") && !has(all_text(ps3.view()), "on RomM"));
+    // The choice stays, and the console's tile names it.
+    ps3.press({Key::Back, Key::Back, Key::Up, Key::Up});
+    ps3.start();
+    CHECK(std::ranges::any_of(ps3.view().tiles, [](const rb::Tile& tile) { return tile.program == "RetroArch: Snes9x 2010"; }));
+
+    // A file that isn't what RomM says is never saved.
+    Ps3 other;
+    other.site.replies["/api/firmware"] = {200, list(std::string(40, 'a'))};
+    other.downloads.served[bios] = {"content", "v1"};
+    other.files.write_atomic(retro + "/cores/snes9x_libretro_psl1ght.SELF", "x");
+    other.start().open_settings().go_to("Emulators and BIOS files").press(Key::Ok).go_to("Super Nintendo").press(Key::Ok).go_to("BS-X.bin").press(Key::Ok);
+    CHECK(has(other.view().message, "didn't arrive as RomM describes it") && !other.files.files.contains(retro + "/system/BS-X.bin"));
+
+    // Without the permission the emulators are still shown.
+    Ps3 refused;
+    refused.site.replies["/api/firmware"] = {403, "{}"};
+    refused.start().open_settings().go_to("Emulators and BIOS files").press(Key::Ok);
+    CHECK(has(refused.view().message, "may not read your BIOS files") && has(all_text(refused.view()), "No emulator found"));
 }
 
 TEST(games_found_by_their_own_id) {
@@ -2256,13 +2297,13 @@ int badge(const View& view) { return view.menu.at(1).badge; }
 TEST(a_summary_never_comes_under_a_question) {
     Ps3 ps3;
     ask_for_a_summary(ps3);
-    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok});
+    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok});
     CHECK(ps3.settle().view().title == "Disconnect from RomM?");
     CHECK(ps3.press(Key::Ok).view().title == "Settings");  // stay connected
     CHECK(is_summary(ps3.press({Key::Left, Key::Up, Key::Up, Key::Right}).view()));
 
     ask_for_a_summary(ps3);
-    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok});
+    keys_only(ps3, {Key::Left, Key::Down, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok});
     ps3.settle().press({Key::Down, Key::Ok});
     CHECK(ps3.view().title == "Your RomM server" && ps3.view().message == "Disconnected");
     CHECK(ps3.press(Key::Ok).view().keyboard.has_value());
@@ -3322,7 +3363,7 @@ TEST(what_a_retry_asks_waits_for_its_page) {
         Ps3 ps3;  // disconnected before the server has answered
         retry(ps3);
         Held held(ps3);
-        keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
+        keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
         held.release();
         CHECK(ps3.settle().view().title == "Your RomM server");
         CHECK(ps3.press(Key::Downloads).view().title == "Downloads");
@@ -5189,7 +5230,7 @@ TEST(start_in_settings_loads_an_empty_home_too) {
 
 TEST(a_kept_request_ends_with_the_pairing) {
     const auto disconnect = [](Ps3& ps3) {
-        keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
+        keys_only(ps3, {Key::Left, Key::Down, Key::Right, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Ok, Key::Down, Key::Ok});
         CHECK(ps3.view().title == "Your RomM server");
     };
     const auto refused = [](Ps3& ps3) {

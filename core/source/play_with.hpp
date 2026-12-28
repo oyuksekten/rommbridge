@@ -1,9 +1,12 @@
-// Which program starts a retro game on a PSP: what the player has set for each console, with its file, the page that Play asks with,
+// Which program starts a retro game: what the player has set for each console, with its file, the page that Play asks with,
 // and those in Settings. All but the file's reading and writing needs App's lock.
 #pragma once
-#ifdef RB_PSP
 #include "own_page.hpp"
+#ifdef RB_PSP
 #include "play.hpp"
+#else
+#include "emulators.hpp"
+#endif
 
 #include <map>
 #include <optional>
@@ -50,6 +53,7 @@ private:
     std::function<void(const Program&, bool)> use_;
 };
 
+#ifdef RB_PSP
 // A console in Settings > "Play with".
 struct PlayConsole {
     std::string slug, name;
@@ -88,6 +92,6 @@ private:
     std::vector<std::string> ids_;  // one for each row
     std::function<void(const std::string&)> pick_;
 };
+#endif
 
 }  // namespace rb
-#endif

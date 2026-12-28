@@ -7,6 +7,7 @@
 #include "covers_page.hpp"
 #include "deleting.hpp"
 #include "disc_ids.hpp"
+#include "emulators_page.hpp"
 #include "filter_log.hpp"
 #include "filter_page.hpp"
 #include "folder_page.hpp"
@@ -401,6 +402,10 @@ public:
         }
 #else
         later([this] { load_speeds(); });
+        later([this] {
+            load_play_choices();
+            learn_emulators();
+        });
 #endif
         if (stored) {
             set_account(*stored);
@@ -507,8 +512,8 @@ public:
                     write_notes(*half);
                 }
                 write_records();
-                save_play_choices();
 #endif
+                save_play_choices();
                 delete_old_covers();  // the last, because it can take all of the time
             }
             return false;
@@ -3347,6 +3352,9 @@ private:
                                  {"Version", appVersion},
                                  {showAllText, showAll ? "On" : "Off"}};
         if (canKeepZips) rows.push_back({deleteZipsText, keepZips ? "Off" : "On"});
+#ifndef RB_PSP
+        rows.push_back({emulatorsText});
+#endif
         rows.push_back({reportText});
         rows.push_back({disconnectText});
         return rows;
@@ -3425,6 +3433,7 @@ private:
         if (key == Key::Ok && on_setting(deleteZipsText)) return change(keepZips_, !keepZips_.value, &Work::keep_zips);
 #ifndef RB_PSP
         if (key == Key::Ok && on_setting(serverText)) return open_server();
+        if (key == Key::Ok && on_setting(emulatorsText)) return open_emulators();
         if (key == Key::Ok && on_setting(reportText)) return save_report();
 #endif
         // Another server on a PSP too: there the first line says which one it is.
@@ -3436,7 +3445,149 @@ private:
             {{"Stay connected", nullptr}, {"Disconnect", [this] { disconnect(); }}});
     }
 
+    // ---- The programs that the player has set, see play_with.hpp
+
+    // These two lock, and are for the Jobs thread.
+    void load_play_choices() {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (playChoices_.known()) return;
+        }
+        const std::optional<std::string> file = read_play_choices(files_);
+        const std::lock_guard<Lock> guard(lock_);
+        if (file) playChoices_.take(*file);
+    }
+    // After a failure it is tried again with the next change, and when the app closes. Doesn't throw.
+    void save_play_choices() {
+        std::optional<std::string> text;
+        try {
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                if (!playChoices_.changed()) return;
+            }
+            load_play_choices();
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                text = playChoices_.to_write();
+            }
+            if (!text || write_play_choices(files_, *text)) return;
+        } catch (const std::exception&) {
+            if (!text) return;
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        playChoices_.not_written();
+    }
+    void set_program(const std::string& slug, const std::string& id) {
+        later([this] { save_play_choices(); });  // does nothing when the next line throws
+        playChoices_.choose(slug, id);
+    }
 #ifndef RB_PSP
+    // ---- The emulators, see emulators_page.hpp
+
+    // Takes the lock.
+    void learn_emulators() {
+        Emulators found = load_emulators(files_);
+        const std::lock_guard<Lock> guard(lock_);
+        emulators_ = std::move(found);
+    }
+    // Needs lock_ held.
+    std::string program_of(const std::string& slug) const {
+        const std::string set = program_name(emulators_.all, playChoices_.of(slug));
+        return set.empty() ? std::string(played_with(slug)) : set;
+    }
+    void open_emulators() {
+        later([this, visit = ownVisit_] { look_for_emulators(visit); });
+        own_.push_back(std::make_unique<EmulatorsPage>([this](const EmulatorConsole& console) {
+            own_.push_back(std::make_unique<EmulatorPage>(console, [this, slug = console.slug](const std::string& id) {
+                set_program(slug, id);
+                if (EmulatorPage* const page = own_page<EmulatorPage>()) {
+                    page->set(id);
+                    tell_emulators(*page);
+                }
+            }, [this](const std::vector<BiosFile>& files) { fetch_bios(files); }));
+        }));
+        page(Screen::Settings).message.clear();
+    }
+    void tell_emulators(const EmulatorPage& page) {
+        if (EmulatorsPage* const list = own_page<EmulatorsPage>()) list->change(page.console());
+    }
+    // For the Jobs thread. visit: ownVisit_ when the page was opened.
+    void look_for_emulators(int visit) {
+        load_play_choices();
+        learn_emulators();
+        const Account account = account_now();
+        std::vector<Emulator> all;
+        std::string problem;
+        std::vector<EmulatorConsole> consoles;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            all = emulators_.all;
+            problem = emulators_.problem;
+            for (const Console& console : consoles_)
+                if (needs_program(console.platform.slug) && !std::ranges::contains(consoles, console.platform.slug, &EmulatorConsole::slug))
+                    consoles.push_back({.platform = console.platform.id, .slug = console.platform.slug, .name = console.platform.name,
+                                        .set = playChoices_.of(console.platform.slug)});
+        }
+        std::vector<Firmware> server;
+        const Api api = Romm(*jobsHttp_, account).firmware(server);
+        if (api == Api::SignedOut) problem = "This " RB_DEVICE " may not read your BIOS files. To allow it, disconnect and pair again.";
+        else if (api != Api::Ok) problem = "RomM's BIOS files couldn't be loaded. " + problem_text(api, account.origin);
+        for (EmulatorConsole& console : consoles) {
+            if (stop_) return;
+            console.programs = installed_for(files_, all, console.slug);
+            if (!console.set.empty() && !std::ranges::contains(console.programs, console.set, &Program::id)) {
+                console.gone = program_name(all, console.set);
+                if (console.gone.empty()) console.gone = "The chosen emulator";
+            }
+            console.bios = bios_files(bios_for(files_, console.programs), server, console.platform);
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        EmulatorsPage* const shown = own_page<EmulatorsPage>();
+        if (shown && visit == ownVisit_) shown->fill(std::move(consoles), std::move(problem));
+    }
+    void fetch_bios(const std::vector<BiosFile>& files) {
+        EmulatorPage* const shown = own_page<EmulatorPage>();
+        if (!shown || files.empty()) return;
+        later([this, visit = ownVisit_, files] {
+            size_t saved = 0;
+            std::string problem;
+            for (const BiosFile& file : files) {
+                {
+                    const std::lock_guard<Lock> guard(lock_);
+                    EmulatorPage* const page = own_page<EmulatorPage>();
+                    if (stop_ || !page || visit != ownVisit_) return;  // the player has left it
+                    page->fetching(file.wanted.name);
+                }
+                std::string data;
+                const Account account = account_now();
+                const Api api = Romm(*jobsHttp_, account).firmware_file(*file.server, data, &stop_);
+                if (api == Api::BadReply) {
+                    problem = file.wanted.name + " didn't arrive as RomM describes it. Scan it in RomM again.";
+                    continue;
+                }
+                if (api != Api::Ok) {
+                    problem = problem_text(api, account.origin);
+                    break;
+                }
+                if (!save_bios(files_, file.wanted.path, data)) {
+                    problem = file.wanted.name + " couldn't be saved.";
+                    continue;
+                }
+                ++saved;
+                const std::lock_guard<Lock> guard(lock_);
+                if (EmulatorPage* const page = own_page<EmulatorPage>(); page && visit == ownVisit_) {
+                    page->arrived(file.wanted.path);
+                    tell_emulators(*page);
+                }
+            }
+            const std::lock_guard<Lock> guard(lock_);
+            EmulatorPage* const page = own_page<EmulatorPage>();
+            if (!page || visit != ownVisit_) return;
+            page->done(!problem.empty() ? problem : saved == 1 ? "The BIOS file is on this " RB_DEVICE " now." : "The BIOS files are on this " RB_DEVICE " now.");
+        });
+        shown->fetching(files[0].wanted.name);
+    }
+
     // ---- The player's server has another address. Only on a PS3: on a PSP the saved lists and covers have the address in their
     // folder's name.
 
@@ -4027,7 +4178,7 @@ private:
                                   .iconReady = here,
                                   .usable = console.why.empty()});
 #ifndef RB_PSP
-            if (console.why.empty()) view.tiles.back().program = played_with(console.platform.slug);
+            if (console.why.empty()) view.tiles.back().program = program_of(console.platform.slug);
 #endif
         }
         if (!sideMenu) return;  // the free space is there
@@ -5836,42 +5987,6 @@ private:
         });
     }
 
-    // ---- The programs that the player has set, see play_with.hpp
-
-    // These two lock, and are for the Jobs thread.
-    void load_play_choices() {
-        {
-            const std::lock_guard<Lock> guard(lock_);
-            if (playChoices_.known()) return;
-        }
-        const std::optional<std::string> file = read_play_choices(files_);
-        const std::lock_guard<Lock> guard(lock_);
-        if (file) playChoices_.take(*file);
-    }
-    // After a failure it is tried again with the next change, and when the app closes. Doesn't throw.
-    void save_play_choices() {
-        std::optional<std::string> text;
-        try {
-            {
-                const std::lock_guard<Lock> guard(lock_);
-                if (!playChoices_.changed()) return;
-            }
-            load_play_choices();
-            {
-                const std::lock_guard<Lock> guard(lock_);
-                text = playChoices_.to_write();
-            }
-            if (!text || write_play_choices(files_, *text)) return;
-        } catch (const std::exception&) {
-            if (!text) return;
-        }
-        const std::lock_guard<Lock> guard(lock_);
-        playChoices_.not_written();
-    }
-    void set_program(const std::string& slug, const std::string& id) {
-        later([this] { save_play_choices(); });  // does nothing when the next line throws
-        playChoices_.choose(slug, id);
-    }
     // Those on Home that need a program, and those with a setting.
     std::vector<PlayConsole> consoles_to_play() const {
         std::vector<PlayConsole> consoles;
@@ -6808,6 +6923,7 @@ private:
                 return keys;
             case Screen::Settings:
                 if (on_setting(serverText) || on_setting(showAllText) || on_setting(deleteZipsText)) add(Key::Ok, "Change");
+                if (on_setting(emulatorsText)) add(Key::Ok, "Open");
                 if (on_setting(reportText)) add(Key::Ok, "Save");
                 if (on_setting(disconnectText)) add(Key::Ok, "Choose");
                 add(Key::Back, "Menu");
@@ -6884,6 +7000,7 @@ private:
     static constexpr char disconnectText[] = "Disconnect from RomM";
     static constexpr char serverText[] = "RomM server";
     static constexpr char reportName[] = "RomMBridge-report.txt";
+    static constexpr char emulatorsText[] = "Emulators and BIOS files";  // only on a PS3
     static constexpr char reportText[] = "Save a problem report";  // only on a PS3
     // These are only on a PSP.
     static constexpr char networkText[] = "Wi-Fi connection";
@@ -7057,8 +7174,10 @@ private:
     bool didSomething_ = false;                  // the queue, since the start
     Remembered<bool> stayOn_{.path = std::string(data_folder()) + "/when-done.txt",
                              .lines = {{false, "sleep\n"}, {true, "stay on\n"}}};
-#ifdef RB_PSP
     PlayChoices playChoices_;    // which program starts the games of a console
+#ifndef RB_PSP
+    Emulators emulators_;        // the list
+#else
     CoreInfos coreInfos_;        // only for the Jobs thread
     Folders chosenFolders_;      // what folders_ is or will be
     bool foldersKnown_ = false;  // the player has seen the page about them, or can have

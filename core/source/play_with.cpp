@@ -1,6 +1,5 @@
 #include "play_with.hpp"
 
-#ifdef RB_PSP
 #include "app_text.hpp"
 #include "place_names.hpp"
 #include "text.hpp"
@@ -12,9 +11,12 @@ namespace {
 
 constexpr size_t largestFileOfChoices = 16 << 10;
 constexpr std::string_view firstLine = "play with 1";
-constexpr char askEachTime[] = "Ask each time", canTurnOff[] = "Can turn the PSP off";
+constexpr char canTurnOff[] = "Can turn the PSP off";
+#ifdef RB_PSP
+constexpr char askEachTime[] = "Ask each time";
+#endif
 
-std::string path_of_file() { return data_folder() + "/play-with.txt"; }
+std::string path_of_file() { return std::string(data_folder()) + "/play-with.txt"; }
 
 Row row_of(const Program& program) { return {.text = program.name, .detail = program.risky ? canTurnOff : ""}; }
 
@@ -94,6 +96,7 @@ OwnPage::Action PlayWithPage::press(Key key) {
     return [use = use_, program = programs_[page_.cursor], always = key == Key::Select] { use(program, always); };
 }
 
+#ifdef RB_PSP
 // ---- Settings
 
 PlaySettingsPage::PlaySettingsPage(std::string_view drive, std::function<void(const PlayConsole&)> choose) : choose_(std::move(choose)) {
@@ -159,6 +162,6 @@ OwnPage::Action PickProgramPage::press(Key key) {
     if (key != Key::Ok || page_.cursor >= ids_.size()) return {};
     return [pick = pick_, id = ids_[page_.cursor]] { pick(id); };
 }
+#endif
 
 }  // namespace rb
-#endif
