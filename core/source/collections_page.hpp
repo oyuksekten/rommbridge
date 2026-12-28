@@ -1,6 +1,5 @@
-// Home > "Collections" on a PS3: the player's collections on RomM. One of them opens as a list of games.
+// Home > "Collections": the player's collections on RomM. One of them opens as a list of games.
 #pragma once
-#ifndef RB_PSP
 #include "own_page.hpp"
 #include "rb/romm.hpp"
 
@@ -19,11 +18,16 @@ public:
 
     Keys keys() const override { return row() ? Keys{{Key::Ok, "Open"}} : Keys(); }
     Action press(Key) override;
+#ifdef RB_PSP
+    void move(int by) override;
+#endif
 
 private:
     std::vector<Collection> collections_;  // one for each row
+#ifdef RB_PSP
+    bool changed_ = false;  // the cursor is on another one than a moment ago, and the player may not have seen that
+#endif
     const std::function<void(const Collection&)> open_;
 };
 
 }  // namespace rb
-#endif

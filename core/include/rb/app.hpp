@@ -30,7 +30,7 @@ enum class Tick { None, Off, On };
 // The cursor is never on a Heading or Fact. Tile: a small button, only on a game's page on a PSP, where all of them stand beside each
 // other. Left and Right go from one to the next.
 enum class RowKind { Plain, Heading, Fact, Button, Tile };
-enum class RowIcon { None, Play, Download, Delete, List, Star, Info };  // of a Button or Tile, only on a PSP
+enum class RowIcon { None, Play, Download, Delete, List, Star, Info, Stack };  // of a Button or Tile, only on a PSP
 enum class Tone { Plain, Good, Warning };  // for the colour of a row's text; of its note or `before` when it has one
 // One file of a download, such as "Main.pkg" and "7.8 GB, checking, 45%".
 struct FileLine {

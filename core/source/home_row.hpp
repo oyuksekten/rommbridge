@@ -9,7 +9,7 @@
 
 namespace rb {
 
-enum class HomeTile : uint8_t { Continue, MyGames, Favourites };  // in this order
+enum class HomeTile : uint8_t { Continue, MyGames, Favourites, Collections };  // in this order
 
 struct HomeCursor {
     int place = 0;  // of the tile, among all of Home
@@ -32,7 +32,7 @@ public:
     bool operator==(const HomeTiles&) const = default;
 
 private:
-    std::array<HomeTile, 3> tiles_ = {};  // one of each at most
+    std::array<HomeTile, 4> tiles_ = {};  // one of each at most
     size_t count_ = 0;
 };
 

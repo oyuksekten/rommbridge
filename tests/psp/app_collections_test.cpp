@@ -1,0 +1,317 @@
+// RomM's collections on Home, and their lists of games. All names are made up.
+#include "app_tools_psp.hpp"
+
+using Strings = std::vector<std::string>;
+
+namespace {
+
+struct Library : Psp {
+    explicit Library(bool any = true) {
+        packCover = [](const std::string& file, bool&) { return file; };
+        site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":9},
+            {"id":2,"slug":"snes","name":"Super Nintendo","rom_count":1},{"id":1,"slug":"ps3","name":"PlayStation 3","rom_count":2}])";
+        add("Delta", 1000, "snes", ".sfc");
+        add("Epsilon", 1000, "ps3");
+        for (Game& game : site.games) game.collections = {"3"};
+        by_name("Gamma").collections = {"4"};
+        by_name("Alpha").smartCollections = {"3"};
+        if (any) tell();
+    }
+    void tell() {
+        site.collections = R"([{"id":4,"name":"zero","rom_count":1,"rom_ids":[13],"created_at":"2026-01-01"},
+            {"id":3,"name":"Best","rom_count":4,"is_favorite":true,"created_at":"2026-01-02"}])";
+        site.smartCollections = R"([{"id":3,"name":"New ones","rom_count":1,"created_at":"2026-01-03"}])";
+    }
+    Game& by_name(const std::string& name) { return *std::ranges::find(site.games, name, &Game::name); }
+    bool has_tile() const { return std::ranges::contains(view().tiles, "Collections", &Tile::name); }
+    Library& open(const std::string& name = "") {
+        while (view().kind != Kind::Home) press(Key::Back);
+        go_to_tile("Collections").press(Key::Ok);
+        CHECK(view().title == "Collections" && view().kind == Kind::Rows);
+        if (name.empty()) return *this;
+        go_to(name).press(Key::Ok);
+        CHECK(view().title == name && view().kind == Kind::Library);
+        return *this;
+    }
+    Library& again(bool online = true) {
+        app->stop();
+        while (app->work(Worker::Jobs)) {}
+        online ? site.nets.clear() : void(site.nets[origin] = rb::Net::Offline);
+        ++clock;
+        start();
+        return *this;
+    }
+    int asked() { return site.count("/api/collections"); }
+    Strings names() const {
+        Strings all;
+        for (const Cell& cell : view().cells) all.push_back(cell.loaded ? cell.name : "?");
+        return all;
+    }
+    std::string select_key() const { return label(view(), Key::Sort); }
+    int kept(const std::string& part) const {
+        return static_cast<int>(std::ranges::count_if(files.files, [&](const auto& file) { return has(file.first, part); }));
+    }
+};
+const Strings best = {"Alpha", "Beta", "Delta", "Epsilon"};
+
+}  // namespace
+
+TEST(the_tile_and_the_page) {
+    Library psp;
+    psp.start();
+    CHECK(psp.has_tile() && psp.asked() == 2);
+    const View home = psp.view();
+    CHECK(home.tiles.at(0).name == "My games" && home.tiles.at(1).name == "Collections" && home.tiles[1].detail == "3 collections" && home.cursor == 0);
+    psp.open();
+    CHECK(psp.row_texts() == Strings({"Best", "New ones", "zero"}) && psp.view().message.empty());
+    CHECK(psp.view().rows[0].detail == "4 games" && psp.view().rows[1].detail == "Smart, 1 game" && label(psp.view(), Key::Ok) == "Open");
+    CHECK(psp.asked() == 4);  // what is known is there at once, and then the server's
+    psp.press(Key::Back);
+    CHECK(psp.view().kind == Kind::Home && psp.view().tiles.at(static_cast<size_t>(psp.view().cursor)).name == "Collections");
+}
+TEST(without_any_there_is_no_tile) {
+    Library psp(false);
+    psp.start();
+    CHECK(!psp.has_tile() && psp.asked() == 2);
+    psp.pass(200);
+    CHECK(psp.asked() == 2);
+    psp.open_settings();
+    CHECK(!has(all_text(psp.view()), "Collections"));
+}
+TEST(the_games_of_one) {
+    Library psp;
+    psp.start();
+    psp.open("Best");
+    CHECK(psp.names() == best && psp.view().detail == "4 games" && psp.view().message.empty());
+    CHECK(psp.view().cells[0].console == "PSP" && psp.view().cells[2].console == "Super Nintendo" && psp.view().cells[3].state == "Can't be downloaded");
+    CHECK(psp.view().letters == "ABDE");
+    CHECK(!has(psp.site.asked.back().url, "platform_ids"));
+    // Back at the same row, and nobody asks the server again.
+    const int asked = psp.asked();
+    psp.press(Key::Back);
+    CHECK(psp.view().title == "Collections" && psp.row_at_cursor() == "Best" && psp.asked() == asked);
+    psp.go_to("New ones").press(Key::Ok);
+    CHECK(psp.names() == Strings{"Alpha"});
+    psp.press(Key::Back);
+    CHECK(psp.row_at_cursor() == "New ones");
+    psp.press(Key::Back);
+    // The other lists are as before.
+    psp.open_library();
+    CHECK(psp.names() == Strings({"Alpha", "Beta", "Gamma"}) && psp.select_key() == "Filter");
+    psp.press(Key::Back);
+    CHECK(psp.view().kind == Kind::Home);
+}
+TEST(the_order_is_always_by_name) {
+    Library psp;
+    psp.put(data + "/sort.txt", "name-down\n");
+    psp.start();
+    psp.open("Best");
+    CHECK(psp.names() == best && !psp.view().fromZ);
+}
+TEST(a_search_in_one) {
+    Library psp;
+    psp.start();
+    psp.open("Best").press(Key::Search).type("eta");
+    CHECK(psp.names() == Strings{"Beta"} && psp.view().title == "Search: eta" && psp.select_key().empty());
+    psp.press(Key::Back);
+    CHECK(psp.names() == best && psp.view().title == "Best");
+}
+TEST(a_server_without_an_order) {
+    Library psp;
+    psp.site.idIndex = false;
+    psp.start();
+    psp.open("Best");
+    CHECK(psp.names() == best && psp.select_key().empty() && psp.view().message.empty());
+}
+
+// ---- What is kept
+
+TEST(without_a_server) {
+    Library psp;
+    psp.start();
+    psp.open("Best");
+    psp.again(false);
+    CHECK(psp.has_tile());
+    psp.open();
+    CHECK(psp.row_texts() == Strings({"Best", "New ones", "zero"}));
+    psp.go_to("Best").press(Key::Ok);
+    CHECK(psp.names() == best && has(psp.view().bar, "Saved list"));
+    // One that was never open.
+    psp.press(Key::Back).go_to("zero").press(Key::Ok);
+    CHECK(psp.view().cells.empty() && has(psp.view().message, "can't be reached") && !has(psp.view().message, "order"));
+    CHECK(label(psp.view(), Key::Ok) == "Try again");
+    // The smart one has the number of "Best".
+    psp.press(Key::Back).go_to("New ones").press(Key::Ok);
+    CHECK(psp.view().cells.empty());
+    psp.site.nets.clear();
+    psp.app->network_back();
+    psp.settle();
+    CHECK(psp.names() == Strings{"Alpha"} && psp.asked() > 4);
+}
+TEST(saved_and_changed_since) {
+    Library psp;
+    psp.start();
+    psp.open("Best");
+    psp.by_name("Alpha").name = "Alpha 2";
+    psp.by_name("Alpha 2").changed = "2026-05-05T00:00:00+00:00";
+    psp.by_name("Beta").collections = {};
+    psp.by_name("Gamma").collections = {"3"};
+    psp.again().open("Best");
+    CHECK(psp.names() == Strings({"Alpha 2", "Gamma", "Delta", "Epsilon"}));
+    psp.again(false).open("Best");
+    CHECK(psp.names() == Strings({"Alpha 2", "Gamma", "Delta", "Epsilon"}));
+}
+TEST(nothing_is_kept_without_the_setting) {
+    Library psp;
+    psp.start().press(Key::NextTab);
+    psp.at(saveLists).press(Key::Ok);
+    const int before = psp.kept("/lists/");
+    psp.press({Key::Back, Key::Back});
+    psp.open("Best");
+    CHECK(psp.names() == best && psp.kept("/lists/") == before);
+}
+// The server gives the number of a deleted collection to another one.
+TEST(another_one_with_the_same_number) {
+    Library psp;
+    psp.start();
+    psp.open("Best");
+    CHECK(psp.kept("/c3-") >= 2);
+    psp.site.collections = R"([{"id":3,"name":"Other","rom_count":1,"created_at":"2026-07-07"}])";
+    for (Game& game : psp.site.games) game.collections = {};
+    psp.by_name("Gamma").collections = {"3"};
+    psp.again();
+    CHECK(psp.view().tiles.at(1).detail == "2 collections" && psp.kept("/c3-") == 0);
+    psp.site.nets[origin] = rb::Net::Offline;
+    psp.open("Other");
+    CHECK(psp.view().cells.empty());
+}
+TEST(a_deleted_one) {
+    Library psp;
+    psp.start();
+    psp.open("zero");
+    psp.press(Key::Back);
+    // Deleted while the page is open.
+    psp.site.collections = R"([{"id":3,"name":"Best","rom_count":4,"created_at":"2026-01-02"}])";
+    psp.by_name("Gamma").collections = {};
+    CHECK(psp.row_at_cursor() == "zero");
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "zero" && psp.view().cells.empty() && psp.view().message == "This collection has no games.");
+    psp.press(Key::Back);
+    CHECK(psp.row_texts() == Strings({"Best", "New ones"}) && psp.kept("/c4-") == 0);
+}
+TEST(a_press_for_what_was_there_a_moment_ago) {
+    Library psp;
+    psp.start();
+    psp.go_to_tile("Collections");
+    psp.app->key(Key::Ok);
+    psp.app->key(Key::Down);
+    psp.app->key(Key::Down);
+    CHECK(psp.row_at_cursor() == "zero");
+    psp.site.collections = "[]";
+    psp.settle();
+    CHECK(psp.row_texts() == Strings{"New ones"});
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "Collections");
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "New ones");
+}
+TEST(the_last_one_is_deleted) {
+    Library psp;
+    psp.start();
+    psp.go_to_tile("Collections");
+    psp.site.collections = psp.site.smartCollections = "[]";
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "Collections" && psp.view().rows.empty() && psp.view().message == "You have no collections in RomM.");
+    psp.press({Key::Ok, Key::Back});
+    CHECK(psp.view().kind == Kind::Home && !psp.has_tile());
+}
+TEST(the_player_goes_on_while_the_server_is_asked) {
+    Library psp;
+    psp.start();
+    psp.open();
+    psp.go_to("Best");
+    psp.app->key(Key::Ok);
+    {
+        Held held(psp);  // the order of the games
+        psp.app->key(Key::Back);
+        psp.app->key(Key::Back);
+        psp.app->key(Key::Right);
+        psp.app->key(Key::Ok);
+        held.release();
+    }
+    psp.settle();
+    CHECK(psp.view().title == "PSP" && psp.names() == Strings({"Alpha", "Beta", "Gamma"}));
+    psp.again(false).open_library();
+    CHECK(psp.names() == Strings({"Alpha", "Beta", "Gamma"}));
+}
+
+// ---- The right to see them
+
+TEST(paired_without_the_right) {
+    Library psp;
+    psp.site.replies["/api/collections"] = {403, R"({"detail":"Forbidden"})"};
+    psp.start();
+    CHECK(psp.view().kind == Kind::Home && !psp.has_tile() && !psp.view().asks && psp.view().message.empty() && psp.asked() == 1);
+    psp.pass(200);
+    CHECK(psp.asked() == 1);
+    psp.open_library();
+    CHECK(psp.names() == Strings({"Alpha", "Beta", "Gamma"}));
+    psp.to_tab("Settings");
+    CHECK(row(psp.view(), "Collections").detail == "Pair again to see them");
+    // The player pairs again.
+    psp.go_to("Disconnect").press(Key::Ok).go_to("Disconnect").press(Key::Ok);
+    psp.site.replies.clear();
+    psp.site.polls = {"approved"};
+    psp.press(Key::Ok).type("romm.example.com");
+    psp.pass(6);
+    CHECK(psp.view().kind == Kind::Home && psp.has_tile());
+    psp.open_settings();
+    CHECK(!has(all_text(psp.view()), "Collections"));
+}
+TEST(the_right_is_taken_back) {
+    Library psp;
+    psp.start();
+    psp.open("Best");
+    psp.site.replies["/api/collections"] = {403, R"({"detail":"Forbidden"})"};
+    psp.again();
+    CHECK(!psp.has_tile() && psp.kept("/c3-") == 0);
+    psp.again(false);
+    CHECK(!psp.has_tile());
+}
+TEST(the_right_is_taken_back_while_the_page_is_open) {
+    Library psp;
+    psp.start();
+    psp.go_to_tile("Collections");
+    psp.site.replies["/api/collections"] = {403, R"({"detail":"Forbidden"})"};
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "Collections" && psp.view().rows.empty() && has(psp.view().message, "Pair again to see them."));
+}
+TEST(another_failure_changes_nothing) {
+    for (const rb::Reply& reply : {rb::Reply{500, ""}, rb::Reply{200, "{}"}, rb::Reply{401, "{}"}, rb::Reply{403, "<html></html>"}, rb::Reply{404, "{}"}}) {
+        Library psp;
+        psp.start();
+        psp.site.replies["/api/collections"] = reply;
+        psp.again();
+        CHECK(psp.has_tile() && !psp.view().asks && psp.view().message.empty());
+        const int asked = psp.asked();
+        psp.pass(30);
+        CHECK(psp.asked() == asked);
+        psp.site.replies.clear();
+        psp.pass(40);
+        CHECK(psp.asked() == asked + 2);
+    }
+}
+TEST(another_server) {
+    Library psp;
+    psp.start();
+    CHECK(psp.has_tile());
+    psp.ask_to_disconnect().go_to("Disconnect").press(Key::Ok);
+    CHECK(psp.kept("/collections") == 0);
+    psp.site.polls = {"approved"};
+    psp.site.collections = psp.site.smartCollections = "[]";
+    psp.press(Key::Ok).type("other.example.com");
+    psp.pass(6);
+    CHECK(psp.view().kind == Kind::Home && !psp.has_tile());
+}
+
+TEST_MAIN

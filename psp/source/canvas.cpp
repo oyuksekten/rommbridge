@@ -90,6 +90,11 @@ float coverage(Symbol symbol, Point at) {
             for (const float y : {3.5f, 8.5f, 13.5f}) line = std::min({line, away(at, {5.5f, y}, {14.5f, y}), away(at, {1.5f, y}, {1.7f, y})});
             return thick + 0.5f - line;
         }
+        case Symbol::Stack: {
+            // A card, and the upper edges of two behind it.
+            const float card = away(at, std::array<Point, 5>{{{1.5f, 7.2f}, {14.5f, 7.2f}, {14.5f, 14.8f}, {1.5f, 14.8f}, {1.5f, 7.2f}}});
+            return thick + 0.5f - std::min({card, away(at, {3, 4.2f}, {13, 4.2f}), away(at, {4.5f, 1.2f}, {11.5f, 1.2f})});
+        }
         case Symbol::Info: {
             const float ring = std::fabs(std::hypot(at.x - 8, at.y - 8) - 6.7f);
             return thick + 0.5f - std::min({ring, away(at, {8, 7.4f}, {8, 11.4f}), away(at, {8, 4.7f}, {8, 4.8f})});

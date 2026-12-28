@@ -549,6 +549,7 @@ private:
             case RowIcon::List: return Symbol::List;
             case RowIcon::Star: return Symbol::Star;
             case RowIcon::Info: return Symbol::Info;
+            case RowIcon::Stack: return Symbol::Stack;
         }
         return Symbol::Play;
     }

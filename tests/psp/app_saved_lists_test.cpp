@@ -551,7 +551,7 @@ TEST(damage_that_can_not_be_mended) {
         for (int i = 0; i < 2; ++i) psp.visit();
         const size_t asked = psp.site.asked.size();
         psp.visit();
-        CHECK(psp.site.asked.size() == asked + 3);  // the consoles, the order and the changes
+        CHECK(psp.site.asked.size() == asked + 5);  // the consoles, both kinds of collections, the order and the changes
         psp.go_offline();
         psp.visit();
         psp.down(11);

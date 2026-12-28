@@ -39,4 +39,10 @@ TEST(a_console_stays_under_the_cursor_and_in_its_line) {
             }
 }
 
+TEST(all_of_them) {
+    HomeRow row;
+    row.show({HomeTile::Continue, HomeTile::MyGames, HomeTile::Favourites, HomeTile::Collections}, {0, 0}, 3, true);
+    CHECK(row.size() == 4 && row.at(3) == HomeTile::Collections && row.place_of(HomeTile::Collections) == 3 && !row.has(4));
+}
+
 TEST_MAIN

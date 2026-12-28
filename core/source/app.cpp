@@ -4,6 +4,7 @@
 #include "all_covers.hpp"
 #include "app_text.hpp"
 #include "changes.hpp"
+#include "collections.hpp"
 #include "collections_page.hpp"
 #include "consoles_page.hpp"
 #include "continue_game.hpp"
@@ -307,6 +308,9 @@ struct WantedPart {
 struct Source {
     enum Kind { Console, Here, Favourites, Collection } kind = Console;  // Console: also a search over all of them
     CollectionId collection = {};
+#ifdef RB_PSP
+    std::string made = {};  // Collection::made
+#endif
 };
 
 struct PictureFile {
@@ -634,6 +638,7 @@ public:
         if (queueGame_) ask_again_for_queue_game();
         library_.about.ask = 0;
         if (queueGame_) queueGame_->about.ask = 0;
+        collections_.try_again();
         updatesAsked_ = false;
 #endif
         if (!sideMenu && screen_ == Screen::Home && consoles_.empty() && !busy_) show_home("");
@@ -822,7 +827,7 @@ private:
                 space = !server && std::exchange(spaceWanted_, false);
             }
             if (!job && !part && !server && !space)
-                return next_favourites() || next_about() || next_update() || walk_again() || next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() ||
+                return next_favourites() || next_about() || next_collections() || next_update() || walk_again() || next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() ||
                        next_my_games() || next_notes() || next_count_of_all() || next_change() || next_moved();
             begun = true;
             if (part) load(*part);
@@ -1357,7 +1362,8 @@ private:
                 if (visit == work.listVisit_) work.copy_.reading = false;
             }
         };
-        int visit = 0, console = 0;
+        int visit = 0;
+        ListOf list(0);
         Sort sort{};
         std::string origin;
         std::optional<GameList::Wanted> wanted;
@@ -1367,15 +1373,15 @@ private:
             if (copy_.stage != Copy::Open && !(wanted = games_.wanted_from_copy())) return false;
             origin = account_now().origin;
             visit = listVisit_;
-            console = platform_.id;
-            sort = sort_.value;
+            list = open_list();
+            sort = sort_for(source_);
             copy_.reading = true;
         }
         const Reading reading{*this, visit};
         const int64_t start = milliseconds();
         if (!wanted) {
             RomOrder order;
-            const bool found = lists_.order(origin, console, sort, order);
+            const bool found = lists_.order(origin, list, sort, order);
             const size_t count = order.ids.size();
             {
                 const std::lock_guard<Lock> guard(lock_);
@@ -1390,8 +1396,8 @@ private:
             return found || worker != Worker::Jobs || next_from_server();
         }
         bool looked = false;
-        while (!stop_ && lists_.read_on(origin, console)) looked = true;
-        std::vector<std::optional<Rom>> roms = lists_.games(origin, console, wanted->ids);
+        while (!stop_ && lists_.read_on(origin, list)) looked = true;
+        std::vector<std::optional<Rom>> roms = lists_.games(origin, list, wanted->ids);
         if (looked && log_) log_("saved games were looked up in ms:", milliseconds() - start);
         const std::lock_guard<Lock> guard(lock_);
         if (visit != listVisit_) return true;
@@ -1412,6 +1418,7 @@ private:
     bool next_from_server() {
         std::optional<GameList::Wanted> wanted;
         int visit = 0, console = 0;
+        ListOf list(0);
         bool whole = false;
         {
             const std::lock_guard<Lock> guard(lock_);
@@ -1421,26 +1428,27 @@ private:
             if (copy_.stage != Copy::Ask && !wanted) return false;
             visit = listVisit_;
             console = platform_.id;
+            list = open_list();
         }
         try {
-            if (wanted) load_games(*wanted, visit, console, whole);
-            else if (whole) check_list(visit, console);
+            if (wanted) load_games(*wanted, visit, list, whole);
+            else if (whole) check_list(visit, console, list);
             else ask_for_order(visit, console);
         } catch (const std::bad_alloc&) {
-            list_failed(Api::NoMemory, visit, console);
+            list_failed(Api::NoMemory, visit, list);
         }
         return true;
     }
     // whole: see whole_list. Nothing of another one is saved.
-    void load_games(const GameList::Wanted& wanted, int visit, int console, bool whole) {
+    void load_games(const GameList::Wanted& wanted, int visit, const ListOf& list, bool whole) {
         const Account account = account_now();
         std::vector<Rom> roms;
         Romm romm(*jobsHttp_, account);
         std::vector<int> unread;
         const std::optional<Api> api = read_these(romm, wanted.ids, [&] { return still_open(visit); }, roms, &unread);
         if (!api) return;
-        if (*api != Api::Ok) return list_failed(*api, visit, console);
-        const bool saved = whole && save_seen_games(account, console, roms);
+        if (*api != Api::Ok) return list_failed(*api, visit, list);
+        const bool saved = whole && save_seen_games(account, list, roms);
         const std::lock_guard<Lock> guard(lock_);
         note_answer();
         if (visit != listVisit_) return;
@@ -1460,10 +1468,10 @@ private:
         refresh();
     }
     // Nothing that is shown changes.
-    void list_failed(Api api, int visit, int console) {
+    void list_failed(Api api, int visit, const ListOf& list) {
         const std::string origin = account_now().origin;
-        while (!stop_ && lists_.read_on(origin, console)) {}
-        const bool others = lists_.count(origin, console) > 0;
+        while (!stop_ && lists_.read_on(origin, list)) {}
+        const bool others = lists_.count(origin, list) > 0;
         const std::lock_guard<Lock> guard(lock_);
         if (visit != listVisit_) return;
         copy_.stage = Copy::Failed;
@@ -1475,17 +1483,20 @@ private:
         listProblem_ = games_.ordered()       ? "This game isn't saved. " + problem
                        : filter_.server.any() ? "This filter needs the server. " + problem
                        : !whole_list()        ? "This search needs the server. " + problem
-                       : others               ? "This order isn't saved. " + problem
+                       : others && !collection_open() ? "This order isn't saved. " + problem
                                               : problem;
         fail_walk(api);
         if (games_.ordered() || consolesFromCopy_) note_silence(api);
     }
-    void check_list(int visit, int console) {
+    // console: 0 for a collection. The server has no changes of one, so the games of its copy are asked for when they are seen.
+    void check_list(int visit, int console, const ListOf& list) {
         Sort sort{};
         bool shown = false, local = false;
+        RomQuery query;
         {
             const std::lock_guard<Lock> guard(lock_);
-            sort = sort_.value;
+            sort = sort_for(source_);
+            query = {.sort = sort, .collection = source_.collection};
             shown = games_.ordered();
             local = filter_.local();
         }
@@ -1493,7 +1504,7 @@ private:
         const int64_t start = milliseconds();
         Romm romm(*jobsHttp_, account);
         std::optional<RomOrder> order;
-        const Api api = romm.order(console, sort, order);
+        const Api api = console == 0 ? romm.order(query, order) : romm.order(console, sort, order);
         if (!order && (api == Api::Ok || (api == Api::BadReply && !local))) {
             {
                 const std::lock_guard<Lock> guard(lock_);
@@ -1504,22 +1515,24 @@ private:
             }
             if (!shown) return;
         }
-        if (!order) return list_failed(api == Api::Ok ? Api::BadReply : api, visit, console);
+        if (!order) return list_failed(api == Api::Ok ? Api::BadReply : api, visit, list);
         const auto goes_on = [&] { return still_open(visit); };
         {
             const std::lock_guard<Lock> guard(lock_);
             note_answer();
         }
         if (!goes_on()) return;
-        while (!stop_ && lists_.read_on(account.origin, console)) {}
-        lists_.keep_only(account.origin, console, order->ids);
-        const bool mended = save_seen([&] { return lists_.mend(account.origin, console); }, account);
-        save_seen([&] { return lists_.save_order(account.origin, console, sort, *order); }, account);
+        while (!stop_ && lists_.read_on(account.origin, list)) {}
+        lists_.keep_only(account.origin, list, order->ids);
+        const bool mended = save_seen([&] { return lists_.mend(account.origin, list); }, account);
+        save_seen([&] { return lists_.save_order(account.origin, list, sort, *order); }, account);
         // From when on the changes have to be asked for the next time: known before any game is loaded.
-        const bool none = lists_.count(account.origin, console) == 0;
+        const bool none = lists_.count(account.origin, list) == 0;
         std::optional<Changes> changes;
         bool fromStart = false;
-        if (!none) {
+        if (console == 0) {
+            if (order->ids.empty()) ask_for_collections_again();  // it can be gone
+        } else if (!none) {
             changes.emplace(changes_of(account.origin, console));
             // All games again, and the next start wouldn't know it. Then the server is only asked for those that are seen.
             fromStart = changes->since().empty();
@@ -1527,7 +1540,7 @@ private:
         } else if (saves_lists()) {
             std::string since;
             const Api newest = romm.newest_change(console, since);
-            if (newest != Api::Ok && newest != Api::BadReply && newest != Api::NoMemory) return list_failed(newest, visit, console);
+            if (newest != Api::Ok && newest != Api::BadReply && newest != Api::NoMemory) return list_failed(newest, visit, list);
             if (!since.empty()) save_seen([&] { return save_changes(account.origin, console, {}, since); }, account);
         }
         // The new order, together with the games that it brings to the screen.
@@ -1544,7 +1557,7 @@ private:
             std::vector<Rom> roms;
             if (!missing.empty()) {
                 std::vector<int> unsaved;
-                std::vector<std::optional<Rom>> saved = lists_.games(account.origin, console, missing);
+                std::vector<std::optional<Rom>> saved = lists_.games(account.origin, list, missing);
                 for (size_t i = 0; i < saved.size(); ++i) {
                     if (saved[i]) roms.push_back(std::move(*saved[i]));
                     else unsaved.push_back(missing[i]);
@@ -1552,8 +1565,8 @@ private:
                 std::vector<Rom> loaded;
                 const std::optional<Api> answer = read_these(romm, unsaved, goes_on, loaded);
                 if (!answer) return;
-                if (*answer != Api::Ok) return list_failed(*answer, visit, console);
-                save_seen_games(account, console, loaded);
+                if (*answer != Api::Ok) return list_failed(*answer, visit, list);
+                save_seen_games(account, list, loaded);
                 std::ranges::move(loaded, std::back_inserter(roms));
             }
             const std::lock_guard<Lock> guard(lock_);
@@ -1576,7 +1589,7 @@ private:
                 changes.reset();
                 break;
             }
-            if (answer != Api::Ok) return list_failed(answer, visit, console);
+            if (answer != Api::Ok) return list_failed(answer, visit, list);
             if (before < 0 && log_ && changes->left() >= 0) log_("games that were changed:", changes->left() + static_cast<long long>(roms.size()));
             saved = saved && save_seen([&] { return save_changes(account.origin, console, roms, changes->since(), unread); }, account);
             {
@@ -2024,8 +2037,8 @@ private:
         was_saved(listsHalf_, result);
         return result == Parts::Saved::Ok;
     }
-    bool save_seen_games(const Account& account, int console, const std::vector<Rom>& roms) {
-        return roms.empty() || save_seen([&] { return lists_.save_games(account.origin, console, roms); }, account);
+    bool save_seen_games(const Account& account, const ListOf& list, const std::vector<Rom>& roms) {
+        return roms.empty() || save_seen([&] { return lists_.save_games(account.origin, list, roms); }, account);
     }
 
     // ---- The consoles. These lock.
@@ -2830,6 +2843,7 @@ private:
     static void learn_from_server(const Rom&) {}
     static bool next_favourites() { return false; }
     static bool next_about() { return false; }
+    static bool next_collections() { return false; }
     static void fill_my_games() {}
     static void open_my_games() {}
     static bool next_deleted() { return false; }
@@ -3621,6 +3635,7 @@ private:
         if (startsGames_) own.push_back({playText});
         own.push_back({showAllText, showAll ? "On" : "Off"});
         if (updater_.on()) own.push_back({updatesText});  // view adds how it is
+        if (collections_.refused()) own.push_back({.text = "Collections", .detail = "Pair again to see them", .kind = RowKind::Fact});
         own.push_back({disconnectText});
         own.push_back({.text = "Version", .detail = appVersion, .kind = RowKind::Fact});
         return own;
@@ -4491,6 +4506,7 @@ private:
         ++iconTries_;
 #ifdef RB_PSP
         consolesFromCopy_ = consolesAsked_ = noOrders_ = silent_ = homeChanged_ = false;
+        collections_.ask_again();  // the tile stays until there is an answer
         copyNote_.clear();
 #endif
     }
@@ -4778,6 +4794,21 @@ private:
     bool all_consoles() const { return platform_.id == 0; }
     bool search_everywhere() const { return all_consoles() && source_.kind == Source::Console; }
 
+#ifdef RB_PSP
+    bool collection_open() const { return all_consoles() && source_.kind == Source::Collection; }
+    // Where the copy has the open list.
+    ListOf open_list() const { return collection_open() ? ListOf(source_.collection, source_.made) : ListOf(platform_.id); }
+#else
+    static constexpr bool collection_open() { return false; }
+#endif
+    // A collection always has RomM's order by name on a PSP.
+    Sort sort_for([[maybe_unused]] const Source& source) const {
+#ifdef RB_PSP
+        if (source.kind == Source::Collection) return Sort::NameUp;
+#endif
+        return sort_.value;
+    }
+
     // Whether games_ is in use, also when something else is on top of it.
     bool list_open() const {
         const Screen screen = underGame_ ? underGame_->screen : screen_;
@@ -4810,7 +4841,8 @@ private:
     void show_games(Platform platform, std::string search, std::optional<Source> newSource = {}) {
         const Source source = newSource.value_or(source_);
         std::string title = search.empty() ? platform.name : sideMenu ? platform.name + ", search: " + search : "Search: " + search;
-        const bool byName = platform.id >= 0 && (sort_.value == Sort::NameUp || sort_.value == Sort::NameDown);
+        const Sort sort = sort_for(source);
+        const bool byName = platform.id >= 0 && (sort == Sort::NameUp || sort == Sort::NameDown);
         GameList games(search.empty() && byName && source.kind != Source::Here);
         games.shape(shape());
         std::vector<int> asked;
@@ -4820,7 +4852,7 @@ private:
             for (const Console& console : consoles_)
                 if (playable(console)) asked.push_back(console.platform.id);
             if (asked.empty()) games.put(0, {});
-        } else if (const auto count = static_cast<size_t>(shown_consoles()); count < consoles_.size()) {
+        } else if (const auto count = static_cast<size_t>(shown_consoles()); count < consoles_.size() && (sideMenu || source.kind != Source::Collection)) {
             for (size_t i = 0; i < count; ++i) asked.push_back(consoles_[i].platform.id);
             if (asked.empty()) games.put(0, {});  // nothing to find, and without a number the server looks everywhere
         }
@@ -4844,7 +4876,7 @@ private:
         if (my_games()) {
             copy_.stage = Copy::Here;
             list_my_games_now();
-        } else if (platform_.id != 0 && !noOrders_) {
+        } else if ((platform_.id != 0 || collection_open()) && !noOrders_) {
             if (whole_list()) copy_.stage = Copy::Open;
             else if (filter_.any()) copy_.stage = Copy::Ask;
         }
@@ -4856,15 +4888,15 @@ private:
     std::optional<WantedPart> wanted_part() const {
         const std::optional<int> first = list_open() && listProblem_.empty() && !copy_waits() ? games_.wanted() : std::nullopt;
         if (!first) return {};
-        WantedPart part{listVisit_, networkReturns_, *first, {platformsAsked_, search_, sort_.value, games_.letters_wanted()}};
+        WantedPart part{listVisit_, networkReturns_, *first, {platformsAsked_, search_, sort_for(source_), games_.letters_wanted()}};
 #ifdef RB_PSP
         if (cannot_filter()) return {};
         part.query.filter = filter_.server;
 #else
         part.here = source_.kind == Source::Here;
         part.query.filter.favourites = source_.kind == Source::Favourites;
-        if (source_.kind == Source::Collection) part.query.collection = source_.collection;
 #endif
+        if (source_.kind == Source::Collection) part.query.collection = source_.collection;
         return part;
     }
     // Whether its games would still be kept.
@@ -5010,7 +5042,7 @@ private:
             switch (source_.kind) {
                 case Source::Here: return "No game from your RomM server is on this " RB_DEVICE " yet.";
                 case Source::Favourites: return "No favourites for these consoles yet. Mark games as favourites in RomM.";
-                case Source::Collection: return "This collection has no games for these consoles.";
+                case Source::Collection: return !sideMenu ? "This collection has no games." : "This collection has no games for these consoles.";
                 case Source::Console: return "This console has no games.";
             }
         }
@@ -5068,6 +5100,7 @@ private:
         if (key == Key::ChangeView) return change(asList_, !asList_.value, &Work::show_as_list);
 #ifdef RB_PSP
         if (key == Key::Sort && my_games()) return open_my_filter();
+        if (key == Key::Sort && collection_open()) return;  // it is always by name
         if (key == Key::Sort && !all_consoles()) return open_filter();
 #endif
         if (key == Key::Sort && source_.kind == Source::Here) return;  // it is always by name
@@ -5138,9 +5171,7 @@ private:
         go_to(Screen::Home);
         if (!sideMenu && consoles_.empty()) return show_home("");  // they were still on their way, or didn't come
         try_icons_again();
-#ifndef RB_PSP
         if (source_.kind == Source::Collection) open_collections(source_.collection);
-#endif
     }
 
     // The game without what the player left out.
@@ -6476,7 +6507,7 @@ private:
                 if (!games_.letters().empty()) add(Key::NextLetter, "Letter");
                 add(Key::Back, "Back");
                 add(Key::ChangeView, asList_.value ? "Covers" : "List");
-                add(Key::Sort, all_consoles() ? "Sort" : "Filter");
+                if (!collection_open()) add(Key::Sort, all_consoles() ? "Sort" : "Filter");
                 if (games_.total() > shape().page()) add(Key::Next, "Page");
                 if (selected_.empty()) add(Key::Downloads, "Downloads");
                 break;
@@ -6594,6 +6625,81 @@ private:
         shown.note = std::move(note);
         on.cursor = kept.row;
         set_rows(on, std::move(rows));
+    }
+
+    // ---- RomM's collections, see collections.hpp
+
+    // chosen: the one that the player comes back from. Else the server is asked again, while those that are known are there already.
+    void open_collections(std::optional<CollectionId> chosen) {
+        if (!chosen) collections_.ask_again();
+        auto shown = std::make_unique<CollectionsPage>([this](const Collection& one) {
+            Platform all{.id = 0, .slug = "", .name = one.name, .romCount = 0};
+            Source source{Source::Collection, one.id, one.made};
+            close_all_own();
+            show_games(std::move(all), "", std::move(source));
+        });
+        shown->fill(collections_.all(), chosen, "");
+        own_.push_back(std::move(shown));
+    }
+    // For the Jobs thread, locks. False when there is nothing to do.
+    bool next_collections() {
+        const Account account = account_now();
+        Collections::Step step;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            const uint64_t now = seconds_();
+            if (account.token.empty() || myGamesWait_ || !held_.empty()) return false;
+            step = collections_.next(now);
+            if (step == Collections::Step::None) return false;
+            if (step == Collections::Step::Ask && (consoles_.empty() || consolesFromCopy_ || server_is_silent())) return false;
+            collections_.tried(now);
+        }
+        if (step == Collections::Step::Look) look_for_collections(account);
+        else ask_for_collections(account);
+        return true;
+    }
+    void look_for_collections(const Account& account) {
+        std::vector<Collection> found;
+        const bool sure = lists_.collections(account.origin, found) || on_own_drive();
+        const std::lock_guard<Lock> guard(lock_);
+        if (account.token != account_now().token || (!sure && (consoles_.empty() || consolesFromCopy_))) return;  // else the server has them
+        collections_.looked(std::move(found));
+        show_collections();
+    }
+    void ask_for_collections(const Account& account) {
+        std::vector<Collection> found;
+        bool notAllowed = false;
+        const Api api = Romm(*jobsHttp_, account).collections(found, &notAllowed);
+        // Another failure says nothing, and nothing changes. When the whole sign-in is refused, the consoles tell the player.
+        if (api != Api::Ok && !notAllowed) return;
+        save_collections(account, found);
+        const std::lock_guard<Lock> guard(lock_);
+        if (account.token != account_now().token) return;
+        const bool before = collections_.refused();
+        if (notAllowed) collections_.refuse();
+        else collections_.answered(std::move(found));
+        show_collections();
+        if (before != collections_.refused()) list_settings();
+    }
+    // What was kept of one that is gone goes first.
+    void save_collections(const Account& account, const std::vector<Collection>& now) {
+        save_seen([&] {
+            std::vector<Collection> before;
+            lists_.collections(account.origin, before);
+            for (const CollectionId& id : Collections::gone(before, now)) lists_.remove_collection(account.origin, id);
+            return lists_.save_collections(account.origin, now);
+        }, account);
+    }
+    // Needs lock_ held.
+    void show_collections() {
+        show_own_tiles();
+        if (CollectionsPage* const shown = own_page<CollectionsPage>()) shown->fill(collections_.all(), {}, collections_.refused() ? "This PSP may not see your collections any more. Pair again to see them." : "");
+    }
+
+    // Locks.
+    void ask_for_collections_again() {
+        const std::lock_guard<Lock> guard(lock_);
+        collections_.ask_again();
     }
 
     // ---- "About" of the game whose page is open, see about.hpp. Its page shows what the copy has, and then what the server says.
@@ -7499,6 +7605,7 @@ private:
     Tile own_tile(HomeTile tile) const {
         if (tile == HomeTile::MyGames) return {.name = "My games", .detail = my_games_text(), .symbol = RowIcon::List};
         if (tile == HomeTile::Favourites) return {.name = "Favourites", .detail = games_text(favouriteIds_.size()), .symbol = RowIcon::Star};
+        if (tile == HomeTile::Collections) return {.name = "Collections", .detail = collections_text(collections_.all().size()), .symbol = RowIcon::Stack};
         continueSeen_ = std::min(continueSeen_ + 1, seenLongEnough);
         return {.name = "Continue", .detail = continue_->name, .symbol = RowIcon::Play, .cover = continue_->cover, .coverReady = cover_ready(continue_->cover)};
     }
@@ -7506,7 +7613,8 @@ private:
         homeTouched_ = true;
         if (tile == HomeTile::MyGames) return open_my_games();
         if (myGamesWait_) return;
-        if (tile == HomeTile::Favourites) return show_games({.id = favouritesId, .slug = "", .name = "Favourites", .romCount = 0}, "");
+        if (tile == HomeTile::Favourites) return show_games({.id = favouritesId, .slug = "", .name = "Favourites", .romCount = 0}, "", Source());
+        if (tile == HomeTile::Collections) return open_collections({});
         // The press can still have been meant for what was there a moment ago.
         if (continueSeen_ < seenLongEnough) return;
         const Played* const last = played_at(played_, continue_->turn);
@@ -7567,12 +7675,13 @@ private:
         uint32_t turn;
         std::string name, cover;
     };
-    // After each change of continue_ or favouriteIds_.
+    // After each change of continue_, favouriteIds_ or collections_.
     void show_own_tiles() noexcept {
         HomeTiles tiles{};
         if (continue_) tiles.add(HomeTile::Continue);
         tiles.add(HomeTile::MyGames);
         if (!favouriteIds_.empty()) tiles.add(HomeTile::Favourites);
+        if (!collections_.all().empty()) tiles.add(HomeTile::Collections);
         put_home_cursor(homeRow_.show(tiles, {homeCursor_, homeFirst_}, shown_consoles(), homeTouched_));
     }
     // This one can't be started, so the next one has its turn. It comes back when a look finds it again.
@@ -7758,6 +7867,7 @@ private:
         }
         myGamesWait_ = true;
         favouriteIds_.clear();
+        collections_.clear();
         started_.clear();
         continued_.reset();
         continue_.reset();
@@ -8889,7 +8999,7 @@ private:
             }
             for (const Letter& letter : games_.letters()) view.letters += letter.name;
             view.letter = games_.letter();
-            view.fromZ = !my_games() && sort_.value == Sort::NameDown;
+            view.fromZ = !my_games() && sort_for(source_) == Sort::NameDown;
             if (view.message.empty()) {
                 view.message = games_message();
                 view.waiting = games_missing() && listProblem_.empty();
@@ -9283,6 +9393,9 @@ private:
     std::set<Finished> ps3gbaDone_;      // those that have a cover, or for which one try failed
     bool ps3gbaRefused_ = false;         // the last request for a cover
     std::vector<Game> selected_;
+#ifdef RB_PSP
+    Collections collections_;
+#endif
     std::map<int, std::set<int>> leftOut_;  // game -> its packages and licences that the player doesn't want
     uint64_t freeBytes_ = 0;                // 0 when it isn't known
     bool spaceWanted_ = false;              // the Jobs thread is to look it up, after all else
