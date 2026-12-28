@@ -106,6 +106,16 @@ enum class PairState { Waiting, SlowDown, Approved, Denied, Expired, Offline };
 // In the whole app, only one thread at a time may call a method that handles JSON: on PS3 json-c changes the process's
 // number format (LC_NUMERIC) while it reads. Only cover, icon, start_of, disconnect and file_url don't handle JSON.
 // On a PSP any thread may: there one waits while another reads.
+#ifdef RB_PSP
+// What RomM knows of a game, for the player to read: plain UTF-8 of a bounded length, see about.hpp. Empty for what it doesn't know.
+struct RomAbout {
+    std::string year = {}, genres = {}, players = {}, companies = {};
+    std::string text = {};  // in lines
+    bool any() const { return !(year.empty() && genres.empty() && players.empty() && companies.empty() && text.empty()); }
+    bool operator==(const RomAbout&) const = default;
+};
+#endif
+
 class Romm {
 public:
     // To pair, the account needs only its origin and installId (see install_id).
@@ -145,6 +155,10 @@ public:
     static std::string second_before(std::string_view time);
     // These, with their files and in no certain order. Those that are no longer on the server are left out.
     Api games(const std::vector<int>& ids, std::vector<Rom>&);
+#ifdef RB_PSP
+    // What it knows of a game. Gone: the server has no such game any more.
+    Api about(int id, RomAbout&, bool& gone);
+#endif
     // The picture file as it is, at most 1 MB. A PNG when RomM made it, but not surely.
     Api cover(const Rom&, std::string& png);
     // The console's picture as a PNG, at most 1 MB. Asked for without the token.

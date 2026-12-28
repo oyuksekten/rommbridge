@@ -1,5 +1,6 @@
 #include "saved_lists.hpp"
 
+#include "about.hpp"
 #include "packing.hpp"
 #include "rb/console.hpp"
 #include "rb/sha1.hpp"
@@ -16,6 +17,9 @@ constexpr uint32_t sinceName = 0;  // the record with `since`. No game has this 
 constexpr char beforeUnread = '@';  // behind `since`, before the number of each part that couldn't be read then
 constexpr std::string_view unknown = "-";  // takes the place of a `since` that no longer counts
 constexpr const char icons[] = "icons";
+#ifdef RB_PSP
+constexpr const char abouts[] = "about";
+#endif
 constexpr uint32_t iconVersion = 1;
 constexpr size_t mostPlatforms = 10000;
 constexpr std::string_view orders = ".order", platforms = "consoles";
@@ -324,6 +328,29 @@ SavedLists::Result SavedLists::save_icon(const std::string& origin, const std::s
     while (parts_.read_on(origin, icons)) {}
     return parts_.save(origin, icons, icon_key(name), png, 0);
 }
+
+#ifdef RB_PSP
+bool SavedLists::about(const std::string& origin, int game, RomAbout& about) {
+    const std::lock_guard<Lock> guard(lock_);
+    while (parts_.read_on(origin, abouts)) {}
+    const auto name = static_cast<uint32_t>(game);
+    const uint32_t version = parts_.version_of(origin, abouts, name);
+    std::string data;
+    if (version == Parts::damaged || parts_.read(origin, abouts, {name, version}, data) != Parts::Read::Ok) return false;
+    std::optional<RomAbout> found = unpack_about(data);
+    if (!found) return false;
+    about = std::move(*found);
+    return true;
+}
+SavedLists::Result SavedLists::save_about(const std::string& origin, int game, const RomAbout& about) {
+    const std::string data = pack_about(about);
+    const std::lock_guard<Lock> guard(lock_);
+    while (parts_.read_on(origin, abouts)) {}
+    const auto name = static_cast<uint32_t>(game);
+    if (!about.any() && parts_.version_of(origin, abouts, name) == Parts::damaged) return parts_.away() ? Result::Failed : Result::Ok;
+    return parts_.save(origin, abouts, key_for(name, data), data, 0);
+}
+#endif
 
 // ---- All of them
 

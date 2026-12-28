@@ -1,5 +1,6 @@
 #include "rb/romm.hpp"
 
+#include "about.hpp"
 #include "ico.hpp"
 #include "json.hpp"
 #include "rb/console.hpp"
@@ -24,6 +25,9 @@ constexpr size_t maxPictureBytes = 1 << 20, maxIconBytes = 256 << 10;
 // A game without its files is a few KB, but each file adds about 1 KB and a PS3 game folder can hold thousands.
 // More would not fit in the PS3's memory together with the parsed copy.
 constexpr size_t maxRomsBytes = 16 << 20;
+#ifdef RB_PSP
+constexpr size_t maxAboutBytes = 512 << 10;  // most games have 5 KB. The parsed copy is there beside it
+#endif
 constexpr size_t maxValuesBytes = 1 << 20;  // the names of all companies and series of a console come with them
 
 std::string optional_text(json_object* object, const char* name) { return clean(raw_text(object, name)); }
@@ -123,6 +127,27 @@ bool read_rom(json_object* from, Rom& rom) {
     rom.updatedAt = optional_text(from, "updated_at");
     return true;
 }
+
+#ifdef RB_PSP
+std::string names(json_object* from, const char* name) {
+    std::vector<std::string_view> all;
+    json_object* const array = member(from, name, json_type_array);
+    for (size_t i = 0; array && i < std::min<size_t>(json_object_array_length(array), 30); ++i)
+        if (json_object* const one = json_object_array_get_idx(array, i); json_object_is_type(one, json_type_string))
+            all.emplace_back(json_object_get_string(one), static_cast<size_t>(json_object_get_string_len(one)));
+    return names_text(all);
+}
+RomAbout read_about(json_object* from) {
+    RomAbout about;
+    json_object* const facts = member(from, "metadatum", json_type_object);
+    if (json_object* const time = member(facts, "first_release_date", json_type_int)) about.year = year_text(json_object_get_int64(time));
+    about.genres = names(facts, "genres");
+    about.players = names_text({raw_text(facts, "player_count")});
+    about.companies = names(facts, "companies");
+    about.text = plain_text(raw_text(from, "summary"));
+    return about;
+}
+#endif
 
 // RomM gives the place of the first game for each first character of the names, in lower case and in no certain order.
 // Nothing when one of the places can't be right. fromZ: the list goes from Z to A.
@@ -601,6 +626,32 @@ Api Romm::games(const std::vector<int>& ids, std::vector<Rom>& roms) {
         return Api::Ok;
     });
 }
+
+#ifdef RB_PSP
+Api Romm::about(int id, RomAbout& about, bool& gone) {
+    about = {};
+    gone = false;
+    return guarded(Api::BadReply, [&] {
+        const std::string url = account_.origin + "/api/roms?with_files=false&with_char_index=false&with_rom_id_index=false&with_provider_metadata=false"
+                                                  "&offset=0&limit=1&rom_ids=" + std::to_string(id);
+        Reply reply;
+        const Api api = send({"GET", url, "", account_.token, maxAboutBytes}, reply);
+        if (api != Api::Ok) return api;
+        const auto root = parse_json(reply.body);
+        std::string().swap(reply.body);
+        json_object* const items = member(root.get(), "items", json_type_array);
+        if (!items) return Api::BadReply;
+        gone = json_object_array_length(items) == 0;
+        if (gone) return Api::Ok;
+        json_object* const one = json_object_array_get_idx(items, 0);
+        int found = 0;
+        // A server that doesn't know rom_ids gives any other.
+        if (json_object_array_length(items) != 1 || !number(one, "id", 1, found) || found != id) return Api::BadReply;
+        about = read_about(one);
+        return Api::Ok;
+    });
+}
+#endif
 
 Api Romm::rom(int id, Rom& rom, bool* gone) {
     rom = {};
