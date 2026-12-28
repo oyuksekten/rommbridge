@@ -839,6 +839,24 @@ bool Parts::remove_all(const std::function<bool()>& goesOn) {
     return all;
 }
 
+#ifdef RB_PSP
+bool Parts::remove_shelf(const std::string& origin, const std::string& name) {
+    Shelf now{.start = shelf_of(origin, name).start};
+    // Whatever is left is read again.
+    std::erase_if(shelves_, [&](const auto& one) { return one.second.start == now.start; });
+    if (away() || !list_parts(now)) return false;
+    bool all = true;
+    for (const Part& part : now.parts) {
+        const std::string path = path_of(now, part.number);
+        uint64_t size = 0;
+        files_.size(path, size);
+        if (files_.remove(path)) used_ -= std::min(used_, size);
+        else all = false;
+    }
+    return all;
+}
+#endif
+
 size_t Parts::index_bytes() const {
     size_t bytes = 0;
     for (const auto& [name, shelf] : shelves_) bytes += shelf.records.capacity() * sizeof(Entry) + shelf.parts.capacity() * sizeof(Part);

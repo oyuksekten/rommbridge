@@ -134,6 +134,10 @@ public:
     // deleted.
     bool remove_server(const std::string& origin, const std::function<bool()>& goesOn);
     bool remove_all(const std::function<bool()>& goesOn);
+#ifdef RB_PSP
+    // Deletes all records of the shelf. False when something is left: then nothing of it is known until it is read again.
+    bool remove_shelf(const std::string& origin, const std::string& name);
+#endif
 
     size_t index_bytes() const;  // the memory for what is known about the records
 

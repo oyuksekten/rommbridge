@@ -22,9 +22,9 @@ constexpr const char abouts[] = "about";
 #endif
 constexpr uint32_t iconVersion = 1;
 constexpr size_t mostPlatforms = 10000;
-constexpr std::string_view orders = ".order", platforms = "consoles";
+constexpr std::string_view orders = ".order", platforms = "consoles", sets = "collections";
 // What write_atomic can leave behind after a power loss.
-bool is_ours(std::string_view name) { return name.find(orders) != name.npos || name.starts_with(platforms); }
+bool is_ours(std::string_view name) { return name.find(orders) != name.npos || name.starts_with(platforms) || name.starts_with(sets); }
 
 // All that the server gave. RomFile::leftOut is the player's, and discId is only read before a download.
 std::string packed(const Rom& rom) {
@@ -154,7 +154,7 @@ SavedLists::Result SavedLists::save_consoles(const std::string& origin, const st
 
 // ---- Orders
 
-std::string SavedLists::order_path(const std::string& origin, int console, Sort sort) const {
+std::string SavedLists::order_path(const std::string& origin, const ListOf& list, Sort sort) const {
     const char* name = "name-up";
     switch (sort) {
         case Sort::NameUp: break;
@@ -164,13 +164,13 @@ std::string SavedLists::order_path(const std::string& origin, int console, Sort 
         case Sort::Released: name = "released"; break;
         case Sort::Rated: name = "rated"; break;
     }
-    return parts_.server_folder(origin) + "/" + std::to_string(console) + "-" + name + std::string(orders);
+    return parts_.server_folder(origin) + "/" + list.name + "-" + name + std::string(orders);
 }
 
-bool SavedLists::order(const std::string& origin, int console, Sort sort, RomOrder& found) {
+bool SavedLists::order(const std::string& origin, const ListOf& list, Sort sort, RomOrder& found) {
     found = {};
     const std::lock_guard<Lock> guard(lock_);
-    const auto data = read_whole(order_path(origin, console, sort), 'O');
+    const auto data = read_whole(order_path(origin, list, sort), 'O');
     if (!data) return false;
     Reader from(*data);
     RomOrder read;
@@ -180,14 +180,18 @@ bool SavedLists::order(const std::string& origin, int console, Sort sort, RomOrd
         read.letters.push_back({name, from.whole()});
     }
     const uint64_t count = from.number(4);
-    if (!from.good() || from.left() != count * 4) return false;
+    if (!from.good() || count > from.left() / 4) return false;
     read.ids.reserve(count);
     for (uint64_t i = 0; i < count; ++i) read.ids.push_back(from.whole());
+#ifdef RB_PSP
+    if (list.made && from.text() != *list.made) return false;
+#endif
+    if (!from.done()) return false;
     found = std::move(read);
     return true;
 }
 
-SavedLists::Result SavedLists::save_order(const std::string& origin, int console, Sort sort, const RomOrder& order) {
+SavedLists::Result SavedLists::save_order(const std::string& origin, const ListOf& list, Sort sort, const RomOrder& order) {
     if (order.ids.size() > Romm::mostIds || order.letters.size() > 255) return Result::TooLong;
     Writer to;
     to.data.reserve(order.ids.size() * 4 + order.letters.size() * 5 + 16);
@@ -198,42 +202,45 @@ SavedLists::Result SavedLists::save_order(const std::string& origin, int console
     }
     to.number(order.ids.size(), 4);
     for (const int id : order.ids) to.number(static_cast<uint32_t>(id), 4);
+#ifdef RB_PSP
+    if (list.made) to.text(*list.made);
+#endif
     const std::lock_guard<Lock> guard(lock_);
-    return write_whole(order_path(origin, console, sort), 'O', std::move(to.data));
+    return write_whole(order_path(origin, list, sort), 'O', std::move(to.data));
 }
 
-bool SavedLists::has_all_orders(const std::string& origin, int console) {
+bool SavedLists::has_all_orders(const std::string& origin, const ListOf& list) {
     const std::lock_guard<Lock> guard(lock_);
     return std::ranges::all_of(allSorts, [&](Sort sort) {
         uint64_t size = 0;
-        return !parts_.away() && files_.size(order_path(origin, console, sort), size) == FileResult::Ok;
+        return !parts_.away() && files_.size(order_path(origin, list, sort), size) == FileResult::Ok;
     });
 }
 
 // ---- Games
 
-bool SavedLists::read_on(const std::string& origin, int console) {
+bool SavedLists::read_on(const std::string& origin, const ListOf& list) {
     const std::lock_guard<Lock> guard(lock_);
-    return parts_.read_on(origin, std::to_string(console));
+    return parts_.read_on(origin, list.name);
 }
-bool SavedLists::known(const std::string& origin, int console) {
+bool SavedLists::known(const std::string& origin, const ListOf& list) {
     const std::lock_guard<Lock> guard(lock_);
-    const Parts::Known known = parts_.look(origin, std::to_string(console), {sinceName, 1});
+    const Parts::Known known = parts_.look(origin, list.name, {sinceName, 1});
     return known == Parts::Known::Here || known == Parts::Known::Missing;
 }
-size_t SavedLists::count(const std::string& origin, int console) {
+size_t SavedLists::count(const std::string& origin, const ListOf& list) {
     const std::lock_guard<Lock> guard(lock_);
-    const std::string shelf = std::to_string(console);
+    const std::string& shelf = list.name;
     return parts_.saved(origin, shelf) - (parts_.version_of(origin, shelf, sinceName) != Parts::damaged ? 1 : 0);
 }
-bool SavedLists::holds(const std::string& origin, int console, int game) {
+bool SavedLists::holds(const std::string& origin, const ListOf& list, int game) {
     const std::lock_guard<Lock> guard(lock_);
-    return parts_.version_of(origin, std::to_string(console), static_cast<uint32_t>(game)) != Parts::damaged;
+    return parts_.version_of(origin, list.name, static_cast<uint32_t>(game)) != Parts::damaged;
 }
 
-std::string SavedLists::since(const std::string& origin, int console) {
+std::string SavedLists::since(const std::string& origin, const ListOf& list) {
     const std::lock_guard<Lock> guard(lock_);
-    const std::string shelf = std::to_string(console);
+    const std::string& shelf = list.name;
     if (!gaps_are_known(origin, shelf)) return {};
     const auto found = parts_.read_all(origin, shelf, {sinceName});
     const std::string since = found[0] ? found[0]->substr(0, found[0]->find(beforeUnread)) : "";
@@ -256,10 +263,10 @@ std::string SavedLists::unread_parts(const std::string& origin, const std::strin
     return text;
 }
 
-std::vector<std::optional<Rom>> SavedLists::games(const std::string& origin, int console, const std::vector<int>& ids) {
+std::vector<std::optional<Rom>> SavedLists::games(const std::string& origin, const ListOf& list, const std::vector<int>& ids) {
     const std::vector<uint32_t> names(ids.begin(), ids.end());
     std::vector<std::optional<Rom>> roms(ids.size());
-    const std::string shelf = std::to_string(console);
+    const std::string& shelf = list.name;
     const std::lock_guard<Lock> guard(lock_);
     const auto records = parts_.read_all(origin, shelf, names);
     for (size_t i = 0; i < ids.size(); ++i) {
@@ -272,7 +279,7 @@ std::vector<std::optional<Rom>> SavedLists::games(const std::string& origin, int
     return roms;
 }
 
-SavedLists::Result SavedLists::save_games(const std::string& origin, int console, const std::vector<Rom>& roms, const std::string& since,
+SavedLists::Result SavedLists::save_games(const std::string& origin, const ListOf& list, const std::vector<Rom>& roms, const std::string& since,
                                           const std::vector<int>& unread) {
     std::vector<Parts::Record> records;
     records.reserve(roms.size() + unread.size() + 1);
@@ -283,7 +290,7 @@ SavedLists::Result SavedLists::save_games(const std::string& origin, int console
         if (data.size() > longest_) data.clear();  // an older one of it must not stay
         records.push_back({key, std::move(data)});
     }
-    const std::string shelf = std::to_string(console);
+    const std::string& shelf = list.name;
     const std::lock_guard<Lock> guard(lock_);
     // The last, so that it is never there without the games. With gaps it can't be true: another program has damaged the files since
     // the changes were first asked for.
@@ -295,8 +302,8 @@ SavedLists::Result SavedLists::save_games(const std::string& origin, int console
     return records.empty() ? Result::Ok : parts_.save_all(origin, shelf, records, 0);
 }
 
-SavedLists::Result SavedLists::mend(const std::string& origin, int console) {
-    const std::string shelf = std::to_string(console);
+SavedLists::Result SavedLists::mend(const std::string& origin, const ListOf& list) {
+    const std::string& shelf = list.name;
     const std::lock_guard<Lock> guard(lock_);
     const bool broken = parts_.is_broken(origin, shelf);
     if (!gaps_are_known(origin, shelf)) {
@@ -306,11 +313,11 @@ SavedLists::Result SavedLists::mend(const std::string& origin, int console) {
     return !broken || parts_.mend(origin, shelf) ? Result::Ok : Result::Failed;
 }
 
-void SavedLists::keep_only(const std::string& origin, int console, const std::vector<int>& ids) {
+void SavedLists::keep_only(const std::string& origin, const ListOf& list, const std::vector<int>& ids) {
     std::vector<int> sorted = ids;
     std::ranges::sort(sorted);
     const std::lock_guard<Lock> guard(lock_);
-    parts_.keep_only(origin, std::to_string(console), [&](uint32_t record) {
+    parts_.keep_only(origin, list.name, [&](uint32_t record) {
         return record == sinceName || std::ranges::binary_search(sorted, static_cast<int>(record));
     });
 }
@@ -349,6 +356,62 @@ SavedLists::Result SavedLists::save_about(const std::string& origin, const Rom& 
     const auto name = static_cast<uint32_t>(game.id);
     if (!about.any() && parts_.version_of(origin, abouts, name) == Parts::damaged) return parts_.away() ? Result::Failed : Result::Ok;
     return parts_.save(origin, abouts, key_for(name, data), data, 0);
+}
+
+// ---- Collections
+
+bool SavedLists::collections(const std::string& origin, std::vector<Collection>& found) {
+    found.clear();
+    const std::lock_guard<Lock> guard(lock_);
+    const auto data = read_whole(parts_.server_folder(origin) + "/" + std::string(sets), 'S');
+    if (!data) return false;
+    Reader from(*data);
+    const uint64_t count = from.number(4);
+    if (count > mostCollections) return false;
+    std::vector<Collection> read;
+    for (uint64_t i = 0; i < count && from.good(); ++i) {
+        Collection& one = read.emplace_back();
+        one.id.id = from.whole();
+        one.games = from.whole();
+        const uint64_t marks = from.number(1);
+        one.id.smart = marks & 1;
+        one.favourites = marks & 2;
+        one.name = from.text();
+        one.made = from.text();
+    }
+    if (!from.done()) return false;
+    found = std::move(read);
+    return true;
+}
+SavedLists::Result SavedLists::save_collections(const std::string& origin, const std::vector<Collection>& collections) {
+    if (collections.size() > mostCollections) return Result::TooLong;
+    Writer to;
+    to.number(collections.size(), 4);
+    for (const Collection& one : collections) {
+        to.number(static_cast<uint32_t>(one.id.id), 4);
+        to.number(static_cast<uint32_t>(one.games), 4);
+        to.number((one.id.smart ? 1 : 0) + (one.favourites ? 2 : 0), 1);
+        to.text(one.name);
+        to.text(one.made);
+    }
+    const std::lock_guard<Lock> guard(lock_);
+    return write_whole(parts_.server_folder(origin) + "/" + std::string(sets), 'S', std::move(to.data));
+}
+bool SavedLists::remove_collection(const std::string& origin, CollectionId id) {
+    const ListOf list(id, "");
+    const std::lock_guard<Lock> guard(lock_);
+    if (parts_.away()) return false;
+    bool all = true;
+    for (const Sort sort : allSorts) {
+        const std::string path = order_path(origin, list, sort);
+        uint64_t size = 0;
+        const FileResult found = files_.size(path, size);
+        if (found == FileResult::Failed) return false;
+        if (found != FileResult::Ok) continue;
+        if (files_.remove(path)) parts_.other_changed(size, 0);
+        else all = false;
+    }
+    return parts_.remove_shelf(origin, list.name) && all;
 }
 #endif
 
