@@ -43,6 +43,9 @@ struct Canned final : rb::Http {
     }
     rb::FetchEnd fetch(const rb::Fetch&, const rb::Sink&) override { return rb::FetchEnd::Offline; }
 };
+rb::Rom a_game(int id, const std::string& file = "Game.iso", const std::string& console = "psp") {
+    return {.id = id, .name = "", .platformSlug = console, .cover = "", .files = {}, .fsName = file};
+}
 struct Answer {
     Api api;
     bool gone = false;
@@ -50,7 +53,7 @@ struct Answer {
 };
 Answer ask(Canned& http, int id = 7) {
     Answer answer{};
-    answer.api = rb::Romm(http, {home, "rmm_made-up", "device-7", std::string(32, 'a'), 41}).about(id, answer.about, answer.gone);
+    answer.api = rb::Romm(http, {home, "rmm_made-up", "device-7", std::string(32, 'a'), 41}).about(a_game(id), answer.about, answer.gone);
     return answer;
 }
 Answer ask(const std::string& body, int id = 7) {
@@ -58,7 +61,7 @@ Answer ask(const std::string& body, int id = 7) {
     return ask(http, id);
 }
 std::string game(const std::string& summary, const std::string& facts = "{}") {
-    return R"({"items":[{"id":7,"summary":)" + summary + R"(,"metadatum":)" + facts + R"(}],"total":1})";
+    return R"({"items":[{"id":7,"platform_slug":"psp","summary":)" + summary + R"(,"metadatum":)" + facts + R"(}],"total":1})";
 }
 
 }  // namespace
@@ -161,14 +164,15 @@ TEST(what_the_server_is_asked) {
 TEST(games_without_metadata) {
     for (const std::string& body : {game("null", "null"), game("null"), game("\"\"", R"({"genres":[],"companies":null,"player_count":null,"first_release_date":null})"),
                                     game("5", R"({"genres":"x","companies":[1,null,{}],"player_count":4,"first_release_date":"x"})"),
-                                    std::string(R"({"items":[{"id":7}]})")}) {
+                                    std::string(R"({"items":[{"id":7,"platform_slug":"psp"}]})")}) {
         const Answer answer = ask(body);
         CHECK(answer.api == Api::Ok && !answer.gone && !answer.about.any());
     }
 }
 TEST(other_answers) {
     CHECK(ask(R"({"items":[]})").gone && ask(R"({"items":[]})").api == Api::Ok);
-    for (const char* body : {"", "x", "[]", "{}", R"({"items":5})", R"({"items":[{"id":8}]})", R"({"items":[{"id":7},{"id":7}]})", R"({"items":[5]})", "<html>"}) {
+    for (const char* body : {"", "x", "[]", "{}", R"({"items":5})", R"({"items":[{"id":8,"platform_slug":"psp"}]})", R"({"items":[{"id":7}]})", R"({"items":[{"id":7,"platform_slug":"snes"}]})",
+                             R"({"items":[{"id":7,"platform_slug":"psp"},{"id":7,"platform_slug":"psp"}]})", R"({"items":[5]})", "<html>"}) {
         const Answer answer = ask(body);
         CHECK(answer.api == Api::BadReply && !answer.gone && !answer.about.any());
     }
@@ -186,10 +190,11 @@ TEST(short_of_memory_for_an_answer) {
     for (int good = 0;; ++good) {
         CHECK(good < 500);
         Answer answer{};
+        const rb::Rom rom = a_game(7);
         rb::Romm romm(http, {home, "rmm_made-up", "device-7", std::string(32, 'a'), 41});
         {
             const ShortMemory memory(good);
-            answer.api = romm.about(7, answer.about, answer.gone);
+            answer.api = romm.about(rom, answer.about, answer.gone);
         }
         if (!ShortMemory::failed()) {
             CHECK(answer.api == Api::Ok && answer.about.any());
@@ -201,13 +206,14 @@ TEST(short_of_memory_for_an_answer) {
 }
 
 TEST(records) {
-    CHECK(rb::unpack_about(rb::pack_about(full)) == full && rb::unpack_about(rb::pack_about({})) == RomAbout{});
-    const std::string data = rb::pack_about(full);
-    for (size_t size = 0; size < data.size(); ++size) CHECK(!rb::unpack_about(data.substr(0, size)));
-    CHECK(!rb::unpack_about(data + "x") && !rb::unpack_about("\x02" + data.substr(1)));
+    const rb::Rom seven = a_game(7);
+    CHECK(rb::unpack_about(seven, rb::pack_about(seven, full)) == full && rb::unpack_about(seven, rb::pack_about(seven, {})) == RomAbout{});
+    const std::string data = rb::pack_about(seven, full);
+    for (size_t size = 0; size < data.size(); ++size) CHECK(!rb::unpack_about(seven, data.substr(0, size)));
+    CHECK(!rb::unpack_about(seven, data + "x") && !rb::unpack_about(seven, "\x01" + data.substr(1)));
     RomAbout most = full;
     most.text = plain_text(std::string(100'000, 'x'));
-    CHECK(rb::unpack_about(rb::pack_about(most)) == most);
+    CHECK(rb::unpack_about(seven, rb::pack_about(seven, most)) == most);
 }
 
 namespace {
@@ -223,7 +229,7 @@ struct Kept {
     void start() { lists = std::make_unique<SavedLists>(files, folder, [this] { return clock; }); }
     std::optional<RomAbout> about(int game, const std::string& origin = home) {
         RomAbout found;
-        return lists->about(origin, game, found) ? std::optional(found) : std::nullopt;
+        return lists->about(origin, a_game(game), found) ? std::optional(found) : std::nullopt;
     }
 };
 }  // namespace
@@ -231,31 +237,40 @@ struct Kept {
 TEST(what_is_kept_comes_back) {
     Kept kept;
     CHECK(!kept.about(7));
-    CHECK(kept.lists->save_about(home, 7, full) == SavedLists::Result::Ok);
+    CHECK(kept.lists->save_about(home, a_game(7), full) == SavedLists::Result::Ok);
     RomAbout second = full;
     second.text = "Other.";
-    CHECK(kept.lists->save_about(home, 8, second) == SavedLists::Result::Ok);
-    CHECK(kept.lists->save_about(home, 7, second) == SavedLists::Result::Ok);
+    CHECK(kept.lists->save_about(home, a_game(8), second) == SavedLists::Result::Ok);
+    CHECK(kept.lists->save_about(home, a_game(7), second) == SavedLists::Result::Ok);
     kept.start();
     CHECK(kept.about(7) == second && kept.about(8) == second && !kept.about(9) && !kept.about(7, other));
     for (const auto& [path, content] : kept.files.files) CHECK(!path.contains("example") && !content.data.contains("example"));
     CHECK(kept.lists->remove_server(home, [] { return true; }) && !kept.about(7));
 }
+// A server can give a number again.
+TEST(a_copy_is_of_one_game) {
+    Kept kept;
+    CHECK(kept.lists->save_about(home, a_game(7), full) == SavedLists::Result::Ok);
+    RomAbout found;
+    CHECK(!kept.lists->about(home, a_game(7, "Other.iso"), found) && !kept.lists->about(home, a_game(7, "Game.iso", "snes"), found) && found == RomAbout{});
+    CHECK(kept.lists->save_about(home, a_game(7, "Other.iso"), {.year = "2001"}) == SavedLists::Result::Ok);
+    CHECK(!kept.about(7) && kept.lists->about(home, a_game(7, "Other.iso"), found) && found.year == "2001");
+}
 TEST(nothing_is_written_for_nothing) {
     Kept kept;
     const int before = kept.written;
-    CHECK(kept.lists->save_about(home, 7, {}) == SavedLists::Result::Ok && kept.written == before && kept.files.files.empty());
-    CHECK(kept.lists->save_about(home, 7, full) == SavedLists::Result::Ok);
+    CHECK(kept.lists->save_about(home, a_game(7), {}) == SavedLists::Result::Ok && kept.written == before && kept.files.files.empty());
+    CHECK(kept.lists->save_about(home, a_game(7), full) == SavedLists::Result::Ok);
     const int once = kept.written;
-    CHECK(kept.lists->save_about(home, 7, full) == SavedLists::Result::Ok && kept.written == once);
+    CHECK(kept.lists->save_about(home, a_game(7), full) == SavedLists::Result::Ok && kept.written == once);
     // The player took it out of RomM.
-    CHECK(kept.lists->save_about(home, 7, {}) == SavedLists::Result::Ok);
+    CHECK(kept.lists->save_about(home, a_game(7), {}) == SavedLists::Result::Ok);
     kept.start();
     CHECK(kept.about(7) == RomAbout{});
 }
 TEST(a_damaged_record_is_none) {
     Kept kept;
-    CHECK(kept.lists->save_about(home, 7, full) == SavedLists::Result::Ok);
+    CHECK(kept.lists->save_about(home, a_game(7), full) == SavedLists::Result::Ok);
     const auto saved = kept.files.files;
     for (const auto& [path, content] : saved)
         for (size_t at = 0; at < content.data.size(); at += 7) {

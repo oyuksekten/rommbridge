@@ -11,7 +11,7 @@
 namespace rb {
 namespace {
 
-constexpr uint64_t formatVersion = 1;
+constexpr uint64_t formatVersion = 2;
 constexpr std::string_view ellipsis = "\u2026";
 // How far the end of something is looked for. So a text that only has beginnings takes no longer than another one.
 constexpr size_t longestTag = 2000, longestMarked = 500;
@@ -320,15 +320,18 @@ std::string year_text(int64_t milliseconds) {
     return year < 1950 || year > 2099 ? "" : std::to_string(year);
 }
 
-std::string pack_about(const RomAbout& about) {
+std::string pack_about(const Rom& rom, const RomAbout& about) {
     Writer to;
     to.number(formatVersion, 1);
+    for (const std::string* text : {&rom.platformSlug, &rom.fsName}) to.text(*text);
     for (const std::string* text : {&about.year, &about.genres, &about.players, &about.companies, &about.text}) to.text(*text);
     return std::move(to.data);
 }
-std::optional<RomAbout> unpack_about(std::string_view data) {
+std::optional<RomAbout> unpack_about(const Rom& rom, std::string_view data) {
     Reader from(data);
     if (from.number(1) != formatVersion) return {};
+    const std::string console = from.text(), file = from.text();
+    if (console != rom.platformSlug || file != rom.fsName) return {};
     RomAbout about;
     for (std::string* text : {&about.year, &about.genres, &about.players, &about.companies, &about.text}) *text = from.text();
     if (!from.done()) return {};

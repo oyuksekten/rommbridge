@@ -27,9 +27,10 @@ std::string names_text(const std::vector<std::string_view>& names);
 // Of a Unix time in milliseconds. Empty when no game can be from then.
 std::string year_text(int64_t milliseconds);
 
-// The form in which it is kept. Nothing for anything else.
-std::string pack_about(const RomAbout&);
-std::optional<RomAbout> unpack_about(std::string_view);
+// The form in which it is kept. Nothing for anything else, and for another game: a server can give a number again, so the console and the
+// name of the file there count too.
+std::string pack_about(const Rom&, const RomAbout&);
+std::optional<RomAbout> unpack_about(const Rom&, std::string_view);
 
 }  // namespace rb
 #endif

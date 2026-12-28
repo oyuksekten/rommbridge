@@ -5884,10 +5884,12 @@ private:
                   deleting_.has(shown.game.rom.id, origin_of_page(shown)), program, shown.about.known.any(), rows, gameRows);
         Page& on = page(shown.screen);
         const KeptCursor kept = keep_cursor(shown.rows, on.cursor, shown.moved, gameRows);
+        std::string note = own ? missing_text(queueGame_->says, queueGame_->origin) : "";
+        // From here on nothing needs memory: what the page shows and what its rows do have to belong together.
         // A press that was meant for what was there until a moment ago does nothing, for 1 to 2 seconds.
         if (kept.other) shown.pause = 2;
         shown.rows = std::move(gameRows);
-        shown.note = own ? missing_text(queueGame_->says, queueGame_->origin) : "";
+        shown.note = std::move(note);
         on.cursor = kept.row;
         set_rows(on, std::move(rows));
     }
@@ -5903,13 +5905,20 @@ private:
     // Needs lock_ held.
     void show_about(GamePage& shown, RomAbout about) {
         const bool other = about.any() != shown.about.known.any();
-        shown.about.known = std::move(about);
-        if (other) list_game(shown);
+        std::swap(shown.about.known, about);
+        if (!other) return;
+        try {
+            list_game(shown);
+        } catch (...) {
+            std::swap(shown.about.known, about);  // it is shown the next time
+            throw;
+        }
     }
     static constexpr uint64_t aboutPause = 60;  // seconds, after the server gave no answer
     bool next_about() {
         enum { Look, Ask, Save } step;
-        int visit = 0, id = 0;
+        int visit = 0;
+        Rom rom{};
         std::string origin;
         Account account;
         RomAbout known;
@@ -5930,41 +5939,45 @@ private:
             (step == Look ? about.look : step == Ask ? about.ask : about.save) = now + (step == Ask ? aboutPause : walkSeconds);
             if (about.visit == 0) about.visit = ++aboutVisits_;
             visit = about.visit;
-            id = shown->game.rom.id;
+            const Rom& open = shown->game.rom;
+            rom = {.id = open.id, .name = "", .platformSlug = open.platformSlug, .cover = "", .files = {}, .fsName = open.fsName};
             if (step == Save) known = about.known;
         }
-        if (step == Look) look_for_about(visit, origin, id);
-        else if (step == Ask) ask_about(visit, account, id);
-        else save_about(visit, account, id, known);
+        if (step == Look) look_for_about(visit, origin, rom);
+        else if (step == Ask) ask_about(visit, account, rom);
+        else save_about(visit, account, rom, known);
         return true;
     }
-    void look_for_about(int visit, const std::string& origin, int id) {
+    void look_for_about(int visit, const std::string& origin, const Rom& rom) {
         RomAbout found;
         bool there = on_own_drive();
-        const bool known = there && lists_.about(origin, id, found);
+        const bool known = there && lists_.about(origin, rom, found);
         there = known || (there && on_own_drive());
         const std::lock_guard<Lock> guard(lock_);
         GamePage* const shown = page_with_about(visit);
         if (!shown || !there) return;
-        shown->about.looked = true;
         if (known && !shown->about.asked) show_about(*shown, std::move(found));
+        shown->about.looked = true;
     }
-    void ask_about(int visit, const Account& account, int id) {
+    void ask_about(int visit, const Account& account, const Rom& rom) {
         RomAbout found;
         bool gone = false;
-        const Api api = Romm(*jobsHttp_, account).about(id, found, gone);
+        const Api api = Romm(*jobsHttp_, account).about(rom, found, gone);
         const std::lock_guard<Lock> guard(lock_);
         GamePage* const shown = page_with_about(visit);
         if (!shown || account.token != account_now().token) return;
         if (api == Api::SignedOut) return after_question([this] { sign_in_again(); });
-        if (api != Api::Ok) return;
-        shown->about.asked = true;
-        if (gone) return;  // the copy is all there is
-        shown->about.unsaved = !shown->about.looked || found != shown->about.known;
+        if (api != Api::Ok || gone) {  // the copy is all there is
+            shown->about.asked = api == Api::Ok || api == Api::BadReply;  // that one would come again
+            return;
+        }
+        const bool differs = !shown->about.looked || found != shown->about.known;
         show_about(*shown, std::move(found));
+        shown->about.asked = true;
+        shown->about.unsaved = differs;
     }
-    void save_about(int visit, const Account& account, int id, const RomAbout& known) {
-        const bool done = !saves_lists() || (on_own_drive() && save_seen([&] { return lists_.save_about(account.origin, id, known); }, account));
+    void save_about(int visit, const Account& account, const Rom& rom, const RomAbout& known) {
+        const bool done = !saves_lists() || (on_own_drive() && save_seen([&] { return lists_.save_about(account.origin, rom, known); }, account));
         const std::lock_guard<Lock> guard(lock_);
         if (GamePage* const shown = page_with_about(visit); shown && done) shown->about.unsaved = false;
     }

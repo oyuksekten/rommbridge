@@ -157,7 +157,7 @@ public:
     Api games(const std::vector<int>& ids, std::vector<Rom>&);
 #ifdef RB_PSP
     // What it knows of a game. Gone: the server has no such game any more.
-    Api about(int id, RomAbout&, bool& gone);
+    Api about(const Rom&, RomAbout&, bool& gone);
 #endif
     // The picture file as it is, at most 1 MB. A PNG when RomM made it, but not surely.
     Api cover(const Rom&, std::string& png);

@@ -74,9 +74,9 @@ public:
 
 #ifdef RB_PSP
     // False when nothing of the game can be read now.
-    bool about(const std::string& origin, int game, RomAbout&);
+    bool about(const std::string& origin, const Rom& game, RomAbout&);
     // Nothing is written for a game of which nothing is known, unless something of it is kept.
-    Result save_about(const std::string& origin, int game, const RomAbout&);
+    Result save_about(const std::string& origin, const Rom& game, const RomAbout&);
 #endif
 
     // As SavedCovers has them.

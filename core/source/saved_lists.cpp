@@ -330,23 +330,23 @@ SavedLists::Result SavedLists::save_icon(const std::string& origin, const std::s
 }
 
 #ifdef RB_PSP
-bool SavedLists::about(const std::string& origin, int game, RomAbout& about) {
+bool SavedLists::about(const std::string& origin, const Rom& game, RomAbout& about) {
     const std::lock_guard<Lock> guard(lock_);
     while (parts_.read_on(origin, abouts)) {}
-    const auto name = static_cast<uint32_t>(game);
+    const auto name = static_cast<uint32_t>(game.id);
     const uint32_t version = parts_.version_of(origin, abouts, name);
     std::string data;
     if (version == Parts::damaged || parts_.read(origin, abouts, {name, version}, data) != Parts::Read::Ok) return false;
-    std::optional<RomAbout> found = unpack_about(data);
+    std::optional<RomAbout> found = unpack_about(game, data);
     if (!found) return false;
     about = std::move(*found);
     return true;
 }
-SavedLists::Result SavedLists::save_about(const std::string& origin, int game, const RomAbout& about) {
-    const std::string data = pack_about(about);
+SavedLists::Result SavedLists::save_about(const std::string& origin, const Rom& game, const RomAbout& about) {
+    const std::string data = pack_about(game, about);
     const std::lock_guard<Lock> guard(lock_);
     while (parts_.read_on(origin, abouts)) {}
-    const auto name = static_cast<uint32_t>(game);
+    const auto name = static_cast<uint32_t>(game.id);
     if (!about.any() && parts_.version_of(origin, abouts, name) == Parts::damaged) return parts_.away() ? Result::Failed : Result::Ok;
     return parts_.save(origin, abouts, key_for(name, data), data, 0);
 }

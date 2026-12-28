@@ -628,12 +628,12 @@ Api Romm::games(const std::vector<int>& ids, std::vector<Rom>& roms) {
 }
 
 #ifdef RB_PSP
-Api Romm::about(int id, RomAbout& about, bool& gone) {
+Api Romm::about(const Rom& rom, RomAbout& about, bool& gone) {
     about = {};
     gone = false;
     return guarded(Api::BadReply, [&] {
         const std::string url = account_.origin + "/api/roms?with_files=false&with_char_index=false&with_rom_id_index=false&with_provider_metadata=false"
-                                                  "&offset=0&limit=1&rom_ids=" + std::to_string(id);
+                                                  "&offset=0&limit=1&rom_ids=" + std::to_string(rom.id);
         Reply reply;
         const Api api = send({"GET", url, "", account_.token, maxAboutBytes}, reply);
         if (api != Api::Ok) return api;
@@ -645,8 +645,10 @@ Api Romm::about(int id, RomAbout& about, bool& gone) {
         if (gone) return Api::Ok;
         json_object* const one = json_object_array_get_idx(items, 0);
         int found = 0;
-        // A server that doesn't know rom_ids gives any other.
-        if (json_object_array_length(items) != 1 || !number(one, "id", 1, found) || found != id) return Api::BadReply;
+        // A server that doesn't know rom_ids gives any other, and the number can be another game's by now. Its file can have a new name.
+        if (json_object_array_length(items) != 1 || !number(one, "id", 1, found) || found != rom.id ||
+            optional_text(one, "platform_slug") != rom.platformSlug)
+            return Api::BadReply;
         about = read_about(one);
         return Api::Ok;
     });

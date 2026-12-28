@@ -1,4 +1,5 @@
 // "About" on a game's page: when it is there, what it shows, and what is kept of it. All names and texts are made up.
+#include "../short_memory.hpp"
 #include "app_tools_psp.hpp"
 
 using Strings = std::vector<std::string>;
@@ -211,6 +212,82 @@ TEST(nothing_is_kept_when_lists_are_not) {
     for (const auto& [path, file] : psp.files.files) CHECK(!has(path, "about-"));
 }
 // The one rule for all that is kept about games.
+TEST(another_game_with_the_same_number) {
+    Told psp;
+    psp.game("Alpha").fsName = "Alpha.iso";
+    psp.start();
+    psp.open();
+    CHECK(psp.there());
+    Game& now = psp.game("Alpha");
+    now.name = "Omega";
+    now.fsName = "Omega.iso";
+    now.changed = "2026-05-05T03:04:05+00:00";
+    psp.site.replies[aboutPart] = {503, ""};
+    psp.again().open("Omega");
+    CHECK(!psp.there());
+}
+TEST(an_answer_for_another_console) {
+    Told psp;
+    psp.start();
+    psp.open_library().to_game("Alpha");
+    const std::string id = std::to_string(psp.game("Alpha").id);
+    psp.site.replies[aboutPart] = {200, R"({"items":[{"id":)" + id + R"(,"platform_slug":"snes","summary":"Another game."}]})"};
+    psp.press(Key::Ok);
+    CHECK(!psp.there() && psp.asked() == 1);
+    // Its file can have a new name, which the open list doesn't have yet.
+    psp.site.replies.clear();
+    psp.press(Key::Back);
+    psp.game("Alpha").fsName = "renamed";
+    psp.press(Key::Ok);
+    CHECK(psp.there());
+}
+// It would only come again.
+TEST(an_answer_that_is_no_use_is_asked_for_once) {
+    for (const std::string& body : {std::string("{"), std::string(600'000, 'x'), std::string(R"({"items":[{"id":99999,"platform_slug":"psp"}]})")}) {
+        Told psp;
+        psp.start();
+        psp.site.replies[aboutPart] = {200, body};
+        psp.open();
+        psp.pass(200);
+        CHECK(psp.asked() == 1);
+        psp.site.replies.clear();
+        psp.open();
+        CHECK(psp.asked() == 2 && psp.there());
+    }
+}
+// What the page shows and what its rows do belong together, also when the memory ends between them.
+TEST(no_memory_when_the_button_comes) {
+    int steps = 0, failed = 0;
+    for (int good = -1; good < 400; ++good) {
+        Told psp;
+        psp.start();
+        psp.download_one("Alpha").download();
+        psp.press(Key::Ok);
+        CHECK(psp.there());
+        psp.press({Key::Back, Key::Back});
+        psp.again(false).to_tab("Downloads");
+        psp.app->key(Key::Ok);
+        bool looked = false;
+        psp.files.before = [&](std::string_view, const std::string& path) { looked = looked || has(path, "about-"); };
+        if (good < 0) {
+            while (!looked && psp.app->work(Worker::Jobs)) ++steps;
+            CHECK(looked && steps > 0);
+            continue;
+        }
+        for (int i = 1; i < steps; ++i) psp.app->work(Worker::Jobs);
+        {
+            const ShortMemory memory(good);
+            psp.app->work(Worker::Jobs);
+        }
+        if (!ShortMemory::failed()) break;
+        ++failed;
+        psp.clock += 3;
+        psp.keys_to("Delete");
+        psp.press(Key::Ok);
+        CHECK(psp.view().asks);
+    }
+    CHECK(failed > 10);
+}
 TEST(nothing_is_read_from_or_written_to_another_stick) {
     Told psp;
     psp.start();
