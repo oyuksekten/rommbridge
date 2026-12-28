@@ -59,6 +59,9 @@ std::optional<Sfo> read_sfo(std::string_view pbp) {
     return read_values(pbp.substr(start, end - start), "DISC_ID");
 }
 
+#ifdef RB_PSP
+std::optional<Sfo> read_psp_sfo(std::string_view sfo) { return read_values(sfo, "DISC_ID"); }
+#endif
 std::optional<Sfo> read_param_sfo(std::string_view sfo) { return read_values(sfo, "TITLE_ID"); }
 
 }  // namespace rb

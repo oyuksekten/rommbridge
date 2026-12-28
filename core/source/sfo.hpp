@@ -15,6 +15,10 @@ struct Sfo {
 inline constexpr size_t pbpStartBytes = 65536;
 // From the first bytes of an EBOOT.PBP. Nothing when its PARAM.SFO is damaged or not wholly in them.
 std::optional<Sfo> read_sfo(std::string_view pbpStart);
+#ifdef RB_PSP
+// From a whole PARAM.SFO of a PSP.
+std::optional<Sfo> read_psp_sfo(std::string_view sfo);
+#endif
 // From a whole PARAM.SFO of a PS3: its TITLE_ID is the discId.
 std::optional<Sfo> read_param_sfo(std::string_view sfo);
 
