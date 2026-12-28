@@ -1,4 +1,5 @@
 // The updater on a real folder: with the real Http and a local server with TLS, everything that is refused, and what the player hears.
+#include "../../core/source/gives_way.hpp"
 #include "../../core/source/updater.hpp"
 #include "rb/http.hpp"
 #include "update_stick.hpp"
@@ -460,6 +461,36 @@ TEST(a_check_can_be_stopped) {
     };
     CHECK(one.updater->ask_server(slow.http) && slow.seconds == 5 && one.updater->state().stage == Stage::Checking);
     CHECK(one.updater->ask_server(*one.real) && one.updater->state().stage == Stage::Available);
+}
+
+// Play comes in between, see gives_way.hpp: the request is stopped, or its lookup of the name ends as if there were no server.
+TEST(a_check_that_gives_way_isnt_a_failed_one) {
+    for (const rb::Net end : {rb::Net::Stopped, rb::Net::Offline})
+        for (const bool quiet : {true, false}) {
+            Updating one;
+            one.publish(one.a_release());
+            std::atomic<bool> wanted = false;
+            int asked = 0, played = 0;
+            auto http = std::make_unique<FakeHttp>();
+            http->onSend = [&](const rb::Request& request, rb::Reply& reply) {
+                one.clock += quiet ? 8 : 25;
+                CHECK(request.keepGoing());
+                if (++asked > 2) return one.real->send({.method = "GET", .url = request.url, .body = "", .bearer = "", .maxBytes = request.maxBytes}, reply);
+                wanted = true;
+                CHECK(!request.keepGoing());
+                return end;
+            };
+            rb::GivesWay gives(std::move(http), wanted, [&] {
+                ++played;
+                one.clock += 60;
+                wanted = false;
+                one.updater->asked_again();
+                return true;
+            });
+            one.updater->check(quiet);
+            CHECK(one.updater->ask_server(gives) && asked == 3 && played == 2);
+            CHECK(one.updater->state().stage == Stage::Available && one.updater->state().message.empty());
+        }
 }
 
 TEST(a_quiet_check_goes_on_when_a_page_is_closed) {

@@ -105,8 +105,12 @@ void Updater::stop_check() {
 
 Verdict Updater::fetch(Http& http, const std::function<bool()>& go, Offer& offer, std::string& problem) {
     // A server that sends a little all the time would else never end it.
-    const uint64_t start = seconds_();
-    const auto in_time = [&] { return go() && seconds_() - start < (quiet_ ? quietSeconds : askedSeconds); };
+    uint64_t start = seconds_();
+    askedAgain_ = false;
+    const auto in_time = [&] {
+        if (askedAgain_.exchange(false)) start = seconds_();
+        return go() && seconds_() - start < (quiet_ ? quietSeconds : askedSeconds);
+    };
     Reply reply;
     const Net net = http.send({.method = "GET", .url = feed_.endpoint(), .body = "", .bearer = "", .maxBytes = updates::maxFeedBytes, .keepGoing = in_time}, reply);
     log("updates asked for, 0 is an answer:", static_cast<int>(net));
@@ -162,7 +166,7 @@ bool Updater::ask_server(Http& http) {
 // ---- The files
 
 void Updater::tidy() {
-    if (!on_) return;
+    if (!on_ || setting_.place.fromSpare) return;  // its repair can take long, and the Jobs thread mustn't wait for that
     {
         // An update that is on its way has files of its own, and the program that has just come hasn't started yet.
         const std::lock_guard<Lock> guard(lock_);
@@ -170,7 +174,7 @@ void Updater::tidy() {
     }
     const std::lock_guard<Lock> files(filesLock_);
     usbCame_ = false;
-    if (!tidied_ && !setting_.place.fromSpare) tidied_ = files_.tidy();
+    if (!tidied_) tidied_ = files_.tidy();
 }
 
 bool Updater::work(Http& http, const std::atomic<bool>& hold, const std::function<std::string()>& why) {

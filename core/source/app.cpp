@@ -374,7 +374,11 @@ public:
     explicit Work(Outside outside)
         : files_(outside.files), seconds_(std::move(outside.seconds)),
 #ifdef RB_PSP
-          jobsHttp_(std::make_unique<GivesWay>(outside.http(), giveWay_, [this] { return do_play_jobs(); }, std::move(outside.lookupsEnd))),
+          jobsHttp_(std::make_unique<GivesWay>(outside.http(), giveWay_, [this] {
+              const bool goesOn = do_play_jobs();
+              updater_.asked_again();
+              return goesOn;
+          }, std::move(outside.lookupsEnd))),
 #else
           jobsHttp_(outside.http()),
 #endif
@@ -5965,6 +5969,8 @@ private:
 
     // The rest needs lock_ held.
     bool updating() const { return updater_.on() && updater_.state().stage == Updater::Stage::Working; }
+    // Also when only the last step has to be tried again.
+    bool update_writes() const { return updating() || (updater_.on() && updater_.state().stage == Updater::Stage::Unfinished); }
     void second_for_updates() {
         if (!updater_.on()) return;
         // Not at once: this version has to show first that it runs. A few times, because the stick can be away.
@@ -6971,7 +6977,7 @@ private:
                 if (roms.empty()) myGames_.looked_at(ids);
                 if (my_.unsettled && my_.settled != seconds_()) settle_my_games();
                 // A download that only waits for the network, or for the player, leaves the stick alone.
-                const bool quiet = to_go(items_) == 0 || queue_.line() != Line::Running;
+                const bool quiet = (to_go(items_) == 0 || queue_.line() != Line::Running) && !update_writes();
                 seeks = (my_.seek || my_.seeks) && quiet;
                 // A console whose list is still to come would be passed over.
                 searches = !my_.consoles.empty() && quiet && !listsHalf_.all.going();
@@ -7024,7 +7030,7 @@ private:
             ownWhole_ = true;
             if (!stickTried_) scan_stick(false);
             ownWhole_ = stickScanned_;
-            finder_.begin(stick_, stickScanned_, consoles_to_seek());
+            finder_.begin(stick_, stickScanned_, consoles_to_seek(), updater_.place());
         }
         const OwnFinder::Change change = finder_.step(ownGames_, myGames_, folders_);
         const bool there = drive_is_there(), differs = !change.gone.empty() || !change.fresh.empty();

@@ -42,14 +42,14 @@ std::string name_for(const std::string& title, std::string file) {
 
 }  // namespace
 
-void OwnFinder::begin(const Stick& stick, bool whole, std::vector<OwnGames::Console> consoles) {
+void OwnFinder::begin(const Stick& stick, bool whole, std::vector<OwnGames::Console> consoles, const UpdatePlace& app) {
     stop();
     whole_ = whole;
     for (const Installed& game : stick.games())
         if (!in_hidden(game.path)) found_.push_back({game.kind == OnStick::Disc ? OwnGame::Disc : OwnGame::Eboot, game.path, game.bytes, {}, game.key.id});
     // The PSP's updates are put into the folder UPDATE.
     for (const Stick::Other& other : stick.others())
-        if (!in_hidden(other.path) && !(other.kind == OnStick::Eboot && same_text(name_of(other.path), "UPDATE"))) found_.push_back({other.kind == OnStick::Disc ? OwnGame::Disc : OwnGame::Eboot, other.path, 0});
+        if (!in_hidden(other.path) && !same_name(other.path, app.folder) && !same_name(other.path, app.spare) && !(other.kind == OnStick::Eboot && same_text(name_of(other.path), "UPDATE"))) found_.push_back({other.kind == OnStick::Disc ? OwnGame::Disc : OwnGame::Eboot, other.path, 0});
     cut();
     consoles_ = std::move(consoles);
     stage_ = Stage::Folders;

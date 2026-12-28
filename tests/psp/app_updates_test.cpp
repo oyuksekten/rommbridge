@@ -347,6 +347,124 @@ TEST(a_check_ends_with_stop_and_with_the_page) {
     }
 }
 
+// ---- Beside Play and the search for the player's own games
+
+// A check that nobody waits for begins on the page of Alpha, and Play is pressed when the server has been silent for `seconds`. Alpha's
+// file goes before that when !starts.
+struct PlayInCheck : Updating {
+    int asks = 0;
+    std::optional<GameStart> start_;
+    void run(int seconds, bool starts) {
+        put("ms0:/ISO/Alpha.iso", an_iso("", 40'000));
+        site.nets["https://updates.example.invalid"] = rb::Net::Offline;
+        start().pass(2);
+        CHECK(server.asked() == 1);
+        open_library().to_game("Alpha").press(Key::Ok);
+        CHECK(view().title == "Alpha" && row_at_cursor() == "Play");
+        site.nets.clear();
+        if (!starts) files.files.erase("ms0:/ISO/Alpha.iso");
+        site.whileAsked = [this, seconds](const rb::Request& request) {
+            if (!has(request.url, "updates.example")) return true;
+            clock += static_cast<uint64_t>(seconds);
+            CHECK(request.keepGoing());
+            if (++asks > 1) return true;
+            app->key(Key::Ok);  // Play. It ends the request at once
+            CHECK(!request.keepGoing());
+            return false;
+        };
+        app->network_back();
+        pass(1);
+        site.whileAsked = {};
+        start_ = app->take_start();
+    }
+};
+
+TEST(play_ends_a_check_and_the_game_starts) {
+    PlayInCheck psp;
+    psp.run(2, true);
+    CHECK(psp.start_ && psp.start_->file == "ms0:/ISO/Alpha.iso" && psp.asks == 1 && psp.view().message == "Starting Alpha");
+    psp.app->stop();
+    CHECK(!psp.app->work(Worker::Jobs) || psp.asks == 1);
+    CHECK(psp.untouched());
+}
+
+// The game is gone, so the app goes on, and so does the check. The time that the server had before doesn't count.
+TEST(a_check_goes_on_after_play) {
+    PlayInCheck psp;
+    psp.run(7, false);
+    CHECK(!psp.start_ && psp.asks == 2 && !psp.view().message.empty());
+    for (int i = 0; i < 5 && psp.view().kind != Kind::Home; ++i) psp.press(Key::Back);
+    CHECK(psp.home_note() == "Version 0.2.0 is here. See Settings.");
+}
+
+TEST(play_ends_the_loading_of_an_update) {
+    for (const bool starts : {true, false}) {
+        Updating psp;
+        psp.put("ms0:/ISO/Alpha.iso", an_iso("", 40'000));
+        psp.start();
+        psp.open_page().install();
+        bool pressed = false;
+        psp.downloads.onChunk = [&](size_t) {
+            if (std::exchange(pressed, true)) return;
+            psp.press(Key::Back);
+            psp.to_tab("RomMBridge");
+            psp.open_library().to_game("Alpha").press(Key::Ok);
+            CHECK(psp.row_at_cursor() == "Play");
+            if (!starts) psp.files.files.erase("ms0:/ISO/Alpha.iso");
+            psp.press(Key::Ok);  // it is looked for while the update is still loaded
+            const std::optional<GameStart> start = psp.app->take_start();
+            CHECK(start.has_value() == starts && (!start || start->file == "ms0:/ISO/Alpha.iso"));
+            if (start) psp.app->stop();  // as the shell does it
+        };
+        psp.app->work(Worker::Downloads);
+        CHECK(pressed && psp.app->take_start() == std::nullopt);
+        if (starts) CHECK(psp.untouched() && !psp.holds(ownProgram + ".update-part") && !psp.holds(oldNote));
+        else CHECK(psp.files.files.at(ownProgram).data == psp.server.after);
+        if (!starts) continue;
+        // The next start offers it again.
+        psp.start().pass(2);
+        CHECK(psp.home_note() == "Version 0.2.0 is here. See Settings.");
+    }
+}
+
+TEST(the_search_for_own_games_waits_for_an_update) {
+    // Until the last step is done too.
+    Updating psp;
+    psp.start();
+    psp.open_page().install();
+    psp.put("ms0:/PSP/GAME/Tool/EBOOT.PBP", an_eboot("MG", "", "A tool"));
+    psp.app->hold("sleep");
+    psp.app->hold("");
+    int reads = 0;
+    bool fails = false;
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        reads += path == "ms0:/PSP/GAME/Tool/EBOOT.PBP";
+        if (call == "rename" && path == ownProgram + ".update-new" && !std::exchange(fails, true)) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.downloads.onChunk = [&](size_t) { psp.settle(); };
+    psp.app->work(Worker::Downloads);
+    psp.pass(1);
+    CHECK(fails && reads == 0 && !psp.holds(ownProgram));
+    psp.app->work(Worker::Downloads);
+    psp.pass(3);
+    CHECK(psp.files.files.at(ownProgram).data == psp.server.after && reads > 0);
+    while (psp.view().title != "RomMBridge") psp.press(Key::Back);
+    psp.to_tab("RomMBridge");
+    CHECK(psp.view().tiles.at(0).name == "My games" && psp.view().tiles.at(0).detail == "1 game");
+}
+
+// The app can have been copied to a folder with another name, and then an update's folder has that name too.
+TEST(the_apps_own_folders_are_no_games) {
+    const std::string other = "ms0:/PSP/GAME/Bridge";
+    Updating psp;
+    psp.updates.place = {other, other + "-SPARE", false};
+    for (const char* folder : {"", "-SPARE"}) psp.put(other + folder + "/EBOOT.PBP", an_eboot("MG", "", "RomMBridge"));
+    psp.put(other + "s/EBOOT.PBP", an_eboot("MG", "", "Another one"));
+    psp.start();
+    psp.open_platform("My games");
+    CHECK(psp.view().cells.size() == 1 && psp.view().cells.at(0).name == "Another one");
+}
+
 TEST(short_memory_only_loses_the_try) {
     Updating psp;
     psp.start();

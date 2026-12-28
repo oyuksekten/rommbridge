@@ -43,6 +43,10 @@ public:
     void cancel();
     // Ends a check that the player asked for, with Stop or by leaving the page.
     void stop_check();
+    // The thread's request was interrupted for something else and is made again now, see GivesWay: its time begins again too.
+    void asked_again() { askedAgain_ = true; }
+    // Where the app and its older version are.
+    const UpdatePlace& place() const { return setting_.place; }
     // Why an update can't begin now, apart from the queue. Empty when it can.
     std::string why_not() const;
 
@@ -76,7 +80,7 @@ private:
     const Log log_;
     std::atomic<bool> cancel_{false}, quiet_{false};
     std::atomic<bool> stopCheck_{false};  // see stop_check
-    std::atomic<bool> usbCame_{false};
+    std::atomic<bool> askedAgain_{false}, usbCame_{false};
     std::atomic<int> percent_{0};
 
     Lock filesLock_;     // while a thread works with the files. Taken before lock_
