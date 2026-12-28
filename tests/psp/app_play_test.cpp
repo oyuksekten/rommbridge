@@ -268,6 +268,76 @@ TEST(another_stick_right_after_a_choice) {
     }
 }
 
+// The first of two files is written, and the stick is another one before the second.
+TEST(another_stick_between_two_files) {
+    const std::string theirs = "play with 1\nhome:1\tgbadhoc\tGBAdhoc\n", marks = data + "/favourites.dat";
+    Player psp;
+    psp.packCover = [](const std::string& file, bool&) { return file; };
+    psp.open_pocket();
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "write_atomic" && path == marks) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.press(Key::Select).press(Key::Ok).go_to("RetroArch: gpSP");
+    CHECK(psp.asks_which() && !psp.holds(marks));
+    bool written = false, swapped = false;
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (written && !std::exchange(swapped, true)) {
+            psp.put(data + "/install-id.txt", std::string(32, 'b'));
+            psp.put(playFile, theirs);
+        }
+        written = written || (call == "write_atomic" && path == marks);
+    };
+    psp.files.failAt = 0;
+    psp.press(Key::Search);
+    CHECK(swapped && psp.setting() == theirs);
+}
+
+// Its own stick is back, and the app closes before anything else has noticed.
+TEST(back_on_its_own_stick_and_the_app_closes) {
+    const std::string before = "play with 1\ngb\tcore mgba\n";
+    Player psp;
+    psp.put(playFile, before);
+    const auto unreadable = [&](std::string_view call, const std::string& path) {
+        if (call == "size" && path == playFile) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.files.before = unreadable;
+    psp.open_pocket();
+    const auto first = psp.files.files;
+    psp.put(data + "/install-id.txt", std::string(32, 'b'));
+    psp.app->hold("sleep");
+    psp.app->hold("");
+    psp.settle();
+    psp.press(Key::Ok).go_to("RetroArch: gpSP");
+    psp.app->key(Key::Select);
+    psp.files.files = first;
+    psp.files.before = nullptr;
+    psp.files.failAt = 0;
+    psp.app->stop();
+    while (psp.app->work(Worker::Jobs)) {}
+    CHECK(has(psp.setting(), "gba\tcore gpsp\n") && has(psp.setting(), "gb\tcore mgba\n"));
+}
+
+// The memory stick was full when the app started for the first time.
+TEST(no_room_for_the_id_of_the_app) {
+    const std::string id = data + "/install-id.txt";
+    Player psp;
+    psp.files.files.erase(id);
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "write_atomic" && path == id) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.open_pocket();
+    CHECK(!psp.holds(id));
+    psp.files.before = nullptr;
+    psp.files.failAt = 0;
+    psp.press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Select);
+    CHECK(psp.holds(id) && has(psp.setting(), "gba\tcore gpsp\n"));
+    const std::string made = psp.files.files.at(id).data;
+    // The downloads know it as the same stick.
+    psp.home();
+    psp.download_one("Alpha").download();
+    CHECK(psp.holds("ms0:/ISO/Alpha.iso") && psp.files.files.at(id).data == made);
+}
+
 // What the app on the player's PSP has written has no sum.
 TEST(settings_of_the_version_before) {
     Player psp;

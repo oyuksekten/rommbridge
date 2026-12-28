@@ -323,6 +323,67 @@ TEST(another_stick_and_the_app_closes) {
     CHECK(psp.files.files.at(favouritesFile).data == "its own");
 }
 
+TEST(another_stick_at_saving_shows_the_note) {
+    Fav psp;
+    psp.begin();
+    psp.open("PSP").to_page("Beta");
+    psp.app->key(Key::Select);
+    psp.put(data + "/install-id.txt", std::string(32, 'b'));
+    psp.app->work(Worker::Jobs);
+    CHECK(psp.view().message == "Favourites aren't saved yet.");
+}
+
+// While it can't be told whose stick this is, nothing on it is taken for the player's.
+TEST(favourites_of_a_stick_that_nobody_knows) {
+    const std::string id = data + "/install-id.txt";
+    Fav psp;
+    psp.begin();
+    psp.mark("PSP", "Beta").end();
+    psp.files.before = [&](std::string_view, const std::string& path) {
+        if (path == favouritesFile) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.start();
+    const auto first = psp.files.files;
+    psp.files.before = nullptr;
+    psp.files.failAt = 0;
+    rb::Favourites theirs;
+    theirs.take("");
+    theirs.add(rb::game_key(rb::server_mark(origin), 5000), {.id = 5000, .name = "Theirs", .platformSlug = "psp", .cover = "", .files = {}});
+    psp.put(id, std::string(32, 'b'));
+    CHECK(rb::write_favourites(psp.files, *theirs.to_write()));
+    psp.files.before = [&](std::string_view, const std::string& path) {
+        if (path == id) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.app->hold("sleep");
+    psp.app->hold("");
+    psp.pass(25);
+    CHECK(psp.tile().empty());
+    psp.files.files = first;
+    psp.files.before = nullptr;
+    psp.files.failAt = 0;
+    psp.pass(25);
+    CHECK(psp.tile() == "1 game");
+    psp.mark("PSP", "Alpha").end();
+    rb::Favourites kept;
+    kept.take(*rb::read_favourites(psp.files));
+    CHECK(kept.ids(rb::server_mark(origin)).size() == 2 && !kept.has(rb::game_key(rb::server_mark(origin), 5000)));
+}
+
+// Only the look at the id fails, and only once: they are there a little later.
+TEST(the_id_cannot_be_read_for_a_moment) {
+    Fav psp;
+    psp.begin();
+    psp.mark("PSP", "Beta").end();
+    int left = 3;
+    psp.make();
+    psp.files.before = [&](std::string_view, const std::string& path) {
+        if (path == data + "/install-id.txt" && left > 0 && left-- > 0) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.settle();
+    psp.pass(25);
+    CHECK(left == 0 && psp.tile() == "1 game");
+}
+
 TEST(another_name_in_romm_stays_a_favourite) {
     Fav psp;
     psp.begin();

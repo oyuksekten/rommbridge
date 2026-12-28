@@ -386,14 +386,14 @@ public:
           coversHttp_(outside.http()), queueHttp_(outside.http()),
 #ifdef RB_PSP
           log_(outside.log), filterLog_(outside.log, std::move(outside.freeMemory)),
-          installId_(install_id(files_, outside.random, &idUnread_)),
+          installId_(install_id(files_, outside.random, &idUnread_, &idUnwritten_)),
 #else
           installId_(install_id(files_, outside.random)),
 #endif
           // installId_ is before the queue, which knows its drive by it.
           lease_(files_, "app", seconds_),
           queue_(files_, *queueHttp_, lease_, [this] { return account_for_queue(); }, std::move(outside.wait), saveEvery,
-                 {.keepZips = [this] { return keeps_zips_for_queue(); }, .log = std::move(outside.log)}),
+                 {.keepZips = [this] { return keeps_zips_for_queue(); }, .log = std::move(outside.log), .installId = installId_}),
           networkName_(std::move(outside.networkName)), chooseNetwork_(std::move(outside.chooseNetwork)),
           smallCover_(std::move(outside.smallCover)), coverCounts_(outside.covers), packCover_(std::move(outside.packCover)),
           unpackCover_(std::move(outside.unpackCover)),
@@ -6101,9 +6101,9 @@ private:
     void load_play_choices() {
         {
             const std::lock_guard<Lock> guard(lock_);
-            if (playChoices_.known() || my_.foreign) return;
+            if (playChoices_.known()) return;
         }
-        if (is_another_drive().value_or(true)) return;
+        if (!on_own_drive()) return;
         const std::optional<std::string> file = read_play_choices(files_);
         const std::lock_guard<Lock> guard(lock_);
         if (file) playChoices_.take(*file);
@@ -6880,9 +6880,9 @@ private:
     void learn_favourites() {
         {
             const std::lock_guard<Lock> guard(lock_);
-            if (favourites_.known() || my_.foreign) return;
+            if (favourites_.known()) return;
         }
-        if (is_another_drive().value_or(false)) return;
+        if (!on_own_drive()) return;
         const std::optional<std::string> found = read_favourites(files_);
         if (!found) return;
         Favourites all;
@@ -6891,12 +6891,25 @@ private:
         favourites_ = std::move(all);
         list_favourites();
     }
+    // For jobs, locks. When they couldn't be read, or it couldn't be told whose they are. False when there is nothing to do.
+    bool learn_notes_again() {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            const uint64_t now = seconds_();
+            if (my_.origin.empty() || my_.foreign || !held_.empty() || (played_.known() && favourites_.known())) return false;
+            if (now < notesAgain_ && notesAgain_ <= now + walkSeconds) return false;
+            notesAgain_ = now + walkSeconds;
+        }
+        learn_played();
+        learn_favourites();
+        return true;
+    }
     void learn_played() {
         {
             const std::lock_guard<Lock> guard(lock_);
-            if (played_.known() || my_.foreign) return;
+            if (played_.known()) return;
         }
-        if (is_another_drive().value_or(false)) return;
+        if (!on_own_drive()) return;
         const std::optional<std::string> found = read_played(files_);
         const std::lock_guard<Lock> guard(lock_);
         if (!found) return;
@@ -6914,9 +6927,17 @@ private:
             foreign = my_.foreign;
         }
         const int64_t start = milliseconds();
-        // What another drive says isn't about this one's games. The looks find those that it has.
-        std::optional<std::string> found = foreign ? std::optional<std::string>("") : read_my_games(files_, server);
-        std::optional<std::string> own = foreign ? std::optional<std::string>("") : read_own_games(files_);
+        // What another drive says isn't about this one's games. The looks find those that it has. When it can't be told whose this is, or it
+        // was changed for another one just now, it is as if they couldn't be read.
+        std::optional<std::string> found, own;
+        if (const std::optional<bool> ours = own_drive(); ours && *ours == foreign) {
+            // meet_drive_again comes first
+        } else if (foreign) {
+            found = own = "";
+        } else if (ours) {
+            found = read_my_games(files_, server);
+            own = read_own_games(files_);
+        }
         // Home can be loaded again many times in that time. After the clock was set back, the time to wait for is far away.
         if (const uint64_t now = seconds_(); (!found || !own) && drive_is_there() && (now >= unreadAgain_ || unreadAgain_ > now + walkSeconds)) {
             unreadAgain_ = now + walkSeconds;
@@ -7179,7 +7200,7 @@ private:
     // One step of what is behind all that the player waits for: new games are looked for, those that are known are looked at once more,
     // and a console's saved list is looked through when its games on the stick have changed. In the end all of it is saved.
     bool next_my_games() {
-        if (learn_later()) return true;
+        if (learn_later() || learn_notes_again()) return true;
         std::vector<Rom> roms;
         size_t fresh = 0;
         bool meets = false, seeks = false, searches = false;
@@ -7428,17 +7449,18 @@ private:
         const FileResult result = files_.read(install_id_path(), 0, id, sizeof id, got);
         if (result == FileResult::Failed) return {};
         const std::string_view now(id, got);
+        // The drive had none at the start, and was full, for example.
+        if (idUnwritten_ && !valid_install_id(now)) {
+            idUnwritten_ = !files_.write_atomic(install_id_path(), installId_);
+            return !idUnwritten_ || drive_is_there() ? std::optional(true) : std::nullopt;
+        }
         // At the start it couldn't be read, so installId_ is only for this run.
         if (std::exchange(idUnread_, false)) driveId_ = now;
         return result == FileResult::Ok && now == (driveId_.empty() ? installId_ : driveId_);
     }
-    // Whether this one belongs to another installation, so that nothing on it is about the player's games here. One without any id has nothing
-    // of another one. Nothing when it can't be read now.
-    std::optional<bool> is_another_drive() {
-        const std::optional<bool> own = own_drive();
-        if (!own) return {};
-        return !*own && files_.exists(install_id_path());
-    }
+    // The one rule for all that the app keeps about games: it is only read from the own drive, and only written there. So each file is asked
+    // about right before that, whatever was known a moment ago.
+    bool on_own_drive() { return own_drive().value_or(false); }
     // Needs lock_ held. What the app keeps about games, whichever are here. What was chosen for Play can be there before its file was read.
     bool notes_changed() const {
         return (played_.known() && played_.changed()) || (favourites_.known() && favourites_.changed()) || playChoices_.changed();
@@ -7456,7 +7478,7 @@ private:
                 version = kept.version();
                 content = kept.to_write();
             }
-            well = content && write(files_, std::move(*content));
+            well = content && on_own_drive() && write(files_, std::move(*content));
         } catch (const std::exception&) {
             well = false;  // out of memory
         }
@@ -7490,16 +7512,16 @@ private:
         std::string server;
         {
             const std::lock_guard<Lock> guard(lock_);
+            if (!own || !*own) {
+                favouritesUnsaved_ = favourites_.known() && favourites_.changed();
+                choicesUnsaved_ = playChoices_.changed();
+            }
             if (own && *own == my_.foreign) {  // it was changed for another one, and nobody has said so: meet_drive_again comes first
                 my_.woke = true;
                 if (!*own) return true;
                 saves = false;
             }
-            if (!own || !*own) {
-                favouritesUnsaved_ = favourites_.known() && favourites_.changed();
-                choicesUnsaved_ = playChoices_.changed();
-                return false;
-            }
+            if (!own || !*own) return false;
         }
         // The small ones first and each by itself: a failure of one, or too little memory for the large ones, doesn't keep back the others.
         bool playedUnsaved = false;
@@ -7517,9 +7539,9 @@ private:
             if (saves && ownGames_.changed()) others = ownGames_.to_write();
             server = myGames_.server();
         }
-        const auto written = [](std::optional<std::string>& content, const auto& write) {
+        const auto written = [this](std::optional<std::string>& content, const auto& write) {
             try {
-                return !content || write(std::move(*content));
+                return !content || (on_own_drive() && write(std::move(*content)));
             } catch (const std::exception&) {
                 return false;
             }
@@ -8206,6 +8228,7 @@ private:
 
 #ifdef RB_PSP
     bool idUnread_ = false;  // for the Jobs thread, once the app is made
+    bool idUnwritten_ = false;  // the same: there was none, and no room for it
     std::string driveId_;    // the same: what the file says since then
 #endif
     const std::string installId_;
@@ -8336,6 +8359,7 @@ private:
     Favourites favourites_;
     std::vector<int> favouriteIds_;  // of those that can be shown, sorted: see list_favourites
     bool favouritesStale_ = false;   // these, the tile or an open list aren't as favourites_ says: see next_favourites
+    uint64_t notesAgain_ = 0;        // the same for reading them and what was played
     bool myGamesWait_ = false;       // what is known of games and favourites is about the server before: see leave_server
     const MoreFavourites moreFavourites_{favourites_, myGames_, ownGames_};
     HomeRow homeRow_;            // Home's tiles that aren't a console's

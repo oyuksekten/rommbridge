@@ -123,6 +123,8 @@ struct Unpacking {
     std::function<bool()> keepZips = {};
     // Gets a short text for the log, without anything of the player's. On a PSP also where each request for a file starts.
     std::function<void(const char* what, long long value)> log = {};
+    // The app's own. When the drive had no room for its file at the start, the app makes that later, and it is still the same drive.
+    std::string installId = {};
 };
 
 // Downloads its items one after another, checks them and gives them their names. It is kept in queue.tsv, so it continues

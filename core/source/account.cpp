@@ -60,11 +60,9 @@ std::string address_in(std::string_view text) {
     return good && address.find('@') == address.npos ? address : "";
 }
 
-bool valid_install_id(std::string_view id) {
-    return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == id.npos;
-}
-
 }  // namespace
+
+bool valid_install_id(std::string_view id) { return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == id.npos; }
 
 bool save_account(Files& files, const Account& account) {
     Account normal = account;
@@ -96,7 +94,7 @@ std::string load_typed_address(Files& files) {
 }
 
 std::string install_id_path() { return std::string(data_folder()) + "/install-id.txt"; }
-std::string install_id(Files& files, const std::array<uint8_t, 16>& random, bool* unread) {
+std::string install_id(Files& files, const std::array<uint8_t, 16>& random, bool* unread, bool* unwritten) {
     std::string id;
     const FileResult stored = read_text(files, install_id_path(), id);
     if (stored == FileResult::Ok && valid_install_id(id)) return id;
@@ -106,8 +104,12 @@ std::string install_id(Files& files, const std::array<uint8_t, 16>& random, bool
         id += "0123456789abcdef"[byte >> 4];
         id += "0123456789abcdef"[byte & 15];
     }
-    if (stored != FileResult::Failed) files.write_atomic(install_id_path(), id);
-    else if (unread) *unread = true;
+    if (stored != FileResult::Failed) {
+        const bool written = files.write_atomic(install_id_path(), id);
+        if (unwritten) *unwritten = !written;
+    } else if (unread) {
+        *unread = true;
+    }
     return id;
 }
 
