@@ -74,9 +74,15 @@ struct Mine : Psp {
         CHECK(view().title == "My games" && view().kind == Kind::Library);
         return *this;
     }
+    // Without "Surprise me", which app_surprise_test.cpp is about.
+    std::vector<Cell> games() const {
+        std::vector<Cell> all = view().cells;
+        std::erase_if(all, [](const Cell& cell) { return cell.id == rb::surpriseId; });
+        return all;
+    }
     Strings names() const {
         Strings all;
-        for (const Cell& cell : view().cells) all.push_back(cell.name);
+        for (const Cell& cell : games()) all.push_back(cell.name);
         return all;
     }
     Mine& to_page(const std::string& name) {
@@ -136,7 +142,7 @@ TEST(a_download_is_there_at_once_and_after_a_restart_without_a_server) {
     CHECK(psp.tile().detail == "2 games");
     psp.open();
     CHECK(psp.names() == Strings({"Alpha", "Kid"}) && psp.view().detail == "2 games" && psp.view().bar.empty() && psp.view().message.empty());
-    CHECK(psp.view().cells[0].console == "PSP" && psp.view().cells[1].console == "Super Nintendo" && psp.view().cells[0].onThisPs3);
+    CHECK(psp.games()[0].console == "PSP" && psp.games()[1].console == "Super Nintendo" && psp.games()[0].onThisPs3);
     psp.to_page("Kid");
     CHECK(psp.view().detail == "Super Nintendo" && holds_text(psp.view(), "Get again") && holds_text(psp.view(), "Delete"));
     psp.press(Key::Back);
@@ -304,7 +310,7 @@ TEST(a_game_that_is_deleted_here_leaves_the_list) {
     psp.press({Key::Down, Key::Ok}).download();
     CHECK(!psp.holds("ms0:/ISO/Beta.iso") && psp.view().title == "Beta" && !holds_text(psp.view(), "Play"));
     psp.press(Key::Back);
-    CHECK(psp.names() == Strings({"Alpha", "Gamma", "Kid"}) && psp.view().cursor == 1);
+    CHECK(psp.names() == Strings({"Alpha", "Gamma", "Kid"}) && psp.view().cells[static_cast<size_t>(psp.view().cursor)].name == "Gamma");
 
     // Several, with ticks.
     psp.select({"Alpha", "Kid"}).press(Key::Downloads).go_to("Delete").press(Key::Ok);
@@ -529,7 +535,7 @@ TEST(an_index_that_can_never_be_read) {
     psp.home().pass(100);
     // The others are on the stick, but nobody has seen now that they are RomM's.
     CHECK(psp.tile().detail == "4 games" && psp.files.files.at(indexFile).data != before);
-    for (const Cell& cell : psp.open().view().cells) CHECK(cell.state == "On this PSP");
+    for (const Cell& cell : psp.open().games()) CHECK(cell.state == "On this PSP");
 }
 
 // "Try again" and Home itself read it once more each time. Only the time counts.
@@ -658,7 +664,7 @@ TEST(sort_filter_and_search) {
     psp.to_page("Kid").go_to("Delete").press({Key::Ok, Key::Down, Key::Ok}).download();
     psp.press(Key::Back);
     CHECK(psp.view().cells.empty() && psp.view().message == "No game matches the filters.\nHold SELECT to change them.");
-    CHECK(label(psp.view(), Key::Ok) == "Clear filters" && psp.press(Key::Ok).view().cells.size() == 3);
+    CHECK(label(psp.view(), Key::Ok) == "Clear filters" && !psp.press(Key::Ok).view().cells.empty() && psp.names().size() == 3);
 
     psp.press(Key::Search);
     CHECK(psp.view().keyboard->title == "Search my games");
@@ -910,15 +916,15 @@ TEST(a_thousand_games) {
     std::printf("  the list is there after %lld ms\n", ms(pressed));
     // Every part is there without any work of the other threads.
     const auto scrolls = std::chrono::steady_clock::now();
-    while (psp.view().first + psp.view().cursor < 999) {
+    while (psp.view().first + psp.view().cursor < 1000) {
         psp.app->key(Key::Next);
-        for (const Cell& cell : psp.view().cells) CHECK(cell.loaded && cell.name.starts_with("Game "));
+        for (const Cell& cell : psp.games()) CHECK(cell.loaded && cell.name.starts_with("Game "));
     }
     std::printf("  143 pages took %lld ms\n", ms(scrolls));
     const auto checked = std::chrono::steady_clock::now();
     psp.settle();
     std::printf("  all were looked at again in %lld ms\n", ms(checked));
-    CHECK(psp.view().total == 1000);
+    CHECK(psp.view().total == 1001 && psp.view().detail == "1,000 games");
 }
 
 TEST_MAIN

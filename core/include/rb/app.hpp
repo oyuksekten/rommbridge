@@ -30,7 +30,7 @@ enum class Tick { None, Off, On };
 // The cursor is never on a Heading or Fact. Tile: a small button, only on a game's page on a PSP, where all of them stand beside each
 // other. Left and Right go from one to the next.
 enum class RowKind { Plain, Heading, Fact, Button, Tile };
-enum class RowIcon { None, Play, Download, Delete, List, Star };  // of a Button or Tile, only on a PSP
+enum class RowIcon { None, Play, Download, Delete, List, Star, Info };  // of a Button or Tile, only on a PSP
 enum class Tone { Plain, Good, Warning };  // for the colour of a row's text; of its note or `before` when it has one
 // One file of a download, such as "Main.pkg" and "7.8 GB, checking, 45%".
 struct FileLine {
@@ -66,6 +66,7 @@ struct Row {
 inline bool takes_cursor(const Row& row) { return row.kind != RowKind::Heading && row.kind != RowKind::Fact; }
 #ifdef RB_PSP
 inline constexpr char notInRommText[] = "Not in RomM";  // Cell::state of such a game
+inline constexpr int surpriseId = INT32_MIN;            // Cell::id of the row "Surprise me", which is no game
 #endif
 struct Cell {
     int id = 0;  // the game's id in RomM
@@ -103,8 +104,8 @@ struct Keyboard {
     bool operator==(const Keyboard&) const = default;
 };
 // How the page is laid out. Card: a panel over the page in View::under, with a title, rows and keys. Room: the games or files
-// that may be deleted to make room.
-enum class Kind { Rows, Pairing, Home, Library, Game, Downloads, Card, Room };
+// that may be deleted to make room. Text: lines to read, only on a PSP. A row with a detail is a fact, and there is no cursor.
+enum class Kind { Rows, Pairing, Home, Library, Game, Downloads, Card, Room, Text };
 // How much is ticked of what a download still needs, such as "6.1 GB ticked" and "Enough space". enough: that is certain. With
 // 100 percent and without enough, the sizes are only estimated.
 struct SpaceBar {
@@ -156,6 +157,12 @@ struct View {
     bool operator==(const View&) const = default;
 };
 
+#ifdef RB_PSP
+// A text in lines, as they fit on a page of Kind::Text. fact: it stands behind the name of a fact. At most so many, and then the last one
+// ends with an ellipsis.
+using TextLines = std::function<std::vector<std::string>(std::string_view text, bool fact, size_t most)>;
+#endif
+
 // What App needs from the console.
 struct Outside {
     Files& files;  // used by all three threads at the same time
@@ -197,6 +204,8 @@ struct Outside {
 #ifdef RB_PSP
     // Of the app itself. Without its setting there is nothing about updates, and no server is asked.
     Updates updates = {};
+    // Called by the main thread. Without it no game has "About".
+    TextLines textLines = {};
 #endif
 };
 

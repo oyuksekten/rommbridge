@@ -14,16 +14,17 @@ namespace rb {
 // A row of a game's own page. file: its id, for the rows of files.
 struct GameRow {
     // Choice: a file that can be left out. Program: the emulator that is set for this game alone, and X takes that back.
-    enum Kind { Play, Queued, Licence, Download, Delete, Fact, File, Choice, Program } kind;
+    enum Kind { Play, Queued, Licence, Download, Delete, Fact, File, Choice, Program, About } kind;
     int file = 0;
 };
 
 #ifdef RB_PSP
 // The page on a PSP: first what can be done, one Button and up to three Tiles, then the facts and the files. queued: its unfinished download, or null. offered: false when the server doesn't have it, so that nothing can be
 // downloaded. plays: the app can start it, or its zip when it isn't here.
-// deleting: the queue is about to delete it. program: the name of the one that is set for this game. Each row gets one in gameRows.
+// deleting: the queue is about to delete it. program: the name of the one that is set for this game. about: RomM knows something of it. Each
+// row gets one in gameRows.
 void game_page(const Game&, const Placement&, const Item* queued, const Progress&, uint64_t bytesPerSecond, bool offered, bool plays,
-               bool deleting, const std::string& program, std::vector<Row>& rows, std::vector<GameRow>& gameRows);
+               bool deleting, const std::string& program, bool about, std::vector<Row>& rows, std::vector<GameRow>& gameRows);
 // The same for a game that isn't RomM's, see own_games.hpp: it can only be played.
 void own_game_page(const Game&, bool plays, const std::string& program, std::vector<Row>& rows, std::vector<GameRow>& gameRows);
 

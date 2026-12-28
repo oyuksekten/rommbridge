@@ -4,6 +4,7 @@
 #include "game_facts.hpp"
 #include "place_names.hpp"
 #include "text.hpp"
+#include "update_files.hpp"
 
 #include <algorithm>
 
@@ -17,10 +18,10 @@ constexpr size_t mostFound = 2 * OwnGames::most;
 
 std::string_view name_of(std::string_view path) { return path.substr(path.rfind('/') + 1); }
 
-// What the PSP's own menu wouldn't show either, and this app itself.
+// What the PSP's own menu wouldn't show either. For this app itself see is_this_app.
 bool hidden(std::string_view name) {
     const std::string small = lower(name);
-    return small.contains("rommbridge") || small.starts_with('.') || small.starts_with("__sce__") || small.starts_with("%__sce__") || small.starts_with("__macosx");
+    return small.starts_with('.') || small.starts_with("__sce__") || small.starts_with("%__sce__") || small.starts_with("__macosx");
 }
 bool in_hidden(std::string_view path) {
     for (std::optional<std::string_view> rest = path; rest;) {
@@ -42,14 +43,22 @@ std::string name_for(const std::string& title, std::string file) {
 
 }  // namespace
 
-void OwnFinder::begin(const Stick& stick, bool whole, std::vector<OwnGames::Console> consoles, const UpdatePlace& app) {
+void OwnFinder::begin(const Stick& stick, bool whole, std::vector<OwnGames::Console> consoles) {
     stop();
     whole_ = whole;
+    const auto left_out = [&](std::string_view path, OnStick kind) {
+        if (in_hidden(path)) return true;
+        if (kind == OnStick::Disc) return false;
+        const std::optional<bool> own = is_this_app(*files_, path);
+        whole_ = whole_ && own;  // else it would be taken away, and it can be the player's
+        return own.value_or(true);
+    };
     for (const Installed& game : stick.games())
-        if (!in_hidden(game.path)) found_.push_back({game.kind == OnStick::Disc ? OwnGame::Disc : OwnGame::Eboot, game.path, game.bytes, {}, game.key.id});
+        if (!left_out(game.path, game.kind)) found_.push_back({game.kind == OnStick::Disc ? OwnGame::Disc : OwnGame::Eboot, game.path, game.bytes, {}, game.key.id});
     // The PSP's updates are put into the folder UPDATE.
     for (const Stick::Other& other : stick.others())
-        if (!in_hidden(other.path) && !same_name(other.path, app.folder) && !same_name(other.path, app.spare) && !(other.kind == OnStick::Eboot && same_text(name_of(other.path), "UPDATE"))) found_.push_back({other.kind == OnStick::Disc ? OwnGame::Disc : OwnGame::Eboot, other.path, 0});
+        if (!left_out(other.path, other.kind) && !(other.kind == OnStick::Eboot && same_text(name_of(other.path), "UPDATE")))
+            found_.push_back({other.kind == OnStick::Disc ? OwnGame::Disc : OwnGame::Eboot, other.path, 0});
     cut();
     consoles_ = std::move(consoles);
     stage_ = Stage::Folders;

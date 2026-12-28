@@ -37,7 +37,7 @@ inline Pixel mix(Pixel under, Pixel over, uint32_t part) {
 }
 
 // The symbols on the PSP's buttons, the tick in a box, what the buttons of a game's page do, and the mark of a favourite.
-enum class Symbol : uint8_t { Cross, Circle, Square, Triangle, Arrows, Tick, Play, Download, Delete, List, Star };
+enum class Symbol : uint8_t { Cross, Circle, Square, Triangle, Arrows, Tick, Play, Download, Delete, List, Star, Info };
 
 class Canvas {
 public:

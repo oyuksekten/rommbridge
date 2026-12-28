@@ -58,6 +58,9 @@ std::string fit(const Fonts&, Style, int width, std::string_view text);
 // At most `most` lines, broken between words where that is possible. The last one is cut as fit does.
 std::vector<std::string> wrap(const Fonts&, Style, int width, size_t most, std::string_view text);
 
+// For rb::Outside::textLines.
+std::vector<std::string> text_lines(const Fonts&, std::string_view text, bool fact, size_t most);
+
 // In the order in which they are drawn. A piece's box holds all that is drawn of it, but for a pixel beside a text.
 std::vector<Piece> pieces(const rb::View&, const Around&, const Fonts&, const Shown&);
 

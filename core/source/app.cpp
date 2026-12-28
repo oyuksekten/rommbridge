@@ -1,5 +1,6 @@
 #include "rb/app.hpp"
 
+#include "about_page.hpp"
 #include "all_covers.hpp"
 #include "app_text.hpp"
 #include "changes.hpp"
@@ -59,6 +60,7 @@
 #include "same_ids.hpp"
 #include "server_page.hpp"
 #include "sfo.hpp"
+#include "surprise.hpp"
 #include "text.hpp"
 #include "updater.hpp"
 #include "updates_page.hpp"
@@ -250,6 +252,17 @@ struct GamePage {
     std::vector<GameRow> rows = {};  // one for each row of the page
     std::string note = {};           // its message, when it has no other
     bool moved = false;              // the player has moved the cursor since it was opened
+#ifdef RB_PSP
+    // What "About" shows.
+    struct About {
+        RomAbout known = {};
+        int visit = 0;         // which page it is, for the Jobs thread; 0 until that has seen it
+        bool looked = false;   // for a copy on the drive
+        bool asked = false;    // the server has answered
+        bool unsaved = false;  // what it said isn't in the copy yet
+        uint64_t look = 0, ask = 0, save = 0;  // not before this second, after it has failed
+    } about = {};
+#endif
     // Only on a PSP: X does nothing, because another action came under the cursor by itself. It ends when the clock has shown another
     // second so many times: that also works when it is set meanwhile.
     int pause = 0;
@@ -400,7 +413,7 @@ public:
           coversHttp_(noting(outside.http())), queueHttp_(noting(outside.http())),
 #ifdef RB_PSP
           log_(outside.log), filterLog_(outside.log, std::move(outside.freeMemory)),
-          installId_(install_id(files_, outside.random, &idUnread_, &idUnwritten_)),
+          surprise_(outside.random), installId_(install_id(files_, outside.random, &idUnread_, &idUnwritten_)),
 #else
           installId_(install_id(files_, outside.random)),
 #endif
@@ -414,7 +427,7 @@ public:
           startsGames_(canStartGames && outside.startsGames),
 #ifdef RB_PSP
           extraMemoryOff_(std::move(outside.extraMemoryOff)),
-          updater_(files_, std::move(outside.updates), appVersion, seconds_, log_),
+          updater_(files_, std::move(outside.updates), appVersion, seconds_, log_), textLines_(std::move(outside.textLines)),
 #endif
           lastSecond_(seconds_()) {
         page(Screen::Address).title = "Your RomM server";
@@ -619,6 +632,8 @@ public:
         listsHalf_.all.network_back();
         coversHalf_.all.network_back();
         if (queueGame_) ask_again_for_queue_game();
+        library_.about.ask = 0;
+        if (queueGame_) queueGame_->about.ask = 0;
         updatesAsked_ = false;
 #endif
         if (!sideMenu && screen_ == Screen::Home && consoles_.empty() && !busy_) show_home("");
@@ -807,7 +822,7 @@ private:
                 space = !server && std::exchange(spaceWanted_, false);
             }
             if (!job && !part && !server && !space)
-                return next_favourites() || next_update() || next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() ||
+                return next_favourites() || next_about() || next_update() || walk_again() || next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() ||
                        next_my_games() || next_notes() || next_count_of_all() || next_change() || next_moved();
             begun = true;
             if (part) load(*part);
@@ -2814,6 +2829,7 @@ private:
     static bool is_favourite(const Rom&) { return false; }
     static void learn_from_server(const Rom&) {}
     static bool next_favourites() { return false; }
+    static bool next_about() { return false; }
     static void fill_my_games() {}
     static void open_my_games() {}
     static bool next_deleted() { return false; }
@@ -2823,6 +2839,7 @@ private:
     static bool covers_go_on() { return false; }
     static void open_covers() {}
     static bool next_update() { return false; }
+    static bool walk_again() { return false; }
     static void open_updates() {}
     static void update_covers() {}
 #endif
@@ -3105,6 +3122,29 @@ private:
 #endif
     }
 #ifdef RB_PSP
+    // While it exists somebody looks through the stick, see Updater.
+    struct StickWalk {
+        Updater& updater;
+        const bool may;
+        explicit StickWalk(Updater& of) : updater(of), may(of.begin_walk()) {}
+        ~StickWalk() {
+            if (may) updater.end_walk();
+        }
+        StickWalk(const StickWalk&) = delete;
+        StickWalk& operator=(const StickWalk&) = delete;
+    };
+    // For Jobs: what couldn't be looked at during an update.
+    bool walk_again() {
+        if (!walkMissed_ || updater_.writes()) return false;
+        walkMissed_ = false;
+        try {
+            look_at_games_again();
+        } catch (const std::exception&) {
+            walkMissed_ = true;
+            throw;
+        }
+        return true;
+    }
     // As the last scan has left it.
     const Stick* stick_for_psp(const std::vector<Rom>& roms) const {
         const bool any = std::ranges::any_of(roms, [](const Rom& rom) { return rom.platformSlug == "psp" || rom.platformSlug == "psx"; });
@@ -3112,10 +3152,19 @@ private:
     }
     // at: the drive, or the one where new games go.
     // It ends between two folders when the player wants to play, and begins again after that.
+    // Not while an update writes: then what the last scan saw is all there is, and walk_again comes back to it.
     void scan_stick(bool again, std::string at = {}) {
         if (at.empty()) at = drive();
         Folders folders = folders_;
         folders.drive = std::move(at);
+        stickWaits_ = false;
+        if (!again && stickScanned_ && folders.drive == stickDrive_) return;
+        const StickWalk walk(updater_);
+        if (!walk.may) {
+            stickWaits_ = walkMissed_ = true;
+            if (folders.drive != stickDrive_) stickScanned_ = false;
+            return;
+        }
         while (again || !stickScanned_ || folders.drive != stickDrive_) {
             again = false;
             stickDrive_ = folders.drive;
@@ -5057,12 +5106,30 @@ private:
             if (std::erase_if(selected_, [&](const Game& other) { return other.rom.id == game.rom.id; }) == 0)
                 selected_.push_back(game);
         } else if (key == Key::Ok) {
-            Game copy = game;
-            page(Screen::Game) = {copy.rom.name, "", {}, 0};
-            library_ = {.game = std::move(copy)};
-            go_to(Screen::Game);
-            refresh();  // lists the files, with the newest state of its download
+#ifdef RB_PSP
+            if (game.rom.id == surpriseId) {
+                const int id = surprise_.pick(games_.ids());
+                std::optional<Game> found = my_game(id);
+                if (!found) return;
+                try {
+                    open_game(std::move(*found));
+                } catch (...) {
+                    // Too little memory for its rows, which come later, or for the page.
+                    if (screen_ == Screen::Game) surprise_.opened(id);
+                    throw;
+                }
+                return surprise_.opened(id);
+            }
+#endif
+            open_game(game);
         }
+    }
+    // Its page, over the list.
+    void open_game(Game game) {
+        page(Screen::Game) = {game.rom.name, "", {}, 0};
+        library_ = {.game = std::move(game)};
+        go_to(Screen::Game);
+        refresh();  // lists the files, with the newest state of its download
     }
 
     // The consoles are still there.
@@ -5320,6 +5387,7 @@ private:
         if (kind == GameRow::Play) return play(shown);
 #ifdef RB_PSP
         if (kind == GameRow::Delete) return delete_shown(shown);
+        if (kind == GameRow::About) return own_.push_back(std::make_unique<AboutPage>(shown.game.rom.name, shown.about.known, textLines_));
         if (kind == GameRow::Program) {
             set_program_of_game({.game = kept_key(shown)});
             return;
@@ -6419,6 +6487,7 @@ private:
                     if (kind == GameRow::Play) add(Key::Ok, "Play");
                     if (kind == GameRow::Queued) add(Key::Ok, "Open Downloads");
                     if (kind == GameRow::Program) add(Key::Ok, "Take back");
+                    if (kind == GameRow::About) add(Key::Ok, "About");
                     if (kind == GameRow::Delete) add(Key::Ok, "Delete from this " RB_DEVICE);
                     if (kind == GameRow::Download) add(Key::Ok, shown.game.onThisPs3 ? "Download again" : "Download");
                 }
@@ -6514,15 +6583,105 @@ private:
         const std::string program = set ? set->name : "";
         if (is_own(shown.game.rom)) own_game_page(shown.game, can_play(shown, nullptr), program, rows, gameRows);
         else game_page(shown.game, place(shown.game.rom, folders_), queued, progress(), expected_speed(), offered, can_play(shown, queued),
-                  deleting_.has(shown.game.rom.id, origin_of_page(shown)), program, rows, gameRows);
+                  deleting_.has(shown.game.rom.id, origin_of_page(shown)), program, shown.about.known.any(), rows, gameRows);
         Page& on = page(shown.screen);
         const KeptCursor kept = keep_cursor(shown.rows, on.cursor, shown.moved, gameRows);
+        std::string note = own ? missing_text(queueGame_->says, queueGame_->origin) : "";
+        // From here on nothing needs memory: what the page shows and what its rows do have to belong together.
         // A press that was meant for what was there until a moment ago does nothing, for 1 to 2 seconds.
         if (kept.other) shown.pause = 2;
         shown.rows = std::move(gameRows);
-        shown.note = own ? missing_text(queueGame_->says, queueGame_->origin) : "";
+        shown.note = std::move(note);
         on.cursor = kept.row;
         set_rows(on, std::move(rows));
+    }
+
+    // ---- "About" of the game whose page is open, see about.hpp. Its page shows what the copy has, and then what the server says.
+
+    // Needs lock_ held. The page with this visit, also below a question; for 0 the one that is open. Null without one.
+    GamePage* page_with_about(int visit) {
+        GamePage* const top = queueGame_ ? &*queueGame_ : screen_ == Screen::Game ? &library_ : nullptr;
+        if (visit == 0 || (top && top->about.visit == visit)) return top;
+        return library_.about.visit == visit ? &library_ : nullptr;
+    }
+    // Needs lock_ held.
+    void show_about(GamePage& shown, RomAbout about) {
+        const bool other = about.any() != shown.about.known.any();
+        std::swap(shown.about.known, about);
+        if (!other) return;
+        try {
+            list_game(shown);
+        } catch (...) {
+            std::swap(shown.about.known, about);  // it is shown the next time
+            throw;
+        }
+    }
+    static constexpr uint64_t aboutPause = 60;  // seconds, after the server gave no answer
+    bool next_about() {
+        enum { Look, Ask, Save } step;
+        int visit = 0;
+        Rom rom{};
+        std::string origin;
+        Account account;
+        RomAbout known;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            GamePage* const shown = textLines_ && held_.empty() ? page_with_about(0) : nullptr;
+            if (!shown || shown->game.rom.id <= 0) return false;
+            GamePage::About& about = shown->about;
+            const uint64_t now = seconds_();
+            const auto comes = [&](uint64_t time) { return now >= time || time > now + aboutPause; };  // also after the clock was set
+            origin = origin_of_page(*shown);
+            account = account_now();
+            if (!about.looked && comes(about.look)) step = Look;
+            else if (!about.asked && comes(about.ask) && origin == account.origin && !account.token.empty() && !server_is_silent()) step = Ask;
+            else if (about.unsaved && comes(about.save)) step = Save;
+            else return false;
+            // What fails, or needs more memory than there is, isn't done again at once.
+            (step == Look ? about.look : step == Ask ? about.ask : about.save) = now + (step == Ask ? aboutPause : walkSeconds);
+            if (about.visit == 0) about.visit = ++aboutVisits_;
+            visit = about.visit;
+            const Rom& open = shown->game.rom;
+            rom = {.id = open.id, .name = "", .platformSlug = open.platformSlug, .cover = "", .files = {}, .fsName = open.fsName};
+            if (step == Save) known = about.known;
+        }
+        if (step == Look) look_for_about(visit, origin, rom);
+        else if (step == Ask) ask_about(visit, account, rom);
+        else save_about(visit, account, rom, known);
+        return true;
+    }
+    void look_for_about(int visit, const std::string& origin, const Rom& rom) {
+        RomAbout found;
+        bool there = on_own_drive();
+        const bool known = there && lists_.about(origin, rom, found);
+        there = known || (there && on_own_drive());
+        const std::lock_guard<Lock> guard(lock_);
+        GamePage* const shown = page_with_about(visit);
+        if (!shown || !there) return;
+        if (known && !shown->about.asked) show_about(*shown, std::move(found));
+        shown->about.looked = true;
+    }
+    void ask_about(int visit, const Account& account, const Rom& rom) {
+        RomAbout found;
+        bool gone = false;
+        const Api api = Romm(*jobsHttp_, account).about(rom, found, gone);
+        const std::lock_guard<Lock> guard(lock_);
+        GamePage* const shown = page_with_about(visit);
+        if (!shown || account.token != account_now().token) return;
+        if (api == Api::SignedOut) return after_question([this] { sign_in_again(); });
+        if (api != Api::Ok || gone) {  // the copy is all there is
+            shown->about.asked = api == Api::Ok || api == Api::BadReply;  // that one would come again
+            return;
+        }
+        const bool differs = !shown->about.looked || found != shown->about.known;
+        show_about(*shown, std::move(found));
+        shown->about.asked = true;
+        shown->about.unsaved = differs;
+    }
+    void save_about(int visit, const Account& account, const Rom& rom, const RomAbout& known) {
+        const bool done = !saves_lists() || (on_own_drive() && save_seen([&] { return lists_.save_about(account.origin, rom, known); }, account));
+        const std::lock_guard<Lock> guard(lock_);
+        if (GamePage* const shown = page_with_about(visit); shown && done) shown->about.unsaved = false;
     }
 
     // ---- Play, see play.hpp. The app only says what it wants to start: the shell ends the app and does it.
@@ -6560,6 +6719,10 @@ private:
         }, true);
     }
     void play(const GamePage& shown) {
+        if (std::string why = updater_.start_waits(); !why.empty()) {
+            page(shown.screen).message = std::move(why);
+            return;
+        }
         const auto find = [this, rom = shown.game.rom, placed = place(shown.game.rom, folders_), path = shown.game.herePath, own = shown.game.ownFile] {
             if (!own.empty()) return find_own_file(files_, own);
             if (!stickScanned_ && stick_for_psp({rom})) {
@@ -6568,8 +6731,11 @@ private:
                 if (!path.empty()) one.look_at(path);
                 if (GameFiles found = find_game_files(files_, rom, placed, one.find(rom)); !found.files.empty()) return found;
             }
+            stickWaits_ = false;
             const Stick* stick = stick_for({rom}, false);
-            return find_game_files(files_, rom, placed, stick ? stick->find(rom) : nullptr);
+            GameFiles found = find_game_files(files_, rom, placed, stick ? stick->find(rom) : nullptr);
+            if (found.files.empty() && stickWaits_) found.problem = notFoundInUpdate;
+            return found;
         };
         // From Home it is another file when its size is another one: a page was opened after a look at the stick, but there the PSP can have
         // slept since. An EBOOT is known by the size of its whole folder, which isn't looked at here.
@@ -6581,7 +6747,9 @@ private:
             return found;
         };
         look_for_play(shown.screen, look, [this, rom = shown.game.rom](Screen at, const GameFiles& found) {
-            if (found.files.empty()) {
+            if (found.files.empty() && found.problem == notFoundInUpdate) {
+                page(at).message = notFoundInUpdate;
+            } else if (found.files.empty()) {
                 say_it_is_gone(at, rom, found.problem);
             } else if (const GameFile* const file = at == Screen::Continue ? same_file(rom.files.size() <= 1, found.files, continued_->file) : found.files.size() == 1 ? &found.files[0] : nullptr) {
                 choose_program(at, rom, *file);
@@ -6676,7 +6844,16 @@ private:
             if (why.empty()) {
                 const std::string game = kept_key(game_page_of(at));
                 std::string text = "Starting " + start.game;
-                play_first([this, now = start, game]() mutable { note_and_start(now, game); });
+                if (std::string waits = updater_.begin_start(); !waits.empty()) {
+                    page(at).message = std::move(waits);
+                    return;
+                }
+                try {
+                    play_first([this, now = start, game]() mutable { note_and_start(now, game); });
+                } catch (const std::exception&) {
+                    updater_.end_start();
+                    throw;
+                }
                 page(at).message = std::move(text);
                 if (at == Screen::Continue) continued_->busy = continued_->starts = true;
                 return;
@@ -6714,8 +6891,6 @@ private:
 
     // The rest needs lock_ held.
     bool updating() const { return updater_.on() && updater_.state().stage == Updater::Stage::Working; }
-    // Also when only the last step has to be tried again.
-    bool update_writes() const { return updating() || (updater_.on() && updater_.state().stage == Updater::Stage::Unfinished); }
     void second_for_updates() {
         if (!updater_.on()) return;
         // Not at once: this version has to show first that it runs. A few times, because the stick can be away.
@@ -6800,6 +6975,10 @@ private:
     }
     void start_again() {
         const std::string program = updater_.program();
+        if (std::string why = updater_.start_waits(); !why.empty()) {
+            if (UpdatesPage* const shown = own_page<UpdatesPage>()) shown->tell(std::move(why));
+            return;
+        }
         start_ = GameStart{.kind = StartKind::Self, .apitype = program.starts_with("ef0:") ? 0x152 : 0x141, .file = program, .key = "game",
                            .arguments = program, .game = appName, .from = {.path = program}};
     }
@@ -7433,7 +7612,9 @@ private:
             return turn == turns.end() ? 0 : turn->second;
         };
         if (favourites_open()) return myGames_.order(mySort_.value, my_filter(), search_, turn_of, &moreFavourites_, only_favourites());
-        return myGames_.order(mySort_.value, my_filter(), search_, turn_of, &ownGames_, myFilter_.favourites ? only_favourites() : nullptr);
+        RomOrder order = myGames_.order(mySort_.value, my_filter(), search_, turn_of, &ownGames_, myFilter_.favourites ? only_favourites() : nullptr);
+        Surprise::add_row(order);
+        return order;
     }
     // Of the one of these lists that is open.
     const MyFilter& my_filter() const { return favourites_open() ? favouriteFilter_ : myFilter_; }
@@ -7443,6 +7624,7 @@ private:
     }
     std::optional<Game> my_game(int id) const {
         if (myGamesWait_) return {};
+        if (id == surpriseId) return Game{.rom = {.id = id, .name = surpriseText, .platformSlug = "", .cover = "", .files = {}}};
         std::optional<Game> game = id < 0 ? ownGames_.game(id) : myGames_.game(id);
         if (!game && id > 0)
             if (std::optional<Rom> rom = favourites_.rom(myGames_.server(), id)) game = Game{.rom = std::move(*rom)};
@@ -7461,7 +7643,7 @@ private:
     void list_my_games() {
         if (!my_games() || !list_open() || myGamesWait_ || (!myGames_.known() && !my_.away)) return;
         RomOrder order = my_order();
-        if (!games_.ordered() || order.ids != games_.ids() || order.letters != games_.letters()) games_.order(std::move(order));
+        if (!games_.ordered() || order.ids != games_.ids() || order.letters != games_.letters()) order_my_games(std::move(order));
         games_.each([&](Game& game) {
             if (std::optional<Game> now = my_game(game.rom.id)) game = std::move(*now);
         });
@@ -7469,10 +7651,16 @@ private:
         if (!my_.away)
             std::erase_if(selected_, [&](const Game& game) { return !(favourites_open() ? is_favourite(game.rom.id) : myGames_.has(game.rom.id)); });
     }
+    // The cursor begins on the first game, right below "Surprise me".
+    void order_my_games(RomOrder order) {
+        const bool begins = games_.total() < 1;
+        games_.order(std::move(order));
+        if (begins && games_.total() > 0 && games_.ids().front() == surpriseId) games_.move(sbui::Move::Down);
+    }
     // Of a list that was just made.
     void list_my_games_now() {
         if (myGamesWait_ || (!myGames_.known() && !my_.away)) return;
-        games_.order(my_order());
+        order_my_games(my_order());
         fill_my_games();
     }
     void sort_my_games(MySort sort) {
@@ -7772,6 +7960,8 @@ private:
         my_.unsettled = favouritesStale_ = true;  // when this throws, it is done again
         my_.settled = seconds_();
         ownGames_.settle(myGames_);
+        // It is the same game, also for the next "Surprise me".
+        if (const int rom = surprise_.last() < 0 ? ownGames_.rom_of(surprise_.last()) : 0; rom > 0 && myGames_.has(rom)) surprise_.opened(rom);
         std::set<std::string_view> own;
         for (const Played& one : played_.games())
             if (is_own_key(one.game)) own.insert(path_of_key(one.game));
@@ -7943,16 +8133,17 @@ private:
             meets = my_.away || my_.woke || !myGames_.known();
             from = my_.origin;
             if (!meets) {
+                const bool mayWalk = !updater_.writes();
                 for (const Rom& rom : my_.fresh)
-                    if (roms.size() < lookedAtOnce) roms.push_back(rom);
+                    if (mayWalk && roms.size() < lookedAtOnce) roms.push_back(rom);
                 fresh = roms.size();
-                const std::vector<int> ids = fresh > 0 ? std::vector<int>() : myGames_.to_look_at(lookedAtOnce);
+                const std::vector<int> ids = fresh > 0 || !mayWalk ? std::vector<int>() : myGames_.to_look_at(lookedAtOnce);
                 for (const int id : ids)
                     if (std::optional<Game> game = myGames_.game(id)) roms.push_back(std::move(game->rom));
                 if (roms.empty()) myGames_.looked_at(ids);
                 if (my_.unsettled && my_.settled != seconds_()) settle_my_games();
                 // A download that only waits for the network, or for the player, leaves the stick alone.
-                const bool quiet = (to_go(items_) == 0 || queue_.line() != Line::Running) && !update_writes();
+                const bool quiet = (to_go(items_) == 0 || queue_.line() != Line::Running) && mayWalk;
                 seeks = (my_.seek || my_.seeks) && quiet;
                 // A console whose list is still to come would be passed over.
                 searches = !my_.consoles.empty() && quiet && !listsHalf_.all.going();
@@ -7966,6 +8157,11 @@ private:
             return my_.again == 0;
         }
         bool well = true;
+        std::optional<StickWalk> walk;
+        if (!roms.empty() || seeks || searches) {
+            walk.emplace(updater_);
+            if (!walk->may) return true;  // an update has begun just now: they are still to be done
+        }
         if (!roms.empty()) well = look_for(std::move(roms), from, true).there;
         else if (seeks) well = next_own_games();
         else if (searches) well = look_through_next(from);
@@ -8005,7 +8201,7 @@ private:
             ownWhole_ = true;
             if (!stickTried_) scan_stick(false);
             ownWhole_ = stickScanned_;
-            finder_.begin(stick_, stickScanned_, consoles_to_seek(), updater_.place());
+            finder_.begin(stick_, stickScanned_, consoles_to_seek());
         }
         const OwnFinder::Change change = finder_.step(ownGames_, myGames_, folders_);
         const bool there = drive_is_there(), differs = !change.gone.empty() || !change.fresh.empty();
@@ -8102,7 +8298,8 @@ private:
             const std::vector<Rom> one = {{.id = 0, .name = "", .platformSlug = console.slug, .cover = "", .files = {}}};
             if (const Stick* stick = stickTried_ ? stick_for_psp(one) : stick_for(one, false)) {
                 for (const Installed& game : stick->games()) here.push_back(game.path + " " + std::to_string(game.bytes));
-                for (const Stick::Other& other : stick->others()) here.push_back(other.path);
+                for (const Stick::Other& other : stick->others())
+                    if (!is_this_app(files_, other.path).value_or(true)) here.push_back(other.path);  // an update changes those
             }
         } else {
             files_.list(folder, here);
@@ -8688,7 +8885,7 @@ private:
             view.total = total;
             if (total > 0) {
                 view.cursor = games_.cursor() - first;
-                view.detail = games_text(static_cast<size_t>(total));
+                view.detail = games_text(shown_games());
             }
             for (const Letter& letter : games_.letters()) view.letters += letter.name;
             view.letter = games_.letter();
@@ -8720,6 +8917,14 @@ private:
         return view;
     }
 
+    // The games in the list.
+    size_t shown_games() const {
+        const auto total = static_cast<size_t>(std::max(games_.total(), 0));
+#ifdef RB_PSP
+        if (my_games() && total > 0 && games_.ids().front() == surpriseId) return total - 1;
+#endif
+        return total;
+    }
     // origin: of the server that is paired.
     Cell cell_at(int place, const std::string& origin) const {
         if (!games_.loaded(place)) return {.loaded = false};
@@ -8727,6 +8932,7 @@ private:
         if (!game) return {.name = "This game can't be shown"};
         Cell result = cell(*game);
 #ifdef RB_PSP
+        if (game->rom.id == surpriseId) return {.id = surpriseId, .name = surpriseText, .state = asList_.value ? "" : "Opens one of these games"};
         if (is_own(game->rom)) {
             result.state = game->notInRomm ? notInRommText : "On this " RB_DEVICE;
             result.size = game->hereBytes > 0 ? size_text(game->hereBytes) : "";
@@ -8932,6 +9138,8 @@ private:
     bool stickTried_ = false;    // that didn't work, and nothing is known to have changed since
     std::string stickDrive_;     // the drive of the last scan
     bool playing_ = false;       // a job of playJobs_ runs
+    bool stickWaits_ = false;    // the last look at the stick had to be without a scan, because of an update
+    bool walkMissed_ = false;    // the same, since walk_again
     bool leaves_ = false;        // a game is to start, so nothing that was interrupted for it goes on
     // The console whose saved list is looked through for My games.
     struct Through {
@@ -8975,6 +9183,7 @@ private:
     std::string queueToken_, refusedToken_;  // the last one the queue got, and the last one of those that was refused
 
 #ifdef RB_PSP
+    Surprise surprise_;      // needs lock_ held
     bool idUnread_ = false;  // for the Jobs thread, once the app is made
     bool idUnwritten_ = false;  // the same: there was none, and no room for it
     std::string driveId_;    // the same: what the file says since then
@@ -8991,6 +9200,8 @@ private:
 #ifdef RB_PSP
     const std::function<bool()> extraMemoryOff_;    // the same
     Updater updater_;  // has its own locks
+    const TextLines textLines_;  // see Outside
+    int aboutVisits_ = 0;        // needs lock_ held
 #endif
 
     mutable Lock lock_;

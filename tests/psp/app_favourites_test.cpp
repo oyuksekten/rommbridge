@@ -53,9 +53,15 @@ struct Fav : Psp {
         CHECK(view().title == tile && view().kind == Kind::Library);
         return *this;
     }
+    // Without "Surprise me", which app_surprise_test.cpp is about.
+    std::vector<Cell> games() const {
+        std::vector<Cell> all = view().cells;
+        std::erase_if(all, [](const Cell& cell) { return cell.id == rb::surpriseId; });
+        return all;
+    }
     Strings names() const {
         Strings all;
-        for (const Cell& cell : view().cells) all.push_back(cell.name);
+        for (const Cell& cell : games()) all.push_back(cell.name);
         return all;
     }
     Cell cell_of(const std::string& name) const {

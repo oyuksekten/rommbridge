@@ -1,6 +1,8 @@
 #ifdef RB_PSP
 #include "update_files.hpp"
 
+#include "place_names.hpp"
+#include "rb/console.hpp"
 #include "sfo.hpp"
 #include "text.hpp"
 
@@ -36,6 +38,27 @@ std::optional<UpdatePlace> update_place(Files& files, const std::string& program
     }
     std::string spare = folder + std::string(spareEnding);
     return UpdatePlace{std::move(folder), std::move(spare), false};
+}
+
+Spare spare_at(Files& files, const UpdatePlace& place) {
+    std::vector<std::string> names;
+    const FileResult found = files.list(place.spare, names);
+    if (found == FileResult::Missing) return Spare::None;
+    uint64_t bytes = 0;
+    const FileResult note = files.size(place.folder + std::string(noteName), bytes);
+    if (found == FileResult::Failed || note == FileResult::Failed) return Spare::Unknown;
+    const bool ours = std::ranges::all_of(names, [](const std::string& name) { return same_text(name, "EBOOT.PBP") || same_text(name, "EBOOT.PBP.update-part"); });
+    return note == FileResult::Ok && ours ? Spare::Ours : Spare::Taken;
+}
+std::optional<bool> is_this_app(Files& files, std::string_view folder) {
+    // Also without updates: the data is always in the app's own folder.
+    const std::string own = data_folder().substr(0, data_folder().rfind('/'));
+    if (same_name(folder, own)) return true;
+    if (same_name(folder, own + std::string(spareEnding))) {
+        const Spare found = spare_at(files, {own, std::string(folder)});
+        return found == Spare::Unknown ? std::nullopt : std::optional(found == Spare::Ours);
+    }
+    return lower(folder.substr(folder.rfind('/') + 1)).contains("rommbridge");
 }
 
 bool UpdateFiles::is_there(const std::string& path) {
@@ -115,16 +138,8 @@ UpdateEnd UpdateFiles::load(Http& http, const updates::Feed& feed, const updates
     return UpdateEnd::Done;
 }
 
-UpdateFiles::Spare UpdateFiles::spare() {
-    if (!may_write()) return Spare::Unknown;  // a look can already change something, see PspFiles::settle
-    std::vector<std::string> names;
-    const FileResult found = files_.list(place_.spare, names);
-    if (found == FileResult::Missing) return Spare::None;
-    uint64_t bytes = 0;
-    const FileResult note = files_.size(place_.folder + std::string(noteName), bytes);
-    if (found == FileResult::Failed || note == FileResult::Failed) return Spare::Unknown;
-    const bool ours = std::ranges::all_of(names, [](const std::string& name) { return same_text(name, "EBOOT.PBP") || same_text(name, half_of("EBOOT.PBP")); });
-    return note == FileResult::Ok && ours ? Spare::Ours : Spare::Taken;
+Spare UpdateFiles::spare() {
+    return may_write() ? spare_at(files_, place_) : Spare::Unknown;  // a look can already change something, see PspFiles::settle
 }
 // Only for None and Ours. The note goes last, so whatever is left of the folder is still known.
 bool UpdateFiles::remove_spare() {
@@ -195,7 +210,7 @@ bool UpdateFiles::tidy() {
     return found == Spare::Taken || (found != Spare::Unknown && remove_spare());
 }
 
-UpdateFiles::Found UpdateFiles::restore(const Go& go) {
+UpdateFiles::Found UpdateFiles::restore(const Go& go, const Go& begins) {
     if (!place_.fromSpare) return Found::Program;
     if (!go() || !may_write()) return Found::Unknown;
     uint64_t bytes = 0;
@@ -205,6 +220,9 @@ UpdateFiles::Found UpdateFiles::restore(const Go& go) {
         const std::optional<bool> starts = is_a_program(place_.program());
         if (!starts) return Found::Unknown;
         if (*starts) return ready == FileResult::Ok ? Found::Same : Found::Program;
+    }
+    if (begins && !begins()) return Found::Unknown;
+    if (there == FileResult::Ok) {
         if (!remove(old()) || !rename(place_.program(), old())) return Found::Unknown;
     }
     // Only a checked program ever got this name.

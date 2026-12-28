@@ -97,6 +97,7 @@ public:
     // Those that are files of these games of the server, by their ids: the slow part, which needs no lock. Then they are that game's.
     std::vector<std::pair<int, int>> files_of(RommFiles&) const;
     void claim(const std::vector<std::pair<int, int>>& ownAndRom);
+    int rom_of(int id) const;  // the game of the server that this entry is; 0 without one, or without the entry
     bool drop_rom(int rom);  // the game of the server isn't here any more, so its file isn't either
     // Consoles: how the games of a console are named, and where its files are.
     struct Console {

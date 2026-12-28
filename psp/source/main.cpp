@@ -339,7 +339,8 @@ private:
                                              .batteryLow = [this] { return batteryLow_.load(); },
                                              .usb = [this] {
                                                  return usbLog_.note(ask_usb(), [this](const char* what, long long value) { log_.add(what, value); });
-                                             }}});
+                                             }},
+            .textLines = [this](std::string_view text, bool fact, size_t most) { return layout::text_lines(shell_->fonts(), text, fact, most); }});
         app_->rejoin_with([this] {
             log_.add("Wi-Fi: leaving and joining again");
             pilot_.wifi().rejoin([] { sceKernelDelayThread(100'000); });

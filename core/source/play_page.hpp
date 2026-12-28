@@ -7,6 +7,7 @@ namespace rb {
 
 inline constexpr char stopsDownloads[] = "Downloads stop while you play. They go on when you open RomMBridge again.";
 #ifdef RB_PSP
+inline constexpr char notFoundInUpdate[] = "The app is being updated. Try again when that is done.";
 inline constexpr char memoryIsOff[] =
     "ARK's extra memory is off, and RetroArch can turn the PSP off without it. Set \"Use Extra Memory\" to Max in ARK's custom firmware settings.";
 #endif

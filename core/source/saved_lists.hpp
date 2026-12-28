@@ -6,6 +6,7 @@
 //   <console>-<sort>.order   the ids of all games of a console in that order, and its letters
 //   <console>-<n>.games      the games, in parts, see parts.hpp. A record's name is the game's id, and its version a sum of its content
 //   icons-<n>.games          the consoles' pictures
+//   about-<n>.games          on a PSP, what RomM knows of the games whose pages were opened, see about.hpp
 // The first two are written whole, or not at all. A file that is damaged, or that another version of the app has written, is as if it
 // weren't there. All numbers are little-endian. No file has an address or a token in it.
 //
@@ -70,6 +71,13 @@ public:
     // name: Platform::slug and folder, so that another picture is another one. An empty picture: there is none.
     bool icon(const std::string& origin, const std::string& name, std::string& png);
     Result save_icon(const std::string& origin, const std::string& name, const std::string& png);
+
+#ifdef RB_PSP
+    // False when nothing of the game can be read now.
+    bool about(const std::string& origin, const Rom& game, RomAbout&);
+    // Nothing is written for a game of which nothing is known, unless something of it is kept.
+    Result save_about(const std::string& origin, const Rom& game, const RomAbout&);
+#endif
 
     // As SavedCovers has them.
     bool remove_old();

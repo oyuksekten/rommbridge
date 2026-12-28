@@ -30,7 +30,7 @@ struct Shown {
     Game game;
     Placement placed;
     std::optional<rb::Item> queued;
-    bool offered = true, plays = false, deleting = false;
+    bool offered = true, plays = false, deleting = false, about = false;
     std::string program;
     std::vector<Row> rows;
     std::vector<GameRow> kinds;
@@ -52,7 +52,7 @@ struct Shown {
         rows.clear();
         kinds.clear();
         placed = rb::place(game.rom, {});
-        rb::game_page(game, placed, queued ? &*queued : nullptr, {}, MB, offered, plays, deleting, program, rows, kinds);
+        rb::game_page(game, placed, queued ? &*queued : nullptr, {}, MB, offered, plays, deleting, program, about, rows, kinds);
         CHECK(rows.size() == kinds.size());
         return *this;
     }
@@ -135,6 +135,23 @@ TEST(nothing_to_do) {
     Shown refused("psp", ".rar");
     refused.game.downloadable = false;
     CHECK(refused.list().buttons().empty() && refused.rows.size() == 1 && refused.rows[0].tone == rb::Tone::Warning);
+}
+
+// Never the first tile when something can be downloaded, and always before the one that deletes.
+TEST(a_game_with_about) {
+    Shown one;
+    one.about = true;
+    CHECK(one.list().buttons() == "=Download#About");
+    one.here().plays = true;
+    CHECK(one.list().buttons() == "=Play#Get again#About#Delete");
+    one.plays = false;
+    CHECK(one.list().buttons() == "=Download again#About#Delete");
+    one.offered = false;
+    CHECK(one.list().buttons() == "#About#Delete");
+    Shown refused("psp", ".rar");
+    refused.game.downloadable = false;
+    refused.about = true;
+    CHECK(refused.list().buttons() == "#About");
 }
 
 TEST(a_game_that_is_queued) {

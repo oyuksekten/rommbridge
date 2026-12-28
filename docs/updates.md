@@ -78,6 +78,9 @@ The files are in `core/source/update_files.hpp`, the order of things in `core/so
 4. `EBOOT.PBP` becomes `EBOOT.PBP.before-update`, `EBOOT.PBP.update-new` gets its name, and the old one is deleted. This can't be stopped by the player, the battery check or a sleep that is asked for.
 5. The app asks to start again. When the new version has run for 20 seconds, it deletes `ROMMBRIDGE-SPARE` and the note.
 
+From step 1 on nobody looks through the memory stick, and an update that finds such a look under way waits for its end. Play ends an update up to step 3. During step 4,
+and while it is unfinished or repaired, no game starts.
+
 A PSP can't replace a file in one step. So when the power goes between the two halves of step 4, the PSP's menu starts the program in `ROMMBRIDGE-SPARE`. That one
 uses the data in `ROMMBRIDGE`, puts a program back there and asks to start again. It is also the way back when a new version doesn't start. Until step 5 the
 menu shows RomMBridge twice.

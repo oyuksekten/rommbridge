@@ -21,6 +21,8 @@ public:
     // The next call draws all of it, for example after a window of the PSP was drawn over the picture.
     void forget() { whole_ = true; }
 
+    // For what has to know how wide a text is. The same in every call, and on the main thread.
+    const Fonts& fonts() const { return fonts_; }
     const Rect& drawn() const { return drawn_; }  // by the last call that returned true
     size_t bytes() const;                         // what the kept letters, pictures and pieces take
 

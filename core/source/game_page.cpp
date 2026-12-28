@@ -18,7 +18,8 @@ Row row_of_program(const std::string& name) { return {.text = "Always with", .de
 }  // namespace
 
 void game_page(const Game& game, const Placement& placed, const Item* queued, const Progress& progress, uint64_t bytesPerSecond, bool offered,
-               bool plays, bool deleting, const std::string& program, std::vector<Row>& rows, std::vector<GameRow>& gameRows) {
+               bool plays, bool deleting, const std::string& program, bool about,
+               std::vector<Row>& rows, std::vector<GameRow>& gameRows) {
     const auto add = [&](Row row, GameRow::Kind kind, int file = 0) {
         rows.push_back(std::move(row));
         gameRows.push_back({kind, file});
@@ -69,6 +70,7 @@ void game_page(const Game& game, const Placement& placed, const Item* queued, co
     else if (downloads)
         add({.text = here ? "Download again" : "Download", .detail = size_text(game.bytes), .kind = RowKind::Button, .icon = RowIcon::Download},
             GameRow::Download);
+    if (about) add({.text = "About", .kind = RowKind::Tile, .icon = RowIcon::Info}, GameRow::About);
     if (deletes) add({.text = "Delete", .kind = RowKind::Tile, .icon = RowIcon::Delete}, GameRow::Delete);
 
     // What there is to know.
