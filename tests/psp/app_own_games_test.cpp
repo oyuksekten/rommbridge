@@ -402,6 +402,30 @@ TEST(they_are_not_looked_for_while_a_download_runs) {
     CHECK(seen && psp.number() == "5 games");
 }
 
+// own-games.dat is for one server at a time, and what is known of the other one's lists is forgotten.
+TEST(not_in_romm_comes_back_with_the_server) {
+    Own psp;
+    psp.fill().begin();
+    psp.lists_seen();
+    CHECK(psp.open().cell_of("My disc").state == notInRomm);
+    psp.end();
+    rb::save_account(psp.files, {"https://other.example.com:443", "rmm_other", "device-9", std::string(32, 'a'), 40});
+    psp.start();
+    CHECK(psp.open().cell_of("My disc").state == "On this PSP");
+    psp.end();
+    rb::save_account(psp.files, {origin, oldToken, "device-7", std::string(32, 'a'), 40});
+    psp.start();
+    for (const char* name : {"My disc", "Other"}) CHECK(psp.open().cell_of(name).state == notInRomm);
+}
+
+TEST(not_in_romm_with_programs_only) {
+    Own psp;
+    psp.put("ms0:/PSP/GAME/Tool/EBOOT.PBP", an_eboot("MG", "", "A tool"));
+    psp.begin();
+    psp.lists_seen();
+    CHECK(psp.open().cell_of("A tool").state == notInRomm);
+}
+
 TEST(a_kept_list_that_is_damaged) {
     Own psp;
     psp.fill().begin();

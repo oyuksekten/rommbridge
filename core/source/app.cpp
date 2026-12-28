@@ -6730,8 +6730,10 @@ private:
         const std::string folder = console_folder(console.slug, console.folder, folders_);
         if (zip_endings(console.slug).empty()) {
             const std::vector<Rom> one = {{.id = 0, .name = "", .platformSlug = console.slug, .cover = "", .files = {}}};
-            if (const Stick* stick = stickTried_ ? stick_for_psp(one) : stick_for(one, false))
+            if (const Stick* stick = stickTried_ ? stick_for_psp(one) : stick_for(one, false)) {
                 for (const Installed& game : stick->games()) here.push_back(game.path + " " + std::to_string(game.bytes));
+                for (const Stick::Other& other : stick->others()) here.push_back(other.path);
+            }
         } else {
             files_.list(folder, here);
         }
@@ -6749,9 +6751,9 @@ private:
         }
         const auto done = [&](bool all) {
             const std::lock_guard<Lock> guard(lock_);
-            if (all) myGames_.set_mark(console.id, console.slug, through_.mark);
-            if (all && through_.complete) {
-                ownGames_.set_listed(console.slug, true);
+            if (all) {
+                myGames_.set_mark(console.id, console.slug, through_.mark);
+                ownGames_.set_listed(console.slug, through_.complete);
                 list_my_games();
             }
             through_ = {};
@@ -6771,7 +6773,8 @@ private:
             bool same = games == 0;
             {
                 const std::lock_guard<Lock> guard(lock_);
-                same = same || through_.mark == myGames_.mark_of(console.id);
+                // own-games.dat forgets with another server which lists were looked through.
+                same = same || (through_.mark == myGames_.mark_of(console.id) && ownGames_.listed(console.slug));
             }
             if (same) return done(false), true;
             RomOrder order;
