@@ -916,10 +916,45 @@ inline std::vector<Shot> all_shots() {
         UpdateServer server(psp);
         psp.updates.place.fromSpare = true;
         psp.files.files.erase(ownProgram);
+        psp.put(oldFolder + "/EBOOT.PBP", server.before);
+        psp.put(oldNote, "made up");
         psp.put(ownProgram + ".new", server.after);
         psp.start().download();
         psp.to_tab("Settings").go_to("App updates").press({Key::Ok, Key::Back});
         keep(psp, "update-repaired");
+    }
+    {
+        Sample psp;
+        UpdateServer server(psp);
+        server.publish("0.2.0", "Games start faster.");
+        psp.put(oldFolder + "/EBOOT.PBP", "mine");
+        psp.open();
+        const auto install = [&] {
+            psp.press({Key::Ok, Key::Right, Key::Ok});
+            psp.download();
+        };
+        psp.to_tab("Settings").go_to("App updates").press(Key::Ok);
+        install();
+        keep(psp, "update-folder-taken");
+        psp.files.files.erase(oldFolder + "/EBOOT.PBP");
+        server.usb = rb::UsbNow::Unknown;
+        psp.press(Key::Ok);
+        keep(psp, "update-usb-unknown");
+        server.usb = rb::UsbNow::Off;
+        psp.downloads.onChunk = [&](size_t) { server.usb = rb::UsbNow::On; };
+        install();
+        keep(psp, "update-usb");
+        psp.downloads.onChunk = {};
+        server.usb = rb::UsbNow::Off;
+        psp.files.before = [&](std::string_view call, const std::string& path) {
+            if (call == "rename" && path == ownProgram + ".new") psp.files.failAt = psp.files.calls + 1;
+        };
+        install();
+        keep(psp, "update-unfinished");
+        server.usb = rb::UsbNow::On;
+        psp.download();
+        keep(psp, "update-unfinished-usb");
+        psp.files.before = {};
     }
 
     // ---- From the copy, without the server
