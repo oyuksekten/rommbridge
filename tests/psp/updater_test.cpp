@@ -493,6 +493,46 @@ TEST(a_check_that_gives_way_isnt_a_failed_one) {
         }
 }
 
+// What gave way was a question of the Jobs thread, not the update's.
+TEST(an_update_that_asks_again_has_its_own_time) {
+    Updating one;
+    one.publish(one.a_release());
+    CHECK(one.check().stage == Stage::Available);
+    one.updater->install();
+    FakeHttp slow;
+    slow.onSend = [&](const rb::Request& request, rb::Reply&) {
+        one.clock += 25;
+        one.updater->asked_again();
+        CHECK(request.keepGoing());
+        one.clock += 6;
+        CHECK(!request.keepGoing());
+        return rb::Net::Stopped;
+    };
+    (void)one.updater->work(slow, one.hold, nullptr);
+    CHECK(one.updater->state().stage == Stage::Available && one.untouched());
+}
+
+TEST(walks_and_starts_beside_an_update) {
+    Updating one;
+    one.publish(one.a_release());
+    CHECK(one.check().stage == Stage::Available && !one.updater->writes());
+    // It waits for both walks, and then no new one begins.
+    CHECK(one.updater->begin_walk());
+    one.updater->install();
+    CHECK(one.updater->writes() && one.updater->begin_walk());
+    CHECK(one.updater->work(*one.real, one.hold, nullptr) && one.untouched());
+    one.updater->end_walk();
+    CHECK(one.updater->work(*one.real, one.hold, nullptr) && one.untouched());
+    one.updater->end_walk();
+    CHECK(!one.updater->begin_walk() && one.updater->start_waits().empty());
+    // A game that starts ends it, and one that doesn't start after all lets it go on.
+    CHECK(one.updater->begin_start().empty());
+    CHECK(one.updater->work(*one.real, one.hold, nullptr) && one.untouched());
+    one.updater->end_start();
+    CHECK(!one.updater->work(*one.real, one.hold, nullptr) && one.updater->state().stage == Stage::Installed);
+    CHECK(one.updater->begin_walk() && one.updater->begin_start().empty());
+}
+
 TEST(a_quiet_check_goes_on_when_a_page_is_closed) {
     Updating quiet;
     quiet.publish(quiet.a_release());

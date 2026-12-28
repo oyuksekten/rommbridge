@@ -45,12 +45,51 @@ void Updater::set(Stage stage, std::string message, bool warns) {
     state_.message = std::move(message);
     state_.warns = warns;
 }
-void Updater::step(const char* name, bool canStop) {
+bool Updater::step(const char* name, bool canStop) {
     log("update, next step, 1 can still be stopped:", canStop);
     percent_ = 0;
     const std::lock_guard<Lock> guard(lock_);
+    if (!canStop && leaves_) return false;
     state_.step = name;
     state_.canStop = canStop;
+    return true;
+}
+
+// ---- The rule for the memory stick
+
+bool Updater::writes() const {
+    const std::lock_guard<Lock> guard(lock_);
+    return writes_now();
+}
+bool Updater::begin_walk() {
+    const std::lock_guard<Lock> guard(lock_);
+    if (walks_ == 0 && writes_now()) return false;
+    ++walks_;
+    return true;
+}
+void Updater::end_walk() {
+    const std::lock_guard<Lock> guard(lock_);
+    --walks_;
+}
+// For Downloads, once writes() says yes: from then on no new walk begins.
+bool Updater::may_begin() {
+    const std::lock_guard<Lock> guard(lock_);
+    return walks_ == 0 && !leaves_;
+}
+std::string Updater::start_waits() const {
+    const std::lock_guard<Lock> guard(lock_);
+    const bool waits = repairs_ || state_.stage == Stage::Unfinished || (state_.stage == Stage::Working && !state_.canStop);
+    return waits ? "The update has to finish first." : "";
+}
+std::string Updater::begin_start() {
+    // First, so that the step that can't be stopped doesn't begin in between.
+    {
+        const std::lock_guard<Lock> guard(lock_);
+        leaves_ = true;
+    }
+    std::string why = start_waits();
+    if (!why.empty()) leaves_ = false;
+    return why;
 }
 
 std::string Updater::why_not() const {
@@ -186,13 +225,23 @@ bool Updater::work(Http& http, const std::atomic<bool>& hold, const std::functio
         // Out of memory: the next round does it.
     }
     const std::lock_guard<Lock> guard(lock_);
-    return state_.stage == Stage::Unfinished;
+    return state_.stage == Stage::Unfinished || state_.stage == Stage::Working;  // Working: it waits for a walk
 }
 void Updater::next_step(Http& http, const std::atomic<bool>& hold, const std::function<std::string()>& why) {
     usbCame_ = false;
     if (!looked_ && !hold) {
-        const UpdateFiles::Found found = files_.restore([&] { return !hold; });
+        const UpdateFiles::Found found = files_.restore([&] { return !hold; }, [this] {
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                repairs_ = !leaves_;
+            }
+            return may_begin();
+        });
         looked_ = found != UpdateFiles::Found::Unknown;
+        if (looked_) {
+            const std::lock_guard<Lock> guard(lock_);
+            repairs_ = false;
+        }
         if (setting_.place.fromSpare && (found == UpdateFiles::Found::Program || found == UpdateFiles::Found::Restored)) {
             const std::lock_guard<Lock> guard(lock_);
             state_.fromSpare = true;
@@ -207,7 +256,9 @@ void Updater::next_step(Http& http, const std::atomic<bool>& hold, const std::fu
         const std::lock_guard<Lock> guard(lock_);
         stage = state_.stage;
     }
-    if (stage == Stage::Working) {
+    if (stage == Stage::Working && !may_begin()) {
+        if (hold || cancel_) end(UpdateEnd::Stopped, why);
+    } else if (stage == Stage::Working) {
         tidied_ = true;  // from here on the files are the update's own
         run(http, hold, why);
     } else if (stage == Stage::Unfinished && !hold) {
@@ -218,7 +269,7 @@ void Updater::next_step(Http& http, const std::atomic<bool>& hold, const std::fu
 void Updater::run(Http& http, const std::atomic<bool>& hold, const std::function<std::string()>& why) {
     bool swaps = false;
     try {
-        const auto go = [&] { return !hold && !cancel_ && may_write(); };
+        const auto go = [&] { return !hold && !cancel_ && !leaves_ && may_write(); };
         const auto progress = [this](int percent) { percent_ = percent; };
         Offer offer;
         {
@@ -240,9 +291,8 @@ void Updater::run(Http& http, const std::atomic<bool>& hold, const std::function
             step("Keeping the old version", true);
             result = files_.keep_old(go, progress);
         }
-        if (result == UpdateEnd::Done && !go()) result = UpdateEnd::Stopped;
+        if (result == UpdateEnd::Done && !(go() && step("Installing", false))) result = UpdateEnd::Stopped;
         if (result == UpdateEnd::Done) {
-            step("Installing", false);
             swaps = true;
             result = files_.swap(offer);
         }

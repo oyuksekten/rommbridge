@@ -44,11 +44,25 @@ public:
     // Ends a check that the player asked for, with Stop or by leaving the page.
     void stop_check();
     // The thread's request was interrupted for something else and is made again now, see GivesWay: its time begins again too.
-    void asked_again() { askedAgain_ = true; }
-    // Where the app and its older version are.
-    const UpdatePlace& place() const { return setting_.place; }
+    void asked_again() {
+        const std::lock_guard<Lock> guard(lock_);
+        if (state_.stage == Stage::Checking) askedAgain_ = true;  // an update asks on another thread
+    }
     // Why an update can't begin now, apart from the queue. Empty when it can.
     std::string why_not() const;
+
+    // The rule for the memory stick, for any thread: while an update or a repair is on its way, nobody looks through the stick, and it doesn't
+    // begin while somebody does. No game starts from the step on that can't be stopped until it is done. A game that starts ends the
+    // steps before that one. None of these wait: a walk that may not begin is for later.
+    bool writes() const;
+    // False: not now. Else end_walk belongs to it. Within another walk it always may.
+    bool begin_walk();
+    void end_walk();
+    // Why no game can start now, for the player. Empty when one can.
+    std::string start_waits() const;
+    // The same, and when it is empty no update begins or finishes any more, unless end_start says that the app goes on.
+    std::string begin_start();
+    void end_start() { leaves_ = false; }
 
     // For Jobs. True when it has asked the server.
     bool ask_server(Http&);
@@ -60,7 +74,10 @@ public:
 
 private:
     void set(Stage, std::string message, bool warns);
-    void step(const char* name, bool canStop);
+    // False when it can't be stopped and a game starts: then it doesn't begin.
+    bool step(const char* name, bool canStop);
+    bool may_begin();
+    bool writes_now() const { return state_.stage == Stage::Working || state_.stage == Stage::Unfinished || repairs_; }  // needs lock_ held
     updates::Check fetch(Http&, const std::function<bool()>& go, updates::Offer&, std::string& problem);
     void next_step(Http&, const std::atomic<bool>& hold, const std::function<std::string()>& why);
     void run(Http&, const std::atomic<bool>& hold, const std::function<std::string()>& why);
@@ -92,6 +109,9 @@ private:
     State state_;
     bool checkAgain_ = false;  // wanted after the one that is being stopped
     updates::Offer offer_;
+    int walks_ = 0;                    // inside each other
+    bool repairs_ = false;             // the app's folder has no program that starts, and gets one
+    std::atomic<bool> leaves_{false};  // a game starts. Set with lock_ held
 };
 
 }  // namespace rb

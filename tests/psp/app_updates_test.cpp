@@ -486,6 +486,204 @@ TEST(the_apps_own_folders_are_no_games) {
             }
 }
 
+// ---- Beside an update: Play, and looks through the stick
+
+namespace {
+
+constexpr char hasToFinish[] = "The update has to finish first.";
+
+// Alpha is on the stick, and an update can be begun.
+struct Beside : Updating {
+    int walks = 0;  // looks through the stick
+    std::function<void(std::string_view, const std::string&)> also = {};
+    Beside() {
+        put("ms0:/ISO/Alpha.iso", an_iso("", 40'000));
+        files.before = [this](std::string_view call, const std::string& path) {
+            walks += call.starts_with("list") && path == "ms0:/ISO";
+            if (also) also(call, path);
+        };
+    }
+    // After the first half of the last step the second one fails.
+    void fail_the_last_step() {
+        also = [this](std::string_view call, const std::string& path) {
+            if (call == "rename" && path == ownProgram + ".update-new") files.failAt = files.calls + 1;
+        };
+        app->work(Worker::Downloads);
+        CHECK(!holds(ownProgram));
+        while (view().title != "RomMBridge") press(Key::Back);
+    }
+    Beside& to_alpha() {
+        to_tab("RomMBridge").open_library().to_game("Alpha").press(Key::Ok);
+        CHECK(view().title == "Alpha" && row_at_cursor() == "Play");
+        return *this;
+    }
+};
+
+}  // namespace
+
+TEST(no_game_starts_while_the_last_step_is_not_done) {
+    Beside psp;
+    psp.start();
+    psp.open_page().install();
+    psp.fail_the_last_step();
+    psp.to_alpha().press(Key::Ok);
+    CHECK(psp.view().message == hasToFinish && !psp.app->take_start());
+    psp.also = {};
+    psp.download();
+    CHECK(psp.files.files.at(ownProgram).data == psp.server.after);
+    psp.press(Key::Ok);
+    const auto start = psp.app->take_start();
+    CHECK(start && start->file == "ms0:/ISO/Alpha.iso");
+}
+
+// Play is pressed in the last step, or before it and the Jobs thread comes later.
+TEST(play_during_the_last_step) {
+    for (const bool early : {true, false}) {
+        Beside psp;
+        psp.start();
+        psp.open_page().install();
+        bool opened = false, pressed = false;
+        psp.downloads.onChunk = [&](size_t) {
+            if (std::exchange(opened, true)) return;
+            psp.press(Key::Back);
+            psp.to_alpha();
+            if (early) psp.app->key(Key::Ok);
+        };
+        psp.also = [&](std::string_view call, const std::string& path) {
+            if (call != "rename" || path != ownProgram || std::exchange(pressed, true)) return;
+            if (early) psp.settle();
+            else psp.press(Key::Ok);
+            CHECK(psp.view().message == hasToFinish && !psp.app->take_start());
+        };
+        psp.app->work(Worker::Downloads);
+        CHECK(pressed && psp.files.files.at(ownProgram).data == psp.server.after && !psp.app->take_start());
+        psp.press(Key::Ok);
+        CHECK(psp.app->take_start());
+    }
+}
+
+// The shell needs a moment until it ends the app.
+TEST(no_last_step_once_a_game_starts) {
+    Beside psp;
+    psp.start();
+    psp.open_page().install();
+    std::optional<GameStart> start;
+    psp.downloads.onChunk = [&](size_t) {
+        if (start) return;
+        psp.press(Key::Back);
+        psp.to_alpha().press(Key::Ok);
+        start = psp.app->take_start();
+    };
+    psp.app->work(Worker::Downloads);
+    CHECK(start && psp.untouched());
+    psp.app->work(Worker::Downloads);
+    CHECK(psp.untouched());
+}
+
+TEST(known_games_are_not_looked_for_during_an_update) {
+    Beside psp;
+    psp.start().pass(15);
+    CHECK(psp.walks > 0);
+    psp.open_page().install();
+    psp.app->hold("sleep");
+    psp.app->hold("");
+    psp.walks = 0;
+    bool loaded = false;
+    psp.downloads.onChunk = [&](size_t) {
+        if (!std::exchange(loaded, true)) psp.pass(12);
+    };
+    psp.fail_the_last_step();
+    psp.pass(30);
+    CHECK(loaded && psp.walks == 0);
+    // Nor when the player opens a list.
+    psp.open_library();
+    CHECK(psp.view().cells.size() > 0 && psp.walks == 0);
+    psp.also = {};
+    psp.download().pass(15);
+    CHECK(psp.files.files.at(ownProgram).data == psp.server.after && psp.walks > 0);
+    psp.to_game("Alpha");
+    CHECK(psp.view().cells.at(static_cast<size_t>(psp.view().cursor)).onThisPs3);
+}
+
+TEST(play_of_a_moved_game_during_an_update) {
+    Beside psp;
+    psp.start();
+    psp.open_page().install();
+    psp.app->hold("sleep");
+    psp.app->hold("");  // it can be another stick
+    bool pressed = false;
+    psp.downloads.onChunk = [&](size_t) {
+        if (std::exchange(pressed, true)) return;
+        psp.press(Key::Back);
+        psp.to_alpha();
+        psp.files.files["ms0:/ISO/CAT_X/Alpha.iso"] = psp.files.files.at("ms0:/ISO/Alpha.iso");
+        psp.files.files.erase("ms0:/ISO/Alpha.iso");
+        psp.press(Key::Ok);
+        CHECK(psp.view().message == "The app is being updated. Try again when that is done." && !psp.app->take_start());
+    };
+    psp.download();
+    CHECK(pressed && psp.files.files.at(ownProgram).data == psp.server.after);
+    psp.press(Key::Ok);
+    const auto start = psp.app->take_start();
+    CHECK(start && start->file == "ms0:/ISO/CAT_X/Alpha.iso");
+}
+
+TEST(an_update_waits_for_the_end_of_a_look) {
+    for (const bool stopped : {false, true}) {
+        Beside psp;
+        psp.start().pass(15);
+        psp.open_page();
+        psp.app->hold("sleep");
+        psp.app->hold("");
+        bool during = false;
+        psp.also = [&](std::string_view call, const std::string& path) {
+            if (!call.starts_with("list") || path != "ms0:/ISO" || std::exchange(during, true)) return;
+            for (const Key key : {Key::Ok, Key::Right, Key::Ok}) psp.app->key(key);
+            const size_t files = psp.files.files.size(), fetches = psp.downloads.fetches.size();
+            for (int i = 0; i < 3; ++i) psp.app->work(Worker::Downloads);
+            CHECK(psp.view().working && psp.files.files.size() == files && psp.downloads.fetches.size() == fetches && psp.untouched());
+            if (!stopped) return;
+            psp.app->key(Key::Ok);  // Stop
+            psp.app->work(Worker::Downloads);
+            ++psp.clock;
+            psp.app->tick();
+            CHECK(!psp.view().working && psp.view().message == "The update was stopped.");
+        };
+        psp.pass(15);
+        CHECK(during);
+        psp.app->work(Worker::Downloads);
+        CHECK(stopped ? psp.untouched() : psp.files.files.at(ownProgram).data == psp.server.after);
+    }
+}
+
+TEST(a_repair_counts_as_an_update) {
+    Beside psp;
+    psp.put(oldFolder + "/EBOOT.PBP", psp.server.before);
+    psp.put(oldNote, "made up");
+    psp.files.files.erase(ownProgram);
+    psp.updates.place.fromSpare = true;
+    psp.start();
+    psp.to_alpha();
+    psp.app->hold("sleep");
+    psp.app->hold("");
+    psp.walks = 0;
+    bool during = false;
+    psp.also = [&](std::string_view call, const std::string&) {
+        if (call != "append" || std::exchange(during, true)) return;
+        psp.press(Key::Ok);
+        CHECK(psp.view().message == hasToFinish && !psp.app->take_start());
+        psp.pass(12);
+        CHECK(psp.walks == 0);
+    };
+    psp.app->work(Worker::Downloads);
+    CHECK(during && psp.files.files.at(ownProgram).data == psp.server.before);
+    psp.also = {};
+    psp.pass(15);
+    CHECK(psp.walks > 0);
+    psp.press(Key::Ok);
+    CHECK(psp.app->take_start());
+}
+
 TEST(short_memory_only_loses_the_try) {
     Updating psp;
     psp.start();

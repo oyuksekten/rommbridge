@@ -778,7 +778,7 @@ private:
                 space = !server && std::exchange(spaceWanted_, false);
             }
             if (!job && !part && !server && !space)
-                return next_favourites() || next_about() || next_update() || next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() ||
+                return next_favourites() || next_about() || next_update() || walk_again() || next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() ||
                        next_my_games() || next_notes() || next_count_of_all() || next_change();
             begun = true;
             if (part) load(*part);
@@ -2795,6 +2795,7 @@ private:
     static bool covers_go_on() { return false; }
     static void open_covers() {}
     static bool next_update() { return false; }
+    static bool walk_again() { return false; }
     static void open_updates() {}
     static void update_covers() {}
 #endif
@@ -3077,6 +3078,29 @@ private:
 #endif
     }
 #ifdef RB_PSP
+    // While it exists somebody looks through the stick, see Updater.
+    struct StickWalk {
+        Updater& updater;
+        const bool may;
+        explicit StickWalk(Updater& of) : updater(of), may(of.begin_walk()) {}
+        ~StickWalk() {
+            if (may) updater.end_walk();
+        }
+        StickWalk(const StickWalk&) = delete;
+        StickWalk& operator=(const StickWalk&) = delete;
+    };
+    // For Jobs: what couldn't be looked at during an update.
+    bool walk_again() {
+        if (!walkMissed_ || updater_.writes()) return false;
+        walkMissed_ = false;
+        try {
+            look_at_games_again();
+        } catch (const std::exception&) {
+            walkMissed_ = true;
+            throw;
+        }
+        return true;
+    }
     // As the last scan has left it.
     const Stick* stick_for_psp(const std::vector<Rom>& roms) const {
         const bool any = std::ranges::any_of(roms, [](const Rom& rom) { return rom.platformSlug == "psp" || rom.platformSlug == "psx"; });
@@ -3084,10 +3108,19 @@ private:
     }
     // at: the drive, or the one where new games go.
     // It ends between two folders when the player wants to play, and begins again after that.
+    // Not while an update writes: then what the last scan saw is all there is, and walk_again comes back to it.
     void scan_stick(bool again, std::string at = {}) {
         if (at.empty()) at = drive();
         Folders folders = folders_;
         folders.drive = std::move(at);
+        stickWaits_ = false;
+        if (!again && stickScanned_ && folders.drive == stickDrive_) return;
+        const StickWalk walk(updater_);
+        if (!walk.may) {
+            stickWaits_ = walkMissed_ = true;
+            if (folders.drive != stickDrive_) stickScanned_ = false;
+            return;
+        }
         while (again || !stickScanned_ || folders.drive != stickDrive_) {
             again = false;
             stickDrive_ = folders.drive;
@@ -5962,6 +5995,10 @@ private:
         }, true);
     }
     void play(const GamePage& shown) {
+        if (std::string why = updater_.start_waits(); !why.empty()) {
+            page(shown.screen).message = std::move(why);
+            return;
+        }
         const auto find = [this, rom = shown.game.rom, placed = place(shown.game.rom, folders_), path = shown.game.herePath, own = shown.game.ownFile] {
             if (!own.empty()) return find_own_file(files_, own);
             if (!stickScanned_ && stick_for_psp({rom})) {
@@ -5970,8 +6007,11 @@ private:
                 if (!path.empty()) one.look_at(path);
                 if (GameFiles found = find_game_files(files_, rom, placed, one.find(rom)); !found.files.empty()) return found;
             }
+            stickWaits_ = false;
             const Stick* stick = stick_for({rom}, false);
-            return find_game_files(files_, rom, placed, stick ? stick->find(rom) : nullptr);
+            GameFiles found = find_game_files(files_, rom, placed, stick ? stick->find(rom) : nullptr);
+            if (found.files.empty() && stickWaits_) found.problem = notFoundInUpdate;
+            return found;
         };
         // From Home it is another file when its size is another one: a page was opened after a look at the stick, but there the PSP can have
         // slept since. An EBOOT is known by the size of its whole folder, which isn't looked at here.
@@ -5983,7 +6023,9 @@ private:
             return found;
         };
         look_for_play(shown.screen, look, [this, rom = shown.game.rom](Screen at, const GameFiles& found) {
-            if (found.files.empty()) {
+            if (found.files.empty() && found.problem == notFoundInUpdate) {
+                page(at).message = notFoundInUpdate;
+            } else if (found.files.empty()) {
                 say_it_is_gone(at, rom, found.problem);
             } else if (const GameFile* const file = at == Screen::Continue ? same_file(rom.files.size() <= 1, found.files, continued_->file) : found.files.size() == 1 ? &found.files[0] : nullptr) {
                 choose_program(at, rom, *file);
@@ -6078,7 +6120,16 @@ private:
             if (why.empty()) {
                 const std::string game = kept_key(game_page_of(at));
                 std::string text = "Starting " + start.game;
-                play_first([this, now = start, game]() mutable { note_and_start(now, game); });
+                if (std::string waits = updater_.begin_start(); !waits.empty()) {
+                    page(at).message = std::move(waits);
+                    return;
+                }
+                try {
+                    play_first([this, now = start, game]() mutable { note_and_start(now, game); });
+                } catch (const std::exception&) {
+                    updater_.end_start();
+                    throw;
+                }
                 page(at).message = std::move(text);
                 if (at == Screen::Continue) continued_->busy = continued_->starts = true;
                 return;
@@ -6116,8 +6167,6 @@ private:
 
     // The rest needs lock_ held.
     bool updating() const { return updater_.on() && updater_.state().stage == Updater::Stage::Working; }
-    // Also when only the last step has to be tried again.
-    bool update_writes() const { return updating() || (updater_.on() && updater_.state().stage == Updater::Stage::Unfinished); }
     void second_for_updates() {
         if (!updater_.on()) return;
         // Not at once: this version has to show first that it runs. A few times, because the stick can be away.
@@ -6202,6 +6251,10 @@ private:
     }
     void start_again() {
         const std::string program = updater_.program();
+        if (std::string why = updater_.start_waits(); !why.empty()) {
+            if (UpdatesPage* const shown = own_page<UpdatesPage>()) shown->tell(std::move(why));
+            return;
+        }
         start_ = GameStart{.kind = StartKind::Self, .apitype = program.starts_with("ef0:") ? 0x152 : 0x141, .file = program, .key = "game",
                            .arguments = program, .game = appName, .from = {.path = program}};
     }
@@ -7353,16 +7406,17 @@ private:
             meets = my_.away || my_.woke || !myGames_.known();
             from = my_.origin;
             if (!meets) {
+                const bool mayWalk = !updater_.writes();
                 for (const Rom& rom : my_.fresh)
-                    if (roms.size() < lookedAtOnce) roms.push_back(rom);
+                    if (mayWalk && roms.size() < lookedAtOnce) roms.push_back(rom);
                 fresh = roms.size();
-                const std::vector<int> ids = fresh > 0 ? std::vector<int>() : myGames_.to_look_at(lookedAtOnce);
+                const std::vector<int> ids = fresh > 0 || !mayWalk ? std::vector<int>() : myGames_.to_look_at(lookedAtOnce);
                 for (const int id : ids)
                     if (std::optional<Game> game = myGames_.game(id)) roms.push_back(std::move(game->rom));
                 if (roms.empty()) myGames_.looked_at(ids);
                 if (my_.unsettled && my_.settled != seconds_()) settle_my_games();
                 // A download that only waits for the network, or for the player, leaves the stick alone.
-                const bool quiet = (to_go(items_) == 0 || queue_.line() != Line::Running) && !update_writes();
+                const bool quiet = (to_go(items_) == 0 || queue_.line() != Line::Running) && mayWalk;
                 seeks = (my_.seek || my_.seeks) && quiet;
                 // A console whose list is still to come would be passed over.
                 searches = !my_.consoles.empty() && quiet && !listsHalf_.all.going();
@@ -7376,6 +7430,11 @@ private:
             return my_.again == 0;
         }
         bool well = true;
+        std::optional<StickWalk> walk;
+        if (!roms.empty() || seeks || searches) {
+            walk.emplace(updater_);
+            if (!walk->may) return true;  // an update has begun just now: they are still to be done
+        }
         if (!roms.empty()) well = look_for(std::move(roms), from, true).there;
         else if (seeks) well = next_own_games();
         else if (searches) well = look_through_next(from);
@@ -8340,6 +8399,8 @@ private:
     bool stickTried_ = false;    // that didn't work, and nothing is known to have changed since
     std::string stickDrive_;     // the drive of the last scan
     bool playing_ = false;       // a job of playJobs_ runs
+    bool stickWaits_ = false;    // the last look at the stick had to be without a scan, because of an update
+    bool walkMissed_ = false;    // the same, since walk_again
     bool leaves_ = false;        // a game is to start, so nothing that was interrupted for it goes on
     // The console whose saved list is looked through for My games.
     struct Through {
