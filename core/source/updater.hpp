@@ -41,6 +41,8 @@ public:
     void check(bool quiet);
     void install();
     void cancel();
+    // Ends a check that the player asked for, with Stop or by leaving the page.
+    void stop_check();
     // Why an update can't begin now, apart from the queue. Empty when it can.
     std::string why_not() const;
 
@@ -73,6 +75,7 @@ private:
     const std::function<uint64_t()> seconds_;
     const Log log_;
     std::atomic<bool> cancel_{false}, quiet_{false};
+    std::atomic<bool> stopCheck_{false};  // see stop_check
     std::atomic<bool> usbCame_{false};
     std::atomic<int> percent_{0};
 
@@ -83,6 +86,7 @@ private:
 
     mutable Lock lock_;
     State state_;
+    bool checkAgain_ = false;  // wanted after the one that is being stopped
     updates::Offer offer_;
 };
 

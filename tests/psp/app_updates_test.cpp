@@ -325,6 +325,28 @@ TEST(with_all_threads) {
     CHECK(psp.files.files.at(ownProgram).data == psp.server.after);
 }
 
+TEST(a_check_ends_with_stop_and_with_the_page) {
+    for (const Key key : {Key::Ok, Key::Back}) {
+        Updating psp;
+        psp.put(data + "/updates.txt", "don't look\n");
+        psp.start();
+        psp.to_tab("Settings").go_to("App updates");
+        bool ended = false;
+        psp.site.whileAsked = [&](const rb::Request& request) {
+            if (!has(request.url, "updates.example")) return true;
+            CHECK(request.keepGoing() && psp.row_at_cursor() == "Check for updates" && label(psp.view(), Key::Ok) == "Stop");
+            psp.app->key(key);
+            return !(ended = !request.keepGoing());
+        };
+        psp.press(Key::Ok);
+        CHECK(ended && psp.server.asked() == 1 && (psp.view().title == "App updates") == (key == Key::Ok) && !psp.view().warns);
+        psp.site.whileAsked = {};
+        if (key == Key::Ok) psp.press(Key::Ok);
+        else psp.to_tab("Settings").go_to("App updates").press(Key::Ok);
+        CHECK(psp.server.asked() == 2 && psp.row_at_cursor() == "Update to 0.2.0");
+    }
+}
+
 TEST(short_memory_only_loses_the_try) {
     Updating psp;
     psp.start();

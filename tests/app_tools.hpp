@@ -86,6 +86,7 @@ struct Site {
     std::string coverTime;    // covers have RomM's own paths, with this as their "?ts="
     bool hold = false;        // requests wait until it is false again
     int held = 0;
+    std::function<bool(const rb::Request&)> whileAsked;  // called during each request. False: it was stopped
 
     rb::Net send(const rb::Request& request, rb::Reply& reply) {
         std::unique_lock lock(mutex);
@@ -99,6 +100,12 @@ struct Site {
         }
         --held;
         if (!goesOn) return rb::Net::Stopped;
+        if (whileAsked) {
+            lock.unlock();
+            const bool goes = whileAsked(request);
+            lock.lock();
+            if (!goes) return rb::Net::Stopped;
+        }
         if (!noMemoryFor.empty() && has(request.url, noMemoryFor)) throw std::bad_alloc();
         for (const std::string& name : missingNames)
             if (has(request.url, name)) return reply.nameMissing = true, rb::Net::Offline;

@@ -399,6 +399,94 @@ TEST(usb_that_isnt_known) {
     CHECK(one.updater->why_not() == text && one.check().stage == Stage::Available && one.install().message == text && one.untouched());
 }
 
+// It sends a little all the time, so the connection itself never ends.
+struct SlowServer {
+    Updating& app;
+    int seconds = 0;
+    std::function<void()> each;
+    FakeHttp http;
+    explicit SlowServer(Updating& of) : app(of) {
+        http.onSend = [this](const rb::Request& request, rb::Reply&) {
+            for (seconds = 0; seconds < 1000; ++seconds) {
+                if (!request.keepGoing()) return rb::Net::Stopped;
+                ++app.clock;
+                if (each) each();
+            }
+            return rb::Net::Offline;
+        };
+    }
+};
+
+TEST(a_slow_server_doesnt_hold_the_app) {
+    Updating one;
+    SlowServer slow(one);
+    one.updater->check(false);
+    CHECK(one.updater->ask_server(slow.http) && slow.seconds == 30 && one.updater->state().message == noAnswer);
+    one.updater->check(true);
+    CHECK(one.updater->ask_server(slow.http) && slow.seconds == 10 && one.updater->state().message.empty());
+    // The player opens the page meanwhile: the time counts from the start.
+    one.updater->check(true);
+    slow.each = [&] { one.updater->check(false); };
+    CHECK(one.updater->ask_server(slow.http) && slow.seconds == 30 && one.updater->state().message == noAnswer);
+    slow.each = {};
+    // The second time, right before the download.
+    one.publish(one.a_release());
+    CHECK(one.check().stage == Stage::Available);
+    one.updater->install();
+    CHECK(!one.updater->work(slow.http, one.hold, nullptr) && slow.seconds == 30 && one.updater->state().stage == Stage::Available && one.updater->state().message == noAnswer);
+}
+
+TEST(a_check_can_be_stopped) {
+    Updating one;
+    SlowServer slow(one);
+    slow.each = [&] {
+        if (slow.seconds == 4) one.updater->stop_check();
+    };
+    one.updater->check(false);
+    CHECK(one.updater->ask_server(slow.http) && slow.seconds == 5);
+    CHECK(one.updater->state().stage == Stage::Idle && one.updater->state().message.empty() && !one.updater->state().warns);
+    // Before it began: nobody is asked.
+    one.updater->check(false);
+    one.updater->stop_check();
+    slow.seconds = -1;
+    CHECK(one.updater->ask_server(slow.http) && slow.seconds == -1 && one.updater->state().stage == Stage::Idle && !one.updater->ask_server(slow.http));
+    // The page is left and opened again before the first check has seen that: it asks once more.
+    one.publish(one.a_release());
+    one.updater->check(false);
+    slow.each = [&] {
+        if (slow.seconds != 4) return;
+        one.updater->stop_check();
+        one.updater->check(false);
+    };
+    CHECK(one.updater->ask_server(slow.http) && slow.seconds == 5 && one.updater->state().stage == Stage::Checking);
+    CHECK(one.updater->ask_server(*one.real) && one.updater->state().stage == Stage::Available);
+}
+
+TEST(a_quiet_check_goes_on_when_a_page_is_closed) {
+    Updating quiet;
+    quiet.publish(quiet.a_release());
+    quiet.updater->check(true);
+    quiet.updater->stop_check();
+    CHECK(quiet.updater->ask_server(*quiet.real) && quiet.updater->state().stage == Stage::Available);
+}
+
+TEST(a_check_doesnt_hide_a_repair) {
+    Updating one;
+    one.publish(one.a_release());
+    one.put_spare();
+    std::filesystem::remove(one.disk.real(appProgram));
+    one.setting.place.fromSpare = true;
+    one.make();
+    one.updater->check(false);
+    FakeHttp slow;
+    slow.onSend = [&](const rb::Request& request, rb::Reply& reply) {
+        (void)one.updater->work(*one.real, one.hold, nullptr);
+        CHECK(one.updater->state().stage == Stage::Installed);
+        return one.real->send(request, reply);
+    };
+    CHECK(one.updater->ask_server(slow) && one.updater->state().stage == Stage::Installed && one.updater->state().message == "An update was cut off, and is repaired now.");
+}
+
 TEST(a_hold_ends_the_files_too) {
     // The rest of the last step waits.
     Updating one;

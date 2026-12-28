@@ -16,7 +16,7 @@ namespace {
 using Verdict = updates::Check;
 using updates::Offer;
 
-constexpr uint64_t quietSeconds = 10;  // so long the Jobs thread may wait for an answer that nobody asked for
+constexpr uint64_t askedSeconds = 30, quietSeconds = 10;  // so long an answer may take in all. quiet: that nobody asked for
 constexpr char noMemory[] = "Not enough memory. Try again.", changed[] = "The update has changed on the server. Check again.",
                usbText[] = "Turn off the USB connection first.",
                usbUnknown[] = "The PSP doesn't say whether USB is on. Until it does, the app can't update itself.",
@@ -71,8 +71,12 @@ bool Updater::may_write() {
 void Updater::check(bool quiet) {
     if (!on_) return;
     const std::lock_guard<Lock> guard(lock_);
-    if (state_.stage == Stage::Checking && !quiet) quiet_ = false;
+    if (state_.stage == Stage::Checking && !quiet) {
+        quiet_ = false;
+        checkAgain_ = stopCheck_;
+    }
     if (state_.stage != Stage::Idle) return;
+    stopCheck_ = checkAgain_ = false;
     quiet_ = quiet;
     state_.stage = Stage::Checking;
     state_.message.clear();
@@ -81,7 +85,7 @@ void Updater::check(bool quiet) {
 void Updater::install() {
     const std::lock_guard<Lock> guard(lock_);
     if (state_.stage != Stage::Available) return;
-    cancel_ = false;
+    cancel_ = quiet_ = false;
     percent_ = 0;
     state_.stage = Stage::Working;
     state_.step = "Starting";
@@ -90,12 +94,21 @@ void Updater::install() {
     state_.warns = false;
 }
 void Updater::cancel() { cancel_ = true; }
+void Updater::stop_check() {
+    const std::lock_guard<Lock> guard(lock_);
+    if (state_.stage != Stage::Checking || quiet_) return;
+    stopCheck_ = true;
+    checkAgain_ = false;
+}
 
 // ---- The server
 
 Verdict Updater::fetch(Http& http, const std::function<bool()>& go, Offer& offer, std::string& problem) {
+    // A server that sends a little all the time would else never end it.
+    const uint64_t start = seconds_();
+    const auto in_time = [&] { return go() && seconds_() - start < (quiet_ ? quietSeconds : askedSeconds); };
     Reply reply;
-    const Net net = http.send({.method = "GET", .url = feed_.endpoint(), .body = "", .bearer = "", .maxBytes = updates::maxFeedBytes, .keepGoing = go}, reply);
+    const Net net = http.send({.method = "GET", .url = feed_.endpoint(), .body = "", .bearer = "", .maxBytes = updates::maxFeedBytes, .keepGoing = in_time}, reply);
     log("updates asked for, 0 is an answer:", static_cast<int>(net));
     if (net == Net::NoMemory) problem = noMemory;
     else if (net == Net::BadCertificate) problem = "The update server's certificate isn't right. Check the PSP's date and time.";
@@ -112,17 +125,26 @@ bool Updater::ask_server(Http& http) {
     {
         const std::lock_guard<Lock> guard(lock_);
         if (state_.stage != Stage::Checking) return false;
+        if (stopCheck_ && !checkAgain_) {
+            state_.stage = Stage::Idle;
+            return true;
+        }
+        stopCheck_ = checkAgain_ = false;
     }
     Verdict verdict = Verdict::Invalid;
     Offer offer;
     std::string problem;
     try {
-        const uint64_t start = seconds_();
-        verdict = fetch(http, [&] { return !quiet_ || seconds_() - start < quietSeconds; }, offer, problem);
+        verdict = fetch(http, [&] { return !stopCheck_; }, offer, problem);
     } catch (const std::exception&) {
         problem = noMemory;
     }
     const std::lock_guard<Lock> guard(lock_);
+    if (state_.stage != Stage::Checking) return true;  // a repair has come in between
+    if (stopCheck_) {
+        if (!checkAgain_) state_.stage = Stage::Idle;
+        return true;
+    }
     state_.stage = verdict == Verdict::Available ? Stage::Available : Stage::Idle;
     state_.newest = verdict == Verdict::Current;
     if (verdict == Verdict::Invalid && !quiet_) {

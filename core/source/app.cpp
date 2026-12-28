@@ -448,6 +448,9 @@ public:
         const std::lock_guard<Lock> guard(lock_);
         if (!keyboard_) key_on_page(key, repeated);
         else if (key == Key::Back) keyboard_.reset();
+#ifdef RB_PSP
+        if (!own_page<UpdatesPage>()) updater_.stop_check();  // nobody waits for it now
+#endif
         show_waiting_offer();
     }
 
@@ -6016,7 +6019,10 @@ private:
         shown->tell("");
         switch (choice) {
             case UpdateChoice::Check: updater_.check(false); break;
-            case UpdateChoice::Stop: updater_.cancel(); break;
+            case UpdateChoice::Stop:
+                if (updater_.state().stage == Updater::Stage::Checking) updater_.stop_check();
+                else updater_.cancel();
+                break;
             case UpdateChoice::ByItself: return change(updatesByItself_, !updatesByItself_.value, &Work::look_for_updates);
             case UpdateChoice::Restart: return ask_to_start_again(updater_.state());
             case UpdateChoice::Install: {

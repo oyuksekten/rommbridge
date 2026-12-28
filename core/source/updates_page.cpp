@@ -61,7 +61,7 @@ std::vector<std::pair<UpdateChoice, Row>> UpdatesPage::choices() const {
             rows.push_back({UpdateChoice::Check, {"Check for updates", state.newest ? "Up to date" : ""}});
             if (state.fromSpare && now_.restarts) rows.push_back({UpdateChoice::Restart, {"Start the new version"}});
             break;
-        case Stage::Checking: rows.push_back({UpdateChoice::Check, {"Check for updates", "Checking"}}); break;
+        case Stage::Checking: rows.push_back({UpdateChoice::Stop, {"Check for updates", "Checking"}}); break;
         case Stage::Available: rows.push_back({UpdateChoice::Install, {"Update to " + state.version, size_text(state.size)}}); break;
         case Stage::Working: {
             Row row{"Update to " + state.version, progress_of(state)};
@@ -107,9 +107,10 @@ OwnPage::Keys UpdatesPage::keys() const {
     const auto rows = choices();
     if (page_.cursor >= rows.size()) return {{Key::Ok, "Change"}};
     switch (rows[page_.cursor].first) {
-        case UpdateChoice::Check: return now_.update.stage == Stage::Checking ? Keys() : Keys{{Key::Ok, "Check"}};
+        case UpdateChoice::Check: return {{Key::Ok, "Check"}};
         case UpdateChoice::Install: return {{Key::Ok, "Update"}};
-        case UpdateChoice::Stop: return now_.update.canStop && now_.update.stage == Stage::Working ? Keys{{Key::Ok, "Stop"}} : Keys();
+        case UpdateChoice::Stop:
+            return now_.update.stage == Stage::Checking || (now_.update.canStop && now_.update.stage == Stage::Working) ? Keys{{Key::Ok, "Stop"}} : Keys();
         case UpdateChoice::Restart: return {{Key::Ok, "Start"}};
         case UpdateChoice::ByItself: break;
     }

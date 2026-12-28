@@ -86,3 +86,5 @@ Nothing in `data/` changes but that note. An update needs room for the old and t
 15% battery without the charger, or while USB is on. USB is asked for again before every change on the stick, also for steps 4 and 5 and for the repair: a PC and
 the PSP that both write can damage the whole stick. The rest then waits until USB is off. When the PSP doesn't say whether USB is on, there is no update, and
 `data/app.log` has the three answers.
+
+A check may take 30 seconds in all, and the one at the start 10. "Stop" ends it, and leaving the page.
