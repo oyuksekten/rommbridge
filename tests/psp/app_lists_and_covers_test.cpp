@@ -413,6 +413,22 @@ TEST(all_covers_and_no_list) {
     }
 }
 
+// They wait for the network, and games that the player has put on the stick are found meanwhile.
+TEST(own_games_are_found_while_all_covers_wait) {
+    Shelves psp;
+    psp.restart().choose(allCovers).agree();
+    psp.until(pictures, 5);
+    psp.site.nets[origin] = rb::Net::Offline;
+    psp.put("ms0:/ISO/Mine.iso", a_named_disc("My disc"));
+    psp.app->hold("sleep");
+    psp.app->hold("");
+    psp.pass(2);
+    CHECK(psp.the(allCovers) != "Done" && !psp.the(allCovers).starts_with("Stopped") && !psp.the(allCovers).empty());
+    for (int i = 0; i < 3 && psp.view().title != "Settings"; ++i) psp.press(Key::Back);
+    for (int i = 0; i < 4 && psp.view().kind != Kind::Home; ++i) psp.press(Key::NextTab);
+    CHECK(psp.view().kind == Kind::Home && psp.view().tiles.at(0).detail == "1 game");
+}
+
 // The lists say nothing about it, and their copy doesn't either.
 TEST(all_covers_finds_a_game_that_no_list_has) {
     Shelves psp;

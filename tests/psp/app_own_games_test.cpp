@@ -28,6 +28,11 @@ struct Own : Psp {
         start();
         return *this;
     }
+    // Without a look yet.
+    void wake() {
+        app->hold("sleep");
+        app->hold("");
+    }
     void lists_seen() {
         for (const char* console : {"PSP", "PlayStation", "Super Nintendo"}) open_platform(console).press(Key::Back);
     }
@@ -296,7 +301,7 @@ TEST(they_are_there_before_the_stick_is_looked_at) {
     CHECK(psp.view().tiles.at(0).detail == "4 games" && !looked);
 }
 
-// What makes room, and what can be deleted, knows nothing of them.
+// Neither their page nor the list deletes them, and deleting others doesn't touch them. Making room is another thing: see the next test.
 TEST(nothing_of_them_can_be_deleted) {
     Own psp;
     psp.fill();
@@ -322,6 +327,79 @@ TEST(nothing_of_them_can_be_deleted) {
     CHECK(!psp.holds("ms0:/ISO/Alpha.iso"));
     for (const auto& [path, file] : before)
         if (!path.starts_with(data) && path != "ms0:/ISO/Alpha.iso") CHECK(psp.files.files.at(path).data == file.data);
+}
+
+// It shows those that could be deleted by hand too, and says that they are gone for good. Never a program or a folder with other files.
+TEST(making_room_offers_only_own_games) {
+    Own psp;
+    const std::string own = "ms0:/PSP/GAME/Mine/EBOOT.PBP";
+    psp.put("ms0:/ISO/Mine.iso", a_named_disc("My disc") + std::string(400'000, 'x'));
+    psp.put(own, an_eboot("ME", "", "My PS1 game") + std::string(200'000, 'x'));
+    psp.put("ms0:/PSP/GAME/Tool/EBOOT.PBP", an_eboot("MG", "", "A tool"));
+    psp.put("ms0:/PSP/GAME/SaveBridge/EBOOT.PBP", an_eboot("MG", "", "SaveBridge"));
+    psp.put("ms0:/PSP/GAME/Extra/EBOOT.PBP", an_eboot("ME", "", "With an extra file"));
+    psp.put("ms0:/PSP/GAME/Extra/readme.txt", "text");
+    psp.put("ms0:/ROMs/snes/Other.sfc", "rom");
+    psp.add("Large", 600'000);
+    psp.files.space = rb::spareBytes + 100'000;
+    const auto before = psp.files.files;
+    psp.begin();
+    CHECK(psp.number() == "6 games");
+    psp.download_one("Large");
+    CHECK(psp.view().kind == Kind::Room && psp.view().rows.size() == 2);
+    for (const Row& row : psp.view().rows) CHECK(row.before == "Not on RomM" && row.tick == rb::Tick::Off);
+    const Strings rows = psp.row_texts();
+    for (const std::string& name : rows) psp.go_to(name).press(Key::Ok);
+    psp.press(Key::Downloads);
+    CHECK(psp.view().title == "Delete 2 games?");
+    const View question = psp.view();
+    CHECK(std::ranges::any_of(question.rows, [&](const Row& row) {
+        return row.text.starts_with("Not on RomM, so gone for good: ") && has(row.text, rows.at(0)) && has(row.text, rows.at(1));
+    }));
+    CHECK(psp.holds(own) && psp.holds("ms0:/ISO/Mine.iso"));
+    psp.press({Key::Right, Key::Ok}).download().download().pass(5);
+    CHECK(!psp.holds(own) && !psp.holds("ms0:/ISO/Mine.iso") && psp.holds("ms0:/ISO/Large.iso"));
+    for (const auto& [path, file] : before)
+        if (!path.starts_with(data) && path != own && path != "ms0:/ISO/Mine.iso") CHECK(psp.files.files.at(path).data == file.data);
+    CHECK(psp.open().names() == Strings({"A tool", "Large", "Other", "SaveBridge", "With an extra file"}));
+}
+
+// An unfinished download that waits for the network, and games that were put there while the PSP slept.
+TEST(they_are_looked_for_while_a_download_waits) {
+    Own psp;
+    psp.begin();
+    psp.download_one("Alpha");
+    psp.fill().wake();
+    psp.off();
+    bool seen = false;
+    psp.onWait = [&] {
+        if (std::exchange(seen, true)) return;
+        psp.settle();
+        CHECK(psp.number() == "4 games" && psp.open().names() == Strings({"A tool", "My disc", "Other", "PicoDrive"}) && !psp.view().waiting);
+        psp.off(false);
+    };
+    psp.downloads.next = {FetchEnd::Offline};
+    psp.download();
+    CHECK(seen && psp.holds("ms0:/ISO/Alpha.iso"));
+}
+
+// While a game really comes, the stick is for that.
+TEST(they_are_not_looked_for_while_a_download_runs) {
+    Own psp;
+    psp.begin();
+    psp.download_one("Alpha");
+    psp.fill().wake();
+    bool seen = false;
+    int reads = 0;
+    psp.files.before = [&](std::string_view, const std::string& path) { reads += !seen && path == "ms0:/ISO/Mine.iso"; };
+    psp.downloads.onChunk = [&](size_t) {
+        if (seen) return;
+        psp.settle();
+        CHECK(psp.number() != "4 games" && reads == 0);
+        seen = true;
+    };
+    psp.download().pass(3);
+    CHECK(seen && psp.number() == "5 games");
 }
 
 TEST(a_kept_list_that_is_damaged) {

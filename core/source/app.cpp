@@ -6609,7 +6609,8 @@ private:
                 for (const int id : ids)
                     if (std::optional<Game> game = myGames_.game(id)) roms.push_back(std::move(game->rom));
                 if (roms.empty()) myGames_.looked_at(ids);
-                const bool quiet = !any_going() && to_go(items_) == 0;
+                // A download that only waits for the network, or for the player, leaves the stick alone.
+                const bool quiet = to_go(items_) == 0 || queue_.line() != Line::Running;
                 seeks = (my_.seek || my_.seeks) && quiet;
                 searches = !my_.consoles.empty() && quiet;
                 if (roms.empty() && !seeks && !searches && !myGames_.changed() && !ownGames_.changed() && !(played_.known() && played_.changed())) return false;
