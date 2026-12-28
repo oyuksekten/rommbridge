@@ -85,6 +85,8 @@ struct Tile {
     bool iconReady = false;    // App::icon has it now
     bool usable = true;        // false: the app can't download for this console
     RowIcon symbol = RowIcon::None;  // of a tile that isn't a console's, only on a PSP
+    std::string cover = {};          // the same: for App::cover, in place of the symbol once that is there
+    bool coverReady = false;
     bool operator==(const Tile&) const = default;
 };
 struct MenuItem {

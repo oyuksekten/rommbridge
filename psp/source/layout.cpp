@@ -329,12 +329,15 @@ private:
                             .faint = !tile.usable,
                             .text = tile.icon});
         }
-        if (tile.symbol != rb::RowIcon::None) {
+        const Picture* const cover = tile.cover.empty() || !shown_.tile ? nullptr : shown_.tile(tile.cover);
+        if (cover) {
+            out_.push_back({.kind = Piece::Kind::TileCover, .box = {at.x + padding, at.y + 6, cover->width, cover->height}, .text = tile.cover});
+        } else if (tile.symbol != rb::RowIcon::None) {
             const Rect box = {at.x + padding, at.y + 8, 30, 30};
             round(box, 7, accent);
             mark(box, symbol_of(tile.symbol), onAccent);
         }
-        const std::vector<std::string> name = wrap(Style::SmallBold, at.w - 2 * padding + 4, 2, tile.name);
+        const std::vector<std::string> name = wrap(Style::SmallBold, at.w - 2 * padding + 4, cover ? 1 : 2, tile.name);
         const int y = at.bottom() - 6 - step * (static_cast<int>(name.size()) + 1);
         write_lines(at.x + padding, y, step, Style::SmallBold, tile.usable || chosen ? text : quiet, name);
         write(at.x + padding, at.bottom() - 6 - step, step, Style::Small, chosen ? text : quiet, at.w - 2 * padding, tile.detail);

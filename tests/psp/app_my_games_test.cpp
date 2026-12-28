@@ -63,11 +63,7 @@ struct Mine : Psp {
         site.nets.clear();
         if (isOff) site.nets[origin] = rb::Net::Offline;
     }
-    Tile tile() const {
-        const View now = view();
-        CHECK(now.kind == Kind::Home);
-        return now.tiles.at(0);
-    }
+    Tile tile() const { return my_games_tile(); }
     Mine& home() {
         for (int i = 0; i < 5 && view().kind != Kind::Home; ++i) press(Key::Back);
         return *this;
@@ -844,13 +840,13 @@ TEST(it_opens_without_the_consoles) {
     std::erase_if(psp.files.files, [](const auto& file) { return has(file.first, "/lists/"); });
     psp.start();
     psp.off(false);
-    CHECK(psp.press(Key::Select).view().tiles.size() == 4);
+    CHECK(psp.press(Key::Select).view().tiles.size() == 5);  // Alpha was played, so Continue is there too
     // Before any of the work was done.
     psp.make();
     psp.app->key(Key::Ok);
     CHECK(psp.view().title == "My games" && psp.view().waiting && psp.view().message == "Loading the games");
     psp.settle();
-    CHECK(psp.names().size() == 4 && psp.press(Key::Back).view().tiles.size() == 4);
+    CHECK(psp.names().size() == 4 && psp.press(Key::Back).view().tiles.size() == 5);
 }
 
 TEST(the_cursor_on_home_does_not_jump) {

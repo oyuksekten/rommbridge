@@ -22,8 +22,8 @@ inline constexpr Pixel ground = solid(0x11151B), side = solid(0x171C24), panel =
 inline constexpr int headerHeight = 30, barTop = 246;
 
 struct Piece {
-    // Cover and SmallCover: the picture with the name `text`. Mark: a Symbol. Dim: over all pieces before it.
-    enum class Kind : uint8_t { Fill, Round, Text, Mark, Cover, SmallCover, Icon, Logo, Qr, Dim };
+    // Cover, SmallCover and TileCover: the picture with the name `text`. Mark: a Symbol. Dim: over all pieces before it.
+    enum class Kind : uint8_t { Fill, Round, Text, Mark, Cover, SmallCover, TileCover, Icon, Logo, Qr, Dim };
     Kind kind = Kind::Fill;
     Rect box;  // of text: as wide as the text, and as high as its line
     Pixel color = 0;
@@ -50,6 +50,7 @@ struct Around {
 struct Shown {
     std::function<const Pictures*(const std::string& name)> cover, icon;
     bool logo = false;
+    std::function<const Picture*(const std::string& name)> tile = {};  // the cover of a tile of Home
 };
 
 // The text, or its start with an ellipsis.

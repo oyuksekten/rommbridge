@@ -4,6 +4,7 @@
 #include "app_text.hpp"
 #include "changes.hpp"
 #include "consoles_page.hpp"
+#include "continue_game.hpp"
 #include "covers_page.hpp"
 #include "deleting.hpp"
 #include "disc_ids.hpp"
@@ -14,6 +15,7 @@
 #include "game_filter.hpp"
 #include "game_page.hpp"
 #include "gives_way.hpp"
+#include "home_row.hpp"
 #include "job_time.hpp"
 #include "library.hpp"
 #include "lock.hpp"
@@ -107,8 +109,9 @@ static_assert(gamesShown == coverShape.shown && listShape.shown <= gamesShown);
 // The first five are what the menu's Home shows. Downloads and Settings take their place, and Sort, a card over Games,
 // Options, a card over Downloads, Summary, Own and Question open on top of all, in this order. Own is the last one of
 // own_, which has its own Page. QueueGame is the page of a game that was opened from Downloads, only on a PSP. It is like Game,
-// which stays as it is under Home. A PS3 shows that page as Game: see UnderGame.
-enum class Screen { Address, Pairing, Home, Games, Game, Downloads, QueueGame, Settings, Sort, Options, Summary, Own, Question };
+// which stays as it is under Home. A PS3 shows that page as Game: see UnderGame. Continue is Home while a game is started from there, only
+// on a PSP: it has its own message, and Home itself can go on loading.
+enum class Screen { Address, Pairing, Home, Continue, Games, Game, Downloads, QueueGame, Settings, Sort, Options, Summary, Own, Question };
 constexpr size_t screenCount = static_cast<size_t>(Screen::Question) + 1;  // the last one
 
 // The menu, in its order. A PSP has these as tabs.
@@ -259,6 +262,12 @@ struct QueueGame : GamePage {
     int visit = 0;
     bool busy = false;
     std::optional<Offer> offer = {};
+};
+// The game that Home's "Continue" starts.
+struct ContinuedGame : GamePage {
+    std::string file = {}, program = {};  // with which it was started the last time, see Played
+    int visit = 0;
+    bool busy = false;
 };
 #endif
 
@@ -759,6 +768,18 @@ private:
         } catch (const std::exception&) {
             return;  // the part is asked for again
         }
+#ifdef RB_PSP
+        if (playing_ && continued_ && continued_->busy) {
+            continued_->busy = false;
+            page(Screen::Continue).message.clear();
+            try {
+                page(Screen::Continue).message = outOfMemory;
+            } catch (const std::exception&) {
+                // Then Home doesn't say why.
+            }
+            return;
+        }
+#endif
         const bool waited = std::exchange(busy_, false);
 #ifdef RB_PSP
         if (queueGame_) {
@@ -1963,15 +1984,13 @@ private:
         consolesFromCopy_ = false;
         note_answer();
         const Console* const chosen = console_at_cursor();
-        const int id = chosen ? chosen->platform.id : 0, above = homeCursor_ / tileColumns - homeFirst_ / tileColumns;
+        const int id = chosen ? chosen->platform.id : 0;
         list_consoles(std::move(found));
         const int count = tiles_on_home();
         const auto same = std::ranges::find(consoles_, id, [](const Console& one) { return one.platform.id; });
-        const int place = static_cast<int>(same - consoles_.begin()) + ownTiles;
+        const int place = static_cast<int>(same - consoles_.begin()) + own_tiles();
         homeChanged_ = id != 0 && place >= count;
-        homeCursor_ = place < count ? place : std::clamp(homeCursor_, 0, std::max(count - 1, 0));
-        const int row = homeCursor_ / tileColumns, last = std::max(count - 1, 0) / tileColumns, rows = tilesShown / tileColumns;
-        homeFirst_ = std::clamp(row - above, 0, std::max(last - rows + 1, 0)) * tileColumns;
+        put_home_cursor(move_with_tile({homeCursor_, homeFirst_}, place < count ? place : std::clamp(homeCursor_, 0, std::max(count - 1, 0)), count));
     }
     void save_consoles(const Account& account, const std::vector<Platform>& found) {
         save_seen([&] { return lists_.save_consoles(account.origin, found); }, account);
@@ -2870,8 +2889,9 @@ private:
         const int count = shown_consoles(), row = homeCursor_ / tileColumns;
         const int top = homeFirst_ / tileColumns, bottom = (homeFirst_ + tilesShown - 1) / tileColumns;
         std::vector<std::pair<std::tuple<int, bool, int>, const Console*>> all;
-        for (int place = 0; place < count; ++place) {
-            const Console& console = consoles_[static_cast<size_t>(place)];
+        for (int i = 0; i < count; ++i) {
+            const int place = i + own_tiles();
+            const Console& console = consoles_[static_cast<size_t>(i)];
             const std::string icon = console.icon();
             const int at = place / tileColumns;
             const bool missing = !icons_.contains(icon) && !noIcon_.contains(icon);
@@ -2931,6 +2951,7 @@ private:
         const auto add = [&](const std::string& cover) { add_cover(covers, bytes, cover); };
 #ifdef RB_PSP
         if (queueGame_) add(queueGame_->game.rom.cover);
+        if (screen_ == Screen::Home && continue_) add(continue_->cover);
 #endif
         if (place_ == MenuPlace::Downloads) {
             const Page& page = pages_[static_cast<size_t>(Screen::Downloads)];
@@ -3205,12 +3226,16 @@ private:
             case MenuPlace::Settings: return Screen::Settings;
             case MenuPlace::Home: break;
         }
+#ifdef RB_PSP
+        if (continued_ && screen_ == Screen::Home) return Screen::Continue;
+#endif
         return screen_;
     }
     Kind kind(Screen screen) const {
         switch (screen) {
             case Screen::Pairing: return Kind::Pairing;
-            case Screen::Home: return Kind::Home;
+            case Screen::Home:
+            case Screen::Continue: return Kind::Home;
             case Screen::Games: return Kind::Library;
             case Screen::Game:
             case Screen::QueueGame: return Kind::Game;
@@ -3232,6 +3257,12 @@ private:
             page(screen).message.clear();
             return queueGame_->visit = ++lastVisit_;
         }
+        if (screen == Screen::Continue) {
+            continued_->busy = false;
+            page(screen).message.clear();
+            return continued_->visit = ++lastVisit_;
+        }
+        if (screen != Screen::Home) continued_.reset();
 #endif
         screen_ = screen;
         busy_ = false;
@@ -3245,6 +3276,7 @@ private:
         if (visit == visit_) return screen_;
 #ifdef RB_PSP
         if (queueGame_ && visit == queueGame_->visit) return Screen::QueueGame;
+        if (continued_ && visit == continued_->visit) return Screen::Continue;
 #endif
         return {};
     }
@@ -3264,6 +3296,10 @@ private:
 #ifdef RB_PSP
         if (screen == Screen::QueueGame) {
             queueGame_->busy = true;
+            return;
+        }
+        if (screen == Screen::Continue) {
+            continued_->busy = true;
             return;
         }
 #endif
@@ -3296,6 +3332,9 @@ private:
     // For what is on top, when the keyboard is closed.
     void key_on_page(Key key, bool repeated) {
         const Screen screen = top();
+#ifdef RB_PSP
+        if (screen == Screen::Continue) return key_on_continue(key, repeated);
+#endif
         if (screen == Screen::Home && !consoles_.empty()) page(Screen::Home).message.clear();  // a notice over the tiles
         if (key == Key::PreviousTab || key == Key::NextTab) {
             // On these L and R page.
@@ -3329,6 +3368,7 @@ private:
             case Screen::Address: return key_on_address(key);
             case Screen::Pairing: return key_on_pairing(key);
             case Screen::Home: return key_on_home(key);
+            case Screen::Continue: return;  // above
             case Screen::Games: return key_on_games(key);
             case Screen::Game:
             case Screen::QueueGame: return key_on_game(key);
@@ -3386,6 +3426,9 @@ private:
     // downloadsFrom_.
     void open_place(MenuPlace place, std::optional<MenuPlace> from = {}) {
         if (place == MenuPlace::Settings) list_settings();
+#ifdef RB_PSP
+        continued_.reset();
+#endif
         drop_queue_game();
         place_ = place;
         downloadsFrom_ = from;
@@ -3474,7 +3517,10 @@ private:
         set_rows(page(Screen::Settings), std::move(rows));
         // The order stays, so the chosen tile keeps its place while it is there.
         const int count = tiles_on_home();
-        if (homeCursor_ >= count) homeCursor_ = homeFirst_ = 0;
+        if (homeCursor_ >= count) {
+            homeCursor_ = harmless_tile();
+            homeFirst_ = 0;
+        }
         const int lastRow = std::max(count - 1, 0) / tileColumns * tileColumns;
         homeFirst_ = std::min(homeFirst_, std::max(lastRow - tilesShown + tileColumns, 0));
 #ifdef RB_PSP
@@ -3715,6 +3761,7 @@ private:
         set_rows(page(Screen::Pairing), {});
         askedAgainFor_ = std::move(account.token);
         close_all_own();
+        homeTouched_ = false;
         forget_library();
         drop_queue_game();
         place_ = MenuPlace::Home;
@@ -3793,6 +3840,7 @@ private:
         accountToDelete_ = true;
 #ifdef RB_PSP
         coversToDelete_ = std::move(origin);
+        homeTouched_ = false;
         for (Half* const half : {&listsHalf_, &coversHalf_}) {
             stop_all(*half);
             half->used.reset();
@@ -3838,8 +3886,11 @@ private:
     void forget_library() {
         underGame_.reset();
         close_library();
+        // The app's own tiles stay, and so does a cursor on them.
+        if (!homeTouched_) homeCursor_ = 0;
+        else if (homeCursor_ >= own_tiles()) homeCursor_ = harmless_tile();
+        homeFirst_ = 0;
         consoles_.clear();
-        homeCursor_ = homeFirst_ = 0;
         icons_.clear();
         noIcon_.clear();
         ++iconTries_;
@@ -3911,12 +3962,23 @@ private:
         return static_cast<int>(showAll_.value ? std::ssize(consoles_) : std::ranges::count_if(consoles_, playable));
     }
 
-    // Tiles that aren't a console's come first: on a PSP My games, whatever the server says.
-    static constexpr int ownTiles = sideMenu ? 0 : 1;
-    int tiles_on_home() const { return ownTiles + shown_consoles(); }
+    // Tiles that aren't a console's come first, only on a PSP: see home_row.hpp.
+#ifdef RB_PSP
+    int own_tiles() const { return homeRow_.size(); }
+    // Where the cursor may go by itself: X there starts no game.
+    int harmless_tile() const { return homeRow_.place_of(HomeTile::MyGames); }
+    void put_home_cursor(HomeCursor to) {
+        homeCursor_ = to.place;
+        homeFirst_ = to.first;
+    }
+#else
+    static constexpr int own_tiles() { return 0; }
+    static constexpr int harmless_tile() { return 0; }
+#endif
+    int tiles_on_home() const { return own_tiles() + shown_consoles(); }
     // Null on another tile.
     const Console* console_at_cursor() const {
-        return shown_consoles() == 0 || homeCursor_ < ownTiles ? nullptr : &consoles_[static_cast<size_t>(homeCursor_ - ownTiles)];
+        return shown_consoles() == 0 || homeCursor_ < own_tiles() ? nullptr : &consoles_[static_cast<size_t>(homeCursor_ - own_tiles())];
     }
 
     void add_tiles(View& view) const {
@@ -3927,12 +3989,12 @@ private:
         view.cursor = homeCursor_ - homeFirst_;
         for (int place = homeFirst_; place < std::min(homeFirst_ + tilesShown, count); ++place) {
 #ifdef RB_PSP
-            if (place < ownTiles) {
-                view.tiles.push_back({.name = "My games", .detail = my_games_text(), .symbol = RowIcon::List});
+            if (homeRow_.has(place)) {
+                view.tiles.push_back(own_tile(homeRow_.at(place)));
                 continue;
             }
 #endif
-            const Console& console = consoles_[static_cast<size_t>(place - ownTiles)];
+            const Console& console = consoles_[static_cast<size_t>(place - own_tiles())];
             const auto icon = icons_.find(console.icon());
             const bool here = icon != icons_.end() && !icon->second.failed;
             const bool none = noIcon_.contains(console.icon()) || (icon != icons_.end() && icon->second.failed);
@@ -3952,6 +4014,7 @@ private:
     }
 
     void move_in_home(Key key) {
+        homeTouched_ = true;
         const int count = tiles_on_home();
         if (count == 0) {
             if (key == Key::Left) open_menu();
@@ -3971,7 +4034,9 @@ private:
     void key_on_home(Key key) {
         if (key == Key::Downloads) return open_downloads();
         if (key == Key::Back) return open_menu();
-        if (key == Key::Ok && homeCursor_ < ownTiles) return open_my_games();  // also while the consoles are still on their way
+#ifdef RB_PSP
+        if (key == Key::Ok && homeRow_.has(homeCursor_)) return open_own_tile(homeRow_.at(homeCursor_));  // also while the consoles are on their way
+#endif
         if (busy_) return;
         if (key == Key::Search && shown_consoles() > 0) keyboard_ = Keyboard{searchAll, ""};
         if (key == (sideMenu ? Key::Ok : Key::Select) && shown_consoles() == 0) return show_home("");
@@ -4320,9 +4385,13 @@ private:
     bool game_is_open() const { return queueGame_.has_value(); }  // from Downloads
     void drop_queue_game() { queueGame_.reset(); }
     GamePage& shown_game() { return queueGame_ ? *queueGame_ : library_; }
-    const GamePage& game_page_of(Screen screen) const { return screen == Screen::QueueGame ? *queueGame_ : library_; }
-    GamePage& game_page_of(Screen screen) { return screen == Screen::QueueGame ? *queueGame_ : library_; }
-    bool is_busy(Screen screen) const { return screen == Screen::QueueGame ? queueGame_->busy : busy_ && screen == screen_; }
+    const GamePage& game_page_of(Screen screen) const {
+        return screen == Screen::QueueGame ? static_cast<const GamePage&>(*queueGame_) : screen == Screen::Continue ? *continued_ : library_;
+    }
+    GamePage& game_page_of(Screen screen) { return const_cast<GamePage&>(std::as_const(*this).game_page_of(screen)); }
+    bool is_busy(Screen screen) const {
+        return screen == Screen::QueueGame ? queueGame_->busy : screen == Screen::Continue ? continued_->busy : busy_ && screen == screen_;
+    }
     bool still_asks(Screen screen) const {
         return screen == Screen::QueueGame && queueGame_->says.stage == ServerSays::Asking && page_of(screen).message.empty();
     }
@@ -4943,6 +5012,7 @@ private:
 #ifdef RB_PSP
         update_covers();
         want_space();
+        choose_continue();
         if (packCover_ && (any_going() || all_ended())) list_settings();
 #endif
     }
@@ -5497,13 +5567,18 @@ private:
         switch (screen) {
             case Screen::Address:
             case Screen::Pairing: return any_unfinished() ? "Your downloads are kept and go on after pairing." : "";
-            case Screen::Home: {
+            case Screen::Home:
+            case Screen::Continue: {
                 const Console* console = console_at_cursor();
                 if (console && !console->why.empty()) return console->why;
                 const size_t left = to_go(items_);
                 if (left > 0 && !held_.empty()) return held_;
                 if (left == 0 && !copyNote_.empty()) return copyNote_;
-                if (left == 0) return all_left_text();
+                if (left == 0) {
+                    // Its tile has little room for it.
+                    std::string all = all_left_text();
+                    return all.empty() && homeRow_.has(homeCursor_) && homeRow_.at(homeCursor_) == HomeTile::Continue ? continue_->name : all;
+                }
                 return std::to_string(left) + (left == 1 ? " download left" : " downloads left");
             }
             case Screen::Games:
@@ -5539,8 +5614,15 @@ private:
                 if (!pairing_ && !busy_) add(Key::Ok, "New code");
                 add(Key::Back, "Another server");
                 break;
+            case Screen::Continue:
+                if (continued_->busy) {
+                    add(Key::Back, "Back");
+                    break;
+                }
+                [[fallthrough]];
             case Screen::Home:
-                if (homeCursor_ < ownTiles || (console_at_cursor() && console_at_cursor()->why.empty())) add(Key::Ok, "Open");
+                if (homeRow_.has(homeCursor_)) add(Key::Ok, homeRow_.at(homeCursor_) == HomeTile::Continue ? "Play" : "Open");
+                if (console_at_cursor() && console_at_cursor()->why.empty()) add(Key::Ok, "Open");
                 if (!busy_ && shown_consoles() == 0) add(Key::Select, "Try again");
                 if (shown_consoles() > 0) add(Key::Search, "Search all");
                 add(Key::NextTab, "Menu");
@@ -5700,8 +5782,15 @@ private:
         }, true);
     }
     void play(const GamePage& shown) {
-        const auto look = [this, rom = shown.game.rom, placed = place(shown.game.rom, folders_), path = shown.game.herePath, own = shown.game.ownFile] {
-            if (!own.empty()) return find_own_file(files_, own);
+        // From Home it is another file when its size is another one: the page of an own game was opened after a look at the stick, but there
+        // the PSP can have slept since. An EBOOT is known by the size of its whole folder.
+        const uint64_t bytes = shown.screen == Screen::Continue && shown.game.ownFile == shown.game.herePath ? shown.game.hereBytes : 0;
+        const auto look = [this, bytes, rom = shown.game.rom, placed = place(shown.game.rom, folders_), path = shown.game.herePath, own = shown.game.ownFile] {
+            if (!own.empty()) {
+                GameFiles found = find_own_file(files_, own);
+                if (bytes > 0 && !found.files.empty() && found.files[0].bytes != bytes) found = {.files = {}, .problem = changed_text(files_, {own, bytes})};
+                return found;
+            }
             if (!stickScanned_ && stick_for_psp({rom})) {
                 // Where it was before is mostly enough, and to look through all of the stick takes long.
                 Stick one(files_);
@@ -5713,10 +5802,9 @@ private:
         };
         look_for_play(shown.screen, look, [this, rom = shown.game.rom](Screen at, const GameFiles& found) {
             if (found.files.empty()) {
-                page(at).message = found.problem;
-                look_after_gone_game();
-            } else if (found.files.size() == 1) {
-                choose_program(at, rom, found.files[0]);
+                say_it_is_gone(at, rom, found.problem);
+            } else if (const GameFile* const file = at == Screen::Continue ? same_file(rom, found.files, continued_->file) : found.files.size() == 1 ? &found.files[0] : nullptr) {
+                choose_program(at, rom, *file);
             } else {
                 own_.push_back(std::make_unique<PlayPage>(rom.name, found.files, [this, at, rom](const GameFile& file) {
                     close_own();
@@ -5728,17 +5816,19 @@ private:
     // The one of the setting, or the only one. Else the player says which.
     void choose_program(Screen screen, const Rom& rom, const GameFile& file) {
         if (!needs_program(rom.platformSlug)) return prepare_start(screen, rom, file, {});
-        const auto look = [this, rom, file] {
+        // "Continue" takes the one of the last time, whatever the setting says since.
+        const std::string last = screen == Screen::Continue ? continued_->program : "";
+        const auto look = [this, rom, file, last] {
             load_play_choices();
-            std::string set;
-            {
+            std::string set = last;
+            if (set.empty()) {
                 const std::lock_guard<Lock> guard(lock_);
                 set = playChoices_.of(rom.platformSlug);
             }
             return find_programs(files_, coreInfos_, rom, file, set);
         };
-        look_for_play(screen, look, [this, rom, file](Screen at, const Programs& found) {
-            const std::string set = playChoices_.of(rom.platformSlug);
+        look_for_play(screen, look, [this, rom, file, last](Screen at, const Programs& found) {
+            const std::string set = last.empty() ? playChoices_.of(rom.platformSlug) : last;
             const auto chosen = std::ranges::find(found.programs, set, &Program::id);
             if (found.programs.empty()) {
                 page(at).message = found.problem;
@@ -5765,6 +5855,11 @@ private:
                           ask_about_memory(at, now);
                       });
     }
+    void say_it_is_gone(Screen at, const Rom& rom, const std::string& problem) {
+        page(at).message = at == Screen::Continue ? with_name(problem, rom.name) : problem;
+        if (at == Screen::Continue) go_on_after(rom.id);
+        look_after_gone_game();
+    }
     // Its file isn't there any more, or is another one, so what the pages say of this game is wrong, and perhaps of others.
     void look_after_gone_game() {
         later([this] { look_at_games_again(); });
@@ -5788,10 +5883,10 @@ private:
                                                                 : game_key(server_mark(origin_of_page(shown)), shown.game.rom.id);
                 play_first([this, now = start, game]() mutable { note_and_start(now, game); });
                 page(at).message = "Starting " + start.game;
+                if (at == Screen::Continue) continued_->busy = true;  // so X does nothing more
                 return;
             }
-            page(at).message = why;
-            look_after_gone_game();
+            say_it_is_gone(at, Rom(game_page_of(at).game.rom), why);
         });
     }
 
@@ -5995,6 +6090,7 @@ private:
         deletedFrom_ = visit_of(deletedOn_);
         std::erase_if(selected_, [&](const Game& game) { return deleting_.has(game.rom.id, account_now().origin); });
         list_open_games();
+        choose_continue();
     }
     int visit_of(Screen screen) const { return screen == Screen::QueueGame ? queueGame_->visit : visit_; }
 
@@ -6315,6 +6411,88 @@ private:
         spaceWanted_ = true;
     }
 
+    // ---- Home's own tiles, and "Continue": see home_row.hpp and continue_game.hpp. These need lock_ held.
+
+    Tile own_tile(HomeTile tile) const {
+        if (tile == HomeTile::MyGames) return {.name = "My games", .detail = my_games_text(), .symbol = RowIcon::List};
+        continueSeen_ = std::min(continueSeen_ + 1, seenLongEnough);
+        return {.name = "Continue", .detail = continue_->name, .symbol = RowIcon::Play, .cover = continue_->cover, .coverReady = cover_ready(continue_->cover)};
+    }
+    void open_own_tile(HomeTile tile) {
+        homeTouched_ = true;
+        if (tile == HomeTile::MyGames) return open_my_games();
+        // The press can still have been meant for what was there a moment ago.
+        if (continueSeen_ < seenLongEnough) return;
+        const Played* const last = played_at(played_, continue_->turn);
+        std::optional<Game> game = my_game(continue_->id);
+        if (!last || !game) return;
+        ContinuedGame now;
+        now.screen = Screen::Continue;
+        now.game = std::move(*game);
+        now.file = last->file;
+        now.program = last->program;
+        continued_ = std::move(now);
+        play(*continued_);
+    }
+    // While it looks at the stick, and while Home says what came of it. Any key but X ends that.
+    void key_on_continue(Key key, bool repeated) {
+        if (continued_->busy && key == Key::Ok) return;
+        const bool said = continued_->busy || !page(Screen::Continue).message.empty();
+        continued_.reset();
+        if (key != Key::Back || !said) key_on_page(key, repeated);
+    }
+    // After anything has changed in played_, myGames_ or ownGames_.
+    void list_started() {
+        if (!myGames_.known()) return;
+        started_ = started_games(played_, myGames_, ownGames_);
+        choose_continue(true);
+    }
+    // The first one that is still here. Quick, unless it is another one than before.
+    // again: what is known of it can be new.
+    void choose_continue(bool again = false) {
+        const std::string origin = account_now().origin;
+        const auto is_out = [&](const Started& one) {
+            if (continueGone_.contains(one.id)) return true;
+            if (one.id < 0) return false;
+            // As on its page: not while it is deleted or downloaded once more.
+            return deleting_.has(one.id, origin) || std::ranges::any_of(items_, [&](const Item& item) {
+                       return item.state != State::Ready && item.origin == origin && item.rom.id == one.id;
+                   });
+        };
+        std::optional<ContinueTile> next;
+        if (startsGames_)
+            for (const Started& one : started_) {
+                if (is_out(one)) continue;
+                if (!again && continue_ && continue_->id == one.id) return;
+                const std::optional<Game> game = one.id < 0 ? ownGames_.game(one.id) : myGames_.game(one.id);
+                if (!game || !game->is_here() || !can_start(game->rom.platformSlug)) continue;
+                next = {one.id, one.turn, game->rom.name, game->rom.cover};
+                break;
+            }
+        if (!next && !continue_) return;
+        std::vector<HomeTile> tiles;
+        if (next) tiles.push_back(HomeTile::Continue);
+        tiles.push_back(HomeTile::MyGames);
+        if (!next || !continue_ || next->id != continue_->id) continueSeen_ = 0;
+        const HomeCursor cursor = homeRow_.show(std::move(tiles), {homeCursor_, homeFirst_}, shown_consoles(), homeTouched_);
+        continue_ = std::move(next);  // it and the row have to match, so nothing throws from the row's change on
+        put_home_cursor(cursor);
+    }
+    // This one can't be started, so the next one has its turn. It comes back when a look finds it again.
+    void go_on_after(int id) {
+        continueGone_.insert(id);
+        choose_continue();
+    }
+    // The one that was started the last time, also when it is in another folder or unpacked since. Null: the player says which.
+    static const GameFile* same_file(const Rom& rom, const std::vector<GameFile>& files, const std::string& last) {
+        if (files.size() == 1 && rom.files.size() <= 1) return &files[0];  // the game never had another one
+        const auto same = std::ranges::find_if(files, [&](const GameFile& file) { return same_name(file.path, last); });
+        if (same != files.end()) return &*same;
+        const auto stem = [](std::string_view path) { return std::string(stem_of(path.substr(path.rfind('/') + 1))); };
+        const auto alike = [&](const GameFile& file) { return same_name(stem(file.path), stem(last)); };
+        return std::ranges::count_if(files, alike) == 1 ? &*std::ranges::find_if(files, alike) : nullptr;
+    }
+
     // ---- My games: what is on this PSP over all consoles, see my_games.hpp. It is a list as that of a console, but all of it comes from
     // memory. These need lock_ held.
 
@@ -6455,6 +6633,9 @@ private:
         my_ = {.origin = from, .woke = my_.woke, .seek = true, .again = my_.again};
         for (const Item& item : items_)
             if (item.state == State::Ready && item.origin == from) my_.fresh.push_back(rom_of(item));
+        started_.clear();
+        continueGone_.clear();
+        choose_continue();
     }
     void learn_played() {
         {
@@ -6463,7 +6644,9 @@ private:
         }
         const std::optional<std::string> found = read_played(files_);
         const std::lock_guard<Lock> guard(lock_);
-        if (found) played_.take(*found);
+        if (!found) return;
+        played_.take(*found);
+        list_started();
     }
     // The file of My games. When it can't be read, that is tried again later, and until then nothing is written over it.
     void read_index() {
@@ -6496,6 +6679,7 @@ private:
             std::erase_if(my_.fresh, [&](const Rom& rom) { return myGames_.has(rom.id); });
             my_.away = false;
             list_my_games();
+            list_started();
         } else {
             no_index_now();
         }
@@ -6529,6 +6713,8 @@ private:
         const std::lock_guard<Lock> guard(lock_);
         if (!myGames_.known()) return;
         my_.woke = my_.away = false;
+        continueGone_.clear();
+        choose_continue();
         look_for_my_games();
         list_my_games();
         my_.again = 0;
@@ -6571,6 +6757,7 @@ private:
         for (const auto& [id, game] : looked.games) {
             ids.push_back(id);
             if (game.is_here()) {
+                if (!myGames_.has(id)) continueGone_.erase(id);
                 changed = myGames_.put(game, console_name_of(game.rom)) || changed;
             } else if (looked.sure && myGames_.drop(id)) {
                 changed = true;
@@ -6596,6 +6783,7 @@ private:
             });
         for (const auto& [game, rom] : joined) played_.join(game, game_key(myGames_.server(), rom));
         list_my_games();
+        list_started();
     }
     // Needs lock_ held.
     std::string console_name_of(const Rom& rom) const {
@@ -7234,6 +7422,17 @@ private:
     // One page, without what is below or on top of it.
     View view_of(Screen screen) const {
         View view;
+#ifdef RB_PSP
+        if (screen == Screen::Continue) {
+            view = view_of(Screen::Home);
+            view.keys = tab_keys(screen);
+            if (const std::string& message = page_of(screen).message; !message.empty()) {
+                view.message = message;
+                view.waiting = is_busy(screen);
+            }
+            return view;
+        }
+#endif
         const Page& page = page_of(screen);
         const std::string origin = account_now().origin;
         view.kind = kind(screen);
@@ -7375,6 +7574,7 @@ private:
             }
             case Screen::Options:
             case Screen::Home:
+            case Screen::Continue:
             case Screen::Game:
             case Screen::QueueGame:
             case Screen::Downloads:
@@ -7470,6 +7670,7 @@ private:
                 add(Key::Ok, "Choose");
                 add(Key::Back, "Close");
                 return keys;
+            case Screen::Continue:
             case Screen::QueueGame: return keys;
             case Screen::Own:
                 keys = own_.back()->keys();
@@ -7605,7 +7806,8 @@ private:
     Remembered<bool> keepZips_{.path = std::string(data_folder()) + "/keep-zips.txt",
                                .lines = {{false, "delete\n"}, {true, "keep\n"}},
                                .known = !canKeepZips};  // without the setting the file is never read, and no zip stays
-    int homeCursor_ = 0, homeFirst_ = 0;        // places in consoles_
+    int homeCursor_ = 0, homeFirst_ = 0;        // places among Home's tiles
+    bool homeTouched_ = false;                  // the player has used the cursor there
     std::map<std::string, PictureFile> icons_;  // by Console::icon, at most iconsKept
     std::set<std::string> noIcon_;              // those that the server doesn't have. Never written to the drive
     int iconTries_ = 0;                         // another one each time that failed icons may be asked for again
@@ -7685,6 +7887,18 @@ private:
     MyGames myGames_;            // only the Jobs thread changes these three
     OwnGames ownGames_;          // the others on the stick
     PlayedGames played_;
+    HomeRow homeRow_;            // Home's tiles that aren't a console's
+    std::vector<Started> started_;  // which "Continue" can start, the last one first
+    std::set<int> continueGone_;    // of those, the ones that couldn't be started because their file was gone
+    struct ContinueTile {
+        int id;
+        uint32_t turn;
+        std::string name, cover;
+    };
+    std::optional<ContinueTile> continue_;  // there when homeRow_ has its tile
+    static constexpr int seenLongEnough = 3;
+    mutable int continueSeen_ = 0;  // so many Views had this game, at most those. The shell asks for ten in a second
+    std::optional<ContinuedGame> continued_;  // for Screen::Continue
     Remembered<MySort> mySort_{.path = std::string(data_folder()) + "/my-games-sort.txt",
                                .lines = {{MySort::Played, "played\n"}, {MySort::Name, "name\n"}, {MySort::Console, "console\n"}}};
     MyFilter myFilter_;          // until the app closes

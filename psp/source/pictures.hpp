@@ -40,7 +40,7 @@ struct Pictures {
 struct Box {
     int w = 0, h = 0;
 };
-inline constexpr Box largeCover = {124, 186}, smallCover = {124, 150}, iconBox = {32, 32};
+inline constexpr Box largeCover = {124, 186}, smallCover = {124, 150}, iconBox = {32, 32}, tileCover = {92, 44};
 
 // Only PNG. The picture fills the box as far as its shape allows. Empty when the file is anything else, damaged or too large, or
 // when there is too little memory. Of two threads one waits for the other.
@@ -59,6 +59,8 @@ std::string cover_to_show(std::string_view saved, bool& later, const FreeMemory&
 std::string packed(const Picture&);
 // Quick. Empty when it isn't a packed cover.
 Pictures unpack_cover(std::string_view);
+// The same, only for a tile of Home.
+Picture cover_for_tile(std::string_view);
 // Keeps transparency.
 Picture decode_icon(std::string_view file, Box box = iconBox, bool* ranOut = nullptr, const FreeMemory& memory = {});
 

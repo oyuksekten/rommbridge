@@ -39,8 +39,9 @@ Pictures some_cover() {
 // With all pictures, or with none.
 std::vector<Piece> laid_out(const View& view, const Around& around = {}, bool pictures = true) {
     static const Pictures cover = some_cover(), icon = {{}, {32, 32, std::vector<Pixel>(32 * 32, solid(0x808080))}};
+    static const Picture tile = {92, 44, std::vector<Pixel>(92 * 44, solid(0x808080))};
     if (!pictures) return layout::pieces(view, around, fonts(), {});
-    return layout::pieces(view, around, fonts(), {[](const std::string&) { return &cover; }, [](const std::string&) { return &icon; }, true});
+    return layout::pieces(view, around, fonts(), {[](const std::string&) { return &cover; }, [](const std::string&) { return &icon; }, true, [](const std::string&) { return &tile; }});
 }
 
 bool apart(const Rect& a, const Rect& b) { return both(a, b).empty(); }
@@ -278,6 +279,7 @@ TEST(texts_are_wrapped_between_words) {
 TEST(hints_of_the_pages) {
     const auto hints = [](const std::string& name) { return hints_of(laid_out(shot(name).view, shot(name).around)); };
     CHECK((hints("home") == Strings{"Open", "Search all", "Menu", "Downloads"}));
+    CHECK((hints("continue") == Strings{"Play", "Search all", "Menu", "Downloads"}) && hints("continue-looking") == Strings{"Back"});
     CHECK((hints("library-nothing-selected") == Strings{"Open", "Select", "Search", "Letter", "Back", "List"}));
     CHECK((hints("library-cover") == Strings{"Open", "Select", "Download", "Search"}));
     CHECK((hints("game-psp") == Strings{"Download", "Back", "Downloads"}) && (hints("pairing") == Strings{"Another server"}));

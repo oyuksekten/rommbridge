@@ -155,6 +155,16 @@ TEST(the_small_cover_is_even) {
     for (const Pixel pixel : unpack_cover(packed(stripes)).small.pixels) CHECK((pixel & 255) > 40 && (pixel & 255) < 215);
 }
 
+TEST(a_cover_for_a_tile) {
+    const auto size = [](int width, int height) {
+        const Picture small = cover_for_tile(packed({width, height, std::vector<Pixel>(static_cast<size_t>(width * height), solid(0x808080))}));
+        CHECK(small.pixels.size() == static_cast<size_t>(small.width * small.height));
+        return std::pair(small.width, small.height);
+    };
+    CHECK(size(124, 186) == std::pair(29, 44) && size(124, 124) == std::pair(44, 44) && size(124, 69).first <= 92);
+    CHECK(!cover_for_tile("") && !cover_for_tile("no cover") && !cover_for_tile(packed(some_cover().large).substr(0, 9)));
+}
+
 TEST(pictures_that_can_not_be_decoded) {
     CHECK(!decode_cover(png(1001, 100)) && !decode_cover(png(100, 1501)));  // too large
     CHECK(!decode_cover(png(600, 900), 3'000'000) && decode_cover(png(600, 900), 3'400'000));  // too much memory

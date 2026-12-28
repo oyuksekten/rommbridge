@@ -61,7 +61,7 @@ struct Own : Psp {
         open_platform("My games");
         return *this;
     }
-    std::string number() { return home().view().tiles.at(0).detail; }
+    std::string number() { return home().my_games_tile().detail; }
     Strings names() const {
         Strings all;
         for (const Cell& cell : view().cells) all.push_back(cell.name);

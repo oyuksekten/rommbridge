@@ -69,6 +69,14 @@ struct Psp : Ps3 {
         CHECK(view().title == title);
         return *this;
     }
+    // Home's tile for My games. Continue can be before it.
+    Tile my_games_tile() const {
+        const View now = view();
+        CHECK(now.kind == Kind::Home);
+        const auto tile = std::ranges::find(now.tiles, "My games", &Tile::name);
+        CHECK(tile != now.tiles.end());
+        return *tile;
+    }
     std::string row_at_cursor() const {
         const View now = view();
         return now.cursor < 0 ? "" : now.rows.at(static_cast<size_t>(now.cursor)).text;

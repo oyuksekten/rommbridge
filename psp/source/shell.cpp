@@ -46,6 +46,9 @@ void Shell::ask_for_pictures(const rb::View& view, int64_t milliseconds) {
         if (tile.iconReady && !icons_.find(tile.icon) && !std::ranges::contains(later_, tile.icon, &std::pair<std::string, int64_t>::first))
             wanted.push_back(tile.icon);
     decoder_.want(std::move(wanted));
+    for (const rb::Tile& tile : page.tiles)
+        if (tile.coverReady && tile.cover != tile_.first)
+            if (const std::string file = cover_(tile.cover); !file.empty()) tile_ = {tile.cover, cover_for_tile(file)};
     const size_t at = page.kind == rb::Kind::Game ? 0 : page.cursor < 0 || page.asList ? page.cells.size() : static_cast<size_t>(page.cursor);
     const rb::Cell* cell = at < page.cells.size() ? &page.cells[at] : nullptr;
     if (!cell || !cell->coverReady || covers_.find(cell->cover)) return;
@@ -58,7 +61,8 @@ bool Shell::draw(const rb::View& view, layout::Around around, int64_t millisecon
     const bool waits = view.waiting || (!view.under.empty() && view.under.front().waiting);
     around.dots = waits ? static_cast<int>(milliseconds / 400 % 3) + 1 : 3;
     const layout::Shown shown = {[&](const std::string& name) { return covers_.find(name); },
-                                 [&](const std::string& name) { return icons_.find(name); }, static_cast<bool>(logo_)};
+                                 [&](const std::string& name) { return icons_.find(name); }, static_cast<bool>(logo_),
+                                 [&](const std::string& name) { return name == tile_.first && tile_.second ? &tile_.second : nullptr; }};
     std::vector<Piece> now = layout::pieces(view, around, fonts_, shown);
     const Rect area = whole_ ? Rect{0, 0, screenWidth, screenHeight} : changed_area(pieces_, now);
     if (area.empty()) return false;
@@ -91,6 +95,9 @@ void Shell::paint(const Piece& piece, const Rect& area) {
         case Piece::Kind::SmallCover:
             if (const Pictures* found = covers_.find(piece.text)) picture(found->small, false);
             return;
+        case Piece::Kind::TileCover:
+            if (piece.text == tile_.first) picture(tile_.second, false);
+            return;
         case Piece::Kind::Icon:
             if (const Pictures* found = icons_.find(piece.text)) picture(found->small, true);
             return;
@@ -119,7 +126,7 @@ void Shell::paint_qr(const Piece& piece, const Rect& area) {
 }
 
 size_t Shell::bytes() const {
-    size_t bytes = fonts_.bytes() + covers_.bytes() + icons_.bytes() + logo_.pixels.size() * sizeof(Pixel) + qr_.capacity();
+    size_t bytes = fonts_.bytes() + covers_.bytes() + icons_.bytes() + (tile_.second.pixels.size() + logo_.pixels.size()) * sizeof(Pixel) + qr_.capacity();
     for (const Piece& piece : pieces_) bytes += sizeof piece + (piece.text.capacity() > 15 ? piece.text.capacity() : 0);
     return bytes;
 }

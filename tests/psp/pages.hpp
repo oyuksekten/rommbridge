@@ -155,6 +155,8 @@ struct Sample : Psp {
         const View& page = shot.view.under.empty() ? shot.view : shot.view.under.front();
         for (const Cell& cell : page.cells) shot.files[cell.cover] = app->cover(cell.cover);
         for (const Tile& tile : page.tiles) shot.files[tile.icon] = app->icon(tile.icon);
+        for (const Tile& tile : page.tiles)
+            if (!tile.cover.empty()) shot.files[tile.cover] = app->cover(tile.cover);
         return shot;
     }
 };
@@ -338,6 +340,60 @@ inline std::vector<Shot> all_shots() {
         psp.make();
         psp.app->key(Key::Ok);
         keep(psp, "my-games-loading");
+    }
+    // Continue
+    {
+        Sample psp(true, true);
+        psp.startsGames = true;
+        psp.extraMemoryOff = [] { return false; };
+        const std::string longOne = "Desert Post: The Very Long Road Home and Back";
+        psp.put("ms0:/ISO/CAT_PSP/" + longOne + ".iso", an_iso("", 1 * MB));
+        psp.put("ms0:/ISO/lighthouse.iso", a_named_disc("Lighthouse Keeper", "", an_icon0(0)));
+        psp.put("ms0:/ISO/umi.iso", a_named_disc("\u6d77\u306e\u7269\u8a9e"));
+        psp.start().open_platform("PSP");
+        while (psp.view().first + psp.view().cursor + 1 < psp.view().total) psp.press(Key::Next);
+        const auto close = [&] {
+            psp.app->stop();
+            while (psp.app->work(Worker::Jobs)) {}
+        };
+        const auto play = [&](const std::string& name) {
+            psp.home();
+            psp.open_platform("My games");
+            psp.to_game(name).press({Key::Ok, Key::Ok});
+            CHECK(psp.app->take_start());
+            close();
+            psp.start();
+            for (int i = 0; i < 3; ++i) psp.view();
+        };
+        play("umi");
+        keep(psp, "continue-no-cover");
+        play(longOne);
+        keep(psp, "continue-long-name");
+        play("Lighthouse Keeper");
+        keep(psp, "continue-own-picture");
+        play("Copper Bakery");
+        keep(psp, "continue");
+        psp.press(Key::Right);
+        keep(psp, "continue-not-chosen");
+        psp.press(Key::Left);
+        psp.app->key(Key::Ok);
+        keep(psp, "continue-looking");
+        psp.settle();
+        keep(psp, "continue-starting");
+        play("Lighthouse Keeper");
+        play(longOne);
+        psp.files.files.erase("ms0:/ISO/CAT_PSP/" + longOne + ".iso");
+        psp.press(Key::Ok);
+        keep(psp, "continue-gone");
+        close();
+        std::erase_if(psp.files.files, [](const auto& file) { return has(file.first, "/lists/"); });
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.start();
+        for (int i = 0; i < 3; ++i) psp.view();
+        keep(psp, "continue-no-consoles", {.wifi = Wifi::Off});
+        psp.files.files.erase("ms0:/ISO/lighthouse.iso");
+        psp.press(Key::Ok);
+        keep(psp, "continue-no-consoles-gone", {.wifi = Wifi::Off});
     }
     // Those that aren't in RomM
     {

@@ -273,10 +273,11 @@ std::string cover_to_show(std::string_view saved, bool& later, const FreeMemory&
     return {};
 }
 
-Pictures unpack_cover(std::string_view file) {
+namespace {
+
+Picture unpacked(std::string_view file) {
     if (file.size() < packedStart || !file.starts_with(packedSign)) return {};
-    Pictures result;
-    Picture& large = result.large;
+    Picture large;
     large.width = static_cast<uint8_t>(file[2]);
     large.height = static_cast<uint8_t>(file[3]);
     const size_t count = static_cast<size_t>(large.width) * static_cast<size_t>(large.height);
@@ -287,8 +288,19 @@ Pictures unpack_cover(std::string_view file) {
         const uint32_t red = value & 31, green = value >> 5 & 63, blue = value >> 11;
         large.pixels.push_back(0xFF000000 | (blue << 3 | blue >> 2) << 16 | (green << 2 | green >> 4) << 8 | (red << 3 | red >> 2));
     }
-    result.small = smaller(large, smallCover);
+    return large;
+}
+
+}  // namespace
+
+Pictures unpack_cover(std::string_view file) {
+    Pictures result{unpacked(file), {}};
+    if (result.large) result.small = smaller(result.large, smallCover);
     return result;
+}
+Picture cover_for_tile(std::string_view file) {
+    const Picture large = unpacked(file);
+    return large ? smaller(large, tileCover) : Picture();
 }
 
 Picture decode_icon(std::string_view file, Box box, bool* ranOut, const FreeMemory& memory) {

@@ -35,6 +35,7 @@ private:
     Fonts fonts_;
     Picture logo_;
     Recent covers_{coversKept}, icons_{iconsKept};
+    std::pair<std::string, Picture> tile_;  // the cover on Home, by Tile::cover. Empty when it can't be shown
     std::vector<std::pair<std::string, int64_t>> later_;  // had too little memory, and when they are tried again
     std::vector<layout::Piece> pieces_;  // what is in the picture
     bool whole_ = true;
