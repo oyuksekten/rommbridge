@@ -49,6 +49,7 @@ struct Game {
     std::string players = {};
     bool favourite = false;
     std::string titleId = {};  // empty: RomM knows none
+    std::vector<std::string> collections = {}, smartCollections = {};  // the numbers of those that have it
 };
 
 // An icon file that holds only this PNG.
@@ -72,6 +73,7 @@ struct Site {
     std::string platforms = R"([{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":2},
         {"id":9,"slug":"ps2","name":"PlayStation 2","rom_count":4},{"id":1,"slug":"ps3","name":"PlayStation 3","rom_count":3},
         {"id":8,"slug":"n64","name":"Nintendo 64","rom_count":1}])";
+    std::string collections = "[]", smartCollections = "[]";
     std::vector<Game> games;
     size_t mostGames = 1000;  // a longer page is too large
     int monster = 0;          // a game that is too large by itself
@@ -123,6 +125,8 @@ struct Site {
             reply.body = "null";
         } else if (has(request.url, "/api/platforms")) {
             reply.body = platforms;
+        } else if (has(request.url, "/api/collections")) {
+            reply.body = request.url.ends_with("/smart") ? smartCollections : collections;
         } else if (has(request.url, "/api/roms?")) {
             reply = page(request.url);
             if (afterPage) afterPage();
@@ -225,6 +229,7 @@ private:
             return wanted.empty() || std::ranges::any_of(values, [&](const std::string& one) { return rb::percent_encode(one) == wanted; });
         };
         return asked("&genres", game.genres) && asked("&player_counts", {game.players}) && asked("&regions", game.regions) &&
+               asked("&collection_id", game.collections) && asked("&smart_collection_id", game.smartCollections) &&
                (query(url, "&favorite") != "true" || game.favourite);
     }
     rb::Reply page(const std::string& url) const {
@@ -416,6 +421,7 @@ struct Ps3 {
     Ps3& go_to_tile(const std::string& name) {
         const auto place = [&] { return view().first + view().cursor; };
         CHECK(view().kind == Kind::Home && !view().inMenu);
+        if (view().shelfCursor >= 0) press(Key::Down);
         for (int i = 0; i < 100 && place() > 0; ++i) press(place() >= rb::tileColumns ? Key::Up : Key::Left);
         for (int i = 0; i < 100 && !view().tiles.empty(); ++i) {
             const View now = view();

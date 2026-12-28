@@ -76,6 +76,18 @@ struct RomValues {
     std::vector<std::string> genres = {}, players = {}, regions = {};  // players: such as "1-4"
     bool operator==(const RomValues&) const = default;
 };
+// A collection of the player, or a public one of somebody else.
+struct CollectionId {
+    int id = 0;
+    bool smart = false;  // RomM chooses its games by a filter, and numbers these by themselves
+    bool operator==(const CollectionId&) const = default;
+};
+struct Collection {
+    CollectionId id = {};
+    std::string name = {};
+    int games = 0;            // of all consoles
+    bool favourites = false;  // what RomFilter::favourites finds
+};
 struct RomQuery {
     std::vector<int> platformIds = {};  // empty: all consoles
     std::string search = {};
@@ -83,6 +95,7 @@ struct RomQuery {
     bool letters = false;  // ask for them too. RomM has them only for the two sorts by name
     bool files = true;     // false: Rom::files stays empty, and the answer is much shorter
     RomFilter filter = {};
+    std::optional<CollectionId> collection = {};  // only its games
 };
 struct RomPage {
     std::vector<Rom> items;
@@ -161,6 +174,8 @@ public:
     Api icon(const Platform&, std::string& png);
     // The first bytes of a file, all of a smaller one. For the PARAM.SFO of an EBOOT.PBP. Ends as Offline once stop is set.
     Api start_of(const Rom&, const RomFile&, size_t bytes, std::string& data, const std::atomic<bool>* stop = nullptr);
+    // SignedOut also when the player didn't allow them at pairing.
+    Api collections(std::vector<Collection>&);
     // The BIOS files of all platforms. SignedOut also when the player didn't allow them at pairing.
     Api firmware(std::vector<Firmware>&);
     // A whole one, checked by its size and its hash. BadReply also for one over mostFirmware bytes.

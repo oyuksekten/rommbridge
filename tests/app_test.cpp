@@ -924,6 +924,93 @@ TEST(emulators_and_bios_files) {
     CHECK(has(refused.view().message, "may not read your BIOS files") && has(all_text(refused.view()), "No emulator found"));
 }
 
+TEST(row_above_the_consoles) {
+    Ps3 ps3;
+    ps3.site.platforms = many_consoles(8);
+    ps3.start();
+    CHECK(ps3.view().shelf.size() == 3 && ps3.view().shelfCursor == -1 && ps3.view().cursor == 0);
+    ps3.press(Key::Up);
+    CHECK(ps3.view().shelfCursor == 0 && ps3.view().cursor == -1 && label(ps3.view(), Key::Ok) == "Open");
+    CHECK(ps3.press(Key::Up).view().shelfCursor == 0);
+    CHECK(ps3.press({Key::Right, Key::Right, Key::Right}).view().shelfCursor == 2);
+    CHECK(ps3.press(Key::Down).view().shelfCursor == -1 && ps3.view().cursor == 2);
+    CHECK(ps3.press({Key::Right, Key::Up}).view().shelfCursor == 2);
+    CHECK(ps3.press({Key::Left, Key::Left, Key::Left}).view().inMenu);
+    CHECK(ps3.press(Key::Right).view().shelfCursor == 0);
+}
+
+TEST(games_on_this_ps3) {
+    Ps3 ps3;
+    for (int i = 0; i < 200; ++i) {
+        const std::string number = std::to_string(1000 + i);
+        ps3.site.games.push_back({1000 + i, "Game " + number, i % 2 ? "snes" : "ps3", {{5000 + i, number + (i % 2 ? ".sfc" : ".iso"), 4}}});
+    }
+    const std::string first = "/dev_hdd0/ROMS/snes/1001.sfc", last = "/dev_hdd0/ROMS/snes/1199.sfc";
+    ps3.files.files[first] = ps3.files.files[last] = {"game", 4, true};
+    ps3.start().press({Key::Up, Key::Ok});
+    CHECK(ps3.view().title == "On this PS3" && ps3.view().cells.size() == 2 && label(ps3.view(), Key::Sort).empty());
+    CHECK(ps3.view().cells.at(0).name == "Game 1001" && ps3.view().cells.at(1).name == "Game 1199" && ps3.view().cells[1].onThisPs3);
+    CHECK(ps3.view().cells[0].console == "Super Nintendo");
+    // The second time only the drive is looked at.
+    const int asked = ps3.site.count("/api/roms?");
+    ps3.files.files.erase(first);
+    ps3.press({Key::Back, Key::Ok});
+    CHECK(ps3.view().cells.size() == 1 && ps3.view().cells[0].name == "Game 1199" && ps3.site.count("/api/roms?") == asked);
+    ps3.press(Key::Back);
+    CHECK(ps3.view().kind == Kind::Home && ps3.view().shelfCursor == 0);
+
+    // After a failure it goes on where it was.
+    Ps3 away;
+    away.site.games = ps3.site.games;
+    away.files.files[last] = {"game", 4, true};
+    away.site.afterPage = [&] { away.site.nets["https://"] = rb::Net::Offline; };
+    away.start().press({Key::Up, Key::Ok});
+    CHECK(away.view().cells.empty() && !away.view().waiting && !away.view().message.empty());
+    const int before = away.site.count("offset=0");
+    away.site.nets.clear();
+    away.site.afterPage = {};
+    away.press(Key::Ok);
+    CHECK(away.view().cells.size() == 1 && away.site.count("offset=0") == before);
+
+    Ps3 none;
+    none.start().press({Key::Up, Key::Ok});
+    CHECK(has(none.view().message, "is on this PS3 yet") && !none.view().waiting);
+}
+
+TEST(favourites_and_collections) {
+    Ps3 ps3;
+    ps3.site.games = {{11, "Alpha", "ps3", {{111, "alpha.iso", 1000}}}, {12, "Beta", "snes", {{121, "beta.sfc", 1000}}}, {13, "Gamma", "snes", {{131, "gamma.sfc", 1000}}}};
+    ps3.site.games[1].favourite = true;
+    ps3.site.games[0].collections = {"4"};
+    ps3.site.games[2].smartCollections = {"4"};
+    ps3.site.collections = R"([{"id":3,"name":"Favourites","rom_count":1,"is_favorite":true},{"id":5,"name":"zero","rom_count":0,"is_favorite":false},
+        {"id":4,"name":"Racing","rom_count":1,"is_favorite":false}])";
+    ps3.site.smartCollections = R"([{"id":4,"name":"Short ones","rom_count":1}])";
+    ps3.start().press({Key::Up, Key::Right, Key::Ok});
+    CHECK(ps3.view().title == "Favourites" && ps3.view().cells.size() == 1 && ps3.view().cells.at(0).name == "Beta");
+    ps3.press({Key::Back, Key::Right, Key::Ok});
+    CHECK(ps3.view().title == "Collections" && ps3.view().rows.size() == 3 && ps3.view().rows.at(0).text == "Racing");
+    ps3.press(Key::Ok);
+    CHECK(ps3.view().title == "Racing" && ps3.view().cells.size() == 1 && ps3.view().cells.at(0).name == "Alpha" && label(ps3.view(), Key::Back) == "Collections");
+    // Back is the list of collections again, at the same one, without asking for it.
+    const int asked = ps3.site.count("/api/collections");
+    ps3.press(Key::Back).press({Key::Down, Key::Ok});
+    CHECK(ps3.view().title == "Short ones" && ps3.view().cells.size() == 1 && ps3.view().cells.at(0).name == "Gamma");
+    ps3.press(Key::Back);
+    CHECK(ps3.view().title == "Collections" && ps3.view().cursor == 1 && ps3.site.count("/api/collections") == asked);
+    ps3.press({Key::Down, Key::Ok});
+    CHECK(has(ps3.view().message, "has no games for these consoles"));
+    ps3.press({Key::Back, Key::Back});
+    CHECK(ps3.view().kind == Kind::Home && ps3.view().shelfCursor == 2);
+
+    // An old pairing doesn't have the permission. The player stays signed in.
+    Ps3 refused;
+    refused.site.replies["/api/collections"] = {403, "{}"};
+    refused.start().press({Key::Up, Key::Right, Key::Right, Key::Ok});
+    CHECK(has(refused.view().message, "may not see your collections") && refused.view().rows.empty());
+    CHECK(refused.press(Key::Back).view().kind == Kind::Home);
+}
+
 TEST(games_found_by_their_own_id) {
     Ps3 ps3;
     ps3.site.games = {{11, "Alpha", "ps3", {{111, "alpha.pkg", 1000}}}, {12, "Bravo", "ps3", {{121, "bravo.iso", 1000}}},

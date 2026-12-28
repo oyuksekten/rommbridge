@@ -245,11 +245,20 @@ void Shell::draw_menu() {
 }
 
 void Shell::draw_home() {
+    for (size_t i = 0; i < view_.shelf.size(); ++i) {
+        constexpr int radius = 8, border = 4, size = 21;
+        const Rect box = layout::shelf_button(static_cast<int>(i));
+        const bool chosen = static_cast<int>(i) == view_.shelfCursor && !view_.inMenu;
+        if (chosen) sbui::fill_round({box.x - border, box.y - border, box.w + 2 * border, box.h + 2 * border}, radius + border, look::accent);
+        sbui::fill_round(box, radius, chosen ? look::tileChosen : look::tile);
+        centred_line(box, text_y(box.y, box.h, size), size, theme::TEXT, view_.shelf[i].name);
+    }
     for (size_t i = 0; i < view_.tiles.size(); ++i)
         draw_tile(view_.tiles[i], layout::tile(static_cast<int>(i)), static_cast<int>(i) == page_cursor());
     const auto rows = [](int tiles) { return (tiles + rb::tileColumns - 1) / rb::tileColumns; };
     const Rect last = layout::tile(rb::tilesShown - 1);
-    draw_scroll_bar(layout::right + 8, layout::contentTop, last.y + last.h - layout::contentTop, view_.first / rb::tileColumns,
+    const int top = layout::tile(0).y;
+    draw_scroll_bar(layout::right + 8, top, last.y + last.h - top, view_.first / rb::tileColumns,
                     rows(rb::tilesShown), rows(view_.total));
 }
 

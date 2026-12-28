@@ -499,6 +499,7 @@ static std::string which(const RomQuery& query) {
     add("&player_counts=", query.filter.players);
     add("&regions=", query.filter.region);
     if (query.filter.favourites) url += "&favorite=true";
+    if (query.collection) url += (query.collection->smart ? "&smart_collection_id=" : "&collection_id=") + std::to_string(query.collection->id);
     return url;
 }
 
@@ -725,6 +726,28 @@ Api Romm::start_of(const Rom& rom, const RomFile& file, size_t bytes, std::strin
             case FetchEnd::ServerBusy: return Api::Busy;
             default: return Api::BadReply;
         }
+    });
+}
+
+Api Romm::collections(std::vector<Collection>& result) {
+    result.clear();
+    return guarded(Api::BadReply, [&] {
+        std::vector<Collection> read;
+        for (const bool smart : {false, true}) {
+            Reply reply;
+            // The numbers of all their games come with them.
+            const Api api = send({"GET", account_.origin + "/api/collections" + (smart ? "/smart" : ""), "", account_.token, maxRomsBytes}, reply);
+            if (api != Api::Ok) return api;
+            const auto one = [&](json_object* from, Collection& collection) {
+                collection.id.smart = smart;
+                json_object* const favourites = member(from, "is_favorite", json_type_boolean);
+                collection.favourites = favourites && json_object_get_boolean(favourites);
+                return number(from, "id", 1, collection.id.id) && text(from, "name", collection.name) && number(from, "rom_count", 0, collection.games);
+            };
+            if (!items(parse(reply.body).get(), read, one)) return Api::BadReply;
+        }
+        result = std::move(read);
+        return Api::Ok;
     });
 }
 

@@ -3,6 +3,7 @@
 #include "all_covers.hpp"
 #include "app_text.hpp"
 #include "changes.hpp"
+#include "collections_page.hpp"
 #include "consoles_page.hpp"
 #include "covers_page.hpp"
 #include "deleting.hpp"
@@ -262,6 +263,12 @@ struct WantedPart {
     int visit = 0, networkReturns = 0;  // listVisit_ and networkReturns_ when it was asked for
     int first = 0;
     RomQuery query = {};
+    bool here = false;  // only those that are on this PS3
+};
+// Whose games a list has.
+struct Source {
+    enum Kind { Console, Here, Favourites, Collection } kind = Console;  // Console: also a search over all of them
+    CollectionId collection = {};
 };
 
 struct PictureFile {
@@ -613,10 +620,10 @@ private:
         if (own_page<ServerPage>()) return look_for_new_server(text);
 #endif
         if (screen_ == Screen::Games) {
-            if (text.empty() && all_consoles()) leave_games();
+            if (text.empty() && search_everywhere()) leave_games();
             else show_games(platform_, std::move(text));
         } else if (screen_ == Screen::Home) {
-            if (!text.empty()) show_games({.id = 0, .slug = "", .name = "All consoles", .romCount = 0}, std::move(text));
+            if (!text.empty()) show_games({.id = 0, .slug = "", .name = "All consoles", .romCount = 0}, std::move(text), Source());
         } else if (screen_ == Screen::Address) {
             use_address(text);
         }
@@ -4194,6 +4201,10 @@ private:
         close_library();
         consoles_.clear();
         homeCursor_ = homeFirst_ = 0;
+#ifndef RB_PSP
+        shelfCursor_ = -1;
+        collections_.clear();
+#endif
         icons_.clear();
         noIcon_.clear();
         ++iconTries_;
@@ -4261,6 +4272,13 @@ private:
         view.first = homeFirst_;
         if (count == 0) return;
         view.cursor = homeCursor_ - homeFirst_;
+#ifndef RB_PSP
+        for (const char* name : {"On this " RB_DEVICE, "Favourites", "Collections"}) view.shelf.push_back({.name = name, .detail = ""});
+        if (shelfCursor_ >= 0) {
+            view.shelfCursor = shelfCursor_;
+            view.cursor = -1;
+        }
+#endif
         for (int place = homeFirst_; place < std::min(homeFirst_ + tilesShown, count); ++place) {
             const Console& console = consoles_[static_cast<size_t>(place)];
             const auto icon = icons_.find(console.icon());
@@ -4276,7 +4294,7 @@ private:
 #endif
         }
         if (!sideMenu) return;  // the free space is there
-        view.detail = console_at_cursor()->why;
+        view.detail = on_shelf() ? "" : console_at_cursor()->why;
         if (!view.detail.empty() && !in_menu()) return;
         size_t games = 0;
         for (const Console& console : consoles_) games += static_cast<size_t>(console.platform.romCount);
@@ -4294,6 +4312,26 @@ private:
                                 : key == Key::Down ? sbui::Move::Down
                                 : key == Key::Left ? sbui::Move::Left
                                                    : sbui::Move::Right;
+#ifndef RB_PSP
+        if (on_shelf()) {
+            if (move == sbui::Move::Up) return;
+            if (move == sbui::Move::Down) {
+                // The console below it, in the first row.
+                homeCursor_ = std::min(shelfCursor_ * tileColumns / shelfButtons, count - 1);
+                homeFirst_ = 0;
+                shelfCursor_ = -1;
+                return;
+            }
+            const int button = sbui::grid_move(shelfCursor_, shelfButtons, shelfButtons, move);
+            if (button < 0) return open_menu();
+            shelfCursor_ = button;
+            return;
+        }
+        if (move == sbui::Move::Up && homeCursor_ < tileColumns) {
+            shelfCursor_ = homeCursor_ * shelfButtons / tileColumns;
+            return;
+        }
+#endif
         const int next = sbui::grid_move(homeCursor_, count, tileColumns, move);
         if (next < 0) return open_menu();
         homeCursor_ = next;
@@ -4311,12 +4349,113 @@ private:
 #ifdef RB_PSP
         if (std::exchange(homeChanged_, false)) return;
 #endif
+#ifndef RB_PSP
+        if (on_shelf()) return open_shelf();
+#endif
         const Console& console = *console_at_cursor();
-        if (console.why.empty()) show_games(console.platform, "");
+        if (console.why.empty()) show_games(console.platform, "", Source());
     }
+
+#ifdef RB_PSP
+    static constexpr bool on_shelf() { return false; }
+#else
+    // ---- The row above the consoles
+
+    static constexpr int shelfButtons = 3;
+    bool on_shelf() const { return shelfCursor_ >= 0; }
+
+    void open_shelf() {
+        if (shelfCursor_ == 2) return open_collections({});
+        const bool here = shelfCursor_ == 0;
+        show_games({.id = 0, .slug = "", .name = here ? "On this " RB_DEVICE : "Favourites", .romCount = 0}, "", Source{here ? Source::Here : Source::Favourites});
+    }
+
+    // chosen: the one that the player comes back from. Then the list is still known.
+    void open_collections(std::optional<CollectionId> chosen) {
+        const bool known = chosen && !collections_.empty();
+        if (!known) later([this, visit = ownVisit_] { ask_for_collections(visit); });
+        own_.push_back(std::make_unique<CollectionsPage>([this](const Collection& one) {
+            Platform all{.id = 0, .slug = "", .name = one.name, .romCount = 0};
+            const Source source{Source::Collection, one.id};
+            close_all_own();
+            show_games(std::move(all), "", source);
+        }));
+        if (known) own_page<CollectionsPage>()->fill(collections_, chosen, "");
+    }
+    void ask_for_collections(int visit) {
+        const Account account = account_now();
+        std::vector<Collection> found;
+        const Api api = Romm(*jobsHttp_, account).collections(found);
+        std::string problem;
+        if (api == Api::SignedOut) problem = "This " RB_DEVICE " may not see your collections. To allow it, disconnect in Settings and pair again.";
+        else if (api != Api::Ok) problem = "Your collections couldn't be loaded. " + problem_text(api, account.origin);
+        const std::lock_guard<Lock> guard(lock_);
+        CollectionsPage* const shown = own_page<CollectionsPage>();
+        if (!shown || visit != ownVisit_) return;
+        collections_ = found;
+        shown->fill(std::move(found), {}, std::move(problem));
+    }
+
+    // The part of the list "On this PS3". The first time, it looks for all games of the server on the drive, page by page. An
+    // answer without a value: the player has left the list. Only for the Jobs thread.
+    std::optional<Api> read_here(Romm& romm, const WantedPart& part, ReadPart& read) {
+        std::string origin = account_now().origin;
+        if (here_.origin != origin || here_.consoles != part.query.platformIds)
+            here_ = {.origin = origin, .consoles = part.query.platformIds};
+        while (!here_.done) {
+            ReadPart some;
+            const std::optional<Api> answer =
+                read_games(romm, {.first = here_.next, .query = {.platformIds = here_.consoles}}, [&] { return of_use(part); }, some);
+            if (answer != Api::Ok) return answer;
+            std::vector<Rom> roms;
+            for (std::optional<Rom>& rom : some.roms)
+                if (rom && !std::ranges::contains(here_.roms, rom->id, &Rom::id)) roms.push_back(std::move(*rom));
+            keep_those_here(origin, roms);
+            std::ranges::move(roms, std::back_inserter(here_.roms));
+            here_.next += GameList::perLoad;
+            here_.done = here_.next >= some.total;
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                hereSeen_ = here_.done ? std::pair(0, 0) : std::pair(here_.next, some.total);
+            }
+            if (!of_use(part)) return {};
+        }
+        // What was downloaded or deleted since then.
+        if (here_.visit != part.visit) {
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                for (const Item& item : items_)
+                    if (item.state == State::Ready && item.origin == origin && !is_licence_only(item) &&
+                        !std::ranges::contains(here_.roms, item.rom.id, &Rom::id)) {
+                        here_.roms.push_back(item.rom);
+                        if (here_.roms.back().files.empty())
+                            for (const auto& [file, to] : item.place.files) here_.roms.back().files.push_back(file);
+                    }
+            }
+            keep_those_here(origin, here_.roms);
+            std::ranges::stable_sort(here_.roms, {}, [](const Rom& rom) { return lower(rom.name); });
+            here_.visit = part.visit;
+        }
+        const std::string wanted = lower(part.query.search);
+        for (const Rom& rom : here_.roms) {
+            if (!lower(rom.name).contains(wanted)) continue;
+            if (read.total >= part.first && read.total < part.first + GameList::perLoad) read.roms.push_back(rom);
+            ++read.total;
+        }
+        return Api::Ok;
+    }
+    void keep_those_here(const std::string& origin, std::vector<Rom>& roms) {
+        tell_disc_ids(origin, roms);
+        const BatchPlan plan = plan_batch(roms, folders_, files_, {}, false, {}, false, stick_for(roms, false), false, same_ids());
+        std::erase_if(roms, [&](const Rom& rom) {
+            return !std::ranges::contains(plan.existing, rom.id, &Rom::id) && !plan.otherNames.contains(rom.id);
+        });
+    }
+#endif
 
     // Whether the games are what a search over all consoles found.
     bool all_consoles() const { return platform_.id == 0; }
+    bool search_everywhere() const { return all_consoles() && source_.kind == Source::Console; }
 
     // Whether games_ is in use, also when something else is on top of it.
     bool list_open() const {
@@ -4343,14 +4482,20 @@ private:
 
     // The games of a console that a search finds, or all without one, from the first one. The Jobs thread sees by itself
     // which parts are missing.
-    void show_games(Platform platform, std::string search) {
+    // Without a source it is the one before.
+    void show_games(Platform platform, std::string search, std::optional<Source> newSource = {}) {
+        const Source source = newSource.value_or(source_);
         std::string title = search.empty() ? platform.name : sideMenu ? platform.name + ", search: " + search : "Search: " + search;
         const bool byName = sort_.value == Sort::NameUp || sort_.value == Sort::NameDown;
-        GameList games(search.empty() && byName);
+        GameList games(search.empty() && byName && source.kind != Source::Here);
         games.shape(shape());
         std::vector<int> asked;
         if (platform.id != 0) {
             asked = {platform.id};
+        } else if (source.kind == Source::Here) {
+            for (const Console& console : consoles_)
+                if (playable(console)) asked.push_back(console.platform.id);
+            if (asked.empty()) games.put(0, {});
         } else if (const auto count = static_cast<size_t>(shown_consoles()); count < consoles_.size()) {
             for (size_t i = 0; i < count; ++i) asked.push_back(consoles_[i].platform.id);
             if (asked.empty()) games.put(0, {});  // nothing to find, and without a number the server looks everywhere
@@ -4360,6 +4505,7 @@ private:
 #endif
         close_list();
         platform_ = std::move(platform);
+        source_ = source;
         platformsAsked_ = std::move(asked);
         search_ = std::move(search);
         games_ = std::move(games);
@@ -4387,6 +4533,10 @@ private:
 #ifdef RB_PSP
         if (cannot_filter()) return {};
         part.query.filter = filter_.server;
+#else
+        part.here = source_.kind == Source::Here;
+        part.query.filter.favourites = source_.kind == Source::Favourites;
+        if (source_.kind == Source::Collection) part.query.collection = source_.collection;
 #endif
         return part;
     }
@@ -4420,7 +4570,13 @@ private:
     void load(const WantedPart& part) {
         ReadPart read;
         Romm romm(*jobsHttp_, account_now());
-        const std::optional<Api> answer = read_games(romm, part, [&] { return of_use(part); }, read);
+        const auto ask = [&] {
+#ifndef RB_PSP
+            if (part.here) return read_here(romm, part, read);
+#endif
+            return read_games(romm, part, [&] { return of_use(part); }, read);
+        };
+        const std::optional<Api> answer = ask();
         if (!answer) return;
         const Api api = *answer;
         if (api != Api::Ok) {
@@ -4508,8 +4664,20 @@ private:
 #ifdef RB_PSP
         if (cannot_filter() || (filter_.any() && games_.total() == 0)) return filter_message();
 #endif
-        if (games_.total() == 0) return search_.empty() ? "This console has no games." : "No games found.";
+        if (games_.total() == 0) {
+            if (!search_.empty()) return "No games found.";
+            switch (source_.kind) {
+                case Source::Here: return "No game from your RomM server is on this " RB_DEVICE " yet.";
+                case Source::Favourites: return "No favourites for these consoles yet. Mark games as favourites in RomM.";
+                case Source::Collection: return "This collection has no games for these consoles.";
+                case Source::Console: return "This console has no games.";
+            }
+        }
         if (!games_missing()) return "";
+#ifndef RB_PSP
+        if (listProblem_.empty() && source_.kind == Source::Here)
+            return "Looking for your games on this " RB_DEVICE + (hereSeen_.second > 0 ? ": " + std::to_string(hereSeen_.first) + " of " + games_text(static_cast<size_t>(hereSeen_.second)) : "");
+#endif
         return listProblem_.empty() ? "Loading the games" : listProblem_;
     }
 
@@ -4546,17 +4714,18 @@ private:
 
     void key_on_games(Key key) {
         if (key == Key::Back) {
-            if (search_.empty() || all_consoles()) return leave_games();
+            if (search_.empty() || search_everywhere()) return leave_games();
             return show_games(platform_, "");
         }
         if (key == Key::Search) {
-            keyboard_ = Keyboard{all_consoles() ? searchAll : "Search " + short_console(platform_.name), search_};
+            keyboard_ = Keyboard{search_everywhere() ? searchAll : "Search " + short_console(platform_.name), search_};
             return;
         }
         if (key == Key::ChangeView) return change(asList_, !asList_.value, &Work::show_as_list);
 #ifdef RB_PSP
         if (key == Key::Sort && !all_consoles()) return open_filter();
 #endif
+        if (key == Key::Sort && source_.kind == Source::Here) return;  // it is always by name
         if (key == Key::Sort) return open_sort();
         if (key == Key::Downloads && selected_.empty()) return open_downloads();
         if (key == Key::Next || key == Key::Previous || key == Key::NextLetter || key == Key::PreviousLetter)
@@ -4600,6 +4769,9 @@ private:
         close_library();
         go_to(Screen::Home);
         try_icons_again();
+#ifndef RB_PSP
+        if (source_.kind == Source::Collection) open_collections(source_.collection);
+#endif
     }
 
     // The game without what the player left out.
@@ -7015,7 +7187,7 @@ private:
             // On the pages with the menu, that shows Downloads.
             case Screen::Home:
                 if (!busy_ && shown_consoles() == 0) add(Key::Ok, "Try again");
-                if (console_at_cursor() && console_at_cursor()->why.empty()) add(Key::Ok, "Open");
+                if (console_at_cursor() && (on_shelf() || console_at_cursor()->why.empty())) add(Key::Ok, "Open");
                 if (shown_consoles() > 0) add(Key::Search, "Search all");
                 add(Key::Back, "Menu");
                 return keys;
@@ -7035,12 +7207,12 @@ private:
                 }
                 add(Key::Search, "Search");
                 add(Key::ChangeView, asList_.value ? "Covers" : "List");
-                add(Key::Sort, "Sort");
+                if (source_.kind != Source::Here) add(Key::Sort, "Sort");
                 if (games_.total() > shape().page()) add(Key::Next, "Page");
                 if (!games_.letters().empty()) add(Key::NextLetter, "Letter");
                 // Without a selection Start opens Downloads here too. The bar has no room to say so.
                 if (!selected_.empty()) add(Key::Downloads, "Download");
-                add(Key::Back, search_.empty() || all_consoles() ? "Home" : "End the search");
+                add(Key::Back, !search_.empty() && !search_everywhere() ? "End the search" : source_.kind == Source::Collection ? "Collections" : "Home");
                 return keys;
             case Screen::Game:
                 if (at_row(library_)) {
@@ -7195,9 +7367,24 @@ private:
                                .lines = {{false, "delete\n"}, {true, "keep\n"}},
                                .known = !canKeepZips};  // without the setting the file is never read, and no zip stays
     int homeCursor_ = 0, homeFirst_ = 0;        // places in consoles_
+#ifndef RB_PSP
+    int shelfCursor_ = -1;                      // in the row above them; -1 when the cursor isn't there
+    std::vector<Collection> collections_;       // that the page Collections had last
+    std::pair<int, int> hereSeen_ = {};         // of the look for the games on this PS3: how many of how many. Zeros when it doesn't go on
+    // What that look found. Only for the Jobs thread. It stays until the app ends, so a second look is quick.
+    struct HereGames {
+        std::string origin = {};
+        std::vector<int> consoles = {};
+        int next = 0;  // the place in all games of these consoles where it goes on
+        bool done = false;
+        int visit = 0;  // of the list that it was last brought up to date for
+        std::vector<Rom> roms = {};
+    } here_;
+#endif
     std::map<std::string, PictureFile> icons_;  // by Console::icon, at most iconsKept
     std::set<std::string> noIcon_;              // those that the server doesn't have. Never written to the drive
     int iconTries_ = 0;                         // another one each time that failed icons may be asked for again
+    Source source_ = {};   // of the list; where it isn't Console, platform_ only has the title
     Platform platform_{};  // whose games are listed. Its id is 0 in a search over all consoles
     std::vector<int> platformsAsked_;  // the same for the server, chosen when the list was opened: empty for all consoles
     std::string search_;

@@ -118,6 +118,8 @@ struct View {
     std::vector<Row> rows;
     std::vector<Cell> cells;
     std::vector<Tile> tiles;
+    std::vector<Tile> shelf;   // buttons above the consoles, only on the PS3
+    int shelfCursor = -1;      // the chosen one of them; then no tile is
     bool asList = false;       // the games are to be drawn as a list
     int cursor = -1;           // index in rows, or without rows in cells or tiles; -1 without any
     int first = 0, total = 0;  // the place of rows[0], cells[0] or tiles[0] in the whole list, and the length of that

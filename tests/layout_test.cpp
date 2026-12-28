@@ -99,12 +99,12 @@ TEST(covers_in_the_library) {
 }
 
 TEST(tiles_of_consoles) {
-    CHECK(same(tile(0), {304, 92, 217, 168}) && same(tile(5), {537, 276, 217, 168}));
+    CHECK(same(tile(0), {304, 152, 217, 148}) && same(tile(5), {537, 314, 217, 148}));
     const Rect last = tile(rb::tilesShown - 1);
-    CHECK(last.x + last.w == right && last.y + last.h == 628 && last.y + last.h < barY);
+    CHECK(last.x + last.w == right && last.y + last.h == 624 && last.y + last.h < barY);
     for (int i = 0; i < rb::tilesShown; ++i) {
         const Rect box = tile(i), icon = tile_icon(box, 1), smaller = tile_icon(box, 2);
-        CHECK(icon.w == 92 && icon.h == 92 && smaller.w == 76 && smaller.h == 76);
+        CHECK(icon.w == 74 && icon.h == 74 && smaller.w == 58 && smaller.h == 58);
         for (const Rect& at : {icon, smaller}) {
             const int before = at.x - box.x, after = box.x + box.w - at.x - at.w;
             CHECK(at.y == box.y + 10 && (before == after || before + 1 == after));
@@ -113,13 +113,22 @@ TEST(tiles_of_consoles) {
     }
 }
 
+TEST(row_above_the_consoles) {
+    for (int i = 0; i < 3; ++i) {
+        const Rect box = shelf_button(i);
+        CHECK(box.y == contentTop && box.y + box.h + 8 <= tile(0).y);  // both can have the cursor's frame
+        CHECK(i == 0 || box.x >= shelf_button(i - 1).x + shelf_button(i - 1).w + 8);
+    }
+    CHECK(shelf_button(0).x == mainLeft && shelf_button(2).x + shelf_button(2).w <= right && shelf_button(2).x + shelf_button(2).w > right - 4);
+}
+
 TEST(names_on_tiles) {
     constexpr int countHeight = 23;
     const int height = tile(0).h;
     const TileName one = tile_name(half, "PSX", true);
-    CHECK(one.lines.size() == 1 && one.y >= 10 + 92 && one.y + one.step + countHeight <= height - 8);
+    CHECK(one.lines.size() == 1 && one.y >= 10 + 74 && one.y + one.step + countHeight <= height - 8);
     const TileName two = tile_name(half, "Nintendo Entertainment System", true);
-    CHECK(two.lines.size() == 2 && two.y == 90 && two.y + 2 * two.step + countHeight <= height - 8);
+    CHECK(two.lines.size() == 2 && two.y == 72 && two.y + 2 * two.step + countHeight <= height - 8);
     const TileName alone = tile_name(half, "Nintendo Entertainment System", false);
     CHECK(alone.size == one.size && alone.y > 8 && alone.y + static_cast<int>(alone.lines.size()) * alone.step + countHeight < height - 8);
     CHECK(one.size < 22 && two.size < 22);  // from 22 on the letters are bold
@@ -273,7 +282,7 @@ TEST(rows_of_games) {
 }
 
 TEST(notices) {
-    CHECK(same(notice_box(left, false), {60, 580, 1160, 48}) && same(notice_box(mainLeft, true), {304, 588, 842, 48}));
+    CHECK(same(notice_box(left, false), {60, 576, 1160, 48}) && same(notice_box(mainLeft, true), {304, 588, 842, 48}));
     const Rect box = notice_box(mainLeft, true), row = list_row(listRows - 1);
     CHECK(box.y >= row.y + row.h + listFrame && box.y + box.h < barY);
     for (int letter = 0; letter < 27; ++letter) CHECK(apart(box, letter_box(letter)));
