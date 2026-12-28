@@ -10,6 +10,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <functional>
 #include <map>
 
 using rb::Game;
@@ -40,8 +41,9 @@ struct Card {
     OwnGames own;
     MyGames romms;
     rb::Folders folders;
-    int reads = 0;
+    int reads = 0, fresh = 0;
     bool whole = true;
+    std::function<void(int step)> between = [](int) {};  // after each step
     std::vector<OwnGames::Console> consoles = {{"snes", "Super Nintendo", "ms0:/ROMs/snes"}, {"gba", "Game Boy Advance", "ms0:/ROMs/gba"}};
     Card() {
         own.begin(home);
@@ -70,8 +72,10 @@ struct Card {
         int steps = 0;
         for (; finder.running() && steps < 10000; ++steps) {
             const auto change = finder.step(own, romms, folders);
+            fresh += static_cast<int>(change.fresh.size());
             own.drop(change.gone);
             for (const auto& [game, rom] : change.fresh) own.put(game, rom);
+            between(steps);
         }
         CHECK(steps < 10000);
         own.settle(romms);
@@ -86,6 +90,7 @@ struct Card {
         }
         return all;
     }
+    int rom_of(const std::string& path) const { return own.rom_of(path); }
     std::optional<Game> game(const std::string& name) {
         std::optional<Game> found;
         for (size_t place = 0; place < own.size(); ++place)
@@ -233,7 +238,7 @@ TEST(a_file_of_a_romm_game_is_one_entry) {
     card.look();
     CHECK(card.own.size() == 6 && card.own.shown() == 2);
     CHECK(card.names() == Strings({"PSP: Free", "Super Nintendo: Mine", "PSP: RomM's Alpha.iso", "PSP: RomM's Beta.iso", "PSP: RomM's Gamma.pbp", "PSP: RomM's Kid.sfc"}));
-    CHECK(card.own.rom_of("ms0:/iso/ALPHA.iso") == 1 && card.own.rom_of("ms0:/ISO/Free.iso") == 0);
+    CHECK(card.rom_of("ms0:/ISO/Alpha.iso") == 1 && card.rom_of("ms0:/ISO/Free.iso") == 0);
 
     // One that turns out to be RomM's later.
     rb::RommFiles romms;
@@ -245,6 +250,30 @@ TEST(a_file_of_a_romm_game_is_one_entry) {
     card.own.settle(card.romms);
     CHECK(card.own.shown() == 1);
     CHECK(card.own.drop_rom(5) && !card.own.drop_rom(5) && card.own.size() == 5);
+}
+
+// The scan knows only the id of an .iso.
+TEST(a_cso_with_another_name_is_known_by_its_id) {
+    Card card;
+    card.put("ISO/Renamed.cso", a_cso(a_disc({.sfo = an_sfo({{"CATEGORY", "UG"}, {"TITLE", "Beta"}, {"DISC_ID", "ABCD12345"}})})));
+    card.romm(romm_game(2, "Beta.iso", "psp", "ABCD12345")).look();
+    CHECK(card.rom_of("ms0:/ISO/Renamed.cso") == 2 && card.own.shown() == 0);
+    card.fresh = 0;
+    CHECK(card.look().fresh == 0);  // and it isn't read again
+}
+
+// A look at one of RomM's games finds that it has gone, between any two steps.
+TEST(a_game_that_goes_while_they_are_compared) {
+    for (int at = 0; at < 12; ++at) {
+        Card card;
+        for (int id = 1; id <= 120; ++id) card.romm(romm_game(id, "Game " + std::to_string(id) + ".iso"));
+        for (const int id : {51, 101}) card.put("ISO/Game " + std::to_string(id) + ".iso", a_named_disc("Mine"));
+        card.between = [&](int step) {
+            if (step == at) card.romms.drop(1);
+        };
+        card.look();
+        CHECK(card.rom_of("ms0:/ISO/Game 51.iso") == 51 && card.rom_of("ms0:/ISO/Game 101.iso") == 101);
+    }
 }
 
 TEST(not_in_romm_is_only_said_when_it_is_known) {

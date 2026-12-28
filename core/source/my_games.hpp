@@ -62,7 +62,7 @@ public:
     size_t size() const { return games_.size(); }
     bool has(int id) const { return find(id) != nullptr; }
     std::optional<Game> game(int id) const;  // without what comes from the folders of downloads, see measure
-    std::optional<Game> game_at(size_t place) const { return place < games_.size() ? unpack(games_[place]) : std::nullopt; }
+    int id_after(int id) const;  // the next larger one, 0 without one
     std::vector<std::string> consoles(const MoreGames* more = nullptr) const;  // the names of those that have a game, in their order
     // search: all of its words are in the name.
     RomOrder order(MySort, const MyFilter&, std::string_view search, const std::function<uint32_t(int id)>& turn_of,

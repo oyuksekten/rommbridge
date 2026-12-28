@@ -48,6 +48,7 @@ private:
     Stage stage_ = Stage::None;
     bool whole_ = true;
     size_t at_ = 0;  // in what the stage goes through
+    int lastRomm_ = 0;  // the game of MyGames that Romms has added last
     std::vector<OwnGames::Console> consoles_ = {};
     std::vector<Candidate> found_ = {};  // then only the new ones
     RommFiles romms_ = {};

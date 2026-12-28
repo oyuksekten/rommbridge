@@ -115,6 +115,8 @@ std::optional<OwnGame> OwnFinder::read(const Candidate& one) {
     if (one.kind == OwnGame::Disc) {
         game.slug = "psp";
         game.unread = !facts;
+        // The scan reads only that of an .iso.
+        if (facts && game.id.empty() && is_disc_id(facts->id)) game.id = facts->id;
         game.title = name_for(facts ? facts->title : "", bare_name(stem_of(name)));
         return game;
     }
@@ -155,10 +157,13 @@ OwnFinder::Change OwnFinder::step(const OwnGames& games, const MyGames& romms, c
             next(found_.empty() ? Stage::None : Stage::Romms);
             break;
         case Stage::Romms: {
-            const size_t end = std::min(romms.size(), at_ + gamesAtOnce);
-            for (; at_ < end; ++at_)
-                if (const std::optional<Game> game = romms.game_at(at_)) romms_.add(*game, folders);
-            if (at_ >= romms.size()) next(Stage::Read);
+            // By their ids, because one can go between two steps.
+            int id = romms.id_after(lastRomm_);
+            for (size_t games = 0; id != 0 && games < gamesAtOnce; ++games, id = romms.id_after(id)) {
+                if (const std::optional<Game> game = romms.game(id)) romms_.add(*game, folders);
+                lastRomm_ = id;
+            }
+            if (id == 0) next(Stage::Read);
             break;
         }
         case Stage::Read: {

@@ -136,6 +136,10 @@ bool MyGames::put(const Game& found, const std::string& name) {
     else games_.insert(at, std::move(one));
     return changed_ = true;
 }
+int MyGames::id_after(int id) const {
+    const auto next = std::ranges::upper_bound(games_, id, {}, &One::id);
+    return next == games_.end() ? 0 : next->id;
+}
 bool MyGames::drop(int id) {
     const One* const found = find(id);
     if (!found) return false;
