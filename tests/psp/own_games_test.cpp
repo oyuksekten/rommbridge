@@ -90,7 +90,11 @@ struct Card {
         }
         return all;
     }
-    int rom_of(const std::string& path) const { return own.rom_of(path); }
+    int rom_of(const std::string& path) const {
+        int found = 0;
+        own.each_of_romm([&](std::string_view one, int rom) { found = one == path ? rom : found; });
+        return found;
+    }
     std::optional<Game> game(const std::string& name) {
         std::optional<Game> found;
         for (size_t place = 0; place < own.size(); ++place)

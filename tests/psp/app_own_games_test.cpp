@@ -402,6 +402,27 @@ TEST(they_are_not_looked_for_while_a_download_runs) {
     CHECK(seen && psp.number() == "5 games");
 }
 
+TEST(the_pages_lists_are_not_made_again_after_every_step) {
+    Own psp;
+    psp.begin();
+    psp.end();
+    for (int i = 0; i < 100; ++i) psp.put("ms0:/ISO/Mine " + std::to_string(i) + ".iso", a_named_disc("Disc " + std::to_string(i)));
+    for (const bool ticks : {false, true}) {
+        psp.files.files.erase(ownFile);
+        psp.make();
+        for (int i = 0; i < 300 && psp.view().tiles.at(0).detail.empty(); ++i) psp.app->work(Worker::Jobs);
+        psp.app->key(Key::Ok);
+        CHECK(psp.view().title == "My games");
+        std::set<int> totals;
+        while (psp.app->work(Worker::Jobs)) {
+            totals.insert(psp.view().total);
+            psp.clock += ticks;
+        }
+        CHECK(psp.view().total == 100 && (ticks ? totals.size() > 5 : totals.size() <= 3));
+        psp.end();
+    }
+}
+
 // own-games.dat is for one server at a time, and what is known of the other one's lists is forgotten.
 TEST(not_in_romm_comes_back_with_the_server) {
     Own psp;

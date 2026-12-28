@@ -105,9 +105,9 @@ std::string OwnGames::file(int id) const {
     const One* const one = find(id);
     return one ? file_of(static_cast<OwnGame::Kind>(one->kind), std::string(one->part(0))) : "";
 }
-int OwnGames::rom_of(std::string_view path) const {
-    const auto found = std::ranges::find_if(games_, [&](const One& one) { return same_name(one.part(0), path); });
-    return found == games_.end() ? 0 : found->rom;
+void OwnGames::each_of_romm(const std::function<void(std::string_view, int)>& use) const {
+    for (const One& one : games_)
+        if (one.rom != 0) use(one.part(0), one.rom);
 }
 
 uint16_t OwnGames::console_of(const std::string& slug) {

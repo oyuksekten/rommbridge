@@ -6573,11 +6573,17 @@ private:
     }
     // Needs lock_ held. Which of the player's own files are a game of RomM's that is listed: what was played stays with that.
     void settle_my_games() {
+        my_.unsettled = false;
+        my_.settled = seconds_();
         ownGames_.settle(myGames_);
-        std::vector<std::pair<std::string, int>> joined;
+        std::set<std::string_view> own;
         for (const Played& one : played_.games())
-            if (is_own_key(one.game))
-                if (const int rom = ownGames_.rom_of(path_of_key(one.game)); rom != 0 && myGames_.has(rom)) joined.emplace_back(one.game, rom);
+            if (is_own_key(one.game)) own.insert(path_of_key(one.game));
+        std::vector<std::pair<std::string, int>> joined;
+        if (!own.empty())
+            ownGames_.each_of_romm([&](std::string_view path, int rom) {
+                if (const std::string key = name_key(std::string(path)); myGames_.has(rom) && own.contains(key)) joined.emplace_back(own_key(key), rom);
+            });
         for (const auto& [game, rom] : joined) played_.join(game, game_key(myGames_.server(), rom));
         list_my_games();
     }
@@ -6609,6 +6615,7 @@ private:
                 for (const int id : ids)
                     if (std::optional<Game> game = myGames_.game(id)) roms.push_back(std::move(game->rom));
                 if (roms.empty()) myGames_.looked_at(ids);
+                if (my_.unsettled && my_.settled != seconds_()) settle_my_games();
                 // A download that only waits for the network, or for the player, leaves the stick alone.
                 const bool quiet = to_go(items_) == 0 || queue_.line() != Line::Running;
                 seeks = (my_.seek || my_.seeks) && quiet;
@@ -6687,7 +6694,9 @@ private:
             end_own_games(false);
             tell_consoles();
         }
-        if (differs || done) settle_my_games();
+        // To sort the list takes long, and the page waits for it: once a second is enough, see next_my_games.
+        my_.unsettled = my_.unsettled || differs;
+        if (done || !change.gone.empty()) settle_my_games();
         if (done) look_at_own_page();
         return true;
     }
@@ -7675,6 +7684,8 @@ private:
         bool unsure = false;                  // whose drive it is couldn't be read at the last look, so the next step waits
         bool seek = false;                    // the games that aren't RomM's are to be looked for
         bool seeks = false;                   // that goes on, see finder_
+        bool unsettled = false;               // it has found some that the list doesn't show yet
+        uint64_t settled = 0;                 // the second when the list was made the last time
         bool foreign = false;                 // it is, so myGames_ is about that one, and nothing is written
         uint64_t again = 0;                   // the second for the next step, after one that didn't go well
     } my_;

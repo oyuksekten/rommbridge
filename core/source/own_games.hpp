@@ -83,7 +83,8 @@ public:
     std::string file(int id) const;  // that is started, empty without the entry
     std::optional<Game> game(int id) const;
     std::optional<OwnGame> entry(size_t place) const;  // by its place, below size()
-    int rom_of(std::string_view path) const;  // that the entry with this path belongs to, 0 without one
+    // Those that belong to a game of the server.
+    void each_of_romm(const std::function<void(std::string_view path, int rom)>&) const;
 
     // Only for the Jobs thread, with App's lock.
     bool has_room_for(const OwnGame&) const;
