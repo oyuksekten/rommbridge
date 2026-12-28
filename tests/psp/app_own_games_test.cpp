@@ -426,6 +426,46 @@ TEST(not_in_romm_with_programs_only) {
     CHECK(psp.open().cell_of("A tool").state == notInRomm);
 }
 
+// At each call for the drive after the start.
+TEST(no_memory_in_a_step) {
+    Own first;
+    int calls = 0;
+    first.begin();
+    first.end();
+    first.fill();
+    first.files.before = [&](std::string_view, const std::string& path) { calls += !path.starts_with(data); };
+    first.start();
+    CHECK(calls > 10);
+    for (int fail = 1; fail <= calls; ++fail) {
+        Own psp;
+        psp.begin();
+        psp.end();
+        psp.fill();
+        int now = 0;
+        psp.files.before = [&](std::string_view, const std::string& path) {
+            if (!path.starts_with(data) && ++now == fail) throw std::bad_alloc();
+        };
+        psp.start().pass(25);
+        CHECK(psp.number() == "4 games");
+    }
+}
+
+// All that there is room for is kept, and the next starts have nothing to do.
+TEST(what_does_not_fit_is_not_new_at_each_start) {
+    Own psp;
+    for (int i = 0; i < 300; ++i) psp.put("ms0:/ROMs/snes/" + std::string(4000, 'x') + std::to_string(1000 + i) + ".sfc", "rom");
+    psp.begin();
+    psp.lists_seen();
+    psp.again();
+    const std::string number = psp.number();
+    CHECK(number != "300 games" && number != "No games yet");
+    int writes = 0;
+    psp.end();
+    psp.files.before = [&](std::string_view call, const std::string& path) { writes += call == "write_atomic" && path == ownFile; };
+    psp.start();
+    CHECK(psp.number() == number && writes == 0);
+}
+
 TEST(a_kept_list_that_is_damaged) {
     Own psp;
     psp.fill().begin();

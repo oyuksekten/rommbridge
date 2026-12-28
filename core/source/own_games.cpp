@@ -132,25 +132,32 @@ std::optional<bool> OwnGames::listed(std::string_view slug) const {
     return found == listed_.end() ? std::nullopt : std::optional(found->second);
 }
 
+bool OwnGames::has_room_for(const OwnGame& game) const {
+    return games_.size() < most && inFile_ + game.path.size() + game.title.size() + game.id.size() + 2 + bytesBeside <= mostBytes;
+}
 void OwnGames::put(const OwnGame& game, int rom) {
+    if (!has_room_for(game)) return;
     One one{.id = nextId_, .rom = rom, .bytes = game.bytes, .console = console_of(game.slug), .kind = static_cast<uint8_t>(game.kind),
             .flags = static_cast<uint8_t>((game.program ? isProgram : 0) | (game.other ? isOther : 0) | (game.unread ? isUnread : 0))};
     one.data.reserve(game.path.size() + game.title.size() + game.id.size() + 2);
     one.data.append(game.path).append(1, '\0').append(game.title).append(1, '\0').append(game.id);
     const size_t bytes = inFile_ + bytes_in_file(one);
-    if (games_.size() >= most || bytes > mostBytes) return;
     games_.push_back(std::move(one));
     inFile_ = bytes;
     --nextId_;
     changed_ = true;
 }
 void OwnGames::drop(const std::vector<std::string>& paths) {
-    const size_t gone = std::erase_if(games_, [&](const One& one) {
-        if (!std::ranges::binary_search(paths, name_key(std::string(one.part(0))))) return false;
+    // First what can throw.
+    std::vector<int> ids;
+    for (const One& one : games_)
+        if (std::ranges::binary_search(paths, name_key(std::string(one.part(0))))) ids.push_back(one.id);
+    std::erase_if(games_, [&](const One& one) {
+        if (!std::ranges::binary_search(ids, one.id, std::greater())) return false;
         inFile_ -= bytes_in_file(one);
         return true;
     });
-    changed_ = changed_ || gone > 0;
+    changed_ = changed_ || !ids.empty();
 }
 std::vector<std::pair<int, int>> OwnGames::files_of(RommFiles& romms) const {
     std::vector<std::pair<int, int>> found;

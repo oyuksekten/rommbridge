@@ -12,6 +12,8 @@ namespace {
 
 // In one step: Play waits for the end of it. A size is one short call for the drive, a file to read about five.
 constexpr size_t sizesAtOnce = 25, gamesAtOnce = 50, filesAtOnce = 4, romsAtOnce = 100;
+// Files that are looked at. With more, those that go aren't noticed.
+constexpr size_t mostFound = 2 * OwnGames::most;
 
 std::string_view name_of(std::string_view path) { return path.substr(path.rfind('/') + 1); }
 
@@ -48,6 +50,7 @@ void OwnFinder::begin(const Stick& stick, bool whole, std::vector<OwnGames::Cons
     // The PSP's updates are put into the folder UPDATE.
     for (const Stick::Other& other : stick.others())
         if (!in_hidden(other.path) && !(other.kind == OnStick::Eboot && same_text(name_of(other.path), "UPDATE"))) found_.push_back({other.kind == OnStick::Disc ? OwnGame::Disc : OwnGame::Eboot, other.path, 0});
+    cut();
     consoles_ = std::move(consoles);
     stage_ = Stage::Folders;
 }
@@ -65,8 +68,15 @@ void OwnFinder::list(const OwnGames::Console& console) {
         if (file.kind != FileKind::File || file.bytes == 0 || (ending != "zip" && !has_word(endings, ending)) || hidden(file.name) ||
             same_text(stem_of(file.name), "readme"))
             continue;
+        if (found_.size() > mostFound) break;
         found_.push_back({OwnGame::Rom, console.folder + "/" + file.name, file.bytes, console.slug});
     }
+    cut();
+}
+void OwnFinder::cut() {
+    if (found_.size() <= mostFound) return;
+    found_.erase(found_.begin() + static_cast<std::ptrdiff_t>(mostFound), found_.end());
+    whole_ = false;
 }
 
 // Leaves only the new ones in found_.
@@ -96,8 +106,10 @@ OwnFinder::Change OwnFinder::compare(const OwnGames& games) {
         else change.gone.push_back(path);
     }
     std::ranges::sort(change.gone);
+    // More than there is room for needn't be read, at this start and at each later one.
+    const size_t room = OwnGames::most - std::min(OwnGames::most, games.size() - change.gone.size());
     std::vector<Candidate> fresh;
-    for (size_t i = 0; i < found_.size(); ++i)
+    for (size_t i = 0; i < found_.size() && fresh.size() < room; ++i)
         if (!known[i] && found_[i].bytes > 0) fresh.push_back(std::move(found_[i]));
     found_ = std::move(fresh);
     return change;

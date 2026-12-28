@@ -6634,17 +6634,28 @@ private:
     }
     // One step of looking for the games that aren't RomM's, see own_finder.hpp. False when the drive was away.
     bool next_own_games() {
+        try {
+            return look_for_own_games();
+        } catch (const std::exception&) {
+            // Out of memory, perhaps with only a part of what the step has found: from the start, once there is more.
+            const std::lock_guard<Lock> guard(lock_);
+            end_own_games(true);
+            throw;
+        }
+    }
+    // Needs lock_ held.
+    void end_own_games(bool again) {
+        finder_.stop();
+        my_.seeks = false;
+        my_.seek = my_.seek || again;
+    }
+    bool look_for_own_games() {
         bool begins = false;
         {
             const std::lock_guard<Lock> guard(lock_);
             begins = std::exchange(my_.seek, false);
             my_.seeks = true;
         }
-        const auto end = [&](bool again) {  // needs lock_ held
-            finder_.stop();
-            my_.seeks = false;
-            my_.seek = my_.seek || again;
-        };
         if (begins) {
             ownWhole_ = true;
             if (!stickTried_) scan_stick(false);
@@ -6655,31 +6666,40 @@ private:
         const bool there = drive_is_there(), differs = !change.gone.empty() || !change.fresh.empty();
         const std::optional<bool> own = there && differs ? own_drive() : std::nullopt;
         const std::lock_guard<Lock> guard(lock_);
-        if (!there) return end(true), no_index_now(), false;
+        if (!there) return end_own_games(true), no_index_now(), false;
         if (differs && (!own || *own == my_.foreign)) {  // as in note_my_games
-            end(true);
+            end_own_games(true);
             my_.woke = true;
             my_.unsure = !own;
             return true;
         }
         ownGames_.drop(change.gone);
         for (const auto& [game, rom] : change.fresh) {
+            if (!ownGames_.has_room_for(game)) {
+                finder_.stop();  // nor for those after it
+                break;
+            }
+            if (rom == 0 && !game.other) look_through_again(game.slug);
             ownGames_.put(game, rom);
-            if (rom != 0 || game.other || !ownGames_.listed(game.slug).value_or(true)) continue;
-            // Whether the server has it is only known after another look through its list.
-            ownGames_.set_listed(game.slug, false);
-            myGames_.forget_mark(game.slug);
-            for (const Console& console : consoles_)
-                if (console.platform.slug == game.slug && playable(console)) look_through(console.platform);
         }
         const bool done = !finder_.running();
         if (done) {
-            end(false);
+            end_own_games(false);
             tell_consoles();
         }
         if (differs || done) settle_my_games();
         if (done) look_at_own_page();
         return true;
+    }
+    // Needs lock_ held. There is a new file for this console: whether the server has it is only known after another look through its list.
+    void look_through_again(const std::string& slug) {
+        ownGames_.set_listed(slug, false);
+        myGames_.forget_mark(slug);
+        for (const Console& console : consoles_) {
+            if (console.platform.slug != slug || !playable(console)) continue;
+            if (through_.console == console.platform.id) through_ = {};
+            look_through(console.platform);
+        }
     }
     // Locks. Those whose games need an emulator: first those of the server, because two can have one folder.
     std::vector<OwnGames::Console> consoles_to_seek() {

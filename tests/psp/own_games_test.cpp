@@ -276,6 +276,23 @@ TEST(a_game_that_goes_while_they_are_compared) {
     }
 }
 
+// What doesn't fit isn't read again and again.
+TEST(more_than_there_is_room_for) {
+    Card card;
+    for (size_t i = 0; i < OwnGames::most + 10; ++i) card.put("ROMs/snes/Rom " + std::to_string(10'000 + i) + ".sfc", "x");
+    card.look();
+    CHECK(card.own.size() == OwnGames::most && !card.own.has_room_for({}));
+    card.own.written(true);
+    card.fresh = 0;
+    CHECK(card.look().fresh == 0 && !card.own.changed());
+    // One goes, so there is room for the next one.
+    card.files.files.erase("ms0:/ROMs/snes/Rom 10000.sfc");
+    CHECK(card.look().fresh == 1 && card.own.size() == OwnGames::most);
+    // Very many: only the first ones are looked at, and nothing goes by mistake.
+    for (size_t i = 0; i < 2 * OwnGames::most; ++i) card.put("ROMs/gba/Rom " + std::to_string(10'000 + i) + ".gba", "x");
+    CHECK(card.look().own.size() == OwnGames::most);
+}
+
 TEST(not_in_romm_is_only_said_when_it_is_known) {
     Card card;
     card.put("ISO/one.iso", a_named_disc("Alpha")).put("ISO/two.iso", a_named_disc("Beta")).put("ROMs/snes/Kid.sfc").look();

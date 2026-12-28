@@ -41,6 +41,7 @@ private:
         std::string slug = {}, id = {};
     };
     void list(const OwnGames::Console&);
+    void cut();  // to as many as are looked at
     Change compare(const OwnGames&);
     std::optional<OwnGame> read(const Candidate&);
 

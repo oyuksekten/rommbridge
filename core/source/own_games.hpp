@@ -86,7 +86,8 @@ public:
     int rom_of(std::string_view path) const;  // that the entry with this path belongs to, 0 without one
 
     // Only for the Jobs thread, with App's lock.
-    // One whose path isn't here yet. rom: the game of the server that it is.
+    bool has_room_for(const OwnGame&) const;
+    // One whose path isn't here yet. rom: the game of the server that it is. Without room nothing happens.
     void put(const OwnGame&, int rom);
     // Those with these paths, as name_key gives them.
     void drop(const std::vector<std::string>& sortedPaths);
@@ -123,7 +124,8 @@ private:
         std::string data = {};  // path, title and id, with a zero after the first two
         std::string_view part(size_t number) const;
     };
-    static size_t bytes_in_file(const One& one) { return one.data.size() + 24; }
+    static constexpr size_t bytesBeside = 24;
+    static size_t bytes_in_file(const One& one) { return one.data.size() + bytesBeside; }
     const One* find(int id) const;
     uint16_t console_of(const std::string& slug);
 
