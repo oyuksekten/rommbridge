@@ -7,7 +7,7 @@
 
 namespace rb {
 
-enum class HomeTile : uint8_t { Continue, MyGames };  // in this order
+enum class HomeTile : uint8_t { Continue, MyGames, Favourites };  // in this order
 
 struct HomeCursor {
     int place = 0;  // of the tile, among all of Home

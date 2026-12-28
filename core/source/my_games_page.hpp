@@ -28,7 +28,8 @@ public:
     };
     // consoles: the names of those with games here. open: opens a PickPage. use: what the player has chosen, when it is something else
     // than before. Both are called when this page may be gone.
-    MyFilterPage(MyView now, std::vector<std::string> consoles, std::function<void(Values)> open, std::function<void(MyView)> use);
+    // list: the title of the list that it is for.
+    MyFilterPage(std::string list, MyView now, std::vector<std::string> consoles, std::function<void(Values)> open, std::function<void(MyView)> use);
 
     void picked(const Values&, size_t place);  // of its names
 

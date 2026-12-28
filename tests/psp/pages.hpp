@@ -1,5 +1,8 @@
 // Every page of the PSP's app and its states, made by the real App, for layout_test.cpp and preview.cpp. All names are made up.
 #pragma once
+#include "../../core/source/disc_ids.hpp"
+#include "../../core/source/favourites.hpp"
+#include "../../core/source/played.hpp"
 #include "../pngs.hpp"
 #include "app_tools_psp.hpp"
 #include "ending.hpp"
@@ -438,6 +441,57 @@ inline std::vector<Shot> all_shots() {
         psp.files.files.erase("ms0:/ISO/lighthouse.iso");
         psp.press(Key::Ok);
         keep(psp, "my-games-own-gone");
+    }
+    // Favourites
+    {
+        const std::string longOne = "Desert Post: The Very Long Road Home and Back";
+        Sample psp(true, true);
+        psp.startsGames = true;
+        psp.extraMemoryOff = [] { return false; };
+        psp.put("ms0:/ISO/CAT_PSP/" + longOne + ".iso", an_iso("", 1 * MB));
+        psp.put("ms0:/ISO/lighthouse.iso", a_named_disc("Lighthouse Keeper", "", an_icon0(0)));
+        const auto mark = [&](const std::string& list, const std::string& name) {
+            psp.home().open_platform(list);
+            psp.to_game(name).press({Key::Ok, Key::Select});
+        };
+        psp.start();
+        mark("PSP", longOne);
+        keep(psp, "favourite-game-long");
+        mark("PSP", "Crystal Harbour");
+        keep(psp, "favourite-game");
+        mark("Super Nintendo", "Copper Kid");
+        keep(psp, "favourite-game-retro");
+        mark("My games", "Lighthouse Keeper");
+        keep(psp, "favourite-game-own");
+        psp.home().open_platform("PSP");
+        psp.to_game("Dawn Riders");
+        keep(psp, "favourite-library-cover");
+        psp.press(Key::ChangeView);
+        keep(psp, "favourite-library-list");
+        psp.press(Key::ChangeView);
+        psp.home();
+        for (int i = 0; i < 5; ++i) psp.press(Key::Up).press(Key::Left);
+        psp.press(Key::Right);
+        keep(psp, "favourites-tile");
+        psp.press(Key::Ok);
+        keep(psp, "favourites-cover");
+        psp.press(Key::ChangeView);
+        keep(psp, "favourites-list", {.wifi = Wifi::Off});
+        psp.press(Key::ChangeView).press(Key::Sort);
+        keep(psp, "favourites-sort-and-filter");
+        psp.press(Key::Back);
+        for (const char* name : {"Copper Kid", "Crystal Harbour", "Lighthouse Keeper"}) psp.to_game(name).press({Key::Ok, Key::Select, Key::Back});
+        psp.to_game(longOne).press({Key::Ok, Key::Select, Key::Back});
+        keep(psp, "favourites-none");
+        psp.app->stop();
+        psp.settle();
+        rb::Favourites full;
+        full.take("");
+        for (int i = 0; i < static_cast<int>(rb::Favourites::most); ++i) full.add(rb::game_key(rb::server_mark(origin), 90'000 + i), {.id = 90'000 + i, .name = "Game", .platformSlug = "psp", .cover = "", .files = {}});
+        CHECK(rb::write_favourites(psp.files, *full.to_write()));
+        psp.start();
+        mark("PSP", "Copper Bakery");
+        keep(psp, "favourites-full");
     }
     {
         Sample psp;

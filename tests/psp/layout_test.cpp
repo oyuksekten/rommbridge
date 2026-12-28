@@ -266,6 +266,34 @@ TEST(long_names_are_shortened) {
     for (int width = 0; width < 60; ++width) CHECK(fonts().width(Style::Bold, layout::fit(fonts(), Style::Bold, width, name)) <= width);
 }
 
+// Right behind the name, however long that is, and only on a favourite.
+TEST(the_mark_of_a_favourite) {
+    const auto beside = [](const View& view, const std::string& name) {
+        const std::vector<Piece> pieces = laid_out(view);
+        const Piece* const text = text_of(pieces, name);
+        CHECK(text);
+        const auto star = std::ranges::find_if(pieces, [&](const Piece& piece) {
+            return piece.kind == PieceKind::Mark && piece.symbol == Symbol::Star && piece.box.x == text->box.right() + 5 && piece.box.y > text->box.y &&
+                   piece.box.bottom() < text->box.bottom();
+        });
+        return star != pieces.end();
+    };
+    for (const char* page : {"favourite-library-list", "favourites-list", "favourite-game-long", "favourite-game"}) {
+        View view = shot(page).view;
+        const bool game = view.kind == Kind::Game;
+        for (Cell& cell : view.cells) cell.favourite = !game && &cell == &view.cells[1];
+        for (const std::string& name : {std::string("Short"), repeated("Long ", 300)}) {
+            (game ? view.title : view.cells[1].name) = name;
+            const std::string start = name.substr(0, 5);
+            if (game) CHECK(!beside(view, start));
+            if (game) view.cells[0].favourite = true;
+            CHECK(beside(view, start));
+            check_page(page, view, {});
+            if (game) view.cells[0].favourite = false;
+        }
+    }
+}
+
 TEST(texts_are_wrapped_between_words) {
     const Strings lines = layout::wrap(fonts(), Style::Small, 100, 3, "One two three four five six seven eight nine ten eleven twelve");
     CHECK(lines.size() == 3 && lines[2].ends_with("\u2026"));
@@ -282,7 +310,7 @@ TEST(hints_of_the_pages) {
     CHECK((hints("continue") == Strings{"Play", "Search all", "Menu", "Downloads"}) && hints("continue-looking") == Strings{"Back"});
     CHECK((hints("library-nothing-selected") == Strings{"Open", "Select", "Search", "Letter", "Back", "List"}));
     CHECK((hints("library-cover") == Strings{"Open", "Select", "Download", "Search"}));
-    CHECK((hints("game-psp") == Strings{"Download", "Back", "Downloads"}) && (hints("pairing") == Strings{"Another server"}));
+    CHECK((hints("game-psp") == Strings{"Download", "Back", "Favourite", "Downloads"}) && (hints("pairing") == Strings{"Another server"}));
     CHECK((hints("room") == Strings{"Choose", "Continue", "Page", "Back"}));
     CHECK((hints("room-empty") == Strings{"Choose", "Download only what fits", "Page"}));
     CHECK((hints("settings") == Strings{"Change", "Menu", "Home", "Downloads"}));
@@ -291,8 +319,8 @@ TEST(hints_of_the_pages) {
     CHECK((hints("downloads-battery-low") == Strings{"Options", "Pause", "Screen off"}));
     CHECK((hints("downloads-finished") == Strings{"Game page", "Options", "Clear finished", "Menu"}));
     CHECK((hints("downloads-waiting") == Strings{"Options", "Pause", "To the top", "Screen off"}));
-    CHECK((hints("queue-game-downloading") == Strings{"Open Downloads", "Back", "Downloads"}));
-    CHECK((hints("queue-game-ready") == Strings{"Download again", "Back", "Downloads"}));
+    CHECK((hints("queue-game-downloading") == Strings{"Open Downloads", "Back", "Favourite"}));
+    CHECK((hints("queue-game-ready") == Strings{"Download again", "Back", "Favourite"}));
     CHECK(hints("downloads-none").back() == "Screen off");
 }
 

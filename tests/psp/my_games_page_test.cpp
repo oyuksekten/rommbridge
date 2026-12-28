@@ -15,7 +15,7 @@ struct Shown {
     std::optional<MyView> used;
     MyFilterPage page;
     explicit Shown(MyView now = {}, std::vector<std::string> consoles = {"Game Boy", "PlayStation"})
-        : page(std::move(now), std::move(consoles), [this](MyFilterPage::Values all) { open = std::move(all); }, [this](MyView chosen) { used = std::move(chosen); }) {}
+        : page("My games", std::move(now), std::move(consoles), [this](MyFilterPage::Values all) { open = std::move(all); }, [this](MyView chosen) { used = std::move(chosen); }) {}
     void press(const std::string& text) {
         page.move(-9);
         while (page.page().rows.at(page.page().cursor).text != text) page.move(1);

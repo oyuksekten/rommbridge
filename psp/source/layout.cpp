@@ -101,6 +101,12 @@ private:
         write(x, y, height, style, color, widest, line);
         return x;
     }
+    // Of a game. The mark of a favourite is right behind it.
+    void write_name(Rect box, Style style, Pixel color, std::string_view what, bool favourite) {
+        constexpr int gap = 5, side = 16;
+        const int end = write(box.x, box.y, box.h, style, color, box.w - (favourite ? gap + side : 0), what);
+        if (favourite) mark({end + gap, box.y + (box.h - side) / 2, side, side}, Symbol::Star, accent);
+    }
     void write_centred(Rect box, Style style, Pixel color, std::string_view what) {
         const std::string line = fit(style, box.w, what);
         write(box.x + (box.w - width(style, line)) / 2, box.y, box.h, style, color, box.w, line);
@@ -154,7 +160,8 @@ private:
             out_.push_back({.kind = Piece::Kind::Logo, .box = {x, 5, 20, 20}});
             x += 26;
         }
-        write(x, 0, headerHeight, Style::Title, text, right - 16 - x, view.title);
+        const bool favourite = view.kind == Kind::Game && !view.cells.empty() && view.cells.front().favourite;
+        write_name({x, 0, right - 16 - x, headerHeight}, Style::Title, text, view.title, favourite);
     }
     // While parts of a long list still come. The rows stay where they are.
     static bool loads_in_header(const View& view) {
@@ -443,7 +450,7 @@ private:
         } else if (asList || downloadable) {
             add(cell.state, cell.inDownloads ? info : cell.onThisPs3 && cell.state != rb::notInRommText ? accent : quiet, 120);
         }
-        write(x, at.y, at.h, Style::Bold, downloadable || cell.onThisPs3 || !cell.loaded ? text : quiet, right - x, cell.name);
+        write_name({x, at.y, right - x, at.h}, Style::Bold, downloadable || cell.onThisPs3 || !cell.loaded ? text : quiet, cell.name, cell.favourite);
     }
 
     // ---- Lists
@@ -526,6 +533,7 @@ private:
             case RowIcon::Download: return Symbol::Download;
             case RowIcon::Delete: return Symbol::Delete;
             case RowIcon::List: return Symbol::List;
+            case RowIcon::Star: return Symbol::Star;
         }
         return Symbol::Play;
     }

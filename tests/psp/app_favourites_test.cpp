@@ -1,0 +1,342 @@
+// The player's favourites: the button on a game's page, the mark, the tile on Home and its list. All names are made up.
+#include "../../core/source/disc_ids.hpp"
+#include "../../core/source/favourites.hpp"
+#include "../../core/source/played.hpp"
+#include "app_tools_psp.hpp"
+
+using Strings = std::vector<std::string>;
+
+namespace {
+
+const std::string favouritesFile = data + "/favourites.dat";
+
+struct Fav : Psp {
+    Fav() {
+        startsGames = true;
+        extraMemoryOff = [] { return false; };
+        packCover = [](const std::string& file, bool&) { return file; };
+        add("Kid", 1000, "snes", ".sfc");
+    }
+    // It was put there by hand, and is as large as RomM's.
+    void put_game(const std::string& name) {
+        for (Game& game : site.games)
+            if (game.name == name) game.files[0].size = 40'000;
+        put("ms0:/ISO/" + name + ".iso", an_iso("", 40'000));
+    }
+    Fav& begin() {
+        start();
+        return *this;
+    }
+    void end() {
+        app->stop();
+        while (app->work(Worker::Jobs)) {}
+    }
+    void off(bool isOff = true) {
+        site.nets.clear();
+        if (isOff) site.nets[origin] = rb::Net::Offline;
+    }
+    Fav& again(bool online = true) {
+        end();
+        off(!online);
+        ++clock;
+        start();
+        return *this;
+    }
+    Fav& home() {
+        for (int i = 0; i < 6 && view().kind != Kind::Home; ++i) press(Key::Back);
+        return *this;
+    }
+    Fav& open(const std::string& tile = "Favourites") {
+        home();
+        open_platform(tile);
+        CHECK(view().title == tile && view().kind == Kind::Library);
+        return *this;
+    }
+    Strings names() const {
+        Strings all;
+        for (const Cell& cell : view().cells) all.push_back(cell.name);
+        return all;
+    }
+    Cell cell_of(const std::string& name) const {
+        for (const Cell& cell : view().cells)
+            if (cell.name == name) return cell;
+        CHECK(!"no such game");
+        return {};
+    }
+    Fav& to_page(const std::string& name) {
+        to_game(name).press(Key::Ok);
+        CHECK(view().kind == Kind::Game && view().title == name);
+        return *this;
+    }
+    // What the tile says, empty without one.
+    std::string tile() {
+        home();
+        for (const Tile& tile : view().tiles)
+            if (tile.name == "Favourites") return tile.detail;
+        return "";
+    }
+    // On a game's page.
+    bool marked() const { return view().cells.at(0).favourite; }
+    Fav& change() {
+        const bool before = marked();
+        press(Key::Select);
+        CHECK(marked() != before);
+        return *this;
+    }
+    Fav& mark(const std::string& console, const std::string& name) {
+        home();
+        open_platform(console);
+        to_page(name).change();
+        return *this;
+    }
+};
+bool holds_text(const View& view, const std::string& text) { return std::ranges::contains(view.rows, text, &Row::text); }
+
+}  // namespace
+
+TEST(square_on_a_games_page) {
+    Fav psp;
+    psp.begin();
+    CHECK(psp.tile().empty());
+    psp.open("PSP").to_page("Beta");
+    CHECK(!psp.marked() && label(psp.view(), Key::Select) == "Favourite");
+    psp.press(Key::Select);
+    CHECK(psp.marked() && label(psp.view(), Key::Select) == "Remove favourite" && psp.view().message.empty());
+    CHECK(psp.holds(favouritesFile) && !has(psp.files.files.at(favouritesFile).data, "romm.example"));
+    psp.press(Key::Back);
+    CHECK(psp.cell_of("Beta").favourite && !psp.cell_of("Alpha").favourite);
+    CHECK(psp.tile() == "1 game");
+    psp.open();
+    CHECK(psp.names() == Strings({"Beta"}) && psp.view().detail == "1 game" && psp.view().cells[0].favourite && psp.view().cells[0].console == "PSP");
+
+    // It goes again, and the tile with the last one.
+    psp.to_page("Beta").press(Key::Select);
+    CHECK(!psp.marked());
+    psp.press(Key::Back);
+    CHECK(psp.view().cells.empty() && has(psp.view().message, "There are no favourites yet") && !psp.view().waiting);
+    CHECK(psp.tile().empty() && psp.again().tile().empty());
+}
+
+TEST(the_tile_is_behind_my_games) {
+    Fav psp;
+    psp.begin();
+    psp.mark("PSP", "Beta").home();
+    CHECK(psp.view().tiles.at(0).name == "My games" && psp.view().tiles.at(1).name == "Favourites" && psp.view().tiles.at(1).symbol == rb::RowIcon::Star);
+    CHECK(psp.view().tiles.at(2).name == "PSP" && psp.view().total == 5);
+}
+
+// Neither the server nor the game on the stick is needed to see them, and its page offers the download when RomM is there.
+TEST(a_favourite_that_is_not_here) {
+    Fav psp;
+    psp.begin();
+    psp.mark("PSP", "Beta").mark("Super Nintendo", "Kid");
+    psp.again(false);
+    CHECK(psp.tile() == "2 games");
+    psp.open();
+    CHECK(psp.names() == Strings({"Beta", "Kid"}) && !psp.view().cells[0].onThisPs3 && psp.view().cells[1].console == "Super Nintendo");
+    psp.to_page("Kid");
+    CHECK(psp.marked() && !holds_text(psp.view(), "Play"));
+
+    psp.again();
+    psp.open().to_page("Beta");
+    CHECK(holds_text(psp.view(), "Download"));
+    psp.go_to("Download").press(Key::Ok).download();
+    CHECK(psp.holds("ms0:/ISO/Beta.iso"));
+    psp.open();
+    CHECK(psp.cell_of("Beta").onThisPs3 && psp.cell_of("Beta").favourite && !psp.cell_of("Kid").onThisPs3);
+    CHECK(holds_text(psp.to_page("Beta").view(), "Play"));
+    CHECK(psp.open("My games").names() == Strings({"Beta"}) && psp.cell_of("Beta").favourite);
+}
+
+TEST(another_name_in_romm_stays_a_favourite) {
+    Fav psp;
+    psp.begin();
+    psp.mark("PSP", "Beta");
+    for (Game& game : psp.site.games)
+        if (game.name == "Beta") game.name = "Beta II";
+    psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":9},{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":2}])";
+    psp.again();
+    psp.open_platform("PSP");
+    CHECK(psp.cell_of("Beta II").favourite);
+    psp.press(Key::Back);
+    CHECK(psp.open().names() == Strings({"Beta II"}));
+    CHECK(psp.again(false).open().names() == Strings({"Beta II"}));
+}
+
+TEST(two_servers_with_the_same_ids) {
+    Fav psp;
+    psp.begin();
+    psp.mark("PSP", "Beta").mark("Super Nintendo", "Kid").end();
+    int kid = 0;
+    for (const Game& game : psp.site.games)
+        if (game.name == "Kid") kid = game.id;
+
+    const auto games = psp.site.games;
+    rb::save_account(psp.files, {"https://other.example.com:443", "rmm_other", "device-9", std::string(32, 'a'), 40});
+    psp.site.games = {{kid, "Other game", "snes", {{111, "Other.sfc", 1000}}, true, "Other.sfc"}};
+    psp.start();
+    CHECK(psp.tile().empty());
+    psp.open_platform("Super Nintendo");
+    CHECK(!psp.cell_of("Other game").favourite);
+    psp.mark("Super Nintendo", "Other game");
+    CHECK(psp.open().names() == Strings({"Other game"}));
+    psp.end();
+
+    rb::save_account(psp.files, {origin, oldToken, "device-7", std::string(32, 'a'), 40});
+    psp.site.games = games;
+    psp.start();
+    CHECK(psp.open().names() == Strings({"Beta", "Kid"}));
+}
+
+TEST(own_games_can_be_favourites) {
+    Fav psp;
+    psp.put("ms0:/ISO/Mine.iso", a_named_disc("My disc"));
+    psp.put("ms0:/PSP/GAME/Tool/EBOOT.PBP", an_eboot("MG", "", "A tool"));
+    psp.begin();
+    psp.mark("My games", "My disc");
+    CHECK(label(psp.view(), Key::Select) == "Remove favourite");
+    CHECK(psp.open("My games").cell_of("My disc").favourite && !psp.cell_of("A tool").favourite);
+    CHECK(psp.again(false).tile() == "1 game" && psp.open().names() == Strings({"My disc"}));
+    psp.to_page("My disc");
+    CHECK(psp.marked() && psp.row_at_cursor() == "Play");
+
+    // Without its file there is nothing to show, and it is one again when the file is back.
+    const auto file = psp.files.files.extract("ms0:/ISO/Mine.iso").mapped();
+    CHECK(psp.again().tile().empty());
+    psp.files.files["ms0:/ISO/Mine.iso"] = file;
+    CHECK(psp.again().tile() == "1 game");
+
+    // RomM gets it later.
+    psp.add("Mine", 1000);
+    psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":10},{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":2}])";
+    psp.again();
+    psp.open_platform("PSP").press(Key::Back);
+    CHECK(psp.open().names() == Strings({"Mine"}));
+    rb::Favourites kept;
+    kept.take(*rb::read_favourites(psp.files));
+    CHECK(kept.own().empty() && kept.ids(rb::server_mark(origin)).size() == 1);
+}
+
+TEST(a_damaged_file_breaks_nothing) {
+    Fav psp;
+    psp.begin();
+    psp.mark("PSP", "Beta").end();
+    psp.files.files.at(favouritesFile).data[9] ^= 1;
+    psp.start();
+    CHECK(psp.tile().empty() && psp.view().tiles.size() == 4 && psp.view().message.empty());
+    psp.mark("PSP", "Alpha");
+    CHECK(psp.again().open().names() == Strings({"Alpha"}));
+}
+
+// Nobody knows what is in it, so nothing can be changed and it isn't written over.
+TEST(a_file_that_cannot_be_read_stays) {
+    Fav psp;
+    psp.begin();
+    psp.mark("PSP", "Beta").end();
+    const std::string before = psp.files.files.at(favouritesFile).data;
+    psp.files.before = [&](std::string_view, const std::string& path) {
+        if (path == favouritesFile) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.start();
+    CHECK(psp.tile().empty());
+    psp.open("PSP").to_page("Alpha");
+    CHECK(label(psp.view(), Key::Select).empty());
+    psp.press(Key::Select);
+    CHECK(!psp.marked() && psp.files.files.at(favouritesFile).data == before);
+    psp.files.before = nullptr;
+    psp.files.failAt = 0;
+    CHECK(psp.again().open().names() == Strings({"Beta"}));
+}
+
+TEST(a_failed_write_is_tried_again) {
+    Fav psp;
+    psp.begin();
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "write_atomic" && path == favouritesFile) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.mark("PSP", "Beta");
+    CHECK(!psp.holds(favouritesFile) && psp.tile() == "1 game");
+    psp.files.before = nullptr;
+    psp.files.failAt = 0;
+    CHECK(psp.again().open().names() == Strings({"Beta"}));
+}
+
+TEST(no_room_for_more) {
+    Fav psp;
+    rb::Favourites full;
+    full.take("");
+    for (int i = 0; i < static_cast<int>(rb::Favourites::most); ++i)
+        full.add(rb::game_key(rb::server_mark(origin), 5000 + i), {.id = 5000 + i, .name = "Game " + std::to_string(i), .platformSlug = "psp", .cover = "", .files = {}});
+    CHECK(rb::write_favourites(psp.files, *full.to_write()));
+    psp.begin();
+    CHECK(psp.tile() == "500 games");
+    psp.open("PSP").to_page("Beta").press(Key::Select);
+    CHECK(!psp.marked() && psp.view().message == "There is no room for more favourites. Take one away first.");
+    CHECK(psp.tile() == "500 games");
+    psp.open();
+    const std::string first = psp.view().cells.at(0).name;
+    psp.press(Key::Ok);
+    psp.change();
+    psp.press(Key::Back);
+    CHECK(psp.view().cells.at(0).name != first);
+    psp.mark("PSP", "Beta");
+    CHECK(psp.view().message.empty() && psp.tile() == "500 games");
+}
+
+TEST(from_downloads) {
+    Fav psp;
+    psp.begin();
+    psp.download_one("Beta").download();
+    psp.again(false);
+    while (psp.view().title != "Downloads" || psp.view().rows.empty()) psp.press(Key::PreviousTab);
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "Beta");
+    psp.change();
+    CHECK(psp.open().names() == Strings({"Beta"}) && holds_text(psp.to_page("Beta").view(), "Play"));
+    rb::Favourites kept;
+    kept.take(*rb::read_favourites(psp.files));
+    const std::string server = rb::server_mark(origin);
+    CHECK(kept.ids(server).size() == 1 && !kept.rom(server, kept.ids(server)[0])->files.empty());
+}
+
+// The PSP slept meanwhile, and the other stick has this app too. What belongs to it isn't touched.
+TEST(another_memory_stick) {
+    Fav psp;
+    psp.begin();
+    psp.mark("PSP", "Beta");
+    const auto first = psp.files.files;
+    psp.put(data + "/install-id.txt", std::string(32, 'b'));
+    psp.put(favouritesFile, "its own");
+    psp.app->hold("sleep");
+    psp.app->hold("");
+    psp.settle();
+    psp.mark("PSP", "Alpha");
+    psp.pass(25);
+    psp.end();
+    CHECK(psp.files.files.at(favouritesFile).data == "its own");
+    psp.files.files = first;
+    psp.start();
+    CHECK(psp.open().names() == Strings({"Beta"}));
+}
+
+TEST(sort_search_and_filter_of_the_list) {
+    Fav psp;
+    psp.put("ms0:/ISO/Mine.iso", a_named_disc("My disc"));
+    psp.begin();
+    psp.mark("PSP", "Beta").mark("PSP", "Alpha").mark("Super Nintendo", "Kid").mark("My games", "My disc");
+    psp.open();
+    CHECK(psp.names() == Strings({"Alpha", "Beta", "Kid", "My disc"}));
+    psp.press(Key::Search).type("BET");
+    CHECK(psp.names() == Strings({"Beta"}));
+    psp.home().open();
+    psp.press(Key::Sort);
+    CHECK(psp.view().detail == "Favourites" && !holds_text(psp.view(), "Favourites"));
+    psp.go_to("Console").press(Key::Ok);
+    CHECK(psp.row_texts() == Strings({"Any", "PlayStation Portable", "Super Nintendo"}));
+    psp.go_to("Super Nintendo").press(Key::Ok).press(Key::Back);
+    CHECK(psp.names() == Strings({"Kid"}) && psp.view().detail == "Super Nintendo: 1 game");
+    // My games has its own.
+    CHECK(psp.open("My games").names() == Strings({"My disc"}) && psp.view().detail == "1 game");
+}
+
+TEST_MAIN

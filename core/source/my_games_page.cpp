@@ -14,11 +14,11 @@ constexpr const char any[] = "Any";
 
 }  // namespace
 
-MyFilterPage::MyFilterPage(MyView now, std::vector<std::string> consoles, std::function<void(Values)> open, std::function<void(MyView)> use)
+MyFilterPage::MyFilterPage(std::string list, MyView now, std::vector<std::string> consoles, std::function<void(Values)> open, std::function<void(MyView)> use)
     : before_(now), now_(std::move(now)), consoles_(std::move(consoles)), open_(std::move(open)), use_(std::move(use)) {
     page_.title = "Sort and filter";
-    page_.detail = "My games";
-    list();
+    page_.detail = std::move(list);
+    this->list();
 }
 
 // One row for each What, in its order.

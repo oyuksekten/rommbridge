@@ -44,10 +44,26 @@ float away(Point at, const std::array<Point, count>& points) {
     return least;
 }
 
+// How far it is inside a star with five points around 0, whose first one is up. All ten parts of its edge are alike, so the place is
+// turned over until it is beside the first one: that is much quicker than to look at each part.
+float star(Point at) {
+    constexpr float outer = 7.6f, inner = 3.5f, sine = 0.587785f, cosine = 0.809017f;  // of a tenth of the circle
+    at.x = std::fabs(at.x);
+    for (int i = 0; i < 2; ++i) {
+        const float beyond = at.x * cosine - at.y * sine;
+        if (beyond > 0) at = {at.x - 2 * beyond * cosine, at.y + 2 * beyond * sine};
+        at.x = std::fabs(at.x);
+    }
+    // The line from the point at the top to the next corner between two points.
+    constexpr float x = inner * sine, y = inner * cosine - outer;
+    return (x * (outer - at.y) + y * at.x) / std::hypot(x, y);
+}
+
 // at: from the top left of a symbol of 10 x 10, 14 x 14 for the tick, and 16 x 16 from Play on.
 float coverage(Symbol symbol, Point at) {
     constexpr float half = 0.75f, thick = 0.85f, thin = 0.6f;  // of a line's width
     switch (symbol) {
+        case Symbol::Star: return star({at.x - 8, 8.6f - at.y}) + 0.5f;
         case Symbol::Cross: return half + 0.5f - std::min(away(at, {2, 2}, {8, 8}), away(at, {8, 2}, {2, 8}));
         case Symbol::Circle: return half + 0.5f - std::fabs(std::hypot(at.x - 5, at.y - 5) - 3.4f);
         case Symbol::Square: return half + 0.5f - away(at, std::array<Point, 5>{{{1.8f, 1.8f}, {8.2f, 1.8f}, {8.2f, 8.2f}, {1.8f, 8.2f}, {1.8f, 1.8f}}});
