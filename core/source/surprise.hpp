@@ -20,6 +20,9 @@ public:
     static void add_row(RomOrder&);
     // One of these, but not the one of the last time when there is another. 0 without any. ids: each once, also with the row's.
     int pick(const std::vector<int>& ids);
+    // Its page is open now, or the last one has this id now.
+    void opened(int id) { last_ = id; }
+    int last() const { return last_; }
 
 private:
     uint32_t state_;

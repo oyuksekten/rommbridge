@@ -27,6 +27,7 @@ TEST(each_game_has_its_turn_and_none_twice_in_a_row) {
     for (int i = 0; i < 4000; ++i) {
         const int id = surprise.pick(ids);
         CHECK(id != last && id != rb::surpriseId && std::ranges::contains(ids, id));
+        surprise.opened(id);
         ++counts[last = id];
     }
     for (const int id : {7, -4, 9, 12}) CHECK(counts[id] > 850 && counts[id] < 1150);
@@ -36,6 +37,7 @@ TEST(also_when_the_list_is_another_one) {
     Surprise surprise({5});
     for (int i = 0; i < 50; ++i) {
         const int id = surprise.pick({rb::surpriseId, 1, 2, 3});
+        surprise.opened(id);
         const Ids other = {rb::surpriseId, id, 8};
         CHECK(surprise.pick(other) == 8);
     }

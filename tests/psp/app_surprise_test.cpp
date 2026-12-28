@@ -1,4 +1,5 @@
 // "Surprise me", the first row of My games. All names are made up.
+#include "../short_memory.hpp"
 #include "app_tools_psp.hpp"
 
 using Strings = std::vector<std::string>;
@@ -79,6 +80,69 @@ TEST(only_from_what_the_list_shows) {
     CHECK(psp.names() == Strings({"Beta"}) && psp.view().detail == "1 game");
     psp.press(Key::Search).type("m");
     CHECK(psp.names() == Strings({"Gamma"}));
+}
+
+TEST(it_opens_only_what_the_list_shows) {
+    Lucky psp({"Alpha", "Beta", "Gamma", "Betamax"});
+    psp.press(Key::Search).type("Bet");
+    CHECK(psp.names() == Strings({surpriseRow, "Beta", "Betamax"}));
+    psp.press(Key::Up);
+    std::string last = psp.surprise();
+    for (int i = 0; i < 12; ++i) {
+        const std::string name = psp.surprise();
+        CHECK(name == (last == "Beta" ? "Betamax" : "Beta"));
+        last = name;
+    }
+}
+// Only a game whose page was open counts as the last one.
+TEST(no_memory_for_the_page) {
+    Lucky psp({"Alpha", "Beta"});
+    psp.press(Key::Up);
+    std::string last = psp.surprise();
+    int failed = 0;
+    for (int good = 0; good < 2000; ++good) {
+        try {
+            const ShortMemory memory(good);
+            psp.app->key(Key::Ok);
+        } catch (const std::bad_alloc&) {  // the shell goes on without the key
+        }
+        if (psp.view().kind == Kind::Game) {
+            CHECK(psp.view().title != last);
+            last = psp.view().title;
+            psp.settle();
+            psp.press(Key::Back);
+        } else {
+            ++failed;
+        }
+        const std::string name = psp.surprise();
+        CHECK(name != last);
+        last = name;
+        if (!ShortMemory::failed()) break;
+    }
+    CHECK(failed > 3);
+}
+// Its console's list tells later that a game on the stick is one of RomM's.
+TEST(a_game_that_becomes_romms_is_still_the_last_one) {
+    for (int before = 1; before <= 8; ++before) {
+        Lucky psp({});
+        psp.put("ms0:/ROMs/snes/Kid.sfc", std::string(500, 'k'));
+        psp.put("ms0:/ROMs/snes/Other.sfc", std::string(500, 'o'));
+        psp.add("The Kid", 500, "snes", ".sfc");
+        psp.site.games.back().files[0].name = "Kid.sfc";
+        psp.app->hold("sleep");
+        psp.app->hold("");
+        psp.pass(30);
+        psp.open_mine();
+        CHECK(psp.names() == Strings({surpriseRow, "Kid", "Other"}));
+        psp.press(Key::Up);
+        int picked = 0;
+        while (psp.surprise() != "Kid" || ++picked < before) {}
+        psp.press(Key::Back).open_platform("Super Nintendo").press(Key::Back);
+        psp.open_mine();
+        CHECK(psp.names() == Strings({surpriseRow, "Other", "The Kid"}));
+        psp.press(Key::Up);
+        CHECK(psp.at_cursor() == surpriseRow && psp.surprise() == "Other");
+    }
 }
 
 TEST(not_with_fewer_than_two_games) {

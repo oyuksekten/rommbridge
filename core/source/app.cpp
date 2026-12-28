@@ -4422,8 +4422,17 @@ private:
         } else if (key == Key::Ok) {
 #ifdef RB_PSP
             if (game.rom.id == surpriseId) {
-                if (std::optional<Game> found = my_game(surprise_.pick(games_.ids()))) open_game(std::move(*found));
-                return;
+                const int id = surprise_.pick(games_.ids());
+                std::optional<Game> found = my_game(id);
+                if (!found) return;
+                try {
+                    open_game(std::move(*found));
+                } catch (...) {
+                    // Too little memory for its rows, which come later, or for the page.
+                    if (screen_ == Screen::Game) surprise_.opened(id);
+                    throw;
+                }
+                return surprise_.opened(id);
             }
 #endif
             open_game(game);
@@ -7235,6 +7244,8 @@ private:
         my_.unsettled = favouritesStale_ = true;  // when this throws, it is done again
         my_.settled = seconds_();
         ownGames_.settle(myGames_);
+        // It is the same game, also for the next "Surprise me".
+        if (const int rom = surprise_.last() < 0 ? ownGames_.rom_of(surprise_.last()) : 0; rom > 0 && myGames_.has(rom)) surprise_.opened(rom);
         std::set<std::string_view> own;
         for (const Played& one : played_.games())
             if (is_own_key(one.game)) own.insert(path_of_key(one.game));

@@ -28,7 +28,7 @@ int Surprise::pick(const std::vector<int>& ids) {
     state_ ^= state_ << 5;
     uint32_t left = state_ % count;
     for (const int id : ids)
-        if (counts(id) && left-- == 0) return last_ = id;
+        if (counts(id) && left-- == 0) return id;
     return 0;
 }
 

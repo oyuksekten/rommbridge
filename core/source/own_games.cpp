@@ -181,6 +181,10 @@ void OwnGames::claim(const std::vector<std::pair<int, int>>& ownAndRom) {
         changed_ = true;
     }
 }
+int OwnGames::rom_of(int id) const {
+    const auto found = std::ranges::find(games_, id, &One::id);
+    return found == games_.end() ? 0 : found->rom;
+}
 bool OwnGames::drop_rom(int rom) {
     const size_t gone = std::erase_if(games_, [&](const One& one) {
         if (one.rom != rom) return false;
