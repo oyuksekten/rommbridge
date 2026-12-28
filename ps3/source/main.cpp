@@ -451,7 +451,8 @@ std::string small_file(const std::string& path) {
 class Program {
 public:
     explicit Program(Log& log) : log_(log) {}
-    void run() {
+    // What to start in place of the app, if anything.
+    std::optional<rb::Ps3Start> run() {
         log_.step("start, next are SDL and the memory for the screen:");
         ps3::Keyboard::set_log([](const char* line) { theLog->add(line); });
         const bool screen = screen_.start([this] { logo_.start(); });
@@ -484,6 +485,7 @@ public:
         // trace: the next run can come right after this one, and the console may still be busy with what this one leaves.
         log_.event("quit, all is closed, after ms:", now() - exitAskedAt);
         log_.write();
+        return std::move(start_);
     }
 
 private:
@@ -512,7 +514,8 @@ private:
             .wait = [](int seconds) { sleep(static_cast<unsigned>(seconds)); },
             .random = random,
             .log = [this](const char* what, long long value) { log_.add(what, value); },
-            .smallCover = [this](std::string_view file) { return decoder_.small_cover(file); }});
+            .smallCover = [this](std::string_view file) { return decoder_.small_cover(file); },
+            .startsGames = true});
         log_.step("start, next are the threads:");
         if (!decoder_.ready() || !start_threads())
             problem_ = std::string("The PS3 has no room left to run ") + appName + ". Close " + appName + " and start it again.";
@@ -576,6 +579,12 @@ private:
             watch_network(time);
             for (const rb::Key key : keys) app_->key(key, buttons_.repeated(key));
             app_->tick();
+            if (std::optional<rb::Ps3Start> start = app_->take_start(); start && !exitAsked) {
+                start_ = std::move(start);
+                exitAskedAt = time;
+                exitAsked = true;
+                log_.event("quit, to start a game, 1 with webMAN:", start_->program.empty());
+            }
             view = app_->view();
             if (use_keyboard(view, time)) view = app_->view();
         } else {
@@ -715,6 +724,7 @@ private:
     std::atomic<bool> stopping_{false};
     std::unique_ptr<rb::App> app_;
     std::string problem_;
+    std::optional<rb::Ps3Start> start_;
     CoverDecoder decoder_{[this](const Cover& cover) { return cover.icon ? app_->icon(cover.name) : app_->cover(cover.name); }};
     const bool circleIsOk_ = circle_is_ok();
     Shell shell_{decoder_, circleIsOk_};
@@ -745,7 +755,14 @@ int main() {
     log.step("start, next are the pads:");
     ioPadInit(7);
     log.step("start, next are the program's parts:");
-    Program(log).run();
+    const std::optional<rb::Ps3Start> start = Program(log).run();
+    if (start && !start->program.empty()) {
+        // As RetroArch starts one of its cores. The program itself becomes argv[0]. Comes back only when it can't be started.
+        const char* arguments[] = {start->argument.c_str(), nullptr};
+        sysProcessExitSpawn2(start->program.c_str(), arguments, nullptr, nullptr, 0, 1000, SYS_PROCESS_SPAWN_STACK_SIZE_1M);
+        log.event("FAIL the emulator didn't start:", 0);
+        log.write();
+    }
     return 0;
 }
 #endif

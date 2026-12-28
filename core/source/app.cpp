@@ -23,6 +23,7 @@
 #include "options_page.hpp"
 #include "play.hpp"
 #include "play_page.hpp"
+#include "play_ps3.hpp"
 #include "play_with.hpp"
 #include "own_page.hpp"
 #include "pace.hpp"
@@ -366,8 +367,9 @@ public:
           networkName_(std::move(outside.networkName)), chooseNetwork_(std::move(outside.chooseNetwork)),
           smallCover_(std::move(outside.smallCover)), coverCounts_(outside.covers), packCover_(std::move(outside.packCover)),
           unpackCover_(std::move(outside.unpackCover)),
+          startsGames_(canStartGames && outside.startsGames),
 #ifdef RB_PSP
-          startsGames_(canStartGames && outside.startsGames), extraMemoryOff_(std::move(outside.extraMemoryOff)),
+          extraMemoryOff_(std::move(outside.extraMemoryOff)),
 #endif
           lastSecond_(seconds_()) {
         page(Screen::Address).title = "Your RomM server";
@@ -595,11 +597,13 @@ public:
     void rejoin_with(std::function<void()> rejoin) { queue_.on_rejoin(std::move(rejoin)); }
 #ifdef RB_PSP
     std::optional<GameStart> take_start() {
+#else
+    std::optional<Ps3Start> take_start() {
+#endif
         if (!ready()) return {};
         const std::lock_guard<Lock> guard(lock_);
         return std::exchange(start_, std::nullopt);
     }
-#endif
 
 private:
     bool ready() const { return lock_.ready() && accountLock_.ready() && queue_.ready() && covers_ready(); }
@@ -3723,6 +3727,96 @@ private:
         return true;
     }
 
+    // ---- Play, see play_ps3.hpp. The app only says what it wants to start: the shell ends the app and does it.
+
+    // Only a game that is wholly here.
+    bool can_play(const GamePage& shown, const Item* queued) const {
+        return startsGames_ && !queued && shown.game.onThisPs3 && can_start(shown.game.rom.platformSlug);
+    }
+    // Does `job` on the Jobs thread, and then `done` with what it gave, on the same page. Not when the player has gone on.
+    template <typename Job, typename Done>
+    void look_for_play(std::string message, Job job, Done done) {
+        wait_for(Screen::Game, std::move(message), [this, job = std::move(job), done = std::move(done)](int visit) {
+            const auto found = job();
+            const std::lock_guard<Lock> guard(lock_);
+            if (visit != visit_) return;
+            go_to(Screen::Game);
+            done(found);
+        });
+    }
+    void play(const GamePage& shown) {
+        const auto look = [this, rom = shown.game.rom, placed = place(shown.game.rom, folders_), other = shown.game.otherName] {
+            return find_game_files(files_, rom, placed, other);
+        };
+        look_for_play("Looking for the game", look, [this, rom = shown.game.rom](const GameFiles& found) {
+            if (found.files.empty()) {
+                page(Screen::Game).message = found.problem;
+            } else if (found.files.size() == 1) {
+                choose_program(rom, found.files[0]);
+            } else {
+                own_.push_back(std::make_unique<PlayPage>(rom.name, found.files, [this, rom](const GameFile& file) {
+                    close_own();
+                    if (open_screen() == Screen::Game) choose_program(rom, file);
+                }));
+            }
+        });
+    }
+    // The one of the setting, or the only one. Else the player says which.
+    void choose_program(const Rom& rom, const GameFile& file) {
+        if (!needs_program(rom.platformSlug)) return prepare_start(rom, file, {});
+        const auto look = [this, rom, file] {
+            load_play_choices();
+            learn_emulators();
+            std::string set;
+            std::vector<Emulator> all;
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                set = playChoices_.of(rom.platformSlug);
+                all = emulators_.all;
+            }
+            return find_programs(files_, all, rom, file, set);
+        };
+        look_for_play("Looking for your emulators", look, [this, rom, file](const Programs& found) {
+            const std::string set = playChoices_.of(rom.platformSlug);
+            const auto chosen = std::ranges::find(found.programs, set, &Program::id);
+            if (found.programs.empty()) {
+                page(Screen::Game).message = found.problem;
+            } else if (chosen != found.programs.end()) {
+                prepare_start(rom, file, *chosen);
+            } else if (set.empty() && found.programs.size() == 1) {
+                prepare_start(rom, file, found.programs[0]);
+            } else {
+                own_.push_back(std::make_unique<PlayWithPage>(rom.name, found, set, [this, rom, file](const Program& program, bool always) {
+                    close_own();
+                    if (open_screen() != Screen::Game) return;
+                    if (always) set_program(rom.platformSlug, program.id);
+                    prepare_start(rom, file, program);
+                }));
+            }
+        });
+    }
+    void prepare_start(const Rom& rom, const GameFile& file, const std::optional<Program>& program) {
+        look_for_play("Looking for the game", [this, rom, file, program] { return how_to_start(files_, rom, file, program ? &*program : nullptr); },
+                      [this](const HowToStart& how) {
+                          if (!how.problem.empty()) page(Screen::Game).message = how.problem;
+                          else ask_before_start(how);
+                      });
+    }
+    void ask_before_start(const HowToStart& how) {
+        std::string text = how.hint;
+        if (to_go(items_) > 0) text += std::string(text.empty() ? "" : " ") + stopsDownloads;
+        if (text.empty()) return end_for(how);
+        ask("Play " + how.start.game + "?", std::move(text), {{"Back", nullptr}, {"Play", [this, how] { end_for(how); }}});
+    }
+    void end_for(const HowToStart& how) {
+        if (open_screen() != Screen::Game) return;
+        const auto tell = [this, how] { return how.webman.empty() ? std::string() : ask_webman(files_, *jobsHttp_, seconds_, how.webman); };
+        look_for_play("Starting " + how.start.game, tell, [this, start = how.start](const std::string& problem) {
+            page(Screen::Game).message = problem.empty() ? "Starting " + start.game : problem;
+            if (problem.empty()) start_ = start;
+        });
+    }
+
     // ---- The problem report
 
     void save_report() {
@@ -4607,6 +4701,10 @@ private:
         std::string note;
         bool howIsSaid = false;
         std::optional<JobSeconds> time;  // of the button Download
+        if (can_play(shown, queued)) {
+            rows.push_back({.text = "Play", .kind = RowKind::Button});
+            gameRows.push_back({GameRow::Play});
+        }
         if (queued) {
             rows.push_back(timed_row(*queued, whole_, speeds_, speed_, stalled_));
             rows.back().text = "In your downloads";
@@ -4741,8 +4839,8 @@ private:
         return {};
     }
     void press_button(const GamePage& shown, GameRow::Kind kind) {
-#ifdef RB_PSP
         if (kind == GameRow::Play) return play(shown);
+#ifdef RB_PSP
         if (kind == GameRow::Delete) return delete_shown(shown);
 #endif
         if (kind == GameRow::Licence) download_licence();
@@ -6947,6 +7045,7 @@ private:
             case Screen::Game:
                 if (at_row(library_)) {
                     const GameRow::Kind kind = library_.rows[at].kind;
+                    if (kind == GameRow::Play) add(Key::Ok, "Play");
                     if (kind == GameRow::Choice) add(Key::Select, "Choose");
                     if (kind == GameRow::Queued) add(Key::Ok, "Open Downloads");
                     if (kind == GameRow::Licence || kind == GameRow::Download) add(Key::Ok, "Download");
@@ -7036,6 +7135,7 @@ private:
     bool allRemovable_ = false;
     bool movedToDelete_ = false;  // the file of moved_server.hpp, once queue.tsv has the new address
     bool reporting_ = false;
+    std::optional<Ps3Start> start_;  // needs lock_ held: what take_start gives
 #endif
     ServerCheck serverCheck_;  // for the Jobs thread
     std::atomic<bool> stop_ = false;
@@ -7062,8 +7162,8 @@ private:
     const std::function<std::string(std::string_view)> smallCover_;  // see Outside
     CoverCounts* const coverCounts_;
     const std::function<std::string(const std::string&, bool&)> packCover_, unpackCover_;  // see Outside
-#ifdef RB_PSP
     const bool startsGames_;                        // the same
+#ifdef RB_PSP
     const std::function<bool()> extraMemoryOff_;    // the same
 #endif
 
@@ -7282,6 +7382,8 @@ bool App::should_sleep() const { return work_->should_sleep(); }
 void App::rejoin_with(std::function<void()> rejoin) { work_->rejoin_with(std::move(rejoin)); }
 #ifdef RB_PSP
 std::optional<GameStart> App::take_start() { return work_->take_start(); }
+#else
+std::optional<Ps3Start> App::take_start() { return work_->take_start(); }
 #endif
 
 }  // namespace rb

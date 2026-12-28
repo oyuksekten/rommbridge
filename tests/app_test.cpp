@@ -840,6 +840,49 @@ TEST(a_problem_report_without_the_server) {
     CHECK(has(ps3.view().message, "couldn't save the report"));
 }
 
+TEST(playing_a_game) {
+    const std::string retro = "/dev_hdd0/game/SSNE10001/USRDIR/cores/", ask = "/dev_hdd0/tmp/wm_request";
+    Ps3 ps3;
+    ps3.startsGames = true;
+    ps3.site.nets["http://127.0.0.1"] = rb::Net::Stopped;
+    ps3.site.games = {{11, "Alpha", "ps3", {{111, "alpha.iso", 1000}}}, {12, "Beta", "ps3", {{121, "beta.iso", 1000}}}, {13, "Gamma", "snes", {{131, "gamma.sfc", 1000}}}};
+    ps3.files.write_atomic("/dev_hdd0/PS3ISO/alpha.iso", "x");
+    ps3.start().open_platform("PlayStation 3").press(Key::Ok);
+    CHECK(ps3.view().rows.at(0).text == "Play" && label(ps3.view(), Key::Ok) == "Play" && !ps3.app->take_start());
+    ps3.press(Key::Ok);
+    CHECK(has(ps3.view().message, "Starting Alpha") && ps3.files.files.at(ask).data == "/play.ps3/dev_hdd0/PS3ISO/alpha.iso");
+    const std::optional<rb::Ps3Start> disc = ps3.app->take_start();
+    CHECK(disc && disc->program.empty() && !ps3.app->take_start());
+    // No webMAN: the app goes on.
+    ps3.site.nets["http://127.0.0.1"] = rb::Net::Offline;
+    ps3.press(Key::Ok);
+    CHECK(has(ps3.view().message, "webMAN MOD doesn't answer") && !ps3.app->take_start() && !ps3.files.files.contains(ask));
+    ps3.press({Key::Back, Key::Right, Key::Ok});
+    CHECK(ps3.view().rows.at(0).text == "Download");  // it isn't here
+
+    // Two emulators: the player says which, and that stays.
+    ps3.press({Key::Back, Key::Back});
+    rb::Rom gamma{};
+    gamma.id = 13;
+    gamma.name = "Gamma";
+    gamma.platformSlug = "snes";
+    rb::RomFile file{};
+    file.id = 131;
+    file.name = "gamma.sfc";
+    file.size = 1000;
+    gamma.files = {file};
+    const rb::Placement placed = rb::place(gamma, {});
+    const std::string game = placed.files.at(0).second.folder + "/gamma.sfc";
+    ps3.files.write_atomic(game, "x");
+    ps3.open_platform("Super Nintendo").press({Key::Ok, Key::Ok});
+    CHECK(has(ps3.view().message, "Install an emulator") && !ps3.app->take_start());
+    ps3.files.write_atomic(retro + "snes9x_libretro_psl1ght.SELF", "x");
+    ps3.files.write_atomic(retro + "snes9x2010_libretro_psl1ght.SELF", "x");
+    ps3.press(Key::Ok).go_to("RetroArch: Snes9x 2010").press(Key::Ok);
+    const std::optional<rb::Ps3Start> core = ps3.app->take_start();
+    CHECK(core && core->program == retro + "snes9x2010_libretro_psl1ght.SELF" && core->argument == game && !ps3.files.files.contains(ask));
+}
+
 TEST(emulators_and_bios_files) {
     const std::string retro = "/dev_hdd0/game/SSNE10001/USRDIR", bios = origin + "/api/firmware/7/content/BS-X.bin";
     const auto list = [](const std::string& hash) {

@@ -106,7 +106,7 @@ inline constexpr int noDataSeconds = 30;  // without a byte from the server, a r
 inline constexpr bool remindsPowerOff = true;
 inline constexpr bool hasLicences = true, hasPs3gba = true, hasEboots = false;
 inline constexpr bool canKeepZips = true;
-inline constexpr bool canStartGames = false;
+inline constexpr bool canStartGames = true;
 inline constexpr bool canDeleteGames = false;
 inline constexpr uint64_t unpackedZips = 0;
 

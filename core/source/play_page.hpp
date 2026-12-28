@@ -1,14 +1,15 @@
-// What the app asks before it starts a game in its place, on a PSP.
+// What the app asks before it starts a game in its place.
 #pragma once
-#ifdef RB_PSP
 #include "own_page.hpp"
 #include "rb/play.hpp"
 
 namespace rb {
 
 inline constexpr char stopsDownloads[] = "Downloads stop while you play. They go on when you open RomMBridge again.";
+#ifdef RB_PSP
 inline constexpr char memoryIsOff[] =
     "ARK's extra memory is off, and RetroArch can turn the PSP off without it. Set \"Use Extra Memory\" to Max in ARK's custom firmware settings.";
+#endif
 
 // Which of a game's files, such as its discs.
 class PlayPage final : public OwnPage {
@@ -34,4 +35,3 @@ private:
 };
 
 }  // namespace rb
-#endif
