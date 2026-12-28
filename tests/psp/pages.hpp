@@ -507,6 +507,62 @@ inline std::vector<Shot> all_shots() {
         mark("PSP", "Copper Bakery");
         keep(psp, "favourites-full");
     }
+
+    // ---- Surprise me
+    {
+        Sample psp;
+        psp.startsGames = true;
+        psp.extraMemoryOff = [] { return false; };
+        for (const char* name : {"Glass Canyon", "Quiet Highway", "Silver Bakery"}) psp.put(std::string("ms0:/ISO/CAT_PSP/") + name + ".iso", an_iso("", 40'000));
+        psp.open().home().open_platform("My games");
+        while (psp.view().first + psp.view().cursor > 0) psp.press(Key::Up);
+        keep(psp, "surprise-cover");
+        psp.press(Key::Down);
+        keep(psp, "surprise-below");
+        psp.press({Key::Up, Key::ChangeView});
+        keep(psp, "surprise-list");
+    }
+
+    // ---- About
+    {
+        Sample psp;
+        psp.startsGames = true;
+        psp.extraMemoryOff = [] { return false; };
+        psp.textLines = [](std::string_view text, bool fact, size_t most) {
+            static Fonts fonts;
+            static const bool good = fonts.start(file_text("shared/fonts/IBMPlexSans-Regular.ttf"), file_text("shared/fonts/IBMPlexSans-SemiBold.ttf"));
+            CHECK(good);
+            return layout::text_lines(fonts, text, fact, most);
+        };
+        const auto tell = [&](const char* name, const std::string& text, const std::string& facts) {
+            std::ranges::find(psp.site.games, name, &Game::name)->about = R"("summary":")" + text + R"(","metadatum":)" + facts;
+        };
+        const std::string text = "A quiet **puzzle game** about a small harbour town. Each morning the ferries come in, and you decide who gets which pier. "
+                                 "<br>It has [120 levels](https://example.com), a story, and a mode without a clock.\n\n## What is in it\n\n* Four seasons\n* Weather "
+                                 "that changes the tides\n* A harbour that you can build yourself\n\nGüneş Işığı &amp; Çığ Yolu are two of its towns. ";
+        tell("Crystal Harbour", text + text + text,
+             R"({"genres":["Puzzle","Simulation"],"companies":["Lantern Works","Paper Boat Studio"],"player_count":"1-4","first_release_date":1130000000000})");
+        tell("Copper Bakery", "Short.", R"({"genres":["Racing"]})");
+        tell("Dawn Riders", "ドーン 🎮: letters that the font lacks. " + std::string(120, 'W'),
+             R"x({"genres":["Role-playing (RPG)","Hack and slash/Beat 'em up","Turn-based strategy (TBS)","Real Time Strategy (RTS)","Card & Board Game"],"companies":[],"player_count":"1"})x");
+        psp.open();
+        psp.to_game("Crystal Harbour").press(Key::Ok);
+        keep(psp, "about-tile-away");
+        psp.go_to("About").press(Key::Ok);
+        keep(psp, "about-page");
+        psp.press(Key::Next);
+        keep(psp, "about-scrolled");
+        psp.press({Key::Next, Key::Next, Key::Next, Key::Next, Key::Next});
+        keep(psp, "about-end");
+        psp.press({Key::Back, Key::Back});
+        psp.to_game("Copper Bakery").press(Key::Ok).press(Key::Down).press(Key::Right);
+        keep(psp, "about-tile-here");
+        psp.press(Key::Ok);
+        keep(psp, "about-short");
+        psp.press({Key::Back, Key::Back});
+        psp.to_game("Dawn Riders").press(Key::Ok).go_to("About").press(Key::Ok);
+        keep(psp, "about-letters");
+    }
     {
         Sample psp;
         psp.open();
