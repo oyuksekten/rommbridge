@@ -508,6 +508,67 @@ inline std::vector<Shot> all_shots() {
         keep(psp, "favourites-full");
     }
 
+    // ---- Collections
+    {
+        Sample psp;
+        const auto one = [](int id, const char* name, int games, const char* more = "") {
+            return R"({"id":)" + std::to_string(id) + R"(,"name":")" + name + R"(","rom_count":)" + std::to_string(games) + more + "}";
+        };
+        std::string many;
+        for (int i = 10; i < 24; ++i) many += "," + one(i, ("Shelf " + std::to_string(i)).c_str(), i * 3);
+        psp.site.collections = "[" + one(1, "For the train", 7) + "," + one(2, "Büyülü ve çok uzun adlı bir koleksiyon, yolda oynamak için", 1004) + "," + one(3, "Favourites", 12) + "," + one(4, "Empty", 0) + many + "]";
+        psp.site.smartCollections = "[" + one(1, "Added this year", 31) + "]";
+        psp.add("Quiet Tower", 9000 * MB, "ps2", ".iso");
+        psp.add("Quiet Tower 2", 9000 * MB, "ps2", ".iso");
+        for (const char* name : {"Copper Bakery", "Copper Kid", "Dawn Riders", "Deep Signal", "Little Canyon", "Quiet Tower", "Quiet Tower 2"})
+            std::ranges::find(psp.site.games, name, &Game::name)->collections = {"1"};
+        psp.start();
+        psp.press(Key::Right);
+        keep(psp, "collections-tile");
+        psp.press(Key::Ok);
+        keep(psp, "collections");
+        for (int i = 0; i < 30; ++i) psp.press(Key::Down);
+        keep(psp, "collections-end");
+        psp.go_to("Empty").press(Key::Ok);
+        keep(psp, "collection-empty");
+        psp.press(Key::Back).go_to("For the train").press(Key::Ok);
+        keep(psp, "collection-covers");
+        psp.app->key(Key::Sort);
+        keep(psp, "collection-selecting");
+        psp.settle();
+        keep(psp, "collection-selected-covers");
+        psp.press(Key::ChangeView);
+        keep(psp, "collection-selected-list");
+        psp.press(Key::Sort);
+        keep(psp, "collection-list");
+        psp.files.space = rb::spareBytes + 9000 * MB;
+        psp.press(Key::Sort).press(Key::Downloads).press(Key::Ok);
+        keep(psp, "collection-summary");
+        psp.press(Key::Back);
+        psp.files.space = rb::spareBytes + 900 * MB;
+        psp.press(Key::Downloads).press(Key::Ok);
+        keep(psp, "collection-room");
+        psp.press(Key::Back);
+        psp.site.nets[origin] = rb::Net::Offline;
+        psp.press(Key::Back).go_to("Shelf 12").press(Key::Ok);
+        keep(psp, "collection-not-saved", {.wifi = Wifi::Off});
+        psp.site.nets.clear();
+        psp.home();
+        psp.site.replies["/api/collections"] = {403, "{}"};
+        psp.open_platform("Collections");
+        psp.press(Key::Back);
+        psp.to_tab("Settings");
+        keep(psp, "collections-pair-again");
+    }
+    {
+        Sample psp;
+        psp.site.collections = R"([{"id":1,"name":"For the train","rom_count":2}])";
+        psp.start().open_platform("Collections");
+        psp.site.collections = "[]";
+        psp.press(Key::Back).open_platform("Collections");
+        keep(psp, "collections-none");
+    }
+
     // ---- Surprise me
     {
         Sample psp;

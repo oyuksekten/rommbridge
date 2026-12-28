@@ -155,7 +155,16 @@ std::vector<Row> summary_rows_psp(const BatchPlan& plan, const std::vector<std::
     return rows;
 }
 
-std::string left_out_text(const std::vector<std::string>& unread, const std::vector<std::string>& gone) {
+std::string other_consoles_text(size_t games) {
+    if (games == 0) return "";
+    return games == 1 ? "1 game is left out: this PSP can't use its console."
+                      : std::to_string(games) + " games are left out: this PSP can't use their consoles.";
+}
+std::string left_out_text(const std::vector<std::string>& unread, const std::vector<std::string>& gone, size_t consoles) {
+    if (consoles > 0) {
+        const std::string others = left_out_text(unread, gone);
+        return others + (others.empty() ? "" : " ") + other_consoles_text(consoles);
+    }
     const size_t all = unread.size() + gone.size();
     if (all == 0) return "";
     if (all == 1) return unread.empty() ? "Left out, no longer on the server: " + gone[0] : "Left out, couldn't be checked: " + unread[0];

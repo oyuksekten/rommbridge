@@ -1,4 +1,5 @@
-// RomM's collections on Home, and their lists of games. All names are made up.
+// RomM's collections on Home, their lists of games, and "Select all". All names are made up.
+#include "../short_memory.hpp"
 #include "app_tools_psp.hpp"
 
 using Strings = std::vector<std::string>;
@@ -23,6 +24,13 @@ struct Library : Psp {
         site.smartCollections = R"([{"id":3,"name":"New ones","rom_count":1,"created_at":"2026-01-03"}])";
     }
     Game& by_name(const std::string& name) { return *std::ranges::find(site.games, name, &Game::name); }
+    // As many more games, all of them in the collection 3.
+    void add_many(int count) {
+        for (int i = 0; i < count; ++i) {
+            add("Many " + std::to_string(1000 + i), 1000);
+            site.games.back().collections = {"3"};
+        }
+    }
     bool has_tile() const { return std::ranges::contains(view().tiles, "Collections", &Tile::name); }
     Library& open(const std::string& name = "") {
         while (view().kind != Kind::Home) press(Key::Back);
@@ -47,6 +55,7 @@ struct Library : Psp {
         for (const Cell& cell : view().cells) all.push_back(cell.loaded ? cell.name : "?");
         return all;
     }
+    size_t ticked() const { return static_cast<size_t>(std::ranges::count(view().cells, true, &Cell::selected)); }
     std::string select_key() const { return label(view(), Key::Sort); }
     int kept(const std::string& part) const {
         return static_cast<int>(std::ranges::count_if(files.files, [&](const auto& file) { return has(file.first, part); }));
@@ -312,6 +321,129 @@ TEST(another_server) {
     psp.press(Key::Ok).type("other.example.com");
     psp.pass(6);
     CHECK(psp.view().kind == Kind::Home && !psp.has_tile());
+}
+
+// ---- Select all
+
+TEST(all_of_one_are_selected) {
+    Library psp;
+    psp.start();
+    psp.open("Best");
+    CHECK(psp.select_key() == "Select all");
+    psp.press(Key::Sort);
+    CHECK(psp.ticked() == 3 && psp.view().message == "1 game is left out: this PSP can't use its console." && psp.select_key() == "Select none");
+    CHECK(has(psp.view().bar, "3 games"));
+    // The usual page says it too.
+    psp.press(Key::Downloads);
+    CHECK(psp.view().title == "Ready to download" && psp.view().message == "1 game is left out: this PSP can't use its console.");
+    CHECK(psp.view().rows.at(0).text == "Download 3 games");
+    psp.press(Key::Back).press(Key::Sort);
+    CHECK(psp.ticked() == 0 && psp.select_key() == "Select all" && psp.view().message.empty());
+    // Of a part of them it says nothing.
+    psp.press(Key::Sort);
+    psp.to_game("Alpha").press(Key::Select);
+    CHECK(psp.ticked() == 2 && psp.select_key() == "Select all");
+    psp.press(Key::Downloads);
+    CHECK(psp.view().rows.at(0).text == "Download 2 games" && psp.view().message.empty());
+    psp.press(Key::Back).press(Key::Sort).press({Key::Downloads, Key::Ok});
+    psp.download().download().download();
+    CHECK(psp.holds("ms0:/ISO/Alpha.iso") && psp.holds("ms0:/ISO/Beta.iso"));
+}
+TEST(without_room_for_all) {
+    Library psp;
+    psp.start();
+    psp.files.space = rb::spareBytes + 1500;
+    psp.open("Best").press(Key::Sort).press(Key::Downloads);
+    CHECK(psp.view().title == "Make room" && psp.view().message.starts_with("1 game is left out: this PSP can't use its console.") &&
+          !has(psp.view().message, "they are here"));
+}
+TEST(a_thousand_games) {
+    Library psp;
+    psp.add_many(1000);
+    psp.start();
+    psp.open("Best");
+    CHECK(psp.view().detail == "1,004 games" || psp.view().detail == "1004 games");
+    const int before = psp.site.count("rom_ids=");
+    psp.press(Key::Sort);
+    CHECK(has(psp.view().bar, "1003 games") || has(psp.view().bar, "1,003 games"));
+    CHECK(psp.site.count("rom_ids=") - before <= 41);
+    // Then they are saved, and the server isn't needed.
+    psp.press(Key::Sort);
+    psp.site.nets[origin] = rb::Net::Offline;
+    const int asked = psp.site.count("rom_ids=");
+    psp.press(Key::Sort);
+    CHECK(has(psp.view().bar, "1003 games") || has(psp.view().bar, "1,003 games"));
+    CHECK(psp.site.count("rom_ids=") == asked);
+}
+TEST(back_while_it_selects) {
+    Library psp;
+    psp.add_many(60);
+    psp.start();
+    psp.open("Best");
+    psp.app->key(Key::Sort);
+    {
+        Held held(psp);
+        CHECK(has(psp.view().message, "Selecting the games: ") && has(psp.view().message, " of 64 games") && psp.ticked() == 0);
+        psp.app->key(Key::Back);
+        held.release();
+    }
+    psp.settle();
+    CHECK(psp.view().title == "Collections");
+    psp.press(Key::Ok);
+    CHECK(psp.ticked() == 0 && psp.view().message.empty());
+}
+TEST(the_server_is_away_while_it_selects) {
+    Library psp;
+    psp.add_many(60);
+    psp.start();
+    psp.open("Best");
+    psp.site.nets[origin] = rb::Net::Offline;
+    psp.press(Key::Sort);
+    CHECK(has(psp.view().message, "The games couldn't be selected.") && psp.ticked() == 0 && psp.select_key() == "Select all");
+    psp.site.nets.clear();
+    psp.press(Key::Sort);
+    CHECK(psp.ticked() > 0 && psp.select_key() == "Select none");
+}
+TEST(short_of_memory_while_it_selects) {
+    Library psp;
+    psp.add_many(30);
+    psp.start();
+    psp.open("Best");
+    int failed = 0;
+    for (int good = 0; good < 20'000; good += 1 + good / 7) {
+        psp.app->key(Key::Sort);
+        {
+            const ShortMemory memory(good);
+            psp.app->work(Worker::Jobs);
+        }
+        const bool done = !ShortMemory::failed();
+        psp.settle();
+        if (done) break;
+        ++failed;
+        CHECK(psp.view().title == "Best" && psp.view().cells.size() > 0);
+        if (psp.select_key() == "Select none") psp.press(Key::Sort);  // it went on with less
+        CHECK(psp.select_key() == "Select all" && psp.ticked() == 0);
+    }
+    CHECK(failed > 10 && has(psp.view().bar, "33 games") && psp.select_key() == "Select none");
+}
+TEST(games_that_the_player_has_hidden) {
+    Library psp;
+    std::erase_if(psp.site.games, [](const Game& game) { return game.name == "Beta"; });  // RomM still counts it
+    psp.start();
+    psp.open();
+    CHECK(psp.view().rows[0].detail == "4 games");
+    psp.press(Key::Ok);
+    CHECK(psp.names() == Strings({"Alpha", "Delta", "Epsilon"}) && psp.view().detail == "3 games");
+    psp.press(Key::Sort);
+    CHECK(psp.ticked() == 2 && psp.select_key() == "Select none");
+}
+TEST(only_games_of_other_consoles) {
+    Library psp;
+    for (Game& game : psp.site.games) game.collections = {};
+    psp.by_name("Epsilon").collections = {"3"};
+    psp.start();
+    psp.open("Best").press(Key::Sort);
+    CHECK(psp.ticked() == 0 && has(psp.view().message, "1 game is left out"));
 }
 
 TEST_MAIN

@@ -196,7 +196,11 @@ private:
             case Key::NextLetter: return {"", Symbol::Arrows, what};
             case Key::Downloads: return {"START", {}, what};
             case Key::ChangeView: return {"SELECT", {}, what};
-            case Key::Sort: return {"SELECT", {}, what == "Sort" ? "hold: Sort" : "hold: Filter"};
+            case Key::Sort:
+                return {"SELECT", {}, what == "Sort"          ? "hold: Sort"
+                                      : what == "Select all"  ? "hold: Select all"
+                                      : what == "Select none" ? "hold: Select none"
+                                                              : "hold: Filter"};
             default: return {"L R", {}, what};
         }
     }
@@ -438,7 +442,11 @@ private:
         const std::vector<std::string> lines = wrap(Style::Small, widest, 2, what);
         write_lines(x, 192, 16, Style::Small, quiet, lines);
         const auto sort = std::ranges::find(view.keys, Key::Sort, &std::pair<Key, std::string>::first);
-        if (sort != view.keys.end()) draw_hint(x, lines.size() > 1 ? 227 : 218, hint(Key::Sort, sort->second));
+        if (sort != view.keys.end()) {
+            Hint hold = hint(Key::Sort, sort->second);
+            if (width_of(hold) > widest) hold.what = sort->second == "Select none" ? "hold: None" : "hold: All";
+            draw_hint(x, lines.size() > 1 ? 227 : 218, hold);
+        }
     }
     void draw_game_row(const rb::Cell& cell, Rect at, bool chosen, bool asList) {
         box(at, chosen);

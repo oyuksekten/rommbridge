@@ -156,6 +156,11 @@ enum class From { Selection, GamePage, Licence, Retry };
 struct LeftOut {
     std::vector<Rom> unread;        // the server's answer about them can't be used, so nobody knows what it has now
     std::vector<std::string> gone;  // the names of those that it no longer has
+#ifdef RB_PSP
+    size_t consoles = 0;            // of a whole collection that was chosen: how many games are for consoles that this PSP can't use
+#else
+    static constexpr size_t consoles = 0;
+#endif
 };
 struct Offer {
     From from = From::Selection;
@@ -180,7 +185,7 @@ struct Offer {
     bool clear() const {
         const BatchPlan& now = replacing ? replace : keep;
         return (replacing || keep.existing.empty()) && now.noSpace.empty() && now.unsupported.empty() && now.nameClash.empty() &&
-               queued.empty() && leftOut.unread.empty() && leftOut.gone.empty();
+               queued.empty() && leftOut.unread.empty() && leftOut.gone.empty() && leftOut.consoles == 0;
     }
 };
 
@@ -4477,6 +4482,9 @@ private:
         close_list();
         selected_.clear();
         leftOut_.clear();
+#ifdef RB_PSP
+        left_ = {};
+#endif
         covers_.clear();
         notSaved_.clear();
         packed_.clear();
@@ -5100,7 +5108,7 @@ private:
         if (key == Key::ChangeView) return change(asList_, !asList_.value, &Work::show_as_list);
 #ifdef RB_PSP
         if (key == Key::Sort && my_games()) return open_my_filter();
-        if (key == Key::Sort && collection_open()) return;  // it is always by name
+        if (key == Key::Sort && collection_open()) return select_all();
         if (key == Key::Sort && !all_consoles()) return open_filter();
 #endif
         if (key == Key::Sort && source_.kind == Source::Here) return;  // it is always by name
@@ -5570,14 +5578,18 @@ private:
         // The button said "Download again".
         const bool again = findsGamesHere && from == From::GamePage && shown_game().game.onThisPs3;
         auto kept = std::make_shared<bool>(false);
+        LeftOut first;
+#ifdef RB_PSP
+        if (from == From::Selection && all_selected()) first.consoles = left_.consoles;
+#endif
         wait_for(game_is_open() ? Screen::QueueGame : screen_, about_drive("Looking at the " RB_STORAGE, drive()),
-                 [this, from, again, kept, roms = std::move(roms), origin = account_now().origin](int visit) mutable {
+                 [this, from, again, kept, first = std::move(first), roms = std::move(roms), origin = account_now().origin](int visit) mutable {
             const auto wanted = [&] {
                 const std::lock_guard<Lock> guard(lock_);
                 return screen_of(visit) || *kept;
             };
             const Account account = account_now();
-            LeftOut leftOut;
+            LeftOut leftOut = first;
             if (!ask_about_games(roms, visit, leftOut)) return;
             if (roms.empty()) {
                 const std::lock_guard<Lock> guard(lock_);
@@ -5696,7 +5708,7 @@ private:
         rows = summary_rows_psp(plan, offer.queued, expected_speed());
         const std::vector<std::string> unread = names_of(offer.leftOut.unread);
         std::ranges::move(left_out_rows(unread, offer.leftOut.gone), std::back_inserter(rows));
-        shown.message = left_out_text(unread, offer.leftOut.gone);
+        shown.message = left_out_text(unread, offer.leftOut.gone, offer.leftOut.consoles);
         if (!plan.start.empty()) choices.push_back(Choice::Start);
         shown.title = plan.start.empty() ? "Nothing to download" : "Ready to download";
         set_rows(shown, std::move(rows));
@@ -6503,6 +6515,7 @@ private:
                     if (square != Without::Nothing) add(Key::Select, "Clear filters");
                 }
                 if (!selected_.empty()) add(Key::Downloads, any_ticked_here() ? "Download or delete" : "Download");
+                if (collection_open() && games_.ordered() && games_.total() > 0) add(Key::Sort, all_selected() ? "Select none" : "Select all");
                 add(Key::Search, search_.empty() ? "Search" : "New search");
                 if (!games_.letters().empty()) add(Key::NextLetter, "Letter");
                 add(Key::Back, "Back");
@@ -6700,6 +6713,82 @@ private:
     void ask_for_collections_again() {
         const std::lock_guard<Lock> guard(lock_);
         collections_.ask_again();
+    }
+
+    // Whether there is nothing left to select in the open collection. These two need lock_ held.
+    bool all_selected() const {
+        return collection_open() && !selected_.empty() && selected_.size() + left_.consoles + left_.unread >= static_cast<size_t>(std::max(games_.total(), 0));
+    }
+    // Of a collection: all games that this PSP can use, or none when all of them are selected.
+    void select_all() {
+        if (busy_ || !games_.ordered() || games_.total() <= 0) return;
+        if (all_selected()) {
+            page(Screen::Games).message.clear();
+            return selected_.clear();
+        }
+        const std::vector<int>& ids = games_.ids();
+        wait_for(Screen::Games, selecting_text(0, ids.size()), [this, ids, list = open_list()](int visit) { select_these(ids, list, visit); });
+    }
+    static std::string selecting_text(size_t done, size_t all) { return "Selecting the games: " + std::to_string(done) + " of " + games_text(all); }
+    // For the Jobs thread, locks. Nothing is selected when the player goes back meanwhile, or when the server can't give a game that isn't
+    // saved.
+    void select_these(const std::vector<int>& ids, const ListOf& list, int visit) {
+        const Account account = account_now();
+        const auto goes_on = [&] { return is_current(visit) && !stop_; };
+        Romm romm(*jobsHttp_, account);
+        while (!stop_ && lists_.read_on(account.origin, list)) {}
+        std::vector<Game> chosen;
+        chosen.reserve(ids.size());
+        LeftUnselected left;
+        for (size_t at = 0; at < ids.size(); at += static_cast<size_t>(GameList::perLoad)) {
+            const std::vector<int> some(ids.begin() + static_cast<std::ptrdiff_t>(at),
+                                        ids.begin() + static_cast<std::ptrdiff_t>(std::min(at + static_cast<size_t>(GameList::perLoad), ids.size())));
+            std::vector<Rom> roms, loaded;
+            std::vector<int> unsaved;
+            std::vector<std::optional<Rom>> saved = lists_.games(account.origin, list, some);
+            for (size_t i = 0; i < some.size(); ++i) {
+                if (saved[i]) roms.push_back(std::move(*saved[i]));
+                else unsaved.push_back(some[i]);
+            }
+            const std::optional<Api> api = read_these(romm, unsaved, goes_on, loaded);
+            if (!api) return;
+            if (*api != Api::Ok) {
+                const std::lock_guard<Lock> guard(lock_);
+                if (visit != visit_) return;
+                go_to(Screen::Games);
+                if (*api == Api::SignedOut) return show_problem(*api, Screen::Games);
+                page(Screen::Games).message = "The games couldn't be selected. " + problem_text(*api, account.origin);
+                return;
+            }
+            save_seen_games(account, list, loaded);
+            std::ranges::move(loaded, std::back_inserter(roms));
+            left.unread += some.size() - roms.size();
+            left.consoles += std::erase_if(roms, [](const Rom& rom) {
+                std::string why;
+                return !supported(rom.platformSlug, why);
+            });
+            Looked looked = look_for(roms, account.origin, true);
+            const std::lock_guard<Lock> guard(lock_);
+            if (visit != visit_) return;
+            for (Rom& rom : roms) {
+                const int id = rom.id;
+                Game game = as_game(std::move(rom));
+                if (looked.there) looked.tell(game, id);
+                chosen.push_back(std::move(game));
+            }
+            page(Screen::Games).message = selecting_text(at + some.size(), ids.size());
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        if (visit != visit_) return;
+        go_to(Screen::Games);
+        std::string note = other_consoles_text(left.consoles);
+        if (left.unread > 0) note += (note.empty() ? "" : " ") + games_text(left.unread) + " couldn't be read.";
+        page(Screen::Games).message = std::move(note);
+        // What the player had selected can be more than this, such as a game that can't be downloaded.
+        for (Game& game : selected_)
+            if (!std::ranges::contains(chosen, game.rom.id, [](const Game& one) { return one.rom.id; })) chosen.push_back(std::move(game));
+        selected_ = std::move(chosen);
+        left_ = left;
     }
 
     // ---- "About" of the game whose page is open, see about.hpp. Its page shows what the copy has, and then what the server says.
@@ -8672,7 +8761,7 @@ private:
         const BatchPlan& plan = offer.plan();
         const size_t skipped = (offer.replacing ? 0 : plan.existing.size()) + plan.unsupported.size() + plan.nameClash.size() + offer.queued.size();
         if (plan.spaceKnown && !plan.start.empty())
-            offer.room = room_for({.items = in_queue_order(plan.start), .skipped = skipped, .drive = drive(), .leftOut = left_out_text(names_of(offer.leftOut.unread), offer.leftOut.gone)}, plan.freeBytes);
+            offer.room = room_for({.items = in_queue_order(plan.start), .skipped = skipped, .drive = drive(), .leftOut = left_out_text(names_of(offer.leftOut.unread), offer.leftOut.gone, offer.leftOut.consoles)}, plan.freeBytes);
     }
     // The same for a failed download. Without an offer it goes on as it is, unless it doesn't fit.
     void find_room(std::optional<Offer>& offer, const Item& item) {
@@ -9394,6 +9483,10 @@ private:
     bool ps3gbaRefused_ = false;         // the last request for a cover
     std::vector<Game> selected_;
 #ifdef RB_PSP
+    // Of the last time that all games of a collection were selected: those that weren't.
+    struct LeftUnselected {
+        size_t consoles = 0, unread = 0;
+    } left_;
     Collections collections_;
 #endif
     std::map<int, std::set<int>> leftOut_;  // game -> its packages and licences that the player doesn't want
