@@ -51,6 +51,7 @@
 #include "saved_covers.hpp"
 #include "saved_lists.hpp"
 #include "sfo.hpp"
+#include "surprise.hpp"
 #include "text.hpp"
 #include "updater.hpp"
 #include "updates_page.hpp"
@@ -386,7 +387,7 @@ public:
           coversHttp_(outside.http()), queueHttp_(outside.http()),
 #ifdef RB_PSP
           log_(outside.log), filterLog_(outside.log, std::move(outside.freeMemory)),
-          installId_(install_id(files_, outside.random, &idUnread_, &idUnwritten_)),
+          surprise_(outside.random), installId_(install_id(files_, outside.random, &idUnread_, &idUnwritten_)),
 #else
           installId_(install_id(files_, outside.random)),
 #endif
@@ -4371,12 +4372,21 @@ private:
             if (std::erase_if(selected_, [&](const Game& other) { return other.rom.id == game.rom.id; }) == 0)
                 selected_.push_back(game);
         } else if (key == Key::Ok) {
-            Game copy = game;
-            page(Screen::Game) = {copy.rom.name, "", {}, 0};
-            library_ = {.game = std::move(copy)};
-            go_to(Screen::Game);
-            refresh();  // lists the files, with the newest state of its download
+#ifdef RB_PSP
+            if (game.rom.id == surpriseId) {
+                if (std::optional<Game> found = my_game(surprise_.pick(games_.ids()))) open_game(std::move(*found));
+                return;
+            }
+#endif
+            open_game(game);
         }
+    }
+    // Its page, over the list.
+    void open_game(Game game) {
+        page(Screen::Game) = {game.rom.name, "", {}, 0};
+        library_ = {.game = std::move(game)};
+        go_to(Screen::Game);
+        refresh();  // lists the files, with the newest state of its download
     }
 
     // The consoles are still there.
@@ -6730,7 +6740,9 @@ private:
             return turn == turns.end() ? 0 : turn->second;
         };
         if (favourites_open()) return myGames_.order(mySort_.value, my_filter(), search_, turn_of, &moreFavourites_, only_favourites());
-        return myGames_.order(mySort_.value, my_filter(), search_, turn_of, &ownGames_, myFilter_.favourites ? only_favourites() : nullptr);
+        RomOrder order = myGames_.order(mySort_.value, my_filter(), search_, turn_of, &ownGames_, myFilter_.favourites ? only_favourites() : nullptr);
+        Surprise::add_row(order);
+        return order;
     }
     // Of the one of these lists that is open.
     const MyFilter& my_filter() const { return favourites_open() ? favouriteFilter_ : myFilter_; }
@@ -6740,6 +6752,7 @@ private:
     }
     std::optional<Game> my_game(int id) const {
         if (myGamesWait_) return {};
+        if (id == surpriseId) return Game{.rom = {.id = id, .name = surpriseText, .platformSlug = "", .cover = "", .files = {}}};
         std::optional<Game> game = id < 0 ? ownGames_.game(id) : myGames_.game(id);
         if (!game && id > 0)
             if (std::optional<Rom> rom = favourites_.rom(myGames_.server(), id)) game = Game{.rom = std::move(*rom)};
@@ -6758,7 +6771,7 @@ private:
     void list_my_games() {
         if (!my_games() || !list_open() || myGamesWait_ || (!myGames_.known() && !my_.away)) return;
         RomOrder order = my_order();
-        if (!games_.ordered() || order.ids != games_.ids() || order.letters != games_.letters()) games_.order(std::move(order));
+        if (!games_.ordered() || order.ids != games_.ids() || order.letters != games_.letters()) order_my_games(std::move(order));
         games_.each([&](Game& game) {
             if (std::optional<Game> now = my_game(game.rom.id)) game = std::move(*now);
         });
@@ -6766,10 +6779,16 @@ private:
         if (!my_.away)
             std::erase_if(selected_, [&](const Game& game) { return !(favourites_open() ? is_favourite(game.rom.id) : myGames_.has(game.rom.id)); });
     }
+    // The cursor begins on the first game, right below "Surprise me".
+    void order_my_games(RomOrder order) {
+        const bool begins = games_.total() < 1;
+        games_.order(std::move(order));
+        if (begins && games_.total() > 0 && games_.ids().front() == surpriseId) games_.move(sbui::Move::Down);
+    }
     // Of a list that was just made.
     void list_my_games_now() {
         if (myGamesWait_ || (!myGames_.known() && !my_.away)) return;
-        games_.order(my_order());
+        order_my_games(my_order());
         fill_my_games();
     }
     void sort_my_games(MySort sort) {
@@ -7979,7 +7998,7 @@ private:
             view.total = total;
             if (total > 0) {
                 view.cursor = games_.cursor() - first;
-                view.detail = games_text(static_cast<size_t>(total));
+                view.detail = games_text(shown_games());
             }
             for (const Letter& letter : games_.letters()) view.letters += letter.name;
             view.letter = games_.letter();
@@ -8011,6 +8030,14 @@ private:
         return view;
     }
 
+    // The games in the list.
+    size_t shown_games() const {
+        const auto total = static_cast<size_t>(std::max(games_.total(), 0));
+#ifdef RB_PSP
+        if (my_games() && total > 0 && games_.ids().front() == surpriseId) return total - 1;
+#endif
+        return total;
+    }
     // origin: of the server that is paired.
     Cell cell_at(int place, const std::string& origin) const {
         if (!games_.loaded(place)) return {.loaded = false};
@@ -8018,6 +8045,7 @@ private:
         if (!game) return {.name = "This game can't be shown"};
         Cell result = cell(*game);
 #ifdef RB_PSP
+        if (game->rom.id == surpriseId) return {.id = surpriseId, .name = surpriseText, .state = asList_.value ? "" : "Opens one of these games"};
         if (is_own(game->rom)) {
             result.state = game->notInRomm ? notInRommText : "On this " RB_DEVICE;
             result.size = game->hereBytes > 0 ? size_text(game->hereBytes) : "";
@@ -8256,6 +8284,7 @@ private:
     std::string queueToken_, refusedToken_;  // the last one the queue got, and the last one of those that was refused
 
 #ifdef RB_PSP
+    Surprise surprise_;      // needs lock_ held
     bool idUnread_ = false;  // for the Jobs thread, once the app is made
     bool idUnwritten_ = false;  // the same: there was none, and no room for it
     std::string driveId_;    // the same: what the file says since then

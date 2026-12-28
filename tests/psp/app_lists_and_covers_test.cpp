@@ -461,7 +461,7 @@ TEST(the_look_through_the_lists_waits_for_all_lists) {
     CHECK(psp.the(allLists) == "Done" && psp.has_lists());
     home();
     psp.pass(2).open_platform("My games");
-    CHECK(psp.view().total == 2);
+    CHECK(psp.view().detail == "2 games");
     psp.to_game("Other").press(Key::Ok);
     CHECK(std::ranges::contains(psp.row_texts(), "Delete"));
 }

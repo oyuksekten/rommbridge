@@ -450,7 +450,7 @@ private:
         } else if (asList || downloadable) {
             add(cell.state, cell.inDownloads ? info : cell.onThisPs3 && cell.state != rb::notInRommText ? accent : quiet, 120);
         }
-        write_name({x, at.y, right - x, at.h}, Style::Bold, downloadable || cell.onThisPs3 || !cell.loaded ? text : quiet, cell.name, cell.favourite);
+        write_name({x, at.y, right - x, at.h}, Style::Bold, downloadable || cell.onThisPs3 || !cell.loaded || cell.id == rb::surpriseId ? text : quiet, cell.name, cell.favourite);
     }
 
     // ---- Lists

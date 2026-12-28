@@ -65,6 +65,7 @@ struct Row {
 inline bool takes_cursor(const Row& row) { return row.kind != RowKind::Heading && row.kind != RowKind::Fact; }
 #ifdef RB_PSP
 inline constexpr char notInRommText[] = "Not in RomM";  // Cell::state of such a game
+inline constexpr int surpriseId = INT32_MIN;            // Cell::id of the row "Surprise me", which is no game
 #endif
 struct Cell {
     int id = 0;  // the game's id in RomM

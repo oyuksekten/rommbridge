@@ -62,9 +62,15 @@ struct Own : Psp {
         return *this;
     }
     std::string number() { return home().my_games_tile().detail; }
+    // Without "Surprise me", which app_surprise_test.cpp is about.
+    std::vector<Cell> games() const {
+        std::vector<Cell> all = view().cells;
+        std::erase_if(all, [](const Cell& cell) { return cell.id == rb::surpriseId; });
+        return all;
+    }
     Strings names() const {
         Strings all;
-        for (const Cell& cell : view().cells) all.push_back(cell.name);
+        for (const Cell& cell : games()) all.push_back(cell.name);
         return all;
     }
     Cell cell_of(const std::string& name) const {
@@ -166,17 +172,17 @@ TEST(not_in_romm_only_when_the_lists_are_known) {
     Own psp;
     psp.fill().begin();
     psp.open();
-    for (const Cell& cell : psp.view().cells) CHECK(cell.state == "On this PSP");
+    for (const Cell& cell : psp.games()) CHECK(cell.state == "On this PSP");
     psp.home();
     psp.lists_seen();
     psp.open();
-    for (const Cell& cell : psp.view().cells) CHECK(cell.state == notInRomm);
+    for (const Cell& cell : psp.games()) CHECK(cell.state == notInRomm);
     psp.to_page("My disc");
     CHECK(std::ranges::contains(psp.row_texts(), notInRomm));
 
     // Also without the server.
     psp.again(false).open();
-    for (const Cell& cell : psp.view().cells) CHECK(cell.state == notInRomm);
+    for (const Cell& cell : psp.games()) CHECK(cell.state == notInRomm);
 
     // A new file is only said to be missing there after another look through the list.
     psp.put("ms0:/ISO/Beta.iso", a_named_disc("Beta"));
@@ -430,7 +436,7 @@ TEST(the_pages_lists_are_not_made_again_after_every_step) {
             totals.insert(psp.view().total);
             psp.clock += ticks;
         }
-        CHECK(psp.view().total == 100 && (ticks ? totals.size() > 5 : totals.size() <= 3));
+        CHECK(psp.view().total == 101 && (ticks ? totals.size() > 5 : totals.size() <= 3));
         psp.end();
     }
 }
