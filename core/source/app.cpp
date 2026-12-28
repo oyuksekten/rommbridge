@@ -268,6 +268,7 @@ struct ContinuedGame : GamePage {
     std::string file = {}, program = {};  // with which it was started the last time, see Played
     int visit = 0;
     bool busy = false;
+    bool starts = false;  // nothing ends that any more
 };
 #endif
 
@@ -2175,6 +2176,10 @@ private:
         half.ended = true;
         if (stage == AllCovers::Stage::Done && half.want.value) change(half.want, false, half.wantAll);
         update_covers();
+        if (&half != &listsHalf_) return;
+        // The consoles that had no list when they were looked through.
+        for (const Console& console : consoles_)
+            if (playable(console)) look_through(console.platform);
     }
 
     // These lock. For the Jobs thread, after all else: one step of a count, first for the page on which the player waits.
@@ -3978,7 +3983,7 @@ private:
     int tiles_on_home() const { return own_tiles() + shown_consoles(); }
     // Null on another tile.
     const Console* console_at_cursor() const {
-        return shown_consoles() == 0 || homeCursor_ < own_tiles() ? nullptr : &consoles_[static_cast<size_t>(homeCursor_ - own_tiles())];
+        return homeCursor_ < own_tiles() || homeCursor_ >= tiles_on_home() ? nullptr : &consoles_[static_cast<size_t>(homeCursor_ - own_tiles())];
     }
 
     void add_tiles(View& view) const {
@@ -5615,6 +5620,7 @@ private:
                 add(Key::Back, "Another server");
                 break;
             case Screen::Continue:
+                if (continued_->starts) break;
                 if (continued_->busy) {
                     add(Key::Back, "Back");
                     break;
@@ -5768,7 +5774,15 @@ private:
     void look_for_play(Screen screen, Job job, Done done) {
         wait_for(screen, about_drive("Looking at the " RB_STORAGE, drive()), [this, job = std::move(job), done = std::move(done)](int visit) {
             bool there = drive_is_there();  // without it every file seems to exist
-            const auto found = job();
+            const auto found = [&] {
+                try {
+                    return job();
+                } catch (const std::exception&) {
+                    const std::lock_guard<Lock> guard(lock_);
+                    if (screen_of(visit)) throw;
+                    return decltype(job())();  // the player has gone on, perhaps to another game, and that one hasn't failed
+                }
+            }();
             there = there && drive_is_there();
             const std::lock_guard<Lock> guard(lock_);
             const std::optional<Screen> at = screen_of(visit);
@@ -5782,15 +5796,8 @@ private:
         }, true);
     }
     void play(const GamePage& shown) {
-        // From Home it is another file when its size is another one: the page of an own game was opened after a look at the stick, but there
-        // the PSP can have slept since. An EBOOT is known by the size of its whole folder.
-        const uint64_t bytes = shown.screen == Screen::Continue && shown.game.ownFile == shown.game.herePath ? shown.game.hereBytes : 0;
-        const auto look = [this, bytes, rom = shown.game.rom, placed = place(shown.game.rom, folders_), path = shown.game.herePath, own = shown.game.ownFile] {
-            if (!own.empty()) {
-                GameFiles found = find_own_file(files_, own);
-                if (bytes > 0 && !found.files.empty() && found.files[0].bytes != bytes) found = {.files = {}, .problem = changed_text(files_, {own, bytes})};
-                return found;
-            }
+        const auto find = [this, rom = shown.game.rom, placed = place(shown.game.rom, folders_), path = shown.game.herePath, own = shown.game.ownFile] {
+            if (!own.empty()) return find_own_file(files_, own);
             if (!stickScanned_ && stick_for_psp({rom})) {
                 // Where it was before is mostly enough, and to look through all of the stick takes long.
                 Stick one(files_);
@@ -5800,10 +5807,19 @@ private:
             const Stick* stick = stick_for({rom}, false);
             return find_game_files(files_, rom, placed, stick ? stick->find(rom) : nullptr);
         };
+        // From Home it is another file when its size is another one: a page was opened after a look at the stick, but there the PSP can have
+        // slept since. An EBOOT is known by the size of its whole folder, which isn't looked at here.
+        const GameFile known{shown.game.herePath, shown.screen == Screen::Continue ? shown.game.hereBytes : 0};
+        const auto look = [this, find, known] {
+            GameFiles found = find();
+            if (known.bytes > 0 && found.files.size() == 1 && same_name(found.files[0].path, known.path) && found.files[0].bytes != known.bytes)
+                found = {.files = {}, .problem = changed_text(files_, known)};
+            return found;
+        };
         look_for_play(shown.screen, look, [this, rom = shown.game.rom](Screen at, const GameFiles& found) {
             if (found.files.empty()) {
                 say_it_is_gone(at, rom, found.problem);
-            } else if (const GameFile* const file = at == Screen::Continue ? same_file(rom, found.files, continued_->file) : found.files.size() == 1 ? &found.files[0] : nullptr) {
+            } else if (const GameFile* const file = at == Screen::Continue ? same_file(rom.files.size() <= 1, found.files, continued_->file) : found.files.size() == 1 ? &found.files[0] : nullptr) {
                 choose_program(at, rom, *file);
             } else {
                 own_.push_back(std::make_unique<PlayPage>(rom.name, found.files, [this, at, rom](const GameFile& file) {
@@ -5881,9 +5897,10 @@ private:
                 const GamePage& shown = game_page_of(at);
                 const std::string game = is_own(shown.game.rom) ? own_key(shown.game.herePath)
                                                                 : game_key(server_mark(origin_of_page(shown)), shown.game.rom.id);
+                std::string text = "Starting " + start.game;
                 play_first([this, now = start, game]() mutable { note_and_start(now, game); });
-                page(at).message = "Starting " + start.game;
-                if (at == Screen::Continue) continued_->busy = true;  // so X does nothing more
+                page(at).message = std::move(text);
+                if (at == Screen::Continue) continued_->busy = continued_->starts = true;
                 return;
             }
             say_it_is_gone(at, Rom(game_page_of(at).game.rom), why);
@@ -6437,6 +6454,7 @@ private:
     // While it looks at the stick, and while Home says what came of it. Any key but X ends that.
     void key_on_continue(Key key, bool repeated) {
         if (continued_->busy && key == Key::Ok) return;
+        if (continued_->starts) return;
         const bool said = continued_->busy || !page(Screen::Continue).message.empty();
         continued_.reset();
         if (key != Key::Back || !said) key_on_page(key, repeated);
@@ -6482,15 +6500,6 @@ private:
     void go_on_after(int id) {
         continueGone_.insert(id);
         choose_continue();
-    }
-    // The one that was started the last time, also when it is in another folder or unpacked since. Null: the player says which.
-    static const GameFile* same_file(const Rom& rom, const std::vector<GameFile>& files, const std::string& last) {
-        if (files.size() == 1 && rom.files.size() <= 1) return &files[0];  // the game never had another one
-        const auto same = std::ranges::find_if(files, [&](const GameFile& file) { return same_name(file.path, last); });
-        if (same != files.end()) return &*same;
-        const auto stem = [](std::string_view path) { return std::string(stem_of(path.substr(path.rfind('/') + 1))); };
-        const auto alike = [&](const GameFile& file) { return same_name(stem(file.path), stem(last)); };
-        return std::ranges::count_if(files, alike) == 1 ? &*std::ranges::find_if(files, alike) : nullptr;
     }
 
     // ---- My games: what is on this PSP over all consoles, see my_games.hpp. It is a list as that of a console, but all of it comes from
@@ -6757,8 +6766,9 @@ private:
         for (const auto& [id, game] : looked.games) {
             ids.push_back(id);
             if (game.is_here()) {
-                if (!myGames_.has(id)) continueGone_.erase(id);
-                changed = myGames_.put(game, console_name_of(game.rom)) || changed;
+                const bool isNew = myGames_.put(game, console_name_of(game.rom));
+                if (isNew) continueGone_.erase(id);
+                changed = changed || isNew;
             } else if (looked.sure && myGames_.drop(id)) {
                 changed = true;
                 if (ownGames_.drop_rom(id)) seek_own_games();  // another file of the game can still be there
@@ -6893,13 +6903,15 @@ private:
         const bool done = !finder_.running();
         if (done) {
             end_own_games(false);
-            my_.seekTries = 0;
             tell_consoles();
         }
         // To sort the list takes long, and the page waits for it: once a second is enough, see next_my_games.
         my_.unsettled = my_.unsettled || differs;
         if (done || !change.gone.empty()) settle_my_games();
-        if (done) look_at_own_page();
+        if (done) {
+            look_at_own_page();
+            my_.seekTries = 0;
+        }
         return true;
     }
     // Needs lock_ held. There is a new file for this console: whether the server has it is only known after another look through its list.

@@ -466,6 +466,29 @@ TEST(the_look_through_the_lists_waits_for_all_lists) {
     CHECK(std::ranges::contains(psp.row_texts(), "Delete"));
 }
 
+// They were looked through before there was a list, and found nothing.
+TEST(all_lists_find_the_games_that_are_here) {
+    Shelves psp;
+    psp.restart().at(saveLists).press(Key::Ok);
+    psp.at(deleteLists).press(Key::Ok);
+    if (psp.view().asks) psp.press({Key::Right, Key::Ok});
+    psp.at(saveLists).press(Key::Ok);
+    psp.put("ms0:/ROMs/snes/Other.sfc", "rom");
+    psp.app->hold("sleep");
+    psp.app->hold("");
+    psp.pass(30);
+    CHECK(psp.lists().empty());
+    psp.choose(allLists).agree();
+    psp.pass(60);
+    psp.at(allLists);
+    CHECK(psp.the(allLists) == "Done" && psp.has_lists());
+    for (int i = 0; i < 3 && psp.view().title != "Settings"; ++i) psp.press(Key::Back);
+    for (int i = 0; i < 4 && psp.view().kind != Kind::Home; ++i) psp.press(Key::NextTab);
+    psp.pass(2).open_platform("My games");
+    psp.to_game("Other").press(Key::Ok);
+    CHECK(std::ranges::contains(psp.row_texts(), "Delete"));
+}
+
 // The lists say nothing about it, and their copy doesn't either.
 TEST(all_covers_finds_a_game_that_no_list_has) {
     Shelves psp;

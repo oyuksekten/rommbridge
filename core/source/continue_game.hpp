@@ -7,6 +7,7 @@
 #include "my_games.hpp"
 #include "own_games.hpp"
 #include "played.hpp"
+#include "rb/play.hpp"
 
 #include <cstdint>
 #include <string>
@@ -25,6 +26,10 @@ std::vector<Started> started_games(const PlayedGames&, const MyGames&, const Own
 
 // Null when it isn't known any more.
 const Played* played_at(const PlayedGames&, uint32_t turn);
+
+// The one that was started the last time, also when it is in another folder or unpacked since. Null: the player says which.
+// onlyOne: the game never had another one.
+const GameFile* same_file(bool onlyOne, const std::vector<GameFile>&, const std::string& last);
 
 // What Home says when this game can't be started. problem: what its page would say, such as "This game isn't on the memory stick any
 // more." On Home there is another game by then, so it needs the name.

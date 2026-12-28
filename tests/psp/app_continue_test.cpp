@@ -66,6 +66,16 @@ struct Player : Psp {
         CHECK(app->take_start());
         return *this;
     }
+    // Its download waits then, because nothing works on it here.
+    Player& queue(const std::string& name, const std::string& button) {
+        home();
+        open_platform("PSP");
+        to_game(name).press(Key::Ok).settle().go_to(button).press(Key::Ok);
+        for (int i = 0; i < 3 && view().asks; ++i) press({Key::Right, Key::Ok});
+        home();
+        CHECK(view().bar == "1 download left");
+        return *this;
+    }
     Strings tiles() const {
         Strings all;
         for (const Tile& tile : view().tiles) all.push_back(tile.name);
@@ -238,11 +248,7 @@ TEST(the_last_one_is_deleted_here) {
 TEST(while_it_is_downloaded_again) {
     Player psp;
     psp.begin().play("Beta").again().play("Alpha").again();
-    psp.open_platform("My games");
-    psp.to_game("Alpha").press(Key::Ok).go_to("Get again").press(Key::Ok);
-    for (int i = 0; i < 3 && psp.view().kind != Kind::Game; ++i) psp.press(psp.view().asks ? Key::Right : Key::Ok);
-    psp.home();
-    if (!psp.holds(queueFile) || !has(psp.files.files.at(queueFile).data, "Alpha")) return;  // it asked something else
+    psp.queue("Alpha", "Get again");
     CHECK(psp.next() == "Beta");
 }
 
@@ -454,6 +460,47 @@ TEST(the_player_goes_on_meanwhile) {
     }
 }
 
+// From then on the app ends.
+TEST(nothing_ends_a_start) {
+    Player psp;
+    psp.begin().play("Alpha").again();
+    psp.app->key(Key::Ok);
+    psp.jobs_until([&] { return psp.view().message == "Starting Alpha"; });
+    CHECK(psp.view().keys.empty());
+    for (const Key key : {Key::Back, Key::Right, Key::NextTab, Key::Ok}) psp.app->key(key);
+    CHECK(psp.view().kind == Kind::Home && psp.view().message == "Starting Alpha" && psp.at_cursor() == "Continue");
+    std::optional<rb::GameStart> start;
+    psp.jobs_until([&] { return start || (start = psp.app->take_start()); });
+    CHECK(start->file == "ms0:/ISO/Alpha.iso");
+}
+
+// Its look runs out of memory once the player has pressed Back and X again.
+TEST(an_older_try_fails_and_this_one_starts) {
+    Player psp;
+    psp.begin().play("Alpha").again();
+    bool failed = false;
+    psp.files.before = [&](std::string_view, const std::string&) {
+        if (std::exchange(failed, true)) return;
+        psp.app->key(Key::Back);
+        psp.app->key(Key::Ok);
+        throw std::bad_alloc();
+    };
+    psp.app->key(Key::Ok);
+    std::optional<rb::GameStart> start;
+    psp.jobs_until([&] { return start || (start = psp.app->take_start()); });
+    CHECK(failed && start->file == "ms0:/ISO/Alpha.iso");
+}
+
+// The PSP slept, and a PC has put another file there.
+TEST(another_file_in_the_place_of_a_game_of_romm) {
+    Player psp;
+    psp.begin().play("Beta").again().play("Alpha").again();
+    psp.put("ms0:/ISO/Alpha.iso", an_iso("", 50'000));
+    psp.app->key(Key::Ok);
+    psp.jobs_until([&] { return !psp.view().waiting; });
+    CHECK(!psp.app->take_start() && has(psp.view().message, "Alpha's file has changed"));
+}
+
 TEST(it_asks_as_play_does) {
     Player psp;
     bool isOff = true;
@@ -473,16 +520,9 @@ TEST(it_asks_as_play_does) {
     // And before downloads stop.
     isOff = false;
     psp.again();
-    psp.erase("ms0:/ISO/Gamma.iso");
-    psp.home().open_platform("PSP");
-    psp.to_game("Gamma");
-    psp.pass(12);
-    psp.press({Key::Ok, Key::Ok});
-    psp.home();
-    if (psp.view().bar == "1 download left") {
-        psp.go_to_tile("Continue");
-        CHECK(!psp.start_it() && psp.view().asks && has(psp.view().message, "Downloads stop"));
-    }
+    psp.queue("Beta", "Get again");
+    psp.go_to_tile("Continue");
+    CHECK(!psp.start_it() && psp.view().asks && has(psp.view().message, "Downloads stop"));
 }
 
 TEST(no_continue_where_the_psp_cannot_start_games) {

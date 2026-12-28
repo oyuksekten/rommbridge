@@ -37,6 +37,19 @@ const Played* played_at(const PlayedGames& played, uint32_t turn) {
     return found == played.games().end() ? nullptr : &*found;
 }
 
+const GameFile* same_file(bool onlyOne, const std::vector<GameFile>& files, const std::string& last) {
+    if (onlyOne && files.size() == 1) return &files[0];
+    const auto same = std::ranges::find_if(files, [&](const GameFile& file) { return same_name(file.path, last); });
+    if (same != files.end()) return &*same;
+    const auto stem = [](std::string_view path) {
+        constexpr std::string_view eboot = "/EBOOT.PBP";  // all of them have this name, so theirs is the folder's
+        if (path.size() > eboot.size() && same_name(path.substr(path.size() - eboot.size()), eboot)) path.remove_suffix(eboot.size());
+        return std::string(stem_of(path.substr(path.rfind('/') + 1)));
+    };
+    const auto alike = [&](const GameFile& file) { return same_name(stem(file.path), stem(last)); };
+    return std::ranges::count_if(files, alike) == 1 ? &*std::ranges::find_if(files, alike) : nullptr;
+}
+
 std::string with_name(const std::string& problem, const std::string& name) {
     constexpr std::string_view start = "This game";
     constexpr size_t longest = 48;  // bytes, so that the reason is never cut off

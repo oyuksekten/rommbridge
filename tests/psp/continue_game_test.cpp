@@ -104,6 +104,20 @@ TEST(many_that_are_gone_hide_none) {
     CHECK(shelf.ids().size() == rb::mostStarted && shelf.ids().front() == 80);
 }
 
+TEST(the_file_of_the_last_time) {
+    using Files = std::vector<rb::GameFile>;
+    const Files discs = {{"ms0:/ISO/Saga (Disc 1).iso"}, {"ms0:/ISO/Saga (Disc 2).cso"}};
+    CHECK(rb::same_file(false, discs, "ms0:/ISO/Saga (Disc 1).iso") == &discs[0]);
+    CHECK(rb::same_file(false, discs, "ms0:/ISO/CAT_RPG/Saga (Disc 2).iso") == &discs[1]);
+    CHECK(!rb::same_file(false, discs, "ms0:/ISO/Saga (Disc 3).iso"));
+    // All EBOOTs have the same name.
+    const Files eboots = {{"ms0:/PSP/GAME/SLES00001/EBOOT.PBP"}};
+    CHECK(!rb::same_file(false, eboots, "ms0:/PSP/GAME/SLES00002/EBOOT.PBP"));
+    CHECK(rb::same_file(false, eboots, "ms0:/PSP/GAME/CAT_RPG/SLES00001/EBOOT.PBP") == &eboots[0]);
+    // The game has no other one.
+    CHECK(rb::same_file(true, eboots, "ms0:/PSP/GAME/SLES00002/EBOOT.PBP") == &eboots[0]);
+}
+
 TEST(the_message_has_the_name) {
     CHECK(rb::with_name("This game isn't there.", "Alpha") == "Alpha isn't there.");
     CHECK(rb::with_name("This game's file has changed.", "Alpha") == "Alpha's file has changed.");
