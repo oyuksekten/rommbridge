@@ -51,9 +51,9 @@ From the branch `save-sharing`, commit `2ba2eb9c889847779481b6d4aa1b0df630e652c5
 
 | Here | There | Changed |
 | --- | --- | --- |
-| `shared/psp/include/psp/net.hpp`, `net_plan.hpp`, `dns.hpp`, `dns_message.hpp`, `clock.hpp` | `psp/include/psp/` | a comment and `dns_name_missing` in `dns.hpp`, `dns_name_state` in `dns_message.hpp` |
+| `shared/psp/include/psp/net.hpp`, `net_plan.hpp`, `dns.hpp`, `dns_message.hpp`, `clock.hpp` | `psp/include/psp/` | a comment and `dns_name_missing` and `dns_set_own_stop` in `dns.hpp`, `dns_name_state` in `dns_message.hpp` |
 | `shared/psp/source/net.cpp` | `psp/source/pspos/net.cpp` | the network's memory is 256 KB, not 128 |
-| `shared/psp/source/dns.cpp` | `psp/source/pspos/dns.cpp` | each thread has its own answer, and a lookup has a time limit for all servers together and keeps whether the name is missing; `dns_threads.hpp` beside `dns.hpp` is new |
+| `shared/psp/source/dns.cpp` | `psp/source/pspos/dns.cpp` | each thread has its own answer, and a lookup has a time limit for all servers together and keeps whether the name is missing; one thread can have a stop of its own; `dns_threads.hpp` beside `dns.hpp` is new |
 | `shared/psp/source/clock.cpp` | `psp/source/pspos/clock.cpp` | no |
 | `shared/psp/source/entropy.cpp` | `psp/source/pspos/entropy.cpp` | `getentropy` fails when the firmware gives no random numbers; it declares the two calls that it uses itself, for the PC's test; `sctrlKernelRand` comes from the SDK's `libpspsystemctrl_user`, not from an `ark_stubs.S` |
 | `shared/psp/source/net_plan.cpp` | `psp/source/` | no |

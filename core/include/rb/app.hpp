@@ -175,6 +175,9 @@ struct Outside {
     bool startsGames = false;
     // Whether the custom firmware is known to give programs no extra memory. Called by the main or the Jobs thread, one at a time.
     std::function<bool()> extraMemoryOff = {};
+    // Only on a PSP: from now on the lookups of names that the calling thread makes end once this is true; null: no longer. Called by
+    // the Jobs thread around its requests. It may not throw.
+    std::function<void(const std::atomic<bool>*)> lookupsEnd = {};
 };
 
 // Jobs asks the server, reads the JSON and looks at the drive. Covers fetches pictures, and saves those

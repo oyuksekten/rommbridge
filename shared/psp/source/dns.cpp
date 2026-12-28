@@ -26,7 +26,7 @@ namespace
     constexpr int SOCKET_NONBLOCK = 0x1009;
 
     void (*g_log)(const char *line){};
-    const std::atomic<bool> *g_stop{};
+    psp::LookupStop g_stop;
 
     void say(const char *format, ...)
     {
@@ -41,7 +41,7 @@ namespace
 
     unsigned ms_since(uint64_t start) { return static_cast<unsigned>((sceKernelGetSystemTimeWide() - start) / 1000); }
 
-    bool stopped() { return g_stop && g_stop->load(); }
+    bool stopped() { return g_stop.raised(sceKernelGetThreadId()); }
 
     /// One of the network's DNS servers as apctl reports it (Wi-Fi's DHCP, or the connection's manual setting); "" when not known.
     std::string apctl_text(int code)
@@ -203,7 +203,9 @@ namespace
 
 void psp::dns_set_log(void (*log)(const char *line)) { g_log = log; }
 
-void psp::dns_set_stop(const std::atomic<bool> *stop) { g_stop = stop; }
+void psp::dns_set_stop(const std::atomic<bool> *stop) { g_stop.set(stop); }
+
+void psp::dns_set_own_stop(const std::atomic<bool> *stop) { g_stop.set_for(sceKernelGetThreadId(), stop); }
 
 bool psp::dns_name_missing(const std::string &name)
 {

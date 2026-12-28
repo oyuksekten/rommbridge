@@ -359,7 +359,7 @@ public:
     explicit Work(Outside outside)
         : files_(outside.files), seconds_(std::move(outside.seconds)),
 #ifdef RB_PSP
-          jobsHttp_(std::make_unique<GivesWay>(outside.http(), giveWay_, [this] { return do_play_jobs(); })),
+          jobsHttp_(std::make_unique<GivesWay>(outside.http(), giveWay_, [this] { return do_play_jobs(); }, std::move(outside.lookupsEnd))),
 #else
           jobsHttp_(outside.http()),
 #endif
@@ -6400,7 +6400,11 @@ private:
         const int64_t start = milliseconds();
         // What another drive says isn't about this one's games. The looks find those that it has.
         std::optional<std::string> found = foreign ? std::optional<std::string>("") : read_my_games(files_, server);
-        if (!found && drive_is_there() && ++unreadTries_ >= mostUnreadTries) found.emplace();  // the looks find them again
+        // Home can be loaded again many times in that time. After the clock was set back, the time to wait for is far away.
+        if (const uint64_t now = seconds_(); !found && drive_is_there() && (now >= unreadAgain_ || unreadAgain_ > now + walkSeconds)) {
+            unreadAgain_ = now + walkSeconds;
+            if (++unreadTries_ >= mostUnreadTries) found.emplace();  // the looks find them again
+        }
         if (found) unreadTries_ = 0;
         const std::lock_guard<Lock> guard(lock_);
         if (found) {
@@ -6461,8 +6465,9 @@ private:
         // Nobody says when the stick is changed for another one while the PSP is awake.
         const std::optional<bool> own = asks ? own_drive() : std::nullopt;
         const std::lock_guard<Lock> guard(lock_);
-        if (own && *own == my_.foreign) {
+        if (asks && (!own || *own == my_.foreign)) {
             my_.woke = true;  // meet_drive_again comes first
+            my_.unsure = !own;
             return;
         }
         bool changed = false;
@@ -6523,7 +6528,7 @@ private:
         else well = save_my_games();
         const std::lock_guard<Lock> guard(lock_);
         if (well && fresh > 0 && !my_.woke) my_.fresh.erase(my_.fresh.begin(), my_.fresh.begin() + static_cast<std::ptrdiff_t>(std::min(fresh, my_.fresh.size())));
-        if (well) my_.again = 0;
+        if (well && !std::exchange(my_.unsure, false)) my_.again = 0;
         return true;
     }
     // What a console has on the stick. 0: nothing.
@@ -7268,7 +7273,8 @@ private:
         bool sure = true;            // all of the stick could be read
     } through_;
     static constexpr int mostUnreadTries = 6;
-    int unreadTries_ = 0;  // so often the file of My games couldn't be read
+    int unreadTries_ = 0;       // so often the file of My games couldn't be read
+    uint64_t unreadAgain_ = 0;  // the second from which on another try counts
     const std::function<void(const char*, long long)> log_;
     FilterLog filterLog_;  // needs lock_ held
     std::optional<GameStart> start_;  // the same: what take_start gives
@@ -7430,6 +7436,7 @@ private:
         std::map<int, int> seen = {};         // how many games a console had when it came to those
         bool away = false;                    // the drive was, at the last look. Until it is back nobody knows what is here
         bool woke = false;                    // the PSP slept, or something else says that the drive can be another one
+        bool unsure = false;                  // whose drive it is couldn't be read at the last look, so the next step waits
         bool foreign = false;                 // it is, so myGames_ is about that one, and nothing is written
         uint64_t again = 0;                   // the second for the next step, after one that didn't go well
     } my_;

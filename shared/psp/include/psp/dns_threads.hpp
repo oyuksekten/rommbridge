@@ -38,6 +38,29 @@ namespace psp
             std::array<T, count> m_values{};
     };
 
+    /// @brief When a lookup is to end: a stop for all threads, and one for the lookups of one thread.
+    class LookupStop
+    {
+        public:
+            void set(const std::atomic<bool> *stop) { m_all = stop; }
+            void set_for(int thread, const std::atomic<bool> *stop)
+            {
+                if (!stop && m_thread != thread) { return; }
+                m_thread = 0; // so that no other thread meets the new stop
+                m_own    = stop;
+                m_thread = stop ? thread : 0;
+            }
+            bool raised(int thread) const
+            {
+                const std::atomic<bool> *const all = m_all, *const own = m_thread == thread ? m_own.load() : nullptr;
+                return (all && *all) || (own && *own);
+            }
+
+        private:
+            std::atomic<const std::atomic<bool> *> m_all{}, m_own{};
+            std::atomic<int> m_thread{};
+    };
+
     /// @brief What the servers of a thread's last lookup said together. A name is missing when one of them said so and none
     /// knows it. One that stays silent counts for nothing.
     class DnsVerdict

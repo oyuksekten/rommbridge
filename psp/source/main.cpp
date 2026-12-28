@@ -311,7 +311,8 @@ private:
             },
             .freeMemory = [this] { return uint64_t{heap_.free()}; },
             .startsGames = ark_is_here(),
-            .extraMemoryOff = extra_memory_is_off});
+            .extraMemoryOff = extra_memory_is_off,
+            .lookupsEnd = psp::dns_set_own_stop});
         app_->rejoin_with([this] {
             log_.add("Wi-Fi: leaving and joining again");
             pilot_.wifi().rejoin([] { sceKernelDelayThread(100'000); });

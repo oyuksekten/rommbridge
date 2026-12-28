@@ -534,6 +534,54 @@ TEST(an_index_that_can_never_be_read) {
     CHECK(psp.tile().detail == "1 game" && psp.files.files.at(indexFile).data != before);
 }
 
+// "Try again" and Home itself read it once more each time. Only the time counts.
+TEST(an_index_that_cannot_be_read_while_home_is_loaded_again) {
+    Mine psp;
+    psp.lists_off();
+    psp.seen();
+    psp.end();
+    const std::string before = psp.files.files.at(indexFile).data;
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (path == indexFile && call != "write_atomic") psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.off();
+    std::erase_if(psp.files.files, [](const auto& file) { return has(file.first, "/lists/"); });
+    psp.start();
+    for (int i = 0; i < 10; ++i) {
+        psp.press(Key::Select);
+        CHECK(psp.tile().detail == "Can't be read");
+    }
+    psp.files.before = nullptr;
+    psp.files.failAt = 0;
+    CHECK(psp.files.files.at(indexFile).data == before);
+    psp.pass(15);
+    CHECK(psp.tile().detail == "4 games");
+}
+
+// Another stick is in, and whose it is can't be read when a look finds other games on it. Then the own one is back.
+TEST(a_look_that_does_not_know_whose_stick_it_is) {
+    Mine psp;
+    psp.lists_off();
+    psp.seen();
+    const auto first = psp.files.files;
+    psp.other_stick();
+    int tries = 0;
+    psp.files.before = [&](std::string_view, const std::string& path) {
+        if (!path.ends_with("install-id.txt")) return;
+        ++tries;
+        psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.files.files.erase("ms0:/ROMs/snes/Kid.sfc");
+    psp.open_platform("Super Nintendo").press(Key::Back).pass(25);
+    CHECK(tries > 0 && tries < 20);
+    psp.files.before = nullptr;
+    psp.files.failAt = 0;
+    psp.files.files = first;
+    psp.pass(25);
+    CHECK(psp.tile().detail == "4 games" && psp.files.files.at(indexFile).data == first.at(indexFile).data);
+    CHECK(psp.again(false).tile().detail == "4 games");
+}
+
 // The same file as before, so the stick is as it was when all games of the list were in the index.
 TEST(a_deleted_game_that_is_copied_back) {
     Mine psp;

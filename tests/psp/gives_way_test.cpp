@@ -58,7 +58,69 @@ struct Both {
     }
 };
 
+// Its lookup of the server's name ends at once when the lookups' stop says so, and then curl says only that there is no such server.
+struct Lookup final : rb::Http {
+    std::atomic<bool>& wanted;
+    const std::atomic<bool>* stop = nullptr;  // of this thread's lookups
+    int asked = 0, unstoppable = 0;
+    explicit Lookup(std::atomic<bool>& w) : wanted(w) {}
+    bool resolves() {
+        unstoppable += !stop;
+        if (++asked == 1) wanted = true;
+        return !stop || !*stop;
+    }
+    Net send(const rb::Request&, rb::Reply& reply) override {
+        if (!resolves()) return reply.nameMissing = true, Net::Offline;
+        reply = {200, "answer"};
+        return Net::Ok;
+    }
+    FetchEnd fetch(const rb::Fetch&, const rb::Sink& sink) override {
+        return !resolves() ? FetchEnd::Offline : sink("0123", 4) ? FetchEnd::Complete : FetchEnd::SinkFailed;
+    }
+};
+
 }  // namespace
+
+TEST(a_lookup_ends_too) {
+    for (const char* method : {"GET", "POST", "fetch"}) {
+        std::atomic<bool> wanted = false;
+        int done = 0;
+        auto inner = std::make_unique<Lookup>(wanted);
+        Lookup& lookup = *inner;
+        GivesWay http(std::move(inner), wanted, [&] {
+            ++done;
+            wanted = false;
+            return true;
+        }, [&](const std::atomic<bool>* stop) { lookup.stop = stop; });
+        rb::Reply reply;
+        std::string got;
+        if (method == std::string("fetch")) {
+            CHECK(http.fetch({.url = "f", .bearer = "", .expectedSize = 4}, [&](const char* data, size_t size) {
+                got.append(data, size);
+                return true;
+            }) == FetchEnd::Complete && got == "0123");
+        } else {
+            CHECK(http.send({method, "a", "", ""}, reply) == Net::Ok && reply.body == "answer" && !reply.nameMissing);
+        }
+        const bool post = method == std::string("POST");  // the server may have got it
+        CHECK(done == !post && lookup.asked == (post ? 1 : 2) && lookup.unstoppable == post && !lookup.stop);
+    }
+}
+
+TEST(a_server_that_is_away_is_asked_once) {
+    std::atomic<bool> wanted = false;
+    struct Away final : rb::Http {
+        int asked = 0;
+        Net send(const rb::Request&, rb::Reply&) override { return ++asked, Net::Offline; }
+        FetchEnd fetch(const rb::Fetch&, const rb::Sink&) override { return ++asked, FetchEnd::Offline; }
+    };
+    auto inner = std::make_unique<Away>();
+    Away& away = *inner;
+    GivesWay http(std::move(inner), wanted, [] { return true; });
+    rb::Reply reply;
+    CHECK(http.send({"GET", "a", "", ""}, reply) == Net::Offline && away.asked == 1);
+    CHECK(http.fetch({.url = "f", .bearer = "", .expectedSize = 4}, [](const char*, size_t) { return true; }) == FetchEnd::Offline && away.asked == 2);
+}
 
 TEST(a_question_is_asked_again) {
     for (const int at : {0, 1, 2, 3}) {

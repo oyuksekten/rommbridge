@@ -28,6 +28,24 @@ TEST(the_place_of_a_thread_that_has_ended) {
     CHECK(answers.of(11, gone) == second && answers.of(7, gone) == first && !answers.of(13, none));
 }
 
+// The Jobs thread's ends when Play wants that thread, and nobody else's does.
+TEST(a_thread_can_have_a_stop_of_its_own) {
+    psp::LookupStop stop;
+    std::atomic<bool> all = false, own = false;
+    CHECK(!stop.raised(7));
+    stop.set(&all);
+    stop.set_for(7, &own);
+    CHECK(!stop.raised(7) && !stop.raised(9));
+    own = true;
+    CHECK(stop.raised(7) && !stop.raised(9));
+    stop.set_for(9, nullptr);  // one that has none
+    CHECK(stop.raised(7));
+    stop.set_for(7, nullptr);
+    CHECK(!stop.raised(7) && !stop.raised(9));
+    all = true;
+    CHECK(stop.raised(7) && stop.raised(9));
+}
+
 TEST(threads_that_ask_at_once) {
     for (int round = 0; round < 200; ++round) {
         psp::PerThread<int, 4> answers;
