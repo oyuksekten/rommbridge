@@ -35,13 +35,16 @@ void game_page(const Game& game, const Placement& placed, const Item* queued, co
         if (same_text(to.name, "EBOOT.PBP")) folder.resize(folder.rfind('/'));  // without the game's own one
     }
     const auto where_it_goes = [&] { fact((unpacks ? "Unpacked into " : "Goes to ") + folder_text(folder)); };
+    bool programShown = false;
     const auto how_to_start = [&] {
         std::optional<std::string_view> rest = placed.whenReady;
         while (rest && !rest->empty()) {
             const size_t end = rest->find(". ");
             const std::string_view one = rest->substr(0, end);
-            if (plays && one.starts_with("Open") && !program.empty()) add(row_of_program(program), GameRow::Program);
-            else if (plays && one.starts_with("Open")) fact(first_sentence(play_text(game.rom.platformSlug, !game.onThisPs3)));
+            if (plays && one.starts_with("Open") && !program.empty()) {
+                add(row_of_program(program), GameRow::Program);
+                programShown = true;
+            } else if (plays && one.starts_with("Open")) fact(first_sentence(play_text(game.rom.platformSlug, !game.onThisPs3)));
             else if (plays && one.starts_with("Start")) fact("Or s" + first_sentence(one).substr(1));
             else if (one.starts_with("Open") || one.starts_with("Start")) fact(first_sentence(one));
             else fact(std::string(one) + (one.ends_with('.') ? "" : "."), Tone::Warning);
@@ -95,6 +98,8 @@ void game_page(const Game& game, const Placement& placed, const Item* queued, co
         where_it_goes();
         how_to_start();
     }
+    // Also when the game can't be played now: the player can take it back.
+    if (!program.empty() && !programShown) add(row_of_program(program), GameRow::Program);
     if (placed.files.size() > 1)
         for (const auto& [file, to] : placed.files) add({to.name, size_text(file.size)}, GameRow::File, file.id);
     // One reason is said already when nothing can be downloaded.
@@ -111,16 +116,22 @@ void own_game_page(const Game& game, bool plays, const std::string& program, std
         rows.push_back({.text = std::move(text), .kind = RowKind::Fact, .tone = tone});
         gameRows.push_back({GameRow::Fact});
     };
-    if (!game.is_here()) return fact("Not on this " RB_DEVICE);
+    const auto add_program = [&] {
+        rows.push_back(row_of_program(program));
+        gameRows.push_back({GameRow::Program});
+    };
+    if (!game.is_here()) {
+        fact("Not on this " RB_DEVICE);
+        if (!program.empty()) add_program();
+        return;
+    }
     fact("On this " RB_DEVICE, Tone::Good);
     const std::string where = folder_text(game.herePath.substr(0, game.herePath.rfind('/')));
     fact(game.hereBytes > 0 ? size_text(game.hereBytes) + " in " + where : "In " + where);
     if (game.notInRomm) fact(notInRommText);
     const std::string how = plays ? play_text(game.rom.platformSlug, lower(game.herePath).ends_with(".zip")) : "";
-    if (how.empty()) return;
-    if (program.empty()) return fact(first_sentence(how));
-    rows.push_back(row_of_program(program));
-    gameRows.push_back({GameRow::Program});
+    if (!program.empty()) add_program();
+    else if (!how.empty()) fact(first_sentence(how));
 }
 
 namespace {

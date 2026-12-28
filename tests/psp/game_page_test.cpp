@@ -169,7 +169,7 @@ TEST(a_game_that_is_not_romms) {
     CHECK(shown.buttons().empty() && shown.facts() == Strings({"Not on this PSP"}));
 }
 
-// It says so in place of the programs that could play it, and only while the game can be played.
+// It says so in place of the programs that could play it. The player can take it back also while the game can't be played.
 TEST(the_program_of_one_game) {
     Shown one("snes", ".sfc");
     one.program = "RetroArch: gpSP";
@@ -184,13 +184,30 @@ TEST(the_program_of_one_game) {
     one.program.clear();
     CHECK(one.list().rows.size() == rows && !std::ranges::contains(one.kinds, GameRow::Program, &GameRow::kind));
     one.program = "RetroArch: gpSP";
+    const auto once = [&] { return std::ranges::count(one.kinds, GameRow::Program, &GameRow::kind) == 1; };
     one.plays = false;
-    one.list();
-    CHECK(!std::ranges::contains(one.kinds, GameRow::Program, &GameRow::kind));
+    CHECK((one.list(), once()));
+    one.deleting = true;
+    CHECK((one.list(), once()));
+    one.deleting = false;
+    one.game.onThisPs3 = false;
+    one.game.herePath.clear();
+    CHECK((one.list(), once()) && one.buttons() == "=Download");
+    one.offered = false;
+    CHECK((one.list(), once()) && one.rows.back().text == "Always with");
+    one.offered = true;
+    one.game.rom.files.push_back(rom_file(2, "readme.txt", 5));
+    CHECK((one.list(), once()) && one.kinds.back().kind == GameRow::File);
+    one.here();
     std::vector<Row> rowsOfOwn;
     std::vector<GameRow> kinds;
     rb::own_game_page(one.game, true, one.program, rowsOfOwn, kinds);
     CHECK(kinds.size() == rowsOfOwn.size() && kinds.back().kind == GameRow::Program && rowsOfOwn.back().detail == "RetroArch: gpSP");
+    one.game.onThisPs3 = false;
+    rowsOfOwn.clear();
+    kinds.clear();
+    rb::own_game_page(one.game, false, one.program, rowsOfOwn, kinds);
+    CHECK(kinds.size() == 2 && rowsOfOwn.size() == 2 && kinds.back().kind == GameRow::Program);
 }
 
 TEST(files_come_last) {

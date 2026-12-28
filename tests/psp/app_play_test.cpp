@@ -204,6 +204,19 @@ TEST(always_for_this_game) {
     CHECK(later.wanted()->kind == StartKind::GbAdhoc);
 }
 
+TEST(the_choice_is_taken_back_without_the_game) {
+    Player psp;
+    psp.open_pocket().press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Search);
+    std::erase_if(psp.files.files, [](const auto& file) { return has(file.first, "Pocket"); });
+    psp.app->stop();
+    while (psp.app->work(Worker::Jobs)) {}
+    psp.start();
+    psp.open_library("Game Boy Advance").to_game("Pocket").press(Key::Ok);
+    CHECK(!holds_row(psp.view(), "Play") && row(psp.view(), "Always with").detail == "RetroArch: gpSP");
+    psp.go_to("Always with").press(Key::Ok);
+    CHECK(!holds_row(psp.view(), "Always with") && !has(psp.setting(), "core gpsp"));
+}
+
 // The PSP slept meanwhile, and the other stick has this app too: its settings stay as they are.
 TEST(another_stick_with_its_own_settings) {
     Player psp;
