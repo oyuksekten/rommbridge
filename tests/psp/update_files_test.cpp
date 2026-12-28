@@ -358,7 +358,7 @@ TEST(a_power_loss_for_an_update_that_begins_with_leftovers) {
         stick.disk.put(spareProgram + ".part", oldProgram.substr(0, 30'000));
         stick.disk.put(appProgram + ".part", newProgram.substr(0, 20'000));
         stick.disk.put(appProgram + ".new", newProgram);
-        stick.disk.put(appProgram + ".old", oldProgram);
+        stick.disk.put(appProgram + ".before-update", oldProgram);
     };
     int calls = 0, wrong = 0;
     {
@@ -379,6 +379,58 @@ TEST(a_power_loss_for_an_update_that_begins_with_leftovers) {
             if (!right && ++wrong < 5) std::printf("  call %d, variant %d\n", at, variant);
         }
     CHECK(wrong == 0);
+}
+
+// Somebody who copies a new version by hand may call the one from before so.
+TEST(the_players_own_old_program_stays) {
+    const std::string mine = appProgram + ".old";
+    const auto right = [&](Stick& stick, const std::string& program) {
+        return stick.disk.content(mine) == "mine" && stick.disk.content(appProgram) == program && !stick.disk.has(spareFolder) &&
+               stick.in(appFolder) == std::vector<std::string>{"EBOOT.PBP", "EBOOT.PBP.old", "assets", "data"} && stick.data_is_untouched();
+    };
+    {
+        Stick stick;
+        stick.disk.put(mine, "mine");
+        CHECK(UpdateFiles(*stick.files, {appFolder, spareFolder, false}).tidy() && right(stick, oldProgram));
+        CHECK(update(stick) == UpdateEnd::Done && stick.disk.content(mine) == "mine");
+        stick.restart();
+        CHECK(start_until_right(stick) == 1 && right(stick, newProgram));
+    }
+    // The repair of a program that doesn't start.
+    Stick broken;
+    broken.put_spare();
+    broken.disk.put(mine, "mine");
+    broken.disk.put(appProgram, "x");
+    CHECK(UpdateFiles(*broken.files, {appFolder, spareFolder, true}).restore(always) == Found::Restored);
+    CHECK(start_until_right(broken) == 1 && right(broken, oldProgram));
+}
+
+// The two programs change places under a name that is only ours, and a cut at each of these steps leaves one that starts.
+TEST(a_power_loss_at_each_step_of_the_switch) {
+    const std::string mine = appProgram + ".old", ours = appProgram + ".before-update";
+    int first = 0, last = 0, wrong = 0, seen = 0;
+    {
+        Stick stick;
+        stick.disk.before = [&](const char*) {
+            if (first == 0 && stick.disk.has(spareProgram)) first = stick.disk.calls + 1;
+        };
+        CHECK(update(stick) == UpdateEnd::Done);
+        last = stick.disk.calls;
+    }
+    CHECK(first > 0 && last > first + 3);
+    for (int at = first; at <= last; ++at)
+        for (const int variant : {0, 7, 11, 13, 14, 16, 24}) {
+            Stick stick;
+            stick.disk.put(mine, "mine");
+            lose_power(stick.disk, at, variant);
+            (void)update(stick);
+            stick.restart();
+            seen += stick.disk.has(ours);
+            const bool right = stick.names_are_right() && stick.to_start() && start_until_right(stick) > 0 && Stick::whole(stick.disk.content(appProgram)) &&
+                               !stick.disk.has(ours) && !stick.disk.has(spareFolder) && stick.disk.content(mine) == "mine" && stick.data_is_untouched();
+            if (!right && ++wrong < 5) std::printf("  call %d, variant %d\n", at, variant);
+        }
+    CHECK(wrong == 0 && seen > 5);
 }
 
 TEST(the_older_version_looks_what_is_there) {
