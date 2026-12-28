@@ -20,6 +20,7 @@ using rb::Tone;
 using rb::View;
 
 constexpr int left = 14, listLeft = 10, listWidth = 460;  // text without a box stands a little further in
+constexpr int textLine = 18, textWidth = 448, factStart = 72;  // of a page to read
 constexpr int listBottom = 244;                          // the bar begins at 246, and a frame is 2 pixels wide
 constexpr int rowGap = 3, frame = 2;
 constexpr int oneLine = 29, leastLine = 25, twoLines = 40;  // the rows' heights, with the gap below
@@ -281,8 +282,21 @@ private:
         if (view.kind == Kind::Game && !view.cells.empty()) return draw_game(view);
         if (!view.cells.empty()) return draw_library(view);
         if (view.rows.empty()) return draw_message_only(view);
-        draw_list(view);
+        if (view.kind == Kind::Text) draw_text(view);
+        else draw_list(view);
         draw_scroll_bar(view.first, static_cast<int>(view.rows.size()), view.total);
+    }
+
+    void draw_text(const View& view) {
+        int y = 41;
+        for (const Row& row : view.rows) {
+            if (row.detail.empty()) write(left, y, textLine, Style::Body, text, textWidth, row.text);
+            else {
+                write(left, y, textLine, Style::Small, quiet, factStart - 8, row.text);
+                write(left + factStart, y, textLine, Style::Body, text, textWidth - factStart, row.detail);
+            }
+            y += textLine;
+        }
     }
 
     void draw_message_only(const View& view) {
@@ -534,6 +548,7 @@ private:
             case RowIcon::Delete: return Symbol::Delete;
             case RowIcon::List: return Symbol::List;
             case RowIcon::Star: return Symbol::Star;
+            case RowIcon::Info: return Symbol::Info;
         }
         return Symbol::Play;
     }
@@ -824,6 +839,10 @@ std::vector<std::string> wrap(const Fonts& fonts, Style style, int width, size_t
         while (text.starts_with(' ')) text.remove_prefix(1);
     }
     return lines;
+}
+
+std::vector<std::string> text_lines(const Fonts& fonts, std::string_view text, bool fact, size_t most) {
+    return wrap(fonts, Style::Body, textWidth - (fact ? factStart : 0), most, text);
 }
 
 std::vector<Piece> pieces(const rb::View& view, const Around& around, const Fonts& fonts, const Shown& shown) {

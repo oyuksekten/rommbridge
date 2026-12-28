@@ -1,5 +1,6 @@
 #include "rb/app.hpp"
 
+#include "about_page.hpp"
 #include "all_covers.hpp"
 #include "app_text.hpp"
 #include "changes.hpp"
@@ -243,6 +244,17 @@ struct GamePage {
     std::vector<GameRow> rows = {};  // one for each row of the page
     std::string note = {};           // its message, when it has no other
     bool moved = false;              // the player has moved the cursor since it was opened
+#ifdef RB_PSP
+    // What "About" shows.
+    struct About {
+        RomAbout known = {};
+        int visit = 0;         // which page it is, for the Jobs thread; 0 until that has seen it
+        bool looked = false;   // for a copy on the drive
+        bool asked = false;    // the server has answered
+        bool unsaved = false;  // what it said isn't in the copy yet
+        uint64_t look = 0, ask = 0, save = 0;  // not before this second, after it has failed
+    } about = {};
+#endif
     // Only on a PSP: X does nothing, because another action came under the cursor by itself. It ends when the clock has shown another
     // second so many times: that also works when it is set meanwhile.
     int pause = 0;
@@ -400,7 +412,7 @@ public:
           unpackCover_(std::move(outside.unpackCover)),
 #ifdef RB_PSP
           startsGames_(canStartGames && outside.startsGames), extraMemoryOff_(std::move(outside.extraMemoryOff)),
-          updater_(files_, std::move(outside.updates), appVersion, seconds_, log_),
+          updater_(files_, std::move(outside.updates), appVersion, seconds_, log_), textLines_(std::move(outside.textLines)),
 #endif
           lastSecond_(seconds_()) {
         page(Screen::Address).title = "Your RomM server";
@@ -594,6 +606,8 @@ public:
         listsHalf_.all.network_back();
         coversHalf_.all.network_back();
         if (queueGame_) ask_again_for_queue_game();
+        library_.about.ask = 0;
+        if (queueGame_) queueGame_->about.ask = 0;
         updatesAsked_ = false;
 #endif
         if (!sideMenu && screen_ == Screen::Home && consoles_.empty() && !busy_) show_home("");
@@ -764,7 +778,7 @@ private:
                 space = !server && std::exchange(spaceWanted_, false);
             }
             if (!job && !part && !server && !space)
-                return next_favourites() || next_update() || next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() ||
+                return next_favourites() || next_about() || next_update() || next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() ||
                        next_my_games() || next_notes() || next_count_of_all() || next_change();
             begun = true;
             if (part) load(*part);
@@ -2771,6 +2785,7 @@ private:
     static bool is_favourite(const Rom&) { return false; }
     static void learn_from_server(const Rom&) {}
     static bool next_favourites() { return false; }
+    static bool next_about() { return false; }
     static void fill_my_games() {}
     static void open_my_games() {}
     static bool next_deleted() { return false; }
@@ -4634,6 +4649,7 @@ private:
 #ifdef RB_PSP
         if (kind == GameRow::Play) return play(shown);
         if (kind == GameRow::Delete) return delete_shown(shown);
+        if (kind == GameRow::About) return own_.push_back(std::make_unique<AboutPage>(shown.game.rom.name, shown.about.known, textLines_));
         if (kind == GameRow::Program) {
             set_program_of_game({.game = kept_key(shown)});
             return;
@@ -5727,6 +5743,7 @@ private:
                     if (kind == GameRow::Play) add(Key::Ok, "Play");
                     if (kind == GameRow::Queued) add(Key::Ok, "Open Downloads");
                     if (kind == GameRow::Program) add(Key::Ok, "Take back");
+                    if (kind == GameRow::About) add(Key::Ok, "About");
                     if (kind == GameRow::Delete) add(Key::Ok, "Delete from this " RB_DEVICE);
                     if (kind == GameRow::Download) add(Key::Ok, shown.game.onThisPs3 ? "Download again" : "Download");
                 }
@@ -5822,7 +5839,7 @@ private:
         const std::string program = set ? set->name : "";
         if (is_own(shown.game.rom)) own_game_page(shown.game, can_play(shown, nullptr), program, rows, gameRows);
         else game_page(shown.game, place(shown.game.rom, folders_), queued, progress(), expected_speed(), offered, can_play(shown, queued),
-                  deleting_.has(shown.game.rom.id, origin_of_page(shown)), program, rows, gameRows);
+                  deleting_.has(shown.game.rom.id, origin_of_page(shown)), program, shown.about.known.any(), rows, gameRows);
         Page& on = page(shown.screen);
         const KeptCursor kept = keep_cursor(shown.rows, on.cursor, shown.moved, gameRows);
         // A press that was meant for what was there until a moment ago does nothing, for 1 to 2 seconds.
@@ -5831,6 +5848,83 @@ private:
         shown.note = own ? missing_text(queueGame_->says, queueGame_->origin) : "";
         on.cursor = kept.row;
         set_rows(on, std::move(rows));
+    }
+
+    // ---- "About" of the game whose page is open, see about.hpp. Its page shows what the copy has, and then what the server says.
+
+    // Needs lock_ held. The page with this visit, also below a question; for 0 the one that is open. Null without one.
+    GamePage* page_with_about(int visit) {
+        GamePage* const top = queueGame_ ? &*queueGame_ : screen_ == Screen::Game ? &library_ : nullptr;
+        if (visit == 0 || (top && top->about.visit == visit)) return top;
+        return library_.about.visit == visit ? &library_ : nullptr;
+    }
+    // Needs lock_ held.
+    void show_about(GamePage& shown, RomAbout about) {
+        const bool other = about.any() != shown.about.known.any();
+        shown.about.known = std::move(about);
+        if (other) list_game(shown);
+    }
+    static constexpr uint64_t aboutPause = 60;  // seconds, after the server gave no answer
+    bool next_about() {
+        enum { Look, Ask, Save } step;
+        int visit = 0, id = 0;
+        std::string origin;
+        Account account;
+        RomAbout known;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            GamePage* const shown = textLines_ && held_.empty() ? page_with_about(0) : nullptr;
+            if (!shown || shown->game.rom.id <= 0) return false;
+            GamePage::About& about = shown->about;
+            const uint64_t now = seconds_();
+            const auto comes = [&](uint64_t time) { return now >= time || time > now + aboutPause; };  // also after the clock was set
+            origin = origin_of_page(*shown);
+            account = account_now();
+            if (!about.looked && comes(about.look)) step = Look;
+            else if (!about.asked && comes(about.ask) && origin == account.origin && !account.token.empty() && !server_is_silent()) step = Ask;
+            else if (about.unsaved && comes(about.save)) step = Save;
+            else return false;
+            // What fails, or needs more memory than there is, isn't done again at once.
+            (step == Look ? about.look : step == Ask ? about.ask : about.save) = now + (step == Ask ? aboutPause : walkSeconds);
+            if (about.visit == 0) about.visit = ++aboutVisits_;
+            visit = about.visit;
+            id = shown->game.rom.id;
+            if (step == Save) known = about.known;
+        }
+        if (step == Look) look_for_about(visit, origin, id);
+        else if (step == Ask) ask_about(visit, account, id);
+        else save_about(visit, account, id, known);
+        return true;
+    }
+    void look_for_about(int visit, const std::string& origin, int id) {
+        RomAbout found;
+        bool there = on_own_drive();
+        const bool known = there && lists_.about(origin, id, found);
+        there = known || (there && on_own_drive());
+        const std::lock_guard<Lock> guard(lock_);
+        GamePage* const shown = page_with_about(visit);
+        if (!shown || !there) return;
+        shown->about.looked = true;
+        if (known && !shown->about.asked) show_about(*shown, std::move(found));
+    }
+    void ask_about(int visit, const Account& account, int id) {
+        RomAbout found;
+        bool gone = false;
+        const Api api = Romm(*jobsHttp_, account).about(id, found, gone);
+        const std::lock_guard<Lock> guard(lock_);
+        GamePage* const shown = page_with_about(visit);
+        if (!shown || account.token != account_now().token) return;
+        if (api == Api::SignedOut) return after_question([this] { sign_in_again(); });
+        if (api != Api::Ok) return;
+        shown->about.asked = true;
+        if (gone) return;  // the copy is all there is
+        shown->about.unsaved = !shown->about.looked || found != shown->about.known;
+        show_about(*shown, std::move(found));
+    }
+    void save_about(int visit, const Account& account, int id, const RomAbout& known) {
+        const bool done = !saves_lists() || (on_own_drive() && save_seen([&] { return lists_.save_about(account.origin, id, known); }, account));
+        const std::lock_guard<Lock> guard(lock_);
+        if (GamePage* const shown = page_with_about(visit); shown && done) shown->about.unsaved = false;
     }
 
     // ---- Play, see play.hpp. The app only says what it wants to start: the shell ends the app and does it.
@@ -8301,6 +8395,8 @@ private:
     const bool startsGames_;                        // the same
     const std::function<bool()> extraMemoryOff_;    // the same
     Updater updater_;  // has its own locks
+    const TextLines textLines_;  // see Outside
+    int aboutVisits_ = 0;        // needs lock_ held
 #endif
 
     mutable Lock lock_;

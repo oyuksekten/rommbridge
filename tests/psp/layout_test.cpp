@@ -605,7 +605,7 @@ TEST(every_row_of_a_game_can_be_seen) {
     int views = 0;
     for (const char* slug : {"psp", "snes", "gba", "psx"})
         for (const char* ending : {".iso", ".zip", ".pbp"})
-            for (const std::string state : {"away", "here", "here plays", "here plays program", "away program", "zip plays", "other zip plays", "refused", "queued"})
+            for (const std::string state : {"away", "here", "here plays", "here plays program", "away program", "zip plays", "other zip plays", "refused", "queued", "away about", "here plays about", "here about"})
                 for (const int files : {0, 1, 2, 3, 6, 30})
                     for (const std::string& message : messages) {
                         rb::Game game{};
@@ -630,7 +630,7 @@ TEST(every_row_of_a_game_can_be_seen) {
                                             .total = 9 * MB, .origin = ""};
                         rb::Page page{"", "", {}};
                         std::vector<rb::GameRow> kinds;
-                        rb::game_page(game, rb::place(game.rom, {}), state == "queued" ? &item : nullptr, {}, MB, true, has(state, "plays"), false, has(state, "program") ? "RetroArch: genesis_plus_gx_expanded" : "",
+                        rb::game_page(game, rb::place(game.rom, {}), state == "queued" ? &item : nullptr, {}, MB, true, has(state, "plays"), false, has(state, "program") ? "RetroArch: genesis_plus_gx_expanded" : "", has(state, "about"),
                                       page.rows, kinds);
                         rb::Cell cell{};
                         cell.onThisPs3 = game.onThisPs3;

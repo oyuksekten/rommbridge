@@ -49,6 +49,7 @@ struct Game {
     std::vector<std::string> genres = {}, regions = {};
     std::string players = {};
     bool favourite = false;
+    std::string about = {};  // JSON: its summary and metadatum
 };
 
 // An icon file that holds only this PNG.
@@ -193,7 +194,7 @@ private:
         return R"({"id":)" + id + R"(,"name":")" + game.name + R"(","fs_name":")" + game.fsName + R"(","platform_slug":")" + game.slug +
                R"(","platform_display_name":")" + console +
                R"(","full_path":"roms/x/)" + id + R"(","path_cover_small":)" +
-               cover_of(game) + R"(,"updated_at":")" + game.changed + R"(","missing_from_fs":false,"files":[)" + files + "]}";
+               cover_of(game) + R"(,"updated_at":")" + game.changed + R"(","missing_from_fs":false,"files":[)" + files + "]" + (game.about.empty() ? "" : "," + game.about) + "}";
     }
     // The games are in the order of their names. A game with a higher id came later.
     static void sort(std::vector<const Game*>& found, const std::string& by, bool down) {
@@ -342,6 +343,7 @@ struct Ps3 {
     std::function<bool()> extraMemoryOff;
 #ifdef RB_PSP
     rb::Updates updates;
+    rb::TextLines textLines;
 #endif
     std::unique_ptr<App> app;
 
@@ -380,7 +382,7 @@ struct Ps3 {
 #ifdef RB_PSP
                                                 ,
                                                 {},  // lookupsEnd
-                                                updates
+                                                updates, textLines
 #endif
         });
     }

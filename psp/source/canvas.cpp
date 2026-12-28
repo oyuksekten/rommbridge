@@ -90,6 +90,10 @@ float coverage(Symbol symbol, Point at) {
             for (const float y : {3.5f, 8.5f, 13.5f}) line = std::min({line, away(at, {5.5f, y}, {14.5f, y}), away(at, {1.5f, y}, {1.7f, y})});
             return thick + 0.5f - line;
         }
+        case Symbol::Info: {
+            const float ring = std::fabs(std::hypot(at.x - 8, at.y - 8) - 6.7f);
+            return thick + 0.5f - std::min({ring, away(at, {8, 7.4f}, {8, 11.4f}), away(at, {8, 4.7f}, {8, 4.8f})});
+        }
     }
     return 0;
 }
