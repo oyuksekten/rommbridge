@@ -311,6 +311,49 @@ TEST(right_after_the_pairing_with_another_server) {
     CHECK(kept.ids(rb::server_mark(origin)).size() == 2);
 }
 
+// The server before has refused its token, so its Home was open until then. The memory runs out anywhere in the pairing with the other one.
+TEST(short_memory_at_the_pairing_with_another_server) {
+    const std::string other = "https://other.example.com:443";
+    int good = 0, homes = 0;
+    for (bool failed = true; failed; ++good) {
+        CHECK(good < 2000);
+        Fav psp;
+        psp.put_game("Alpha");
+        psp.begin();
+        psp.mark("PSP", "Alpha").mark("Super Nintendo", "Kid").home();
+        psp.open("My games").to_page("Alpha").go_to("Play").press(Key::Ok);
+        CHECK(psp.app->take_start());
+        psp.again().home();
+        CHECK(psp.view().tiles.at(0).name == "Continue");
+        psp.site.replies["/api/roms?"] = {401, ""};
+        psp.open_platform("Super Nintendo");
+        CHECK(psp.view().title == "Sign in to RomM again");
+        psp.site.replies.clear();
+        psp.press(Key::Back);
+        CHECK(psp.view().title == "Your RomM server");
+        psp.site.polls.clear();
+        psp.pair_with("https://other.example.com");
+        psp.site.polls = {"approved", "approved", "approved"};
+        const auto paired = [&] { return rb::load_account(psp.files).value().origin == other; };
+        failed = false;
+        for (int second = 0; second < 8 && !paired(); ++second) {
+            ++psp.clock;
+            psp.app->tick();
+            const ShortMemory memory(good);
+            psp.app->work(Worker::Jobs);
+            failed = failed || ShortMemory::failed();
+        }
+        for (int i = 0; i < 4 && psp.view().kind != Kind::Home; ++i) psp.app->key(Key::Back);
+        const View home = psp.view();
+        if (home.kind != Kind::Home) continue;
+        while (psp.view().title != "Settings") psp.app->key(Key::NextTab);
+        if (!has(all_text(psp.view()), "other.example.com")) continue;  // it is still the server before
+        ++homes;
+        for (const Tile& tile : home.tiles) CHECK(tile.name != "Favourites" && tile.name != "Continue");
+    }
+    CHECK(good > 5 && homes > 1);
+}
+
 // The app closes at once, before anything has looked at the stick again.
 TEST(another_stick_and_the_app_closes) {
     Fav psp;

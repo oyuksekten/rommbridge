@@ -6670,21 +6670,21 @@ private:
             }
         if (!next && !continue_) return;
         if (!next || !continue_ || next->id != continue_->id) continueSeen_ = 0;
-        show_own_tiles(std::move(next));
+        continue_ = std::move(next);
+        show_own_tiles();
     }
     struct ContinueTile {
         int id;
         uint32_t turn;
         std::string name, cover;
     };
-    void show_own_tiles(std::optional<ContinueTile> next) {
-        std::vector<HomeTile> tiles;
-        if (next) tiles.push_back(HomeTile::Continue);
-        tiles.push_back(HomeTile::MyGames);
-        if (!favouriteIds_.empty()) tiles.push_back(HomeTile::Favourites);
-        const HomeCursor cursor = homeRow_.show(std::move(tiles), {homeCursor_, homeFirst_}, shown_consoles(), homeTouched_);
-        continue_ = std::move(next);  // it and the row have to match, so nothing throws from the row's change on
-        put_home_cursor(cursor);
+    // After each change of continue_ or favouriteIds_.
+    void show_own_tiles() noexcept {
+        HomeTiles tiles{};
+        if (continue_) tiles.add(HomeTile::Continue);
+        tiles.add(HomeTile::MyGames);
+        if (!favouriteIds_.empty()) tiles.add(HomeTile::Favourites);
+        put_home_cursor(homeRow_.show(tiles, {homeCursor_, homeFirst_}, shown_consoles(), homeTouched_));
     }
     // This one can't be started, so the next one has its turn. It comes back when a look finds it again.
     void go_on_after(int id) {
@@ -6851,19 +6851,20 @@ private:
         load_play_choices();
         read_index();
     }
-    // Needs lock_ held, and doesn't throw. There is another account, or none: what is known of games is about the server before, so nothing of it
-    // can be opened until learn_my_games has run, and that waits for what the Jobs thread does now.
-    void leave_server() {
-        if (my_.origin.empty() || my_.origin == account_now().origin) return;
+    // Needs lock_ held. There is another account, or none: what is known of games is about the server before, so nothing of it can be opened
+    // until learn_my_games has run, and that waits for what the Jobs thread does now.
+    void leave_server() noexcept {
+        {
+            const std::lock_guard<Lock> guard(accountLock_);
+            if (my_.origin.empty() || my_.origin == account_.origin) return;
+        }
         myGamesWait_ = true;
         favouriteIds_.clear();
         started_.clear();
         continued_.reset();
-        try {
-            show_own_tiles({});
-        } catch (const std::exception&) {
-            favouritesStale_ = true;  // meanwhile open_own_tile does nothing for them
-        }
+        continue_.reset();
+        continueSeen_ = 0;
+        show_own_tiles();
     }
     // Needs lock_ held.
     void begin_my_games(const std::string& from) {
@@ -7136,11 +7137,8 @@ private:
         const bool before = place != favouriteIds_.end() && *place == id;
         if (now && !before) favouriteIds_.insert(place, id);
         if (!now && before) favouriteIds_.erase(place);
-        show_favourites_tile();
+        show_own_tiles();
         return my_games() ? !favourites_open() && !my_filter().favourites : !filter_.favourites;
-    }
-    void show_favourites_tile() {
-        if ((homeRow_.place_of(HomeTile::Favourites) < 0) != favouriteIds_.empty()) show_own_tiles(continue_);
     }
     // For jobs, locks. What a change of the favourites has left to do, also after the memory was too short for it.
     bool next_favourites() {
@@ -7171,7 +7169,7 @@ private:
             });
         std::ranges::sort(ids);
         favouriteIds_ = std::move(ids);
-        show_favourites_tile();
+        show_own_tiles();
         if (!my_games() && filter_.favourites) {
             choose_locally();
             show_matching();
