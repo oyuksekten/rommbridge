@@ -323,6 +323,48 @@ TEST(another_server) {
     CHECK(psp.view().kind == Kind::Home && !psp.has_tile());
 }
 
+// Each allocation fails once while they are read from the copy or from the server. The page never opens another one than it shows.
+TEST(short_of_memory_while_they_are_read) {
+    for (const bool copy : {true, false}) {
+        int failed = 0;
+        for (int good = 0; good < 20'000; good += 1 + good / 20) {
+            Library psp;
+            psp.start();
+            psp.open();
+            if (copy) {
+                psp.app->stop();
+                while (psp.app->work(Worker::Jobs)) {}
+                psp.site.nets[origin] = rb::Net::Offline;
+                ++psp.clock;
+                psp.make();
+                psp.app->tick();
+            } else {
+                psp.press(Key::Back);
+                psp.site.collections = R"([{"id":9,"name":"Another with a name that needs memory","rom_count":0,"created_at":"2026-02-01"}])";
+                psp.go_to_tile("Collections");
+                psp.app->key(Key::Ok);
+            }
+            {
+                const ShortMemory memory(good);
+                for (int i = 0; i < 40 && psp.app->work(Worker::Jobs); ++i) {}
+            }
+            const bool done = !ShortMemory::failed();
+            psp.pass(130);  // it tries again by itself
+            if (copy) psp.open();
+            else while (psp.view().title != "Collections") psp.press(Key::Ok);
+            const Strings all = copy ? Strings({"Best", "New ones", "zero"}) : Strings({"Another with a name that needs memory", "New ones"});
+            CHECK(psp.row_texts() == all);
+            if (!copy) {
+                psp.go_to("New ones").press(Key::Ok);
+                CHECK(psp.view().title == "New ones" && psp.names() == Strings{"Alpha"});
+            }
+            if (done) break;
+            ++failed;
+        }
+        CHECK(failed > 10);
+    }
+}
+
 // ---- Select all
 
 TEST(all_of_one_are_selected) {
