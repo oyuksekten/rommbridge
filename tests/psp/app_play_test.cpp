@@ -200,6 +200,29 @@ TEST(always_for_this_game) {
     CHECK(later.wanted()->kind == StartKind::GbAdhoc);
 }
 
+// The PSP slept meanwhile, and the other stick has this app too: its settings stay as they are.
+TEST(another_stick_with_its_own_settings) {
+    Player psp;
+    psp.open_pocket();
+    const auto first = psp.files.files;
+    psp.put(data + "/install-id.txt", std::string(32, 'b'));
+    const std::string theirs = "play with 1\nhome:1\tgbadhoc\tGBAdhoc\n";
+    psp.put(playFile, theirs);
+    psp.app->hold("sleep");
+    psp.app->hold("");
+    psp.settle();
+    psp.press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Search);
+    CHECK(psp.wanted() && psp.setting() == theirs);
+    // Back on its own one, which is looked at again after a while, it is written.
+    psp.files.files = first;
+    psp.app->hold("sleep");
+    psp.app->hold("");
+    psp.pass(25);
+    psp.app->stop();
+    while (psp.app->work(Worker::Jobs)) {}
+    CHECK(has(psp.setting(), "RetroArch: gpSP") && !has(psp.setting(), "home:1"));
+}
+
 TEST(the_program_of_a_game_that_is_gone) {
     Player psp;
     psp.open_pocket().press(Key::Ok);
