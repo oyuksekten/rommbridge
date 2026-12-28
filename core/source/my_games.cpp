@@ -5,6 +5,7 @@
 #include "packing.hpp"
 #include "rb/app.hpp"
 #include "rb/console.hpp"
+#include "rb/url.hpp"
 #include "text.hpp"
 
 #include <algorithm>
@@ -35,7 +36,38 @@ char letter_of(std::string_view name) {
     return first >= 'a' && first <= 'z' ? static_cast<char>(first - 'a' + 'A') : '#';
 }
 
+bool names_a_server(std::string_view text) {
+    std::string plain = lower(text);
+    for (const auto& [code, letter] : {std::pair{"%3a", ':'}, {"%2f", '/'}})
+        for (size_t at = 0; (at = plain.find(code, at)) != plain.npos;) plain.replace(at, 3, 1, letter);
+    return plain.starts_with("//") || plain.contains("://");
+}
+
 }  // namespace
+
+bool is_kept_cover(std::string_view cover) {
+    const auto [path, query] = split(cover, '?');
+    return !path.starts_with("//") && path.find_first_of(":%#\\") == path.npos &&
+           (!query || (query->starts_with("ts=") && query->find_first_of("&#/%") == query->npos));
+}
+std::string cover_without_server(const std::string& origin, const std::string& cover) {
+    if (is_kept_cover(cover)) return cover;
+    std::string whole = cover.substr(0, cover.find('#'));
+    if (names_a_server(split(whole, '?').first)) {
+        whole = address_on(origin, whole);
+        if (whole.size() <= origin.size()) return "";
+        whole.erase(0, origin.size());
+    }
+    const auto [path, query] = split(whole, '?');
+    if (path.empty() || names_a_server(path)) return "";
+    std::string kept(path);
+    for (std::optional<std::string_view> rest = query; rest;) {
+        const auto [one, others] = split(*rest, '&');
+        if (one.starts_with("ts=") && !names_a_server(one)) return kept.append("?").append(one);
+        rest = others;
+    }
+    return kept;
+}
 
 std::string my_sort_text(MySort sort) {
     switch (sort) {
@@ -89,7 +121,8 @@ std::string MyGames::pack(const Game& game) const {
     Writer to;
     to.text(rom.name);
     to.number(game.hereBytes, 8);
-    for (const std::string* text : {&game.herePath, &rom.cover, &rom.fsName}) to.text(*text);
+    const std::string cover = cover_without_server("", rom.cover);
+    for (const std::string* text : {&game.herePath, &cover, &rom.fsName}) to.text(*text);
     pack_files(to, rom);
     return std::move(to.data);
 }
@@ -316,7 +349,24 @@ void MyGames::take(std::string_view content) {
         good = one.console < read.consoles_.size() && (read.games_.empty() || read.games_.back().id < one.id);
         read.games_.push_back(std::move(one));
     }
-    if (!good || !from.done()) {
+    // From a version that kept them as the server gave them.
+    const bool taken = good && from.done();
+    for (One& one : read.games_) {
+        if (!taken) break;
+        Reader game(one.data);
+        game.view();
+        game.number(8);
+        game.view();
+        if (is_kept_cover(game.view())) continue;
+        const std::optional<Game> known = read.unpack(one);
+        if (!known) continue;
+        std::string data = read.pack(*known);
+        if (data == one.data) continue;
+        read.inFile_ = read.inFile_ - bytes_in_file(one.data.size()) + bytes_in_file(data.size());
+        one.data = std::move(data);
+        read.changed_ = true;
+    }
+    if (!taken) {
         read.consoles_.clear();
         read.marks_.clear();
         read.inFile_ = 0;

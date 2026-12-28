@@ -47,6 +47,11 @@ public:
     virtual void each_shown(const std::function<void(const More&)>&) const = 0;
 };
 
+// The address of a cover as the app's files have it: only its path, and of the query only "ts", which says when the cover was changed. So it
+// holds neither the server's address nor a token. Empty for a cover from anywhere else. origin: whose address can go; empty: nobody's.
+std::string cover_without_server(const std::string& origin, const std::string& cover);
+bool is_kept_cover(std::string_view cover);  // whether it certainly is so already. Quick
+
 class MyGames {
 public:
     static constexpr size_t most = 4000;           // games; more of them aren't listed

@@ -7048,7 +7048,9 @@ private:
             ids.push_back(id);
             if (is_favourite(id)) renamed = learn_favourite(game.rom) || renamed;
             if (game.is_here()) {
-                const bool isNew = myGames_.put(game, console_name_of(game.rom));
+                Game kept = game;
+                kept.rom.cover = cover_without_server(from, kept.rom.cover);
+                const bool isNew = myGames_.put(kept, console_name_of(game.rom));
                 if (isNew) continueGone_.erase(id);
                 changed = changed || isNew;
             } else if (looked.sure && myGames_.drop(id)) {

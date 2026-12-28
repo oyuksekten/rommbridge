@@ -5,7 +5,6 @@
 #include "packing.hpp"
 #include "played.hpp"
 #include "rb/console.hpp"
-#include "rb/url.hpp"
 #include "text.hpp"
 
 #include <algorithm>
@@ -20,15 +19,10 @@ std::string path_of_favourites() { return data_folder() + "/favourites.dat"; }
 
 std::string_view server_of(std::string_view key) { return is_own_key(key) ? key.substr(0, 4) : split(key, ':').first; }
 
-bool names_a_server(const std::string& cover) {
-    const std::string small = lower(cover);
-    return small.starts_with("//") || small.contains("://") || small.contains("%3a%2f%2f");
-}
-
 // Its name, its console's and that one's slug come first: see Favourites::each and is.
 std::string pack(const Rom& rom) {
     Writer to;
-    const std::string cover = names_a_server(rom.cover) ? "" : rom.cover;
+    const std::string cover = cover_without_server("", rom.cover);
     for (const std::string* text : {&rom.name, &rom.console, &rom.platformSlug, &rom.consoleFolder, &cover, &rom.fsName}) to.text(*text);
     pack_files(to, rom);
     return std::move(to.data);
@@ -50,7 +44,7 @@ bool take_one(const std::string& key, std::string& data) {
     const auto id = number<int>(rom.value_or(""));
     if (server.empty() || !id || *id <= 0 || key != game_key(std::string(server), *id)) return false;
     const std::optional<Rom> known = unpack(*id, data);
-    if (known && names_a_server(known->cover)) data = pack(*known);
+    if (known && !is_kept_cover(known->cover)) data = pack(*known);
     return known.has_value();
 }
 
@@ -209,12 +203,6 @@ std::optional<std::string> Favourites::to_write() const {
         to.text(one.data);
     }
     return std::move(to.data);
-}
-
-std::string cover_without_server(const std::string& origin, const std::string& cover) {
-    if (!names_a_server(cover)) return cover;
-    const std::string whole = address_on(origin, cover);
-    return whole.size() <= origin.size() || names_a_server(whole.substr(origin.size())) ? "" : whole.substr(origin.size());
 }
 
 std::optional<std::string> read_favourites(Files& files) {

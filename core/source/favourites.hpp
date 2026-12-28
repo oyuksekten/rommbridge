@@ -72,8 +72,6 @@ private:
     bool known_ = false;
     Unsaved unsaved_;
 };
-// The address of a cover without that of its server, which the file never holds. Empty for a cover from anywhere else.
-std::string cover_without_server(const std::string& origin, const std::string& cover);
 // For jobs. Nothing when the file can't be read now.
 std::optional<std::string> read_favourites(Files&);
 bool write_favourites(Files&, std::string content);

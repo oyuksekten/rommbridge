@@ -191,7 +191,14 @@ TEST(no_server_address_in_the_file) {
     CHECK(rb::cover_without_server(origin, cover) == cover && rb::cover_without_server(origin, "").empty());
     CHECK(rb::cover_without_server(origin, "https://romm.example" + cover) == cover);
     CHECK(rb::cover_without_server(origin, "https://elsewhere.example" + cover).empty() && rb::cover_without_server(origin, "//romm.example" + cover).empty());
-    CHECK(rb::cover_without_server(origin, "/proxy?of=https%3A%2F%2Felsewhere.example").empty());
+    // Of the query only the time of the cover stays: anything else can be a token, or an address however it is written.
+    for (const char* const query : {"?token=secret", "?of=https%3A%2F%2Felsewhere.example", "?of=https%3A//elsewhere.example", "?a&b=2#c", "?"})
+        for (const char* const before : {"", "https://romm.example"})
+            CHECK(rb::cover_without_server(origin, std::string(before) + "/assets/7.png" + query) == "/assets/7.png");
+    for (const char* const query : {"?token=secret&ts=2026-01-02 03:04:05", "?ts=2026-01-02 03:04:05&token=secret", "?ts=2026-01-02 03:04:05#secret"})
+        CHECK(rb::cover_without_server(origin, std::string("/assets/7.png") + query) == "/assets/7.png?ts=2026-01-02 03:04:05");
+    CHECK(rb::cover_without_server(origin, "/assets/7.png?ts=https%3A//elsewhere.example") == "/assets/7.png");
+    CHECK(rb::cover_without_server(origin, "/proxy/https%3A//elsewhere.example/7.png").empty());
     Favourites all = empty();
     Rom rom = a_rom(7, "Alpha");
     rom.cover = "HTTPS://romm.example" + cover;

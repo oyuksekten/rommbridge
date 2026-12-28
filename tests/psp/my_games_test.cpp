@@ -121,6 +121,26 @@ TEST(a_damaged_index_counts_as_none) {
     CHECK(!read(files).known());
 }
 
+TEST(no_server_address_in_the_index) {
+    const std::string kept = "/assets/7.png?ts=2026-01-02 03:04:05";
+    MyGames games = empty();
+    Game game = a_game(7, "Alpha");
+    game.rom.cover = "https://romm.example" + kept;
+    games.put(game, "Super Nintendo");
+    CHECK(!games.to_write().contains("romm.example") && games.game(7)->rom.cover.empty());
+    game.rom.cover = kept + "&token=secret";
+    games.put(game, "Super Nintendo");
+    CHECK(!games.to_write().contains("secret") && games.game(7)->rom.cover == kept);
+    // From the version before. Its place in the file has the same length.
+    game.rom.cover = "/assets/romm/covers/7.png";
+    games.put(game, "Super Nintendo");
+    std::string old = games.to_write();
+    old.replace(old.find(game.rom.cover), game.rom.cover.size(), "https://romm.example/7.png", game.rom.cover.size());
+    MyGames after = empty();
+    after.take(old);
+    CHECK(after.size() == 1 && after.game(7)->rom.name == "Alpha" && after.game(7)->rom.cover.empty() && after.changed() && !after.to_write().contains("romm.example"));
+}
+
 TEST(what_is_known_changes_nothing) {
     MyGames games = empty();
     CHECK(games.put(a_game(1, "Alpha"), "Super Nintendo"));
