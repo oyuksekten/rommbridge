@@ -1,7 +1,6 @@
 #include "played.hpp"
 
 #ifdef RB_PSP
-#include "kept_file.hpp"
 #include "packing.hpp"
 #include "place_names.hpp"
 #include "rb/console.hpp"
@@ -44,7 +43,7 @@ void PlayedGames::take(std::string_view content) {
         started(std::move(*one));
         games_.front().times += times - 1;
     }
-    changed_ = changed_ || changed;
+    if (changed) unsaved_.change();
 }
 
 void PlayedGames::started(Played now) {
@@ -57,7 +56,7 @@ void PlayedGames::started(Played now) {
     for (Played& one : games_)
         if (one.game != all.front().game && all.size() < most) all.push_back(std::move(one));
     games_ = std::move(all);
-    changed_ = true;
+    unsaved_.change();
 }
 
 const Played* PlayedGames::of(std::string_view game) const {
@@ -87,7 +86,7 @@ void PlayedGames::join(std::string_view from, const std::string& to) {
     } else {
         old->game = to;
     }
-    changed_ = true;
+    unsaved_.change();
 }
 
 std::map<int, uint32_t> PlayedGames::turns(const std::string& server) const {
@@ -99,8 +98,8 @@ std::map<int, uint32_t> PlayedGames::turns(const std::string& server) const {
     return found;
 }
 
-std::optional<std::string> PlayedGames::to_write() {
-    if (!known_ || !changed_) return {};
+std::optional<std::string> PlayedGames::to_write() const {
+    if (!known_ || !changed()) return {};
     Writer to;
     to.number(games_.size(), 2);
     for (const Played& one : games_) {
@@ -111,7 +110,6 @@ std::optional<std::string> PlayedGames::to_write() {
         to.text(one.file);
         to.text(one.program);
     }
-    changed_ = false;
     return std::move(to.data);
 }
 

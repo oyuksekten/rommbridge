@@ -1,5 +1,9 @@
 // Every page of the PSP's app and its states, made by the real App, for layout_test.cpp and preview.cpp. All names are made up.
 #pragma once
+#include "../../core/source/disc_ids.hpp"
+#include "../../core/source/favourites.hpp"
+#include "../../core/source/play_with.hpp"
+#include "../../core/source/played.hpp"
 #include "../pngs.hpp"
 #include "app_tools_psp.hpp"
 #include "ending.hpp"
@@ -439,6 +443,70 @@ inline std::vector<Shot> all_shots() {
         psp.press(Key::Ok);
         keep(psp, "my-games-own-gone");
     }
+    // Favourites
+    {
+        const std::string longOne = "Desert Post: The Very Long Road Home and Back";
+        Sample psp(true, true);
+        psp.startsGames = true;
+        psp.extraMemoryOff = [] { return false; };
+        psp.put("ms0:/ISO/CAT_PSP/" + longOne + ".iso", an_iso("", 1 * MB));
+        psp.put("ms0:/ISO/lighthouse.iso", a_named_disc("Lighthouse Keeper", "", an_icon0(0)));
+        const auto mark = [&](const std::string& list, const std::string& name) {
+            psp.home().open_platform(list);
+            psp.to_game(name).press({Key::Ok, Key::Select});
+        };
+        psp.start();
+        mark("PSP", longOne);
+        keep(psp, "favourite-game-long");
+        mark("PSP", "Crystal Harbour");
+        keep(psp, "favourite-game");
+        mark("Super Nintendo", "Copper Kid");
+        keep(psp, "favourite-game-retro");
+        mark("My games", "Lighthouse Keeper");
+        keep(psp, "favourite-game-own");
+        psp.home().open_platform("PSP");
+        psp.press(Key::Sort).go_to("Favourites").press(Key::Ok);
+        keep(psp, "favourite-library-filter");
+        psp.press(Key::Back);
+        keep(psp, "favourite-library-filtered");
+        psp.press(Key::Sort).go_to("Clear filters").press({Key::Ok, Key::Back});
+        psp.to_game("Dawn Riders");
+        keep(psp, "favourite-library-cover");
+        psp.press(Key::ChangeView);
+        keep(psp, "favourite-library-list");
+        psp.press(Key::ChangeView);
+        psp.home();
+        for (int i = 0; i < 5; ++i) psp.press(Key::Up).press(Key::Left);
+        psp.press(Key::Right);
+        keep(psp, "favourites-tile");
+        psp.press(Key::Ok);
+        keep(psp, "favourites-cover");
+        psp.press(Key::ChangeView);
+        keep(psp, "favourites-list", {.wifi = Wifi::Off});
+        psp.press(Key::ChangeView).press(Key::Sort);
+        keep(psp, "favourites-sort-and-filter");
+        psp.press(Key::Back);
+        psp.home().open_platform("My games");
+        psp.press(Key::Sort).go_to("Favourites").press(Key::Ok);
+        keep(psp, "favourites-my-games-filter");
+        psp.press(Key::Back);
+        keep(psp, "favourites-my-games-filtered");
+        psp.home().open_platform("Favourites");
+        psp.press(Key::Sort);
+        psp.press(Key::Back);
+        for (const char* name : {"Copper Kid", "Crystal Harbour", "Lighthouse Keeper"}) psp.to_game(name).press({Key::Ok, Key::Select, Key::Back});
+        psp.to_game(longOne).press({Key::Ok, Key::Select, Key::Back});
+        keep(psp, "favourites-none");
+        psp.app->stop();
+        psp.settle();
+        rb::Favourites full;
+        full.take("");
+        for (int i = 0; i < static_cast<int>(rb::Favourites::most); ++i) full.add(rb::game_key(rb::server_mark(origin), 90'000 + i), {.id = 90'000 + i, .name = "Game", .platformSlug = "psp", .cover = "", .files = {}});
+        CHECK(rb::write_favourites(psp.files, *full.to_write()));
+        psp.start();
+        mark("PSP", "Copper Bakery");
+        keep(psp, "favourites-full");
+    }
     {
         Sample psp;
         psp.open();
@@ -794,6 +862,54 @@ inline std::vector<Shot> all_shots() {
         shots.push_back({"start-without-ark", end, {.wifi = {}}, {}});
     }
 
+    // ---- What can't be saved, and an emulator for a game that isn't here
+    {
+        Sample psp;
+        psp.startsGames = true;
+        std::string& all = psp.site.platforms;
+        const size_t at = all.rfind("{\"id\":", all.find("\"slug\":\"gba\"")) + 6;
+        all.replace(at, all.find(',', at) - at, "7");
+        psp.add("Copper Pocket", 8 * MB, "gba", ".gba");
+        const std::string game = "ms0:/ROMs/gba/Copper Pocket.gba", choices = data + "/play-with.txt";
+        psp.put(game, "game");
+        psp.put("ms0:/PSP/GAME/GBAdhoc/EBOOT.PBP", "program");
+        psp.put("ms0:/PSP/GAME/RETROARCH/cores/gpsp_libretro.PBP", "core");
+        psp.put("ms0:/PSP/GAME/RETROARCH/info/gpsp_libretro.info", "corename = \"gpSP\"\nsupported_extensions = \"gba\"\n");
+        rb::PlayChoices full;
+        full.take("");
+        for (size_t i = 0; i < rb::PlayChoices::mostGames; ++i) full.choose_for_game({rb::game_key("another", static_cast<int>(i) + 1), "gbadhoc", "GBAdhoc", "gba"});
+        psp.put(choices, *full.to_write());
+        const auto open = [&] { psp.home().open_library("Game Boy Advance").to_game("Copper Pocket").press(Key::Ok); };
+        psp.start();
+        open();
+        psp.press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Search);
+        keep(psp, "play-with-no-room");
+        psp.app->stop();
+        psp.settle();
+        psp.files.files.erase(choices);
+        psp.start();
+        open();
+        psp.files.before = [&](std::string_view call, const std::string& path) {
+            if (call == "write_atomic" && (path == choices || path.ends_with("/favourites.dat"))) psp.files.failAt = psp.files.calls + 1;
+        };
+        psp.press(Key::Select);
+        keep(psp, "favourite-not-saved");
+        psp.press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Search);
+        CHECK(psp.app->take_start());
+        psp.home();
+        keep(psp, "home-not-saved");
+        psp.files.before = nullptr;
+        psp.files.failAt = 0;
+        psp.app->stop();
+        psp.settle();
+        psp.files.files.erase(game);
+        psp.start();
+        open();
+        keep(psp, "always-with-not-here");
+        psp.go_to("Always with");
+        keep(psp, "always-with-not-here-chosen");
+    }
+
     // ---- Play with
     {
         Sample psp;
@@ -822,6 +938,15 @@ inline std::vector<Shot> all_shots() {
         keep(psp, "play-choice-of-programs");
         psp.press(Key::Ok);
         keep(psp, "play-with");
+        psp.go_to("RetroArch: gpSP").press(Key::Search);
+        CHECK(psp.app->take_start());
+        keep(psp, "play-always-for-this-game");
+        psp.go_to("Always with");
+        keep(psp, "play-always-for-this-game-chosen");
+        psp.press(Key::Ok);
+        psp.pass(3);
+        keep(psp, "play-always-taken-back");
+        psp.press(Key::Ok);
         psp.press(Key::Down).press(Key::Select);
         psp.files.files.erase(retroArch + "/cores/gpsp_libretro.PBP");
         psp.press(Key::Ok);
@@ -1006,7 +1131,7 @@ inline std::vector<Shot> all_shots() {
         keep(psp, "filter-much");
         psp.press(Key::Back);
         keep(psp, "filtered-much");
-        psp.press(Key::Sort).go_to("Only favourites").press({Key::Ok, Key::Back});
+        psp.press(Key::Sort).go_to("Favourites in RomM").press({Key::Ok, Key::Back});
         keep(psp, "filter-none");
         psp.press(Key::Ok).press(Key::Sort).go_to("On this PSP").press(Key::Ok);
         psp.app->key(Key::Back);
@@ -1015,7 +1140,7 @@ inline std::vector<Shot> all_shots() {
         keep(psp, "filter-looks");
         psp.settle();
         keep(psp, "filter-here");
-        psp.press(Key::Sort).go_to("Only favourites").press(Key::Ok);
+        psp.press(Key::Sort).go_to("Favourites in RomM").press(Key::Ok);
         psp.site.nets[origin] = rb::Net::Offline;
         psp.press(Key::Back);
         keep(psp, "filter-offline");

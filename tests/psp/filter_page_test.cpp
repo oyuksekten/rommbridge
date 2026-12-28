@@ -72,10 +72,10 @@ std::string label(const rb::OwnPage& page, Key key) {
 
 TEST(what_it_has) {
     Shown shown;
-    CHECK((shown.rows() == Strings{"Sort by", "On this PSP", "Fits in the free space", "Genre", "Players", "Region", "Only favourites", "Clear filters"}));
+    CHECK((shown.rows() == Strings{"Sort by", "On this PSP", "Fits in the free space", "Favourites", "Genre", "Players", "Region", "Favourites in RomM", "Clear filters"}));
     CHECK(shown.page.page().title == "Sort and filter" && shown.page.page().detail == "PSP");
     CHECK(shown.detail("Sort by") == "Name A-Z" && shown.detail("On this PSP") == "Any" && shown.detail("Fits in the free space") == "Any");
-    CHECK(shown.detail("Genre") == "Any" && shown.detail("Only favourites") == "Off" && label(shown.page, Key::Back) == "Back");
+    CHECK(shown.detail("Genre") == "Any" && shown.detail("Favourites in RomM") == "Off" && label(shown.page, Key::Back) == "Back");
     shown.leave();
     CHECK(!shown.used);
 }
@@ -87,8 +87,10 @@ TEST(each_row) {
         CHECK(shown.detail("On this PSP") == now);
     }
     shown.change("Fits in the free space");
-    shown.change("Only favourites");
-    CHECK(shown.detail("Fits in the free space") == "Yes" && shown.detail("Only favourites") == "On");
+    shown.change("Favourites");
+    CHECK(shown.detail("Favourites") == "Yes" && shown.detail("Favourites in RomM") == "Off");
+    shown.change("Favourites in RomM");
+    CHECK(shown.detail("Fits in the free space") == "Yes" && shown.detail("Favourites in RomM") == "On");
     shown.choose("Sort by", "Largest first");
     shown.choose("Genre", "Puzzle");
     shown.choose("Players", "1-2");
@@ -96,11 +98,11 @@ TEST(each_row) {
     CHECK(shown.detail("Sort by") == "Largest first" && shown.detail("Genre") == "Puzzle" && shown.detail("Players") == "1-2" && shown.detail("Region") == "Europe");
     CHECK(!shown.used && label(shown.page, Key::Back) == "Show the games");
     shown.leave();
-    const rb::GameFilter all{Here::No, true, {"Puzzle", "1-2", "Europe", true}};
+    const rb::GameFilter all{Here::No, true, true, {"Puzzle", "1-2", "Europe", true}};
     CHECK(shown.used == SortAndFilter(rb::Sort::Largest, all));
     // Clearing leaves the order alone.
     shown.change("Clear filters");
-    CHECK(shown.page.page().rows.size() == 8 && shown.detail("Genre") == "Any" && shown.detail("Sort by") == "Largest first");
+    CHECK(shown.page.page().rows.size() == 9 && shown.detail("Genre") == "Any" && shown.detail("Favourites") == "Any" && shown.detail("Sort by") == "Largest first");
     shown.leave();
     CHECK(shown.used == SortAndFilter(rb::Sort::Largest));
 }
@@ -118,14 +120,14 @@ TEST(what_is_on_has_the_tick) {
 
 TEST(before_the_server_has_answered) {
     Shown shown({rb::Sort::NameUp, {.server = {.region = "Japan"}}}, false);
-    CHECK(shown.detail("Genre") == "Loading" && shown.detail("Region") == "Japan" && shown.rows().size() == 8);
+    CHECK(shown.detail("Genre") == "Loading" && shown.detail("Region") == "Japan" && shown.rows().size() == 9);
     shown.change("Genre");
     CHECK(!shown.pick && label(shown.page, Key::Ok).empty());
-    Shown::go(shown.page, "Only favourites");
+    Shown::go(shown.page, "Favourites in RomM");
     // Without any genres and players. The cursor stays on its row.
     shown.page.fill({{}, {}, {"Europe"}});
-    CHECK((shown.rows() == Strings{"Sort by", "On this PSP", "Fits in the free space", "Region", "Only favourites", "Clear filters"}));
-    CHECK(shown.page.page().rows.at(shown.page.page().cursor).text == "Only favourites");
+    CHECK((shown.rows() == Strings{"Sort by", "On this PSP", "Fits in the free space", "Favourites", "Region", "Favourites in RomM", "Clear filters"}));
+    CHECK(shown.page.page().rows.at(shown.page.page().cursor).text == "Favourites in RomM");
     // One that no game has any more can be seen and taken off.
     shown.change("Region");
     CHECK(shown.pick->page().rows.size() == 3 && shown.pick->page().cursor == 2 && shown.pick->page().rows.at(2).text == "Japan");
@@ -139,7 +141,7 @@ TEST(no_answer) {
     Shown shown({}, false);
     Shown::go(shown.page, "Region");
     shown.page.fill({});
-    CHECK((shown.rows() == Strings{"Sort by", "On this PSP", "Fits in the free space", "Only favourites", "Clear filters"}));
+    CHECK((shown.rows() == Strings{"Sort by", "On this PSP", "Fits in the free space", "Favourites", "Favourites in RomM", "Clear filters"}));
     CHECK(shown.page.page().cursor == 0);
 }
 

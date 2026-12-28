@@ -42,7 +42,9 @@ struct Six : LocalFilter {
 TEST(texts) {
     CHECK(filter_text({}).empty());
     CHECK(filter_text({.server = {.genre = "Puzzle", .region = "Europe"}}) == "Puzzle, Europe");
-    CHECK(filter_text({.here = Here::No, .fits = true, .server = {.players = "1-4", .favourites = true}}) == "Not on this PSP, Fits, 1-4 players, Favourites");
+    CHECK(filter_text({.here = Here::No, .fits = true, .server = {.players = "1-4", .favourites = true}}) == "Not on this PSP, Fits, 1-4 players, Favourites in RomM");
+    CHECK(filter_text({.favourites = true, .server = {.genre = "Puzzle"}}) == "Favourites, Puzzle");
+    CHECK(GameFilter{.favourites = true}.local() && GameFilter{.favourites = true}.count() == 1 && !GameFilter{.server = {.favourites = true}}.local());
     CHECK(filter_text({.here = Here::Yes, .server = {.players = "1"}}) == "On this PSP, 1 player");
     CHECK(!GameFilter().any() && GameFilter{.fits = true}.local() && !GameFilter{.server = {.region = "x"}}.local());
 }
@@ -88,6 +90,25 @@ TEST(what_fits) {
     six.choose(Here::Yes, true);
     six.room(14 * 1024);
     CHECK(six.matching().ids == Ids({14}));
+}
+
+// A look is only needed when the drive has a say too, and then only at the favourites.
+TEST(favourites) {
+    Six six;
+    six.choose(Here::Any, false, Ids{12, 13, 16, 99});
+    CHECK(six.on() && six.done() && six.next(9).empty() && six.matching() == rb::RomOrder({{16, 13, 12}, {{'A', 0}, {'B', 1}, {'C', 2}}}));
+    six.choose(Here::Yes, false, Ids{12, 13, 16, 99});
+    CHECK(!six.done() && six.looked() == 3 && six.next(9) == Ids({16, 13, 12}) && six.matching().ids.empty());
+    six.look_at_all();
+    CHECK(six.matching().ids == Ids({16, 12}));
+    six.leave_out({16});
+    CHECK(six.matching().ids == Ids({12}));
+    six.choose(Here::Any, false, Ids{12, 16});
+    CHECK(six.matching().ids == Ids({12}));  // that one can't be shown
+    six.choose(Here::Any, false, Ids{});
+    CHECK(six.done() && six.matching().ids.empty());
+    six.choose(Here::Any, false);
+    CHECK(!six.on() && !six.done());
 }
 
 TEST(games_in_the_queue) {

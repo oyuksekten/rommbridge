@@ -31,6 +31,7 @@ struct Shown {
     Placement placed;
     std::optional<rb::Item> queued;
     bool offered = true, plays = false, deleting = false;
+    std::string program;
     std::vector<Row> rows;
     std::vector<GameRow> kinds;
 
@@ -51,7 +52,7 @@ struct Shown {
         rows.clear();
         kinds.clear();
         placed = rb::place(game.rom, {});
-        rb::game_page(game, placed, queued ? &*queued : nullptr, {}, MB, offered, plays, deleting, rows, kinds);
+        rb::game_page(game, placed, queued ? &*queued : nullptr, {}, MB, offered, plays, deleting, program, rows, kinds);
         CHECK(rows.size() == kinds.size());
         return *this;
     }
@@ -152,7 +153,7 @@ TEST(a_game_that_is_not_romms) {
     const auto list = [&](bool plays) {
         shown.rows.clear();
         shown.kinds.clear();
-        rb::own_game_page(shown.game, plays, shown.rows, shown.kinds);
+        rb::own_game_page(shown.game, plays, shown.program, shown.rows, shown.kinds);
         CHECK(shown.rows.size() == shown.kinds.size());
     };
     list(true);
@@ -166,6 +167,47 @@ TEST(a_game_that_is_not_romms) {
     shown.game.onThisPs3 = false;
     list(false);
     CHECK(shown.buttons().empty() && shown.facts() == Strings({"Not on this PSP"}));
+}
+
+// It says so in place of the programs that could play it. The player can take it back also while the game can't be played.
+TEST(the_program_of_one_game) {
+    Shown one("snes", ".sfc");
+    one.program = "RetroArch: gpSP";
+    one.here().plays = true;
+    one.list();
+    const auto found = std::ranges::find(one.kinds, GameRow::Program, &GameRow::kind);
+    CHECK(found != one.kinds.end() && one.buttons().starts_with("=Play"));
+    const Row row = one.rows[static_cast<size_t>(found - one.kinds.begin())];
+    CHECK(row.text == "Always with" && row.detail == "RetroArch: gpSP" && row.kind == RowKind::Plain);
+    CHECK(std::ranges::none_of(one.facts(), [](const std::string& fact) { return fact.starts_with("Play opens"); }));
+    const size_t rows = one.rows.size();
+    one.program.clear();
+    CHECK(one.list().rows.size() == rows && !std::ranges::contains(one.kinds, GameRow::Program, &GameRow::kind));
+    one.program = "RetroArch: gpSP";
+    const auto once = [&] { return std::ranges::count(one.kinds, GameRow::Program, &GameRow::kind) == 1; };
+    one.plays = false;
+    CHECK((one.list(), once()));
+    one.deleting = true;
+    CHECK((one.list(), once()));
+    one.deleting = false;
+    one.game.onThisPs3 = false;
+    one.game.herePath.clear();
+    CHECK((one.list(), once()) && one.buttons() == "=Download");
+    one.offered = false;
+    CHECK((one.list(), once()) && one.rows.back().text == "Always with");
+    one.offered = true;
+    one.game.rom.files.push_back(rom_file(2, "readme.txt", 5));
+    CHECK((one.list(), once()) && one.kinds.back().kind == GameRow::File);
+    one.here();
+    std::vector<Row> rowsOfOwn;
+    std::vector<GameRow> kinds;
+    rb::own_game_page(one.game, true, one.program, rowsOfOwn, kinds);
+    CHECK(kinds.size() == rowsOfOwn.size() && kinds.back().kind == GameRow::Program && rowsOfOwn.back().detail == "RetroArch: gpSP");
+    one.game.onThisPs3 = false;
+    rowsOfOwn.clear();
+    kinds.clear();
+    rb::own_game_page(one.game, false, one.program, rowsOfOwn, kinds);
+    CHECK(kinds.size() == 2 && rowsOfOwn.size() == 2 && kinds.back().kind == GameRow::Program);
 }
 
 TEST(files_come_last) {

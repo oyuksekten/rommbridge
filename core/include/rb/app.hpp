@@ -30,7 +30,7 @@ enum class Tick { None, Off, On };
 // The cursor is never on a Heading or Fact. Tile: a small button, only on a game's page on a PSP, where all of them stand beside each
 // other. Left and Right go from one to the next.
 enum class RowKind { Plain, Heading, Fact, Button, Tile };
-enum class RowIcon { None, Play, Download, Delete, List };  // of a Button or Tile, only on a PSP
+enum class RowIcon { None, Play, Download, Delete, List, Star };  // of a Button or Tile, only on a PSP
 enum class Tone { Plain, Good, Warning };  // for the colour of a row's text; of its note or `before` when it has one
 // One file of a download, such as "Main.pkg" and "7.8 GB, checking, 45%".
 struct FileLine {
@@ -79,6 +79,7 @@ struct Cell {
     bool inDownloads = false;  // state is that of its download
     bool loaded = true;        // false: the game isn't known yet, and all else here is empty
     std::string time = {};     // how long the download takes, such as "about 25 min"; only on a PSP
+    bool favourite = false;    // of the player on this PSP; only there
     bool operator==(const Cell&) const = default;
 };
 struct Tile {

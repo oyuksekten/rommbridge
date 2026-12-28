@@ -1,4 +1,5 @@
 // "Play" on a game's page: when it is there, what it asks, and what the app then wants to start.
+#include "../../core/source/play_with.hpp"
 #include "app_tools_psp.hpp"
 
 using Strings = std::vector<std::string>;
@@ -165,7 +166,7 @@ TEST(always_this_program) {
     Player psp;
     psp.open_pocket().press(Key::Ok);
     psp.go_to("RetroArch: gpSP").press(Key::Select);
-    CHECK(psp.wanted()->file.ends_with("gpsp_libretro.PBP") && psp.setting() == "play with 1\ngba\tcore gpsp\n");
+    CHECK(psp.wanted()->file.ends_with("gpsp_libretro.PBP") && psp.setting().starts_with("play with 2\ngba\tcore gpsp\nsum\t"));
     psp.press(Key::Ok);
     CHECK(!psp.asks_which() && psp.wanted()->file.ends_with("gpsp_libretro.PBP"));
     // Also after the app was closed.
@@ -173,6 +174,242 @@ TEST(always_this_program) {
     later.put(playFile, psp.setting());
     later.open_pocket().press(Key::Ok);
     CHECK(later.wanted()->file.ends_with("gpsp_libretro.PBP"));
+}
+
+// It comes before the console's, the page shows it, and X there takes it back.
+TEST(always_for_this_game) {
+    Player psp;
+    psp.open_pocket().press(Key::Ok);
+    CHECK(label(psp.view(), Key::Search) == "Always for this game");
+    psp.go_to("RetroArch: gpSP").press(Key::Search);
+    CHECK(psp.wanted()->file.ends_with("gpsp_libretro.PBP") && has(psp.setting(), "\tcore gpsp\tRetroArch: gpSP\tgba\n") && !has(psp.setting(), "gba\t") &&
+          !has(psp.setting(), "romm.example"));
+    CHECK(row(psp.view(), "Always with").detail == "RetroArch: gpSP" && !holds_row(psp.view(), "Play opens it in GBAdhoc or RetroArch"));
+
+    Player later;
+    rb::PlayChoices both;
+    both.take(psp.setting());
+    both.choose("gba", "gbadhoc");
+    later.put(playFile, *both.to_write());
+    later.open_pocket();
+    CHECK(holds_row(later.view(), "Always with"));
+    later.press(Key::Ok);
+    CHECK(!later.asks_which() && later.wanted()->file.ends_with("gpsp_libretro.PBP"));
+    later.go_to("Always with");
+    CHECK(label(later.view(), Key::Ok) == "Take back");
+    later.press(Key::Ok);
+    CHECK(!holds_row(later.view(), "Always with") && holds_row(later.view(), "Play opens it in GBAdhoc or RetroArch") && later.setting().starts_with("play with 2\ngba\tgbadhoc\nsum\t"));
+    later.pass(3);
+    later.press(Key::Ok);
+    CHECK(later.wanted()->kind == StartKind::GbAdhoc);
+}
+
+TEST(the_choice_is_taken_back_without_the_game) {
+    Player psp;
+    psp.open_pocket().press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Search);
+    std::erase_if(psp.files.files, [](const auto& file) { return has(file.first, "Pocket"); });
+    psp.app->stop();
+    while (psp.app->work(Worker::Jobs)) {}
+    psp.start();
+    psp.open_library("Game Boy Advance").to_game("Pocket").press(Key::Ok);
+    CHECK(!holds_row(psp.view(), "Play") && row(psp.view(), "Always with").detail == "RetroArch: gpSP");
+    psp.go_to("Always with").press(Key::Ok);
+    CHECK(!holds_row(psp.view(), "Always with") && !has(psp.setting(), "core gpsp"));
+}
+
+// The PSP slept meanwhile, and the other stick has this app too: its settings stay as they are.
+TEST(another_stick_with_its_own_settings) {
+    Player psp;
+    psp.open_pocket();
+    const auto first = psp.files.files;
+    psp.put(data + "/install-id.txt", std::string(32, 'b'));
+    const std::string theirs = "play with 1\nhome:1\tgbadhoc\tGBAdhoc\n";
+    psp.put(playFile, theirs);
+    psp.app->hold("sleep");
+    psp.app->hold("");
+    psp.settle();
+    psp.press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Search);
+    CHECK(psp.wanted() && psp.setting() == theirs);
+    // Back on its own one, which is looked at again after a while, it is written.
+    psp.files.files = first;
+    psp.app->hold("sleep");
+    psp.app->hold("");
+    psp.pass(25);
+    psp.app->stop();
+    while (psp.app->work(Worker::Jobs)) {}
+    CHECK(has(psp.setting(), "RetroArch: gpSP") && !has(psp.setting(), "home:1"));
+}
+
+// Before anything has looked at the stick again, and with the app closed at once.
+TEST(another_stick_right_after_a_choice) {
+    const std::string theirs = "play with 1\nhome:1\tgbadhoc\tGBAdhoc\n";
+    for (const bool closes : {true, false}) {
+        for (const Key always : {Key::Select, Key::Search}) {
+            Player psp;
+            psp.open_pocket().press(Key::Ok).go_to("RetroArch: gpSP");
+            psp.app->key(always);
+            const auto first = psp.files.files;
+            psp.put(data + "/install-id.txt", std::string(32, 'b'));
+            psp.put(playFile, theirs);
+            psp.app->hold("sleep");
+            psp.app->hold("");
+            if (closes) psp.app->stop();
+            while (psp.app->work(Worker::Jobs)) {}
+            CHECK(psp.setting() == theirs);
+            if (closes) continue;
+            psp.pass(25);
+            CHECK(psp.setting() == theirs);
+            psp.files.files = first;
+            psp.app->hold("sleep");
+            psp.app->hold("");
+            psp.pass(25);
+            CHECK(has(psp.setting(), "core gpsp") && !has(psp.setting(), "home:1"));
+        }
+    }
+}
+
+// The first of two files is written, and the stick is another one before the second.
+TEST(another_stick_between_two_files) {
+    const std::string theirs = "play with 1\nhome:1\tgbadhoc\tGBAdhoc\n", marks = data + "/favourites.dat";
+    Player psp;
+    psp.packCover = [](const std::string& file, bool&) { return file; };
+    psp.open_pocket();
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "write_atomic" && path == marks) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.press(Key::Select).press(Key::Ok).go_to("RetroArch: gpSP");
+    CHECK(psp.asks_which() && !psp.holds(marks));
+    bool written = false, swapped = false;
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (written && !std::exchange(swapped, true)) {
+            psp.put(data + "/install-id.txt", std::string(32, 'b'));
+            psp.put(playFile, theirs);
+        }
+        written = written || (call == "write_atomic" && path == marks);
+    };
+    psp.files.failAt = 0;
+    psp.press(Key::Search);
+    CHECK(swapped && psp.setting() == theirs);
+}
+
+// Its own stick is back, and the app closes before anything else has noticed.
+TEST(back_on_its_own_stick_and_the_app_closes) {
+    const std::string before = "play with 1\ngb\tcore mgba\n";
+    Player psp;
+    psp.put(playFile, before);
+    const auto unreadable = [&](std::string_view call, const std::string& path) {
+        if (call == "size" && path == playFile) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.files.before = unreadable;
+    psp.open_pocket();
+    const auto first = psp.files.files;
+    psp.put(data + "/install-id.txt", std::string(32, 'b'));
+    psp.app->hold("sleep");
+    psp.app->hold("");
+    psp.settle();
+    psp.press(Key::Ok).go_to("RetroArch: gpSP");
+    psp.app->key(Key::Select);
+    psp.files.files = first;
+    psp.files.before = nullptr;
+    psp.files.failAt = 0;
+    psp.app->stop();
+    while (psp.app->work(Worker::Jobs)) {}
+    CHECK(has(psp.setting(), "gba\tcore gpsp\n") && has(psp.setting(), "gb\tcore mgba\n"));
+}
+
+// The memory stick was full when the app started for the first time.
+TEST(no_room_for_the_id_of_the_app) {
+    const std::string id = data + "/install-id.txt";
+    Player psp;
+    psp.files.files.erase(id);
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "write_atomic" && path == id) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.open_pocket();
+    CHECK(!psp.holds(id));
+    psp.files.before = nullptr;
+    psp.files.failAt = 0;
+    psp.press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Select);
+    CHECK(psp.holds(id) && has(psp.setting(), "gba\tcore gpsp\n"));
+    const std::string made = psp.files.files.at(id).data;
+    // The downloads know it as the same stick.
+    psp.home();
+    psp.download_one("Alpha").download();
+    CHECK(psp.holds("ms0:/ISO/Alpha.iso") && psp.files.files.at(id).data == made);
+}
+
+TEST(no_room_for_a_choice_from_before_the_file_was_read) {
+    Player psp;
+    rb::PlayChoices full;
+    full.take("");
+    for (size_t i = 0; i < rb::PlayChoices::mostGames; ++i) full.choose_for_game({"home:" + std::to_string(i), "gbadhoc", "GBAdhoc", "gba"});
+    const std::string before = *full.to_write();
+    psp.put(playFile, before);
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "size" && path == playFile) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.open_pocket().press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Search);
+    CHECK(psp.wanted());
+    psp.files.before = nullptr;
+    psp.files.failAt = 0;
+    psp.pass(25);
+    psp.home();
+    CHECK(psp.view().bar == "There was no room for the last choice of emulator.");
+    rb::PlayChoices after;
+    after.take(psp.setting());
+    CHECK(after.games() == full.games());
+}
+
+// What the app on the player's PSP has written has no sum.
+TEST(settings_of_the_version_before) {
+    Player psp;
+    psp.put(playFile, "play with 1\ngb\tcore mgba\ngba\tcore gpsp\n");
+    psp.open_pocket().press(Key::Ok);
+    CHECK(!psp.asks_which() && psp.wanted()->file.ends_with("gpsp_libretro.PBP"));
+    psp.put(playFile, "play with 1\ngb\tcore mgba\n");
+    psp.open_pocket().press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Search);
+    CHECK(psp.setting().starts_with("play with 2\ngb\tcore mgba\n") && has(psp.setting(), "\tcore gpsp\tRetroArch: gpSP\tgba\n"));
+}
+
+TEST(a_choice_that_cannot_be_written) {
+    const std::string unsaved = "The choice of emulator isn't saved yet.";
+    Player psp;
+    psp.open_pocket().press(Key::Ok).go_to("RetroArch: gpSP");
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "write_atomic" && path == playFile) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.press(Key::Select);
+    psp.home();
+    CHECK(psp.view().bar == unsaved && psp.setting().empty());
+    psp.files.before = nullptr;
+    psp.files.failAt = 0;
+    psp.pass(25);
+    CHECK(psp.view().bar != unsaved && has(psp.setting(), "gba\tcore gpsp\n"));
+}
+
+// Nothing of what is there goes for it, and the game waits until the player has seen why.
+TEST(no_room_for_the_program_of_one_more_game) {
+    Player psp;
+    rb::PlayChoices full;
+    full.take("");
+    for (size_t i = 0; i < rb::PlayChoices::mostGames; ++i) full.choose_for_game({"home:" + std::to_string(i), "gbadhoc", "GBAdhoc", "gba"});
+    psp.put(playFile, *full.to_write());
+    psp.open_pocket().press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Search);
+    CHECK(!psp.wanted() && has(psp.message(), "There is no room for more games with their own emulator."));
+    CHECK(psp.setting() == *full.to_write() && !holds_row(psp.view(), "Always with"));
+}
+
+TEST(the_program_of_a_game_that_is_gone) {
+    Player psp;
+    psp.open_pocket().press(Key::Ok);
+    psp.go_to("RetroArch: gpSP").press(Key::Search);
+    CHECK(psp.wanted());
+    psp.files.files.erase("ms0:/PSP/GAME/RETROARCH/cores/gpsp_libretro.PBP");
+    psp.press(Key::Ok);
+    CHECK(psp.asks_which() && !psp.wanted() && psp.message() == "RetroArch: gpSP isn't there now.");
+    // For the whole console now, and so for this game too.
+    psp.go_to("RetroArch: mGBA").press(Key::Select);
+    CHECK(psp.wanted()->file.ends_with("mgba_libretro.PBP") && psp.setting().starts_with("play with 2\ngba\tcore mgba\nsum\t") && !holds_row(psp.view(), "Always with"));
 }
 
 // Which program comes before the extra memory, and that before the downloads. GBAdhoc needs none of it.
@@ -260,7 +497,7 @@ TEST(the_setting_cannot_be_written) {
     // The app ends for the game.
     psp.app->stop();
     psp.app->work(Worker::Jobs);
-    CHECK(psp.setting() == "play with 1\ngba\tgbadhoc\n");
+    CHECK(psp.setting().starts_with("play with 2\ngba\tgbadhoc\nsum\t"));
 }
 
 // Play comes when the look at the stick ends: it isn't put under the finger of a player who is already on another row.
@@ -526,7 +763,7 @@ TEST(settings_for_play) {
     CHECK(psp.wanted()->file.ends_with("gpsp_libretro.PBP"));
     psp.to_tab("Settings").go_to(page).press({Key::Ok, Key::Ok});
     psp.go_to("Ask each time").press(Key::Ok);
-    CHECK(row(psp.view(), "Game Boy Advance").detail == "Ask each time" && psp.setting() == "play with 1\n");
+    CHECK(row(psp.view(), "Game Boy Advance").detail == "Ask each time" && psp.setting().starts_with("play with 2\nsum\t"));
 }
 
 TEST(settings_for_play_without_the_program_or_the_stick) {

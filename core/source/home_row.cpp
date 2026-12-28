@@ -19,10 +19,10 @@ int HomeRow::place_of(HomeTile tile) const {
     return found == tiles_.end() ? -1 : static_cast<int>(found - tiles_.begin());
 }
 
-HomeCursor HomeRow::show(std::vector<HomeTile> tiles, HomeCursor now, int consoles, bool touched) {
+HomeCursor HomeRow::show(const HomeTiles& tiles, HomeCursor now, int consoles, bool touched) noexcept {
     if (tiles == tiles_) return now;
     const int before = size();
-    const std::vector<HomeTile> old = std::exchange(tiles_, std::move(tiles));
+    const HomeTiles old = std::exchange(tiles_, tiles);
     int place = now.place - before + size();  // of a console
     if (now.place < before) {
         // When it is gone, the one that takes its place.

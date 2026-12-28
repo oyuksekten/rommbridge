@@ -15,7 +15,7 @@ struct Shown {
     std::optional<MyView> used;
     MyFilterPage page;
     explicit Shown(MyView now = {}, std::vector<std::string> consoles = {"Game Boy", "PlayStation"})
-        : page(std::move(now), std::move(consoles), [this](MyFilterPage::Values all) { open = std::move(all); }, [this](MyView chosen) { used = std::move(chosen); }) {}
+        : page("My games", true, std::move(now), std::move(consoles), [this](MyFilterPage::Values all) { open = std::move(all); }, [this](MyView chosen) { used = std::move(chosen); }) {}
     void press(const std::string& text) {
         page.move(-9);
         while (page.page().rows.at(page.page().cursor).text != text) page.move(1);
@@ -63,16 +63,33 @@ TEST(nothing_new_is_nothing_to_do) {
 
 TEST(only_those_that_are_not_in_romm) {
     Shown shown;
-    CHECK(shown.detail(2) == "Any");
+    CHECK(shown.detail(3) == "Any");
     shown.press("Not in RomM");
-    CHECK(shown.detail(2) == "Yes" && !shown.open && shown.page.keys().front().second == "Change" && shown.back() == "Show the games");
+    CHECK(shown.detail(3) == "Yes" && !shown.open && shown.page.keys().front().second == "Change" && shown.back() == "Show the games");
     shown.leave();
     CHECK(shown.used == MyView({MySort::Played, {.notInRomm = true}}));
     shown.press("Not in RomM");
-    CHECK(shown.detail(2) == "Any" && shown.back() == "Back");
+    CHECK(shown.detail(3) == "Any" && shown.back() == "Back");
     shown.press("Not in RomM");
     shown.press("Clear filters");
-    CHECK(shown.detail(2) == "Any");
+    CHECK(shown.detail(3) == "Any");
+}
+
+TEST(only_favourites) {
+    Shown shown;
+    CHECK(shown.page.page().rows.at(2).text == "Favourites" && shown.detail(2) == "Any");
+    shown.press("Favourites");
+    CHECK(shown.detail(2) == "Yes" && !shown.open);
+    shown.leave();
+    CHECK(shown.used == MyView({MySort::Played, {.favourites = true}}));
+    // In the list of the favourites there is nothing to choose.
+    const MyFilterPage theirs("Favourites", false, {}, {}, nullptr, nullptr);
+    CHECK(theirs.page().rows.size() == 4 && theirs.page().rows.at(2).text == "Not in RomM" && theirs.page().detail == "Favourites");
+}
+
+TEST(what_is_on) {
+    CHECK(rb::filter_text({.notInRomm = true}, "") == "Not in RomM" && rb::filter_text({.favourites = true, .notInRomm = true}, "PSP") == "PSP, favourites, not in RomM");
+    CHECK(rb::filter_text({.favourites = true}, "") == "Favourites" && rb::filter_text({}, "PSP") == "PSP");
 }
 
 // Its last game was deleted.

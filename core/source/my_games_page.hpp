@@ -19,7 +19,7 @@ struct MyView {
 // As FilterPage: the list changes only when the player goes back.
 class MyFilterPage final : public OwnPage {
 public:
-    enum class What { Sort, Console, NotInRomm, Clear };
+    enum class What { Sort, Console, Favourites, NotInRomm, Clear };
     struct Values {
         What what;
         std::string title;
@@ -28,7 +28,8 @@ public:
     };
     // consoles: the names of those with games here. open: opens a PickPage. use: what the player has chosen, when it is something else
     // than before. Both are called when this page may be gone.
-    MyFilterPage(MyView now, std::vector<std::string> consoles, std::function<void(Values)> open, std::function<void(MyView)> use);
+    // list: the title of the list that it is for. favourites: whether there is something to choose about them.
+    MyFilterPage(std::string list, bool favourites, MyView now, std::vector<std::string> consoles, std::function<void(Values)> open, std::function<void(MyView)> use);
 
     void picked(const Values&, size_t place);  // of its names
 
@@ -38,11 +39,13 @@ public:
 
 private:
     Values values(What) const;
+    What what() const { return what_[page_.cursor]; }
     void list();
 
     const MyView before_;
     MyView now_;
     std::vector<std::string> consoles_;
+    std::vector<What> what_;  // one for each row
     std::function<void(Values)> open_;
     std::function<void(MyView)> use_;
 };

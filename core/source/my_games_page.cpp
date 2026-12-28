@@ -14,19 +14,30 @@ constexpr const char any[] = "Any";
 
 }  // namespace
 
-MyFilterPage::MyFilterPage(MyView now, std::vector<std::string> consoles, std::function<void(Values)> open, std::function<void(MyView)> use)
+MyFilterPage::MyFilterPage(std::string list, bool favourites, MyView now, std::vector<std::string> consoles, std::function<void(Values)> open,
+                           std::function<void(MyView)> use)
     : before_(now), now_(std::move(now)), consoles_(std::move(consoles)), open_(std::move(open)), use_(std::move(use)) {
     page_.title = "Sort and filter";
-    page_.detail = "My games";
-    list();
+    page_.detail = std::move(list);
+    what_ = {What::Sort, What::Console, What::Favourites, What::NotInRomm, What::Clear};
+    if (!favourites) std::erase(what_, What::Favourites);
+    this->list();
 }
 
-// One row for each What, in its order.
 void MyFilterPage::list() {
-    set_rows(page_, {{.text = "Sort by", .detail = my_sort_text(now_.sort), .opens = true},
-                     {.text = "Console", .detail = now_.filter.console.empty() ? any : now_.filter.console, .opens = true},
-                     {.text = notInRommText, .detail = now_.filter.notInRomm ? "Yes" : any},
-                     {.text = "Clear filters"}});
+    const auto row = [&](What what) -> Row {
+        switch (what) {
+            case What::Sort: return {.text = "Sort by", .detail = my_sort_text(now_.sort), .opens = true};
+            case What::Console: return {.text = "Console", .detail = now_.filter.console.empty() ? any : now_.filter.console, .opens = true};
+            case What::Favourites: return {.text = "Favourites", .detail = now_.filter.favourites ? "Yes" : any};
+            case What::NotInRomm: return {.text = notInRommText, .detail = now_.filter.notInRomm ? "Yes" : any};
+            case What::Clear: break;
+        }
+        return {.text = "Clear filters"};
+    };
+    std::vector<Row> rows;
+    for (const What what : what_) rows.push_back(row(what));
+    set_rows(page_, std::move(rows));
 }
 
 MyFilterPage::Values MyFilterPage::values(What what) const {
@@ -56,21 +67,19 @@ void MyFilterPage::picked(const Values& all, size_t place) {
 }
 
 OwnPage::Keys MyFilterPage::keys() const {
-    const auto what = static_cast<What>(page_.cursor);
-    return {{Key::Ok, what == What::Clear ? "Clear" : what == What::NotInRomm ? "Change" : "Choose"},
+    const bool opens = what() == What::Sort || what() == What::Console;
+    return {{Key::Ok, what() == What::Clear ? "Clear" : opens ? "Choose" : "Change"},
             {Key::Back, now_ == before_ ? "Back" : "Show the games"}};
 }
 
 OwnPage::Action MyFilterPage::press(Key key) {
     if (key != Key::Ok) return {};
-    const auto what = static_cast<What>(page_.cursor);
-    if (what == What::NotInRomm) {
-        now_.filter.notInRomm = !now_.filter.notInRomm;
-        list();
-        return {};
+    switch (what()) {
+        case What::Favourites: now_.filter.favourites = !now_.filter.favourites; break;
+        case What::NotInRomm: now_.filter.notInRomm = !now_.filter.notInRomm; break;
+        case What::Clear: now_.filter = {}; break;
+        default: return [open = open_, all = values(what())] { open(all); };
     }
-    if (what != What::Clear) return [open = open_, all = values(what)] { open(all); };
-    now_.filter = {};
     list();
     return {};
 }

@@ -25,10 +25,14 @@ enum class MySort { Played, Name, Console };
 std::string my_sort_text(MySort);  // "Last played"
 struct MyFilter {
     std::string console = {};  // its name; empty: all of them
+    bool favourites = false;   // MyGames doesn't know them: see `wanted` there
     bool notInRomm = false;    // only those that RomM doesn't have
     bool any() const { return *this != MyFilter(); }
     bool operator==(const MyFilter&) const = default;
 };
+
+// What is on, such as "PSP, not in RomM". console: its name as it is shown.
+std::string filter_text(const MyFilter&, const std::string& console);
 
 // Others that the same list has, see own_games.hpp.
 class MoreGames {
@@ -42,6 +46,11 @@ public:
     };
     virtual void each_shown(const std::function<void(const More&)>&) const = 0;
 };
+
+// The address of a cover as the app's files have it: only its path, and of the query only "ts", which says when the cover was changed. So it
+// holds neither the server's address nor a token. Empty for a cover from anywhere else. origin: whose address can go; empty: nobody's.
+std::string cover_without_server(const std::string& origin, const std::string& cover);
+bool is_kept_cover(std::string_view cover);  // whether it certainly is so already. Quick
 
 class MyGames {
 public:
@@ -61,12 +70,14 @@ public:
 
     size_t size() const { return games_.size(); }
     bool has(int id) const { return find(id) != nullptr; }
+    std::string_view slug_of(int id) const;  // its console's; empty when it isn't here
     std::optional<Game> game(int id) const;  // without what comes from the folders of downloads, see measure
     int id_after(int id) const;  // the next larger one, 0 without one
-    std::vector<std::string> consoles(const MoreGames* more = nullptr) const;  // the names of those that have a game, in their order
-    // search: all of its words are in the name.
+    // The names of those that have a game, in their order.
+    std::vector<std::string> consoles(const MoreGames* more = nullptr, const std::function<bool(int id)>& wanted = {}) const;
+    // search: all of its words are in the name. wanted: only those for which it says yes.
     RomOrder order(MySort, const MyFilter&, std::string_view search, const std::function<uint32_t(int id)>& turn_of,
-                   const MoreGames* more = nullptr) const;
+                   const MoreGames* more = nullptr, const std::function<bool(int id)>& wanted = {}) const;
 
     // What a look has found. False when that was known. What the look didn't know of the game stays.
     bool put(const Game&, const std::string& console);
@@ -115,6 +126,12 @@ private:
     size_t inFile_ = 0;       // bytes_in_file of all of them
     std::map<int, Mark> marks_;  // by Platform::id
 };
+
+// A game's files without their hashes, for the files that the app keeps. After Rom::fsName: most of them are only that.
+class Writer;
+class Reader;
+void pack_files(Writer&, const Rom&);
+void unpack_files(Reader&, Rom&);
 
 // For jobs. Nothing when the file can't be read now.
 std::optional<std::string> read_my_games(Files&, const std::string& server);

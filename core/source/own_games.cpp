@@ -105,6 +105,14 @@ std::string OwnGames::file(int id) const {
     const One* const one = find(id);
     return one ? file_of(static_cast<OwnGame::Kind>(one->kind), std::string(one->part(0))) : "";
 }
+std::string OwnGames::key(int id) const {
+    const One* const one = find(id);
+    return one ? own_key(std::string(one->part(0))) : "";
+}
+bool OwnGames::is_shown(int id) const {
+    const One* const one = find(id);
+    return one && one->shown;
+}
 void OwnGames::each_of_romm(const std::function<void(std::string_view, int)>& use) const {
     for (const One& one : games_)
         if (one.rom != 0) use(one.part(0), one.rom);

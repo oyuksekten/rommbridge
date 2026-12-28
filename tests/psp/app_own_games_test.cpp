@@ -137,6 +137,17 @@ TEST(a_rom_starts_in_an_emulator) {
     psp.press(Key::Ok);
     const auto start = psp.app->take_start();
     CHECK(start && start->kind == rb::StartKind::RetroArch && has(start->arguments, "ms0:/ROMs/snes/Other (USA).sfc"));
+
+    // One for this game, which stays when RomM gets the game.
+    psp.press(Key::Ok).press({Key::Down, Key::Search});
+    CHECK(psp.app->take_start() && std::ranges::contains(psp.row_texts(), "Always with"));
+    psp.add("Other", 500, "snes", " (USA).sfc");
+    psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":9},{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":3}])";
+    psp.again();
+    psp.open_platform("Super Nintendo").press(Key::Back);
+    psp.open().to_page("Other");
+    CHECK(std::ranges::contains(psp.row_texts(), "Always with") && std::ranges::contains(psp.row_texts(), "Delete"));
+    CHECK(!has(psp.files.files.at(data + "/play-with.txt").data, "own:"));
 }
 
 TEST(savebridge_can_be_started_and_this_app_is_not_there) {

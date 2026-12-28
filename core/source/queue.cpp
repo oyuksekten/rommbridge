@@ -408,8 +408,8 @@ private:
             } else if (!driveId_.empty()) {
                 driveGone_ = found != driveId_;
             } else {
-                // The app makes the file before the queue, so one that comes later is another drive's.
-                driveGone_ = !found.empty() && noId_;
+                // The app makes the file before the queue, so one that comes later is another drive's, unless there was no room for it.
+                driveGone_ = !found.empty() && noId_ && found != unpacking_.installId;
                 if (found.empty()) noId_ = true;
                 else if (!driveGone_) driveId_ = found;
             }
