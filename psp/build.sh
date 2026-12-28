@@ -36,6 +36,7 @@ make -j4 -f "/work/psp/$what.mk" 2>&1 | tee make.log
 if grep "^Warning" make.log >&2; then echo "The SDK warned, see above." >&2; exit 1; fi
 sh /work/tools/psp_imports.sh "$target.elf"
 sh /work/tools/psp_imports.sh EBOOT.PBP
+if [ "$what" = app ]; then grep -aq "RomMBridge-update-mark" EBOOT.PBP || { echo "the mark for tools/update_feed.py is missing" >&2; exit 1; }; fi
 # These come from shared/psp, never from the C library: it has no date, and its random numbers start from the time.
 for symbol in time gettimeofday; do grep -qE "^$symbol +shared__psp__source__clock\.o" "$target.map"; done
 grep -qE "^getentropy +shared__psp__source__entropy\.o" "$target.map" || { echo "getentropy is the wrong one" >&2; exit 1; }

@@ -21,7 +21,7 @@ RB_UPDATE_CONFIG=/path/to/that/file bash psp/build.sh app
 ```
 
 `base64 -w0 rommbridge.pub` gives the last line. The channel is `stable` or `beta`. `tools/update_config.sh` checks the file, never runs it, and refuses
-a key whose comment says TEST. All of it is public. The secret key is never needed for a build, and never goes near this repository.
+the tests' keys. All of it is public. The secret key is never needed for a build, and never goes near this repository.
 
 The server's certificate must be one that `ps3/assets/roots.pem` covers, because the app checks it with that file.
 
@@ -43,7 +43,7 @@ A version is `0.2.0` or `0.2.0-beta.1`, and `0.2.0` comes after its betas. The c
 ## Making a release
 
 1. Set `appVersion`, and `APP_VER` in `ps3/sfo.xml` with it. Commit, and run all tests.
-2. Build with `RB_UPDATE_CONFIG`. Try `out/ROMMBRIDGE` on a PSP.
+2. Build with `RB_UPDATE_CONFIG`. Try `out/ROMMBRIDGE` on a PSP: also Settings > "App updates", because only an app that can update itself gets the next one.
 3. Sign the program, on the computer that has the secret key (minisign 0.10 or newer; `-H` for an older one):
 
    ```
@@ -51,11 +51,13 @@ A version is `0.2.0` or `0.2.0-beta.1`, and `0.2.0` comes after its betas. The c
    ```
 4. Write `notes.txt`: what is new, in one or two short sentences. The question shows about 260 letters.
 5. ```
-   python tools/update_feed.py body --url https://updates.example.invalid/rommbridge --channel stable --version 0.2.0 \
-       --notes notes.txt --package EBOOT.PBP --out release
+   python tools/update_feed.py body --config /path/to/that/file --version 0.2.0 --notes notes.txt --package EBOOT.PBP --out release
    minisign -S -s rommbridge.key -m release/body.json -t "$(printf 'timestamp:%s\tversion:0.2.0' "$(date +%s)")"
    python tools/update_feed.py feed --out release
    ```
+   The program says in itself which version it is and what it was built with (`psp/source/update_mark.hpp`). `body` refuses it when it was built without the
+   setting, or with another address, channel or key: it could never update itself again. It also refuses another version than the one in the program, because
+   the app would then offer the same update for ever, and a signature that was made with another key.
 6. Upload `release/0.2.0/` first and `release/psp.json` last. `body.json` isn't needed there.
 
 The key is made once with `minisign -G -s rommbridge.key -p rommbridge.pub`. Whoever has the secret file and its password can put any program on every PSP

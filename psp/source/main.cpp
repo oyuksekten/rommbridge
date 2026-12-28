@@ -11,12 +11,14 @@
 #include "notices.hpp"
 #include "osk_text.hpp"
 #include "pilot.hpp"
+#include "rb/romm.hpp"
 #include "rb/worker_loop.hpp"
 #include "rb_updates.hpp"
 #include "screen_psp.hpp"
 #include "shell.hpp"
 #include "start_logo.hpp"
 #include "start_psp.hpp"
+#include "update_mark.hpp"
 #include "usb.hpp"
 #include "window_psp.hpp"
 
@@ -206,6 +208,11 @@ bool usb_is_on() {
     if constexpr (!hasUpdates) return false;
     else return usb_may_be_on({sceUsbGetState(), sceUsbGetDrvState(PSP_USBBUS_DRIVERNAME), sceUsbGetDrvState("USBStor_Driver")});
 }
+
+// Has to be in the program, whether the compiler sees a use for it or not. psp/build.sh looks for it.
+[[gnu::used]] constexpr auto updateMark = update_mark<[] {
+    return std::array<std::string_view, 4>{rb::appVersion, RB_UPDATE_URL, RB_UPDATE_CHANNEL, RB_UPDATE_KEY};
+}>();
 
 void full_speed() { scePowerSetClockFrequency(333, 333, 166); }
 

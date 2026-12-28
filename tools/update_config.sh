@@ -33,4 +33,6 @@ printf '%s\n' "$public" | awk '
     END { exit !(NR == 2 && first && second) }' || fail "RB_UPDATE_KEY isn't a public key of minisign"
 # The tests' keys can be made by anybody.
 case $public in *TEST*) fail "RB_UPDATE_KEY is a key for tests" ;; esac
+# Also with another first line: the number of such a key begins with "testkey", after the two letters for its kind.
+if printf '%s\n' "$public" | sed -n 2p | base64 -d | head -c 9 | grep -aq '^Edtestkey'; then fail "RB_UPDATE_KEY is a key for tests"; fi
 printf '#pragma once\n#define RB_UPDATE_URL "%s"\n#define RB_UPDATE_CHANNEL "%s"\n#define RB_UPDATE_KEY "%s"\n' "$url" "$channel" "$key"
