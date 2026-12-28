@@ -24,7 +24,7 @@ public:
         std::string step = {};     // while Working
         int percent = 0;
         bool canStop = false;      // while Working
-        bool fromSpare = false;    // this is the version from before an update
+        bool fromSpare = false;    // this is the version from before an update, and the app's folder has the newer one
         bool operator==(const State&) const = default;
     };
     using Log = std::function<void(const char* what, long long value)>;
@@ -58,6 +58,10 @@ private:
     updates::Check fetch(Http&, const std::function<bool()>& go, updates::Offer&, std::string& problem);
     void next_step(Http&, const std::atomic<bool>& hold, const std::function<std::string()>& why);
     void run(Http&, const std::atomic<bool>& hold, const std::function<std::string()>& why);
+    // Why a PC may have the stick, for the player. Empty when it hasn't.
+    std::string usb_text() const;
+    // For the files: false when a PC may have it. That is remembered until the next round.
+    bool may_write();
     void end(UpdateEnd, const std::function<std::string()>& why);
     void log(const char* what, long long value) const {
         if (log_) log_(what, value);
@@ -69,11 +73,12 @@ private:
     const std::function<uint64_t()> seconds_;
     const Log log_;
     std::atomic<bool> cancel_{false}, quiet_{false};
+    std::atomic<bool> usbCame_{false};
     std::atomic<int> percent_{0};
 
     Lock filesLock_;     // while a thread works with the files. Taken before lock_
     UpdateFiles files_;
-    bool looked_ = false, tidied_ = false;  // these three with filesLock_
+    bool looked_ = false, tidied_ = false;  // these with filesLock_
     UpdateEnd lastEnd_ = UpdateEnd::Done;
 
     mutable Lock lock_;

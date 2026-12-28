@@ -126,6 +126,8 @@ struct TestDisk {
 #ifdef RB_PSP
     // A name that was changed, or a file that was deleted, can be as before after a power loss, until the next sync.
     bool changesVanish = false;
+    // A power loss while a file is deleted leaves its name and size, and not all of its content.
+    bool halfDeletes = false;
     bool goneLooksMissing = false;  // what a call says while there is no stick: "no such file" or another error
     std::function<void(const char* call)> before;  // before each call but close, without the lock
     int synced = 0;
@@ -415,6 +417,18 @@ Error rename(const std::string& from, const std::string& to) {
 }
 // Also a folder with all that is in it.
 Error remove_file(const std::string& path) {
+    {
+        TestDisk& disk = *TestDisk::now();
+        const std::lock_guard lock(disk.mutex);
+        // Nothing else before change_stick: a test can have no memory for it.
+        if (disk.halfDeletes && disk.calls + 1 == disk.losePowerAt) {
+            if (const std::string there = disk.real(path); std::filesystem::is_regular_file(there)) {
+                const auto size = std::filesystem::file_size(there);
+                std::filesystem::resize_file(there, size / 2);
+                std::filesystem::resize_file(there, size);
+            }
+        }
+    }
     return test::change_stick("remove_file", [&](TestDisk& disk) { return test::throw_away(disk, path); });
 }
 Error remove_folder(const std::string& path) {

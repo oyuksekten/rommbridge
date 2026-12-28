@@ -10,8 +10,8 @@ const auto always = [] { return true; };
 const auto nobody = [](int) {};
 
 // As the app does it: the first step that fails ends it, and after swap it goes on.
-UpdateEnd update(Stick& stick, const UpdateFiles::Go& go = always) {
-    UpdateFiles files(*stick.files, *rb::update_place(*stick.files, appProgram));
+UpdateEnd update(Stick& stick, const UpdateFiles::Go& go = always, const UpdateFiles::Go& mayWrite = {}) {
+    UpdateFiles files(*stick.files, *rb::update_place(*stick.files, appProgram), mayWrite);
     UpdateEnd end = files.load(stick.http, stick.release.feed, stick.offer, go, nobody);
     if (end == UpdateEnd::Done) end = files.keep_old(go, nobody);
     if (end == UpdateEnd::Done) end = files.swap(stick.offer);
@@ -25,7 +25,7 @@ int start_until_right(Stick& stick) {
         const std::optional<UpdatePlace> place = rb::update_place(*stick.files, *program);
         if (!place || place->folder != appFolder || place->fromSpare != (*program == spareProgram)) return 0;
         UpdateFiles files(*stick.files, *place);
-        if (place->fromSpare) (void)files.restore();
+        if (place->fromSpare) (void)files.restore(always);
         else if (files.tidy()) return starts;
         stick.restart();
     }
@@ -47,7 +47,7 @@ TEST(only_the_program_is_replaced) {
     // The next start.
     stick.restart();
     UpdateFiles after(*stick.files, *rb::update_place(*stick.files, appProgram));
-    CHECK(after.restore() == Found::Program && after.tidy() && stick.clean() && stick.data_is_untouched());
+    CHECK(after.restore(always) == Found::Program && after.tidy() && stick.clean() && stick.data_is_untouched());
     CHECK(stick.disk.content(appProgram) == newProgram && stick.http.fetches.size() == 1 && stick.http.fetches[0].bearer.empty());
 }
 
@@ -59,10 +59,16 @@ TEST(places_of_the_app) {
     CHECK(place("ms0:/PSP/GAME/CAT_Tools/App/EBOOT.PBP")->folder == "ms0:/PSP/GAME/CAT_Tools/App" && place("ef0:/PSP/GAME/App/EBOOT.PBP").has_value());
     for (const char* wrong : {"", "EBOOT.PBP", "ms0:/PSP/GAME/EBOOT.PBP", "ms0:/PSP/GAME/ROMMBRIDGE/BOOT.PBP", "host0:/EBOOT.PBP", "ms0:/ISO/X/EBOOT.PBP"})
         CHECK(!place(wrong));
+    stick.put_spare();
     CHECK(place(spareProgram)->folder == appFolder && place(spareProgram)->fromSpare && place(spareProgram)->program() == appProgram);
     // Not an update's: without the app beside it, or with data of its own.
     CHECK(!place(gameMenu + "OTHER-SPARE/EBOOT.PBP"));
     stick.disk.put(spareFolder + "/data/account.txt", "own");
+    CHECK(!place(spareProgram));
+    std::filesystem::remove_all(stick.disk.real(spareFolder));
+    // A copy that the player made has no note of an update, so it is an app of its own.
+    stick.disk.put(spareProgram, oldProgram);
+    std::filesystem::remove(stick.disk.real(spareNote));
     CHECK(!place(spareProgram));
 }
 
@@ -76,12 +82,14 @@ TEST(a_power_loss_at_each_call_leaves_a_program_that_starts) {
     CHECK(calls > 60);
     int wrong = 0, fresh = 0, old = 0;
     for (int at = 1; at <= calls; ++at)
-        for (const int variant : {0, 7, 11, 13, 14}) {
+        for (const int variant : {0, 7, 11, 13, 14, 16, 24}) {
             Stick stick;
             lose_power(stick.disk, at, variant);
             const UpdateEnd end = update(stick);
             stick.restart();
-            bool right = stick.names_are_right() && stick.to_start() && stick.data_is_untouched() && end != UpdateEnd::Done;
+            // Done: only the deletion of the old program was cut off.
+            bool right = stick.names_are_right() && stick.to_start() && stick.data_is_untouched() &&
+                         (end != UpdateEnd::Done || stick.disk.content(appProgram) == newProgram);
             const int starts = start_until_right(stick);
             right = right && starts > 0 && starts < 4 && stick.clean() && Stick::whole(stick.disk.content(appProgram)) && stick.data_is_untouched();
             ++(stick.disk.content(appProgram) == newProgram ? fresh : old);
@@ -94,7 +102,7 @@ TEST(a_power_loss_at_each_call_of_the_repair_too) {
     // Where the first loss leaves the app's folder without a program: with the new one ready, and with nothing.
     for (const bool ready : {true, false}) {
         const auto broken = [&](Stick& stick) {
-            stick.disk.put(spareProgram, oldProgram);
+            stick.put_spare();
             std::filesystem::rename(stick.disk.real(appProgram), stick.disk.real(appProgram) + ".gone");
             std::filesystem::remove(stick.disk.real(appProgram) + ".gone");
             if (ready) stick.disk.put(appProgram + ".new", newProgram);
@@ -109,13 +117,13 @@ TEST(a_power_loss_at_each_call_of_the_repair_too) {
         }
         int wrong = 0;
         for (int at = 1; at <= calls; ++at)
-            for (const int variant : {0, 7, 11, 13, 14}) {
+            for (const int variant : {0, 7, 11, 13, 14, 16, 24}) {
                 Stick stick;
                 broken(stick);
                 lose_power(stick.disk, at, variant);
                 const auto program = stick.to_start();
                 UpdateFiles files(*stick.files, {appFolder, spareFolder, *program == spareProgram});
-                if (files.restore() != Found::Unknown) UpdateFiles(*stick.files, {appFolder, spareFolder, false}).tidy();
+                if (files.restore(always) != Found::Unknown) UpdateFiles(*stick.files, {appFolder, spareFolder, false}).tidy();
                 stick.restart();
                 const bool right = stick.names_are_right() && stick.to_start() && start_until_right(stick) > 0 && stick.clean() && stick.data_is_untouched() &&
                                    Stick::whole(stick.disk.content(appProgram));
@@ -139,7 +147,7 @@ TEST(each_call_that_fails_alone) {
         const std::string there = stick.disk.content(appProgram);
         bool right = stick.names_are_right() && stick.to_start() && stick.data_is_untouched();
         // The app that still runs goes on.
-        if (end == UpdateEnd::Unfinished) end = UpdateFiles(*stick.files, {appFolder, spareFolder, false}).finish();
+        if (end == UpdateEnd::Unfinished) end = UpdateFiles(*stick.files, {appFolder, spareFolder, false}).finish(stick.offer);
         else right = right && there == (end == UpdateEnd::Done ? newProgram : oldProgram);
         right = right && end != UpdateEnd::Unfinished;
         ++(end == UpdateEnd::Done ? done : stayed);
@@ -164,16 +172,21 @@ TEST(the_stick_is_out_at_each_call) {
             stick.disk.goneLooksMissing = missing;
             const UpdateEnd end = update(stick);
             UpdateFiles files(*stick.files, {appFolder, spareFolder, false});
-            bool right = end != UpdateEnd::Done;
+            bool right = true;
             // Another stick, with another app on it: nothing there changes.
             stick.disk.exchange("other");
             stick.disk.put(gameMenu + "GAME/EBOOT.PBP", "of others");
             const int before = stick.disk.synced;
-            if (end == UpdateEnd::Unfinished) right = right && files.finish() == UpdateEnd::Unfinished;
+            if (end == UpdateEnd::Unfinished) right = right && files.finish(stick.offer) == UpdateEnd::Unfinished;
             right = right && stick.disk.synced == before && !stick.disk.has(appFolder) && !stick.disk.has(spareFolder);
+            // And one that has this app too.
+            stick.other_stick_with_the_app();
+            const int again = stick.disk.synced;
+            if (end == UpdateEnd::Unfinished) right = right && files.finish(stick.offer) == UpdateEnd::Unfinished;
+            right = right && stick.disk.synced == again && stick.disk.content(appProgram) == oldProgram;
             stick.disk.exchange("own");
-            right = right && stick.names_are_right() && stick.to_start();
-            if (end == UpdateEnd::Unfinished) right = right && files.finish() == UpdateEnd::Done && stick.disk.content(appProgram) == newProgram;
+            right = right && stick.names_are_right() && stick.to_start() && (end != UpdateEnd::Done || stick.disk.content(appProgram) == newProgram);
+            if (end == UpdateEnd::Unfinished) right = right && files.finish(stick.offer) == UpdateEnd::Done && stick.disk.content(appProgram) == newProgram;
             stick.restart();
             right = right && start_until_right(stick) == 1 && stick.clean() && stick.data_is_untouched();
             if (!right && ++wrong < 9) std::printf("  call %d, missing %d, end %d\n", at, missing, static_cast<int>(end));
@@ -230,9 +243,10 @@ TEST(what_the_server_sends_wrongly_is_refused) {
         return end;
     };
     const auto ends = [&](FetchEnd how) { return end_with([&](Stick& stick) { stick.http.next = {how}; }); };
-    CHECK(ends(FetchEnd::Offline) == UpdateEnd::Offline && ends(FetchEnd::ServerBusy) == UpdateEnd::Offline);
+    CHECK(ends(FetchEnd::Offline) == UpdateEnd::Offline);
     CHECK(ends(FetchEnd::BadCertificate) == UpdateEnd::BadCertificate);
-    for (const FetchEnd how : {FetchEnd::Redirected, FetchEnd::Missing, FetchEnd::Unauthorized, FetchEnd::Changed}) CHECK(ends(how) == UpdateEnd::BadReply);
+    for (const FetchEnd how : {FetchEnd::Redirected, FetchEnd::Missing, FetchEnd::Unauthorized, FetchEnd::ServerBusy}) CHECK(ends(how) == UpdateEnd::BadAnswer);
+    CHECK(ends(FetchEnd::Changed) == UpdateEnd::BadReply);
     CHECK(end_with([](Stick& stick) { stick.http.dropAfter = 40'000; }) == UpdateEnd::Offline);
     CHECK(end_with([](Stick& stick) { stick.http.served[stick.offer.url].content[60'000] ^= 1; }) == UpdateEnd::BadReply);
     CHECK(end_with([](Stick& stick) { stick.http.served[stick.offer.url].content.pop_back(); }) == UpdateEnd::BadReply);
@@ -264,13 +278,150 @@ TEST(a_folder_of_the_player_with_that_name_stays) {
     CHECK(stick.disk.content(spareProgram) == "mine" && stick.disk.content(spareFolder + "/notes.txt") == "mine");
 }
 
+TEST(a_copy_that_the_player_made_stays) {
+    // Only an EBOOT.PBP, a half copied one, or nothing yet.
+    for (const std::string name : {"EBOOT.PBP", "EBOOT.PBP.part", ""}) {
+        Stick stick;
+        if (name.empty()) std::filesystem::create_directories(stick.disk.real(spareFolder));
+        else stick.disk.put(spareFolder + "/" + name, "mine");
+        CHECK(UpdateFiles(*stick.files, {appFolder, spareFolder, false}).tidy());
+        CHECK(update(stick) == UpdateEnd::SpareTaken && stick.http.fetches.empty() && stick.disk.content(appProgram) == oldProgram);
+        CHECK(stick.disk.has(spareFolder) && (name.empty() || stick.disk.content(spareFolder + "/" + name) == "mine"));
+    }
+}
+
+TEST(a_copy_that_the_player_makes_during_the_download_stays) {
+    // It comes while the update is downloaded.
+    Stick stick;
+    stick.http.onFetch = [&] { stick.disk.put(spareProgram, "mine"); };
+    CHECK(update(stick) == UpdateEnd::SpareTaken && stick.disk.content(spareProgram) == "mine" && stick.disk.content(appProgram) == oldProgram);
+}
+
+TEST(a_folder_that_cant_be_read_isnt_the_players) {
+    for (const bool tidies : {false, true}) {
+        Stick stick;
+        stick.put_spare();
+        bool failed = false;
+        stick.disk.before = [&](const char* call) {
+            if (std::string_view(call) == "list" && !std::exchange(failed, true)) stick.disk.failAt = stick.disk.calls + 1;
+        };
+        UpdateFiles files(*stick.files, {appFolder, spareFolder, false});
+        if (tidies) CHECK(!files.tidy() && files.tidy() && stick.clean());
+        else CHECK(update(stick) == UpdateEnd::Drive && update(stick) == UpdateEnd::Done);
+        CHECK(failed);
+    }
+}
+
+// Once the answer was no, nothing on the stick changes any more, until the PC has let it go.
+TEST(a_pc_takes_the_stick_before_each_change) {
+    const auto changes = [](std::string_view call) { return call == "write" || call == "remove_file" || call == "rename" || call == "make_folder" || call == "remove_folder"; };
+    const auto at_each = [&](const char* what, auto prepare, auto work) {
+        int asked = 0, wrong = 0;
+        {
+            Stick stick;
+            prepare(stick);
+            work(stick, [&] { return ++asked > 0; });
+        }
+        for (int at = 1; at <= asked; ++at) {
+            Stick stick;
+            prepare(stick);
+            int now = 0, after = 0;
+            stick.disk.before = [&](const char* call) { after += now >= at && changes(call); };
+            work(stick, [&] { return ++now < at; });
+            stick.disk.before = {};
+            bool right = after == 0 && stick.names_are_right() && stick.to_start() && stick.data_is_untouched();
+            stick.restart();
+            right = right && start_until_right(stick) > 0 && stick.clean() && stick.data_is_untouched();
+            if (!right && ++wrong < 5) std::printf("  %s: ask %d, %d changes after it\n", what, at, after);
+        }
+        std::printf("  %s: %d asks\n", what, asked);
+        CHECK(wrong == 0);
+        return asked;
+    };
+    const auto nothing = [](Stick&) {};
+    CHECK(at_each("update", nothing, [](Stick& stick, const UpdateFiles::Go& may) { (void)update(stick, always, may); }) > 20);
+    CHECK(at_each("tidy", [](Stick& stick) { CHECK(update(stick) == UpdateEnd::Done); },
+                  [](Stick& stick, const UpdateFiles::Go& may) { (void)UpdateFiles(*stick.files, {appFolder, spareFolder, false}, may).tidy(); }) > 3);
+    for (const bool ready : {true, false})
+        CHECK(at_each("repair",
+                      [&](Stick& stick) {
+                          stick.put_spare();
+                          std::filesystem::remove(stick.disk.real(appProgram));
+                          if (ready) stick.disk.put(appProgram + ".new", newProgram);
+                      },
+                      [](Stick& stick, const UpdateFiles::Go& may) { (void)UpdateFiles(*stick.files, {appFolder, spareFolder, true}, may).restore(always); }) > 0);
+}
+
+TEST(a_power_loss_for_an_update_that_begins_with_leftovers) {
+    const auto leftovers = [](Stick& stick) {
+        stick.put_spare(newProgram.substr(0, 40'000));
+        stick.disk.put(spareProgram + ".part", oldProgram.substr(0, 30'000));
+        stick.disk.put(appProgram + ".part", newProgram.substr(0, 20'000));
+        stick.disk.put(appProgram + ".new", newProgram);
+        stick.disk.put(appProgram + ".old", oldProgram);
+    };
+    int calls = 0, wrong = 0;
+    {
+        Stick stick;
+        leftovers(stick);
+        CHECK(update(stick) == UpdateEnd::Done);
+        calls = stick.disk.calls;
+    }
+    for (int at = 1; at <= calls; ++at)
+        for (const int variant : {0, 7, 11, 13, 14, 16, 24}) {
+            Stick stick;
+            leftovers(stick);
+            lose_power(stick.disk, at, variant);
+            (void)update(stick);
+            stick.restart();
+            bool right = stick.to_start() && stick.data_is_untouched() && start_until_right(stick) > 0 && stick.clean() && stick.data_is_untouched() &&
+                         Stick::whole(stick.disk.content(appProgram));
+            if (!right && ++wrong < 5) std::printf("  call %d, variant %d\n", at, variant);
+        }
+    CHECK(wrong == 0);
+}
+
+TEST(the_older_version_looks_what_is_there) {
+    // Cut off after the copy: both are the same version.
+    Stick stick;
+    stick.put_spare();
+    stick.disk.put(appProgram + ".new", newProgram);
+    CHECK(UpdateFiles(*stick.files, {appFolder, spareFolder, true}).restore(always) == Found::Same && stick.disk.content(appProgram) == oldProgram);
+}
+
+TEST(a_program_that_doesnt_start_is_replaced) {
+    // The app's folder has a file with the right name, which doesn't start.
+    for (const std::string& broken : {std::string(newProgram.size(), '\0'), std::string("x")})
+        for (const bool ready : {true, false}) {
+            Stick one;
+            one.put_spare();
+            one.disk.put(appProgram, broken);
+            if (ready) one.disk.put(appProgram + ".new", newProgram);
+            CHECK(UpdateFiles(*one.files, {appFolder, spareFolder, true}).restore(always) == Found::Restored);
+            CHECK(one.disk.content(appProgram) == (ready ? newProgram : oldProgram) && one.data_is_untouched());
+            one.restart();
+            CHECK(start_until_right(one) == 1 && one.clean());
+        }
+}
+
+TEST(the_repair_can_be_stopped) {
+    // It can be stopped, and goes on later.
+    Stick held;
+    held.put_spare();
+    std::filesystem::remove(held.disk.real(appProgram));
+    UpdateFiles files(*held.files, {appFolder, spareFolder, true});
+    int asked = 0;
+    CHECK(files.restore([&] { return ++asked < 3; }) == Found::Unknown && !held.disk.has(appProgram));
+    CHECK(files.restore(always) == Found::Restored && held.disk.content(appProgram) == oldProgram);
+}
+
 TEST(the_old_version_can_update_again) {
     // The new one doesn't start, so the player takes the other one in the menu.
     Stick stick;
     CHECK(update(stick) == UpdateEnd::Done);
     stick.restart();
     UpdateFiles files(*stick.files, *rb::update_place(*stick.files, spareProgram));
-    CHECK(files.place().fromSpare && files.restore() == Found::Program && !files.tidy());
+    CHECK(files.place().fromSpare && files.restore(always) == Found::Program && !files.tidy());
     CHECK(stick.disk.content(spareProgram) == oldProgram);
     int calls = 0;
     const auto again = [&](Stick& at) {
@@ -285,7 +436,7 @@ TEST(the_old_version_can_update_again) {
     int wrong = 0;
     for (int at = 1; at <= calls; ++at) {
         Stick one;
-        one.disk.put(spareProgram, oldProgram);
+        one.put_spare();
         lose_power(one.disk, at, at % 2 ? 11 : 14);
         (void)again(one);
         one.restart();

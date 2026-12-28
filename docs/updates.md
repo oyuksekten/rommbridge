@@ -73,13 +73,16 @@ The files are in `core/source/update_files.hpp`, the order of things in `core/so
 1. The feed is asked for again and has to be the one that the player saw.
 2. The file comes to `EBOOT.PBP.part` and is hashed on its way. Its size and signature have to be right, the stick has to give back the same bytes, and it
    has to be a homebrew program. Then it is called `EBOOT.PBP.new`.
-3. The old program is copied to `PSP/GAME/ROMMBRIDGE-SPARE`, and compared.
-4. `EBOOT.PBP` is deleted and `EBOOT.PBP.new` gets its name. This can't be stopped by the player, the battery check or a sleep that is asked for.
-5. The app asks to start again. When the new version has run for 20 seconds, it deletes `ROMMBRIDGE-SPARE`.
+3. The old program is copied to `PSP/GAME/ROMMBRIDGE-SPARE`, and compared. `data/old-version.txt` is written before, and says that this folder is an update's.
+   A folder with that name but without this note is the player's: nothing changes it, and the update asks to rename or move it.
+4. `EBOOT.PBP` becomes `EBOOT.PBP.old`, `EBOOT.PBP.new` gets its name, and `.old` is deleted. This can't be stopped by the player, the battery check or a sleep that is asked for.
+5. The app asks to start again. When the new version has run for 20 seconds, it deletes `ROMMBRIDGE-SPARE` and the note.
 
 A PSP can't replace a file in one step. So when the power goes between the two halves of step 4, the PSP's menu starts the program in `ROMMBRIDGE-SPARE`. That one
 uses the data in `ROMMBRIDGE`, puts a program back there and asks to start again. It is also the way back when a new version doesn't start. Until step 5 the
 menu shows RomMBridge twice.
 
-`data/` is never touched. An update needs room for the old and the new program and 4 MB more, and it doesn't begin while a game is downloaded or deleted, below
-15% battery without the charger, or while USB is on.
+Nothing in `data/` changes but that note. An update needs room for the old and the new program and 4 MB more, and it doesn't begin while a game is downloaded or deleted, below
+15% battery without the charger, or while USB is on. USB is asked for again before every change on the stick, also for steps 4 and 5 and for the repair: a PC and
+the PSP that both write can damage the whole stick. The rest then waits until USB is off. When the PSP doesn't say whether USB is on, there is no update, and
+`data/app.log` has the three answers.

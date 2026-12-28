@@ -18,7 +18,9 @@ using updates::Offer;
 
 constexpr uint64_t quietSeconds = 10;  // so long the Jobs thread may wait for an answer that nobody asked for
 constexpr char noMemory[] = "Not enough memory. Try again.", changed[] = "The update has changed on the server. Check again.",
-               usbText[] = "Turn off the USB connection first.", batteryText[] = "Battery is low. Connect the charger.";
+               usbText[] = "Turn off the USB connection first.",
+               usbUnknown[] = "The PSP doesn't say whether USB is on. Until it does, the app can't update itself.",
+               badAnswer[] = "The update server's answer can't be used. Try again later.", batteryText[] = "Battery is low. Connect the charger.";
 
 updates::Feed feed_of(const Updates& setting, std::string version) {
     return {.base = setting.url, .channel = setting.channel, .key = setting.key, .current = std::move(version)};
@@ -29,9 +31,7 @@ std::string on_stick(std::string text) { return about_drive(std::move(text), gam
 
 Updater::Updater(Files& files, Updates setting, std::string version, std::function<uint64_t()> seconds, Log log)
     : feed_(feed_of(setting, std::move(version))), setting_(std::move(setting)), on_(feed_.on() && !setting_.place.folder.empty()),
-      seconds_(std::move(seconds)), log_(std::move(log)), files_(files, setting_.place) {
-    state_.fromSpare = setting_.place.fromSpare;
-}
+      seconds_(std::move(seconds)), log_(std::move(log)), files_(files, setting_.place, [this] { return may_write(); }) {}
 
 Updater::State Updater::state() const {
     const std::lock_guard<Lock> guard(lock_);
@@ -55,8 +55,15 @@ void Updater::step(const char* name, bool canStop) {
 
 std::string Updater::why_not() const {
     if (setting_.batteryLow && setting_.batteryLow()) return batteryText;
-    if (setting_.usbOn && setting_.usbOn()) return usbText;
-    return {};
+    return usb_text();
+}
+std::string Updater::usb_text() const {
+    const UsbNow now = setting_.usb ? setting_.usb() : UsbNow::Off;
+    return now == UsbNow::Off ? "" : now == UsbNow::On ? usbText : usbUnknown;
+}
+bool Updater::may_write() {
+    if (setting_.usb && setting_.usb() != UsbNow::Off) usbCame_ = true;
+    return !usbCame_;
 }
 
 // ---- What the player wants
@@ -93,7 +100,7 @@ Verdict Updater::fetch(Http& http, const std::function<bool()>& go, Offer& offer
     if (net == Net::NoMemory) problem = noMemory;
     else if (net == Net::BadCertificate) problem = "The update server's certificate isn't right. Check the PSP's date and time.";
     else if (net == Net::Offline || net == Net::Stopped) problem = "The update server doesn't answer. Try again later.";
-    else if (net != Net::Ok || reply.status != 200) problem = "The update server's answer can't be used. Try again later.";
+    else if (net != Net::Ok || reply.status != 200) problem = badAnswer;
     if (!problem.empty()) return Verdict::Invalid;
     const Verdict verdict = review(feed_, reply.body, offer);
     log("updates, 0 is a wrong answer, 1 nothing newer, 2 a new version:", static_cast<int>(verdict));
@@ -140,6 +147,7 @@ void Updater::tidy() {
         if (state_.stage == Stage::Working || state_.stage == Stage::Unfinished || state_.stage == Stage::Installed) return;
     }
     const std::lock_guard<Lock> files(filesLock_);
+    usbCame_ = false;
     if (!tidied_ && !setting_.place.fromSpare) tidied_ = files_.tidy();
 }
 
@@ -155,9 +163,14 @@ bool Updater::work(Http& http, const std::atomic<bool>& hold, const std::functio
     return state_.stage == Stage::Unfinished;
 }
 void Updater::next_step(Http& http, const std::atomic<bool>& hold, const std::function<std::string()>& why) {
-    if (!looked_) {
-        const UpdateFiles::Found found = files_.restore();
+    usbCame_ = false;
+    if (!looked_ && !hold) {
+        const UpdateFiles::Found found = files_.restore([&] { return !hold; });
         looked_ = found != UpdateFiles::Found::Unknown;
+        if (setting_.place.fromSpare && (found == UpdateFiles::Found::Program || found == UpdateFiles::Found::Restored)) {
+            const std::lock_guard<Lock> guard(lock_);
+            state_.fromSpare = true;
+        }
         if (found == UpdateFiles::Found::Restored) {
             log("the app's program was missing and is back:", 1);
             set(Stage::Installed, "An update was cut off, and is repaired now.", false);
@@ -171,15 +184,15 @@ void Updater::next_step(Http& http, const std::atomic<bool>& hold, const std::fu
     if (stage == Stage::Working) {
         tidied_ = true;  // from here on the files are the update's own
         run(http, hold, why);
-    } else if (stage == Stage::Unfinished) {
-        end(files_.finish(), why);
+    } else if (stage == Stage::Unfinished && !hold) {
+        end(files_.finish(offer_), why);
     }
 }
 
 void Updater::run(Http& http, const std::atomic<bool>& hold, const std::function<std::string()>& why) {
     bool swaps = false;
     try {
-        const auto go = [&] { return !hold && !cancel_; };
+        const auto go = [&] { return !hold && !cancel_ && may_write(); };
         const auto progress = [this](int percent) { percent_ = percent; };
         Offer offer;
         {
@@ -220,6 +233,13 @@ void Updater::run(Http& http, const std::atomic<bool>& hold, const std::function
 void Updater::end(UpdateEnd result, const std::function<std::string()>& why) {
     if (result != UpdateEnd::Unfinished || lastEnd_ != result) log("update ended, 0 is good, 8 isn't finished:", static_cast<int>(result));
     lastEnd_ = result;
+    // Whatever didn't work, it was because of this.
+    if (result != UpdateEnd::Done && usbCame_ && !cancel_) {
+        std::string text = usb_text();
+        if (text.empty()) text = usbText;  // it is off again just now
+        if (result == UpdateEnd::Unfinished) return set(Stage::Unfinished, "The update isn't finished. " + (text == usbText ? "Turn off the USB connection." : text), true);
+        return set(Stage::Available, "The update was stopped. " + text, true);
+    }
     switch (result) {
         case UpdateEnd::Done: return set(Stage::Installed, "", false);
         case UpdateEnd::Stopped: {
@@ -228,6 +248,7 @@ void Updater::end(UpdateEnd result, const std::function<std::string()>& why) {
         }
         case UpdateEnd::Offline: return set(Stage::Available, "The download was cut off. Try again.", true);
         case UpdateEnd::BadCertificate: return set(Stage::Available, "The update server's certificate isn't right. Check the PSP's date and time.", true);
+        case UpdateEnd::BadAnswer: return set(Stage::Available, badAnswer, true);
         case UpdateEnd::BadReply: return set(Stage::Available, "The update's file isn't right. Nothing was changed. Try again later.", true);
         case UpdateEnd::NoRoom: return set(Stage::Available, on_stick("There isn't enough room on the memory stick. Nothing was changed."), true);
         case UpdateEnd::SpareTaken:

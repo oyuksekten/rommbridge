@@ -283,7 +283,7 @@ stored = {}
 
 @resource
 def put(answer, *parts):
-    """Keeps what a test sends, for `kept`. The word "redirect" stands for a file that has moved to another server."""
+    """Keeps what a test sends, for `kept`. The word "redirect" stands for a file that has moved to another server, and "busy" for trouble there."""
     stored["/".join(parts)] = answer.request.received
     answer.page(200, b"", "text/plain")
 
@@ -294,6 +294,8 @@ def kept(answer, *parts):
     if body == b"redirect":
         answer.page(302, b"moved", "text/plain")
         answer.headers["Location"] = f"http://127.0.0.1:{ports['away']}/echo/kept"
+    elif body == b"busy":
+        answer.page(500, b"busy", "text/plain")
     elif body is None:
         answer.page(404, b"not found", "text/plain")
     else:

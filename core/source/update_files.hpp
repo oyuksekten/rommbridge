@@ -1,8 +1,11 @@
 // The files of an update. Only EBOOT.PBP changes, and data/ beside it is never touched:
 //   1. The new program comes to EBOOT.PBP.part. When its signature is right and the stick has kept every byte, it becomes EBOOT.PBP.new.
-//   2. The old program is copied to a folder of its own beside the app's, which the PSP's menu shows too.
-//   3. EBOOT.PBP is deleted, and EBOOT.PBP.new gets its name. A PSP can't do both in one step.
+//   2. The old program is copied to a folder of its own beside the app's, which the PSP's menu shows too. A note in data/ says before that
+//      that this folder is an update's. Without it the folder is the player's, and nothing here changes it.
+//   3. EBOOT.PBP becomes EBOOT.PBP.old, and EBOOT.PBP.new gets its name. A PSP can't do both in one step. Then .old is deleted.
 //   4. Once the new program has run for a while, it deletes the copy.
+// No file with a name that the menu starts is ever deleted: it gets another name first. So a delete that is cut off can't leave a program
+// that only looks whole.
 // So at each moment one of the two folders has a whole program, and each program can finish or undo what was cut off.
 #pragma once
 #ifdef RB_PSP
@@ -12,6 +15,7 @@
 #include "rb/updates.hpp"
 
 #include <functional>
+#include <optional>
 #include <string>
 
 namespace rb {
@@ -21,6 +25,7 @@ enum class UpdateEnd {
     Stopped,         // by `go`
     Offline,
     BadCertificate,
+    BadAnswer,       // the server has no such file, or another trouble
     BadReply,        // not what was signed
     NoRoom,
     SpareTaken,      // somebody else's files are in the folder for the old version
@@ -34,7 +39,8 @@ public:
     using Progress = std::function<void(int percent)>;
     static constexpr uint64_t spareRoom = 4 << 20;  // stays free
 
-    UpdateFiles(Files& files, UpdatePlace place) : files_(files), place_(std::move(place)) {}
+    // mayWrite: asked before each change on the stick. After a no the step ends as if the stick couldn't be written. It must not throw.
+    UpdateFiles(Files& files, UpdatePlace place, Go mayWrite = {}) : files_(files), place_(std::move(place)), mayWrite_(std::move(mayWrite)) {}
     const UpdatePlace& place() const { return place_; }
 
     // The steps of an update, in this order. Until swap the running program is as it was.
@@ -42,27 +48,36 @@ public:
     UpdateEnd keep_old(const Go&, const Progress&);
     UpdateEnd swap(const updates::Offer&);
     // After Unfinished, again and again. Done or Unfinished.
-    UpdateEnd finish();
+    UpdateEnd finish(const updates::Offer&);
 
     // After the start of the program in the app's folder: deletes what an update has left. False when that didn't work now.
     bool tidy();
-    // After the start of the older version. Restored: the app's folder had no program, and has one again.
-    enum class Found { Program, Restored, Unknown };
-    Found restore();
+    // After the start of the older version. Program: a newer one is in the app's folder. Same: the update was cut off before the two
+    // changed places. Restored: the app's folder had no program that starts, and has one again. Unknown: also when go ended it.
+    enum class Found { Program, Same, Restored, Unknown };
+    Found restore(const Go&);
 
 private:
     std::string part() const { return place_.program() + ".part"; }
     std::string next() const { return place_.program() + ".new"; }
+    std::string old() const { return place_.program() + ".old"; }
+    bool may_write() const { return !mayWrite_ || mayWrite_(); }
+    bool remove(const std::string& path) { return may_write() && files_.remove(path); }
+    bool rename(const std::string& from, const std::string& to) { return may_write() && files_.rename(from, to); }
     bool is_there(const std::string& path);
-    bool spare_is_ours();
+    // The folder for the old version. Unknown: the stick can't be read, or a PC may have it.
+    enum class Spare { None, Ours, Taken, Unknown };
+    Spare spare();
     bool remove_spare();
     FileResult hash(const std::string& path, updates::Package&, const Go&, const Progress& = {}, const std::string& copy = {});
     bool same_on_drive(const std::string& path, const updates::Package&, const Go&);
     UpdateEnd copy(const std::string& from, const std::string& to, const Go&, const Progress&);
-    bool is_a_program(const std::string& path);
+    // Empty when it can't be read.
+    std::optional<bool> is_a_program(const std::string& path);
 
     Files& files_;
     const UpdatePlace place_;
+    const Go mayWrite_;
 };
 
 }  // namespace rb

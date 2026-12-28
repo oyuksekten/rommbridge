@@ -19,11 +19,15 @@ struct UpdatePlace {
 // program: the one that runs, such as "ms0:/PSP/GAME/ROMMBRIDGE/EBOOT.PBP". Empty when it isn't where the PSP's menu has its programs.
 std::optional<UpdatePlace> update_place(Files&, const std::string& program);
 
+// Whether a PC may have the memory stick. Unknown: the PSP doesn't say.
+enum class UsbNow { Off, On, Unknown };
+
 struct Updates {
     std::string url = {}, channel = {}, key = {};  // from the build, see tools/update_config.sh. Without them there are no updates
     UpdatePlace place = {};
-    // Called by the main and the Downloads thread. usbOn: also when that isn't known.
-    std::function<bool()> batteryLow = {}, usbOn = {};
+    std::function<bool()> batteryLow = {};  // called by the main and the Downloads thread
+    // Called by the main, the Jobs and the Downloads thread, before each step that changes something on the stick: it has to be quick, and must not throw.
+    std::function<UsbNow()> usb = {};
 };
 
 }  // namespace rb

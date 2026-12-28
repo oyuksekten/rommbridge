@@ -204,11 +204,10 @@ bool circle_is_ok() {
 
 // The build's setting, see docs/updates.md.
 constexpr bool hasUpdates = sizeof RB_UPDATE_KEY > 1;
-bool usb_is_on() {
-    if constexpr (!hasUpdates) return false;
-    else return usb_may_be_on({sceUsbGetState(), sceUsbGetDrvState(PSP_USBBUS_DRIVERNAME), sceUsbGetDrvState("USBStor_Driver")});
+UsbAnswers ask_usb() {
+    if constexpr (!hasUpdates) return {};
+    else return {sceUsbGetState(), sceUsbGetDrvState(PSP_USBBUS_DRIVERNAME), sceUsbGetDrvState("USBStor_Driver")};
 }
-
 // Has to be in the program, whether the compiler sees a use for it or not. psp/build.sh looks for it.
 [[gnu::used]] constexpr auto updateMark = update_mark<[] {
     return std::array<std::string_view, 4>{rb::appVersion, RB_UPDATE_URL, RB_UPDATE_CHANNEL, RB_UPDATE_KEY};
@@ -338,7 +337,9 @@ private:
                                              .key = RB_UPDATE_KEY,
                                              .place = *place_,
                                              .batteryLow = [this] { return batteryLow_.load(); },
-                                             .usbOn = usb_is_on}});
+                                             .usb = [this] {
+                                                 return usbLog_.note(ask_usb(), [this](const char* what, long long value) { log_.add(what, value); });
+                                             }}});
         app_->rejoin_with([this] {
             log_.add("Wi-Fi: leaving and joining again");
             pilot_.wifi().rejoin([] { sceKernelDelayThread(100'000); });
@@ -698,6 +699,7 @@ private:
 
     const std::string folder_;
     const std::optional<rb::UpdatePlace> place_;
+    UsbLog usbLog_;
     const Callbacks& callbacks_;
     Heap heap_;
     Log log_{rb::data_folder() + "/app.log", rb::data_folder() + "/app.old.log", now};

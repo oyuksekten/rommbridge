@@ -11,7 +11,8 @@
 namespace rb {
 namespace {
 
-constexpr std::string_view programName = "/EBOOT.PBP", spareEnding = "-SPARE";
+constexpr std::string_view programName = "/EBOOT.PBP", spareEnding = "-SPARE", noteName = "/data/old-version.txt",
+                           noteText = "An update of RomMBridge has made the folder with -SPARE in its name, and deletes it again.\n";
 constexpr size_t pieceBytes = 32 << 10;
 
 bool ends_with(std::string_view text, std::string_view ending) {
@@ -29,8 +30,8 @@ std::optional<UpdatePlace> update_place(Files& files, const std::string& program
     if (at == folder.npos || folder.size() == at + menu.size()) return {};
     if (ends_with(folder, spareEnding)) {
         std::string main = folder.substr(0, folder.size() - spareEnding.size());
-        // The player's own copy of a folder can have such a name too. That of an update has no data, and is beside the one that has.
-        if (files.exists(main + "/data") && !files.exists(folder + "/data")) return UpdatePlace{std::move(main), std::move(folder), true};
+        // The player's own copy of a folder can have such a name too.
+        if (files.exists(main + std::string(noteName)) && !files.exists(folder + "/data")) return UpdatePlace{std::move(main), std::move(folder), true};
         return {};
     }
     std::string spare = folder + std::string(spareEnding);
@@ -52,7 +53,7 @@ FileResult UpdateFiles::hash(const std::string& path, updates::Package& package,
         if (!go()) return FileResult::Failed;
         if (files_.read(path, at, piece.data(), piece.size(), got) != FileResult::Ok || got == 0) return FileResult::Failed;
         package.add(piece.data(), got);
-        if (!copy.empty() && !files_.append(copy, std::string_view(piece.data(), got))) return FileResult::Failed;
+        if (!copy.empty() && !(may_write() && files_.append(copy, std::string_view(piece.data(), got)))) return FileResult::Failed;
         at += got;
         if (progress) progress(percent_of(at, total));
     }
@@ -64,10 +65,11 @@ bool UpdateFiles::same_on_drive(const std::string& path, const updates::Package&
 }
 
 // That of a homebrew program, as the PSP's menu starts it.
-bool UpdateFiles::is_a_program(const std::string& path) {
+std::optional<bool> UpdateFiles::is_a_program(const std::string& path) {
     std::string start(pbpStartBytes, '\0');
     size_t got = 0;
-    if (files_.read(path, 0, start.data(), start.size(), got) != FileResult::Ok) return false;
+    if (const FileResult found = files_.read(path, 0, start.data(), start.size(), got); found != FileResult::Ok)
+        return found == FileResult::Missing ? std::optional(false) : std::nullopt;
     start.resize(got);
     const std::optional<Sfo> sfo = read_sfo(start);
     return sfo && sfo->category == "MG";
@@ -77,10 +79,11 @@ UpdateEnd UpdateFiles::load(Http& http, const updates::Feed& feed, const updates
     uint64_t old = 0;
     if (!place_.fromSpare) {
         // The program that runs is in the app's folder, so an older copy isn't needed.
-        if (!spare_is_ours()) return UpdateEnd::SpareTaken;
-        if (files_.size(place_.program(), old) != FileResult::Ok || !remove_spare()) return UpdateEnd::Drive;
+        const Spare found = spare();
+        if (found == Spare::Taken) return UpdateEnd::SpareTaken;
+        if (found == Spare::Unknown || files_.size(place_.program(), old) != FileResult::Ok || !remove_spare()) return UpdateEnd::Drive;
     }
-    if (!files_.remove(part()) || !files_.remove(next())) return UpdateEnd::Drive;
+    if (!remove(part()) || !remove(next()) || !remove(this->old())) return UpdateEnd::Drive;
     uint64_t free = 0;
     if (files_.free_bytes(place_.folder, free) != FileResult::Ok) return UpdateEnd::Drive;
     if (free < offer.size + old + spareRoom) return UpdateEnd::NoRoom;
@@ -89,55 +92,71 @@ UpdateEnd UpdateFiles::load(Http& http, const updates::Feed& feed, const updates
     const FetchEnd end = http.fetch({.url = offer.url, .bearer = "", .expectedSize = offer.size, .keepGoing = go}, [&](const char* data, size_t size) {
         came.add(data, size);
         progress(percent_of(came.size(), offer.size));
-        return files_.append(part(), std::string_view(data, size));
+        return may_write() && files_.append(part(), std::string_view(data, size));
     });
     const auto stop = [&](UpdateEnd why) {
-        files_.remove(part());
+        remove(part());
         return go() ? why : UpdateEnd::Stopped;
     };
     switch (end) {
         case FetchEnd::Complete: break;
         case FetchEnd::Stopped: return stop(UpdateEnd::Stopped);
-        case FetchEnd::Offline:
-        case FetchEnd::ServerBusy: return stop(UpdateEnd::Offline);
+        case FetchEnd::Offline: return stop(UpdateEnd::Offline);
         case FetchEnd::BadCertificate: return stop(UpdateEnd::BadCertificate);
         case FetchEnd::SinkFailed: return stop(UpdateEnd::Drive);
-        default: return stop(UpdateEnd::BadReply);
+        case FetchEnd::Changed: return stop(UpdateEnd::BadReply);  // another size
+        default: return stop(UpdateEnd::BadAnswer);
     }
     if (!came.is(feed, offer)) return stop(UpdateEnd::BadReply);
-    if (!files_.flush(part()) || !same_on_drive(part(), came, go)) return stop(UpdateEnd::Drive);
-    if (!is_a_program(part())) return stop(UpdateEnd::BadReply);
-    if (!files_.rename(part(), next())) return stop(UpdateEnd::Drive);
+    if (!may_write() || !files_.flush(part()) || !same_on_drive(part(), came, go)) return stop(UpdateEnd::Drive);
+    const std::optional<bool> starts = is_a_program(part());
+    if (!starts.value_or(true)) return stop(UpdateEnd::BadReply);
+    if (!starts || !rename(part(), next())) return stop(UpdateEnd::Drive);
     return UpdateEnd::Done;
 }
 
-// The names in a folder that only updates write to.
-bool UpdateFiles::spare_is_ours() {
+UpdateFiles::Spare UpdateFiles::spare() {
+    if (!may_write()) return Spare::Unknown;  // a look can already change something, see PspFiles::settle
     std::vector<std::string> names;
-    if (files_.list(place_.spare, names) == FileResult::Failed) return false;
-    return std::ranges::all_of(names, [](const std::string& name) { return same_text(name, "EBOOT.PBP") || same_text(name, "EBOOT.PBP.part"); });
+    const FileResult found = files_.list(place_.spare, names);
+    if (found == FileResult::Missing) return Spare::None;
+    uint64_t bytes = 0;
+    const FileResult note = files_.size(place_.folder + std::string(noteName), bytes);
+    if (found == FileResult::Failed || note == FileResult::Failed) return Spare::Unknown;
+    const bool ours = std::ranges::all_of(names, [](const std::string& name) { return same_text(name, "EBOOT.PBP") || same_text(name, "EBOOT.PBP.part"); });
+    return note == FileResult::Ok && ours ? Spare::Ours : Spare::Taken;
 }
+// Only for None and Ours. The note goes last, so whatever is left of the folder is still known.
 bool UpdateFiles::remove_spare() {
-    return files_.remove(place_.spare_program() + ".part") && files_.remove(place_.spare_program()) && files_.remove_folder(place_.spare);
+    const std::string program = place_.spare_program(), half = program + ".part";
+    if (!remove(half)) return false;
+    uint64_t bytes = 0;
+    const FileResult there = files_.size(program, bytes);
+    if (there == FileResult::Failed || (there == FileResult::Ok && !(rename(program, half) && remove(half)))) return false;
+    return may_write() && files_.remove_folder(place_.spare) && remove(place_.folder + std::string(noteName));
 }
 
 UpdateEnd UpdateFiles::copy(const std::string& from, const std::string& to, const Go& go, const Progress& progress) {
     const std::string half = to + ".part";
     const auto stop = [&] {
-        files_.remove(half);
+        remove(half);
         return go() ? UpdateEnd::Drive : UpdateEnd::Stopped;
     };
-    if (!files_.remove(half)) return UpdateEnd::Drive;
+    if (!remove(half)) return UpdateEnd::Drive;
     updates::Package source;
     if (hash(from, source, go, progress, half) != FileResult::Ok || source.size() == 0) return stop();
-    if (!files_.flush(half) || !same_on_drive(half, source, go) || !files_.rename(half, to)) return stop();
+    if (!may_write() || !files_.flush(half) || !same_on_drive(half, source, go) || !rename(half, to)) return stop();
     return UpdateEnd::Done;
 }
 
 UpdateEnd UpdateFiles::keep_old(const Go& go, const Progress& progress) {
     // The older version runs from there, so it is whole.
     if (place_.fromSpare) return UpdateEnd::Done;
-    if (!is_a_program(place_.program())) return UpdateEnd::Drive;
+    if (!is_a_program(place_.program()).value_or(false)) return UpdateEnd::Drive;
+    // Looked at again: the download took a while.
+    const Spare found = spare();
+    if (found == Spare::Taken) return UpdateEnd::SpareTaken;
+    if (found == Spare::Unknown || !may_write() || !files_.write_atomic(place_.folder + std::string(noteName), noteText)) return UpdateEnd::Drive;
     return copy(place_.program(), place_.spare_program(), go, progress);
 }
 
@@ -149,36 +168,52 @@ UpdateEnd UpdateFiles::swap(const updates::Offer& offer) {
         if (files_.size(place_.program(), old) != FileResult::Ok || files_.size(place_.spare_program(), copied) != FileResult::Ok || old != copied)
             return UpdateEnd::Drive;
     }
-    return finish();
+    return finish(offer);
 }
 
-UpdateEnd UpdateFiles::finish() {
-    uint64_t bytes = 0;
-    const FileResult old = files_.size(place_.program(), bytes), fresh = files_.size(next(), bytes);
-    // The last try can have done more than it could say.
-    if (old == FileResult::Ok && fresh == FileResult::Missing) return UpdateEnd::Done;
-    // Also when another stick is there now.
-    if (old == FileResult::Failed || fresh != FileResult::Ok || !is_there(place_.spare_program())) return UpdateEnd::Unfinished;
-    if (old == FileResult::Ok && !files_.remove(place_.program())) return UpdateEnd::Unfinished;
-    return files_.rename(next(), place_.program()) ? UpdateEnd::Done : UpdateEnd::Unfinished;
+UpdateEnd UpdateFiles::finish(const updates::Offer& offer) {
+    if (!may_write()) return UpdateEnd::Unfinished;
+    uint64_t size = 0, fresh = 0;
+    const FileResult program = files_.size(place_.program(), size), ready = files_.size(next(), fresh);
+    // Another stick can be there now, even one that has this app too.
+    if (program == FileResult::Failed || ready == FileResult::Failed || !is_there(place_.spare_program())) return UpdateEnd::Unfinished;
+    if (ready == FileResult::Ok) {
+        if (fresh != offer.size) return UpdateEnd::Unfinished;
+        if (program == FileResult::Ok && !(remove(old()) && rename(place_.program(), old()))) return UpdateEnd::Unfinished;
+        if (!rename(next(), place_.program())) return UpdateEnd::Unfinished;
+    } else if (program != FileResult::Ok || size != offer.size) {
+        return UpdateEnd::Unfinished;
+    }
+    remove(old());  // else the new version does it, see tidy
+    return UpdateEnd::Done;
 }
 
 bool UpdateFiles::tidy() {
-    if (place_.fromSpare || !is_there(place_.program())) return false;
-    if (!files_.remove(part()) || !files_.remove(next())) return false;
-    return !spare_is_ours() || remove_spare();
+    if (place_.fromSpare || !may_write() || !is_there(place_.program())) return false;
+    if (!remove(part()) || !remove(next()) || !remove(old())) return false;
+    const Spare found = spare();
+    return found == Spare::Taken || (found != Spare::Unknown && remove_spare());
 }
 
-UpdateFiles::Found UpdateFiles::restore() {
+UpdateFiles::Found UpdateFiles::restore(const Go& go) {
     if (!place_.fromSpare) return Found::Program;
+    if (!go() || !may_write()) return Found::Unknown;
     uint64_t bytes = 0;
-    const FileResult there = files_.size(place_.program(), bytes);
-    if (there != FileResult::Missing) return there == FileResult::Ok ? Found::Program : Found::Unknown;
+    const FileResult there = files_.size(place_.program(), bytes), ready = files_.size(next(), bytes);
+    if (there == FileResult::Failed || ready == FileResult::Failed) return Found::Unknown;
+    if (there == FileResult::Ok) {
+        const std::optional<bool> starts = is_a_program(place_.program());
+        if (!starts) return Found::Unknown;
+        if (*starts) return ready == FileResult::Ok ? Found::Same : Found::Program;
+        if (!remove(old()) || !rename(place_.program(), old())) return Found::Unknown;
+    }
     // Only a checked program ever got this name.
-    const bool finished = is_a_program(next())
-                              ? files_.rename(next(), place_.program())
-                              : copy(place_.spare_program(), place_.program(), [] { return true; }, {}) == UpdateEnd::Done;
-    return finished ? Found::Restored : Found::Unknown;
+    const std::optional<bool> fresh = is_a_program(next());
+    if (!fresh || !go()) return Found::Unknown;
+    const bool finished = *fresh ? rename(next(), place_.program()) : copy(place_.spare_program(), place_.program(), go, {}) == UpdateEnd::Done;
+    if (!finished) return Found::Unknown;
+    remove(old());  // else tidy does it
+    return Found::Restored;
 }
 
 }  // namespace rb

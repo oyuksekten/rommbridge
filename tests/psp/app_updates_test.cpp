@@ -76,10 +76,15 @@ TEST(from_the_note_to_the_start) {
 TEST(the_next_start_tidies_up_after_a_while) {
     Updating psp;
     psp.put(oldFolder + "/EBOOT.PBP", "the old one");
+    psp.put(oldNote, "made up");
     psp.start().pass(15);
     CHECK(psp.holds(oldFolder + "/EBOOT.PBP"));
     psp.pass(10);
-    CHECK(!psp.holds(oldFolder + "/EBOOT.PBP") && psp.holds(ownProgram) && psp.holds(accountFile));
+    CHECK(!psp.holds(oldFolder + "/EBOOT.PBP") && psp.holds(ownProgram) && psp.holds(accountFile) && !psp.holds(oldNote));
+    // Without the note it is the player's.
+    psp.put(oldFolder + "/EBOOT.PBP", "mine");
+    psp.start().pass(130);
+    CHECK(psp.holds(oldFolder + "/EBOOT.PBP"));
 }
 
 TEST(the_switch_for_the_start) {
@@ -138,10 +143,10 @@ TEST(not_beside_downloads_battery_usb_or_a_hold) {
     CHECK(!psp.view().asks && psp.view().message == "Battery is low. Connect the charger.");
     psp.server.batteryLow = false;
     psp.press(Key::Ok);
-    psp.server.usbOn = true;  // while the question is open
+    psp.server.usb = rb::UsbNow::On;  // while the question is open
     psp.press({Key::Right, Key::Ok});
     CHECK(psp.view().message == "Turn off the USB connection first.");
-    psp.server.usbOn = false;
+    psp.server.usb = rb::UsbNow::Off;
     psp.app->hold("The memory stick isn't there");
     psp.press(Key::Ok);
     CHECK(psp.view().message == "The memory stick isn't there");
@@ -276,9 +281,10 @@ TEST(without_the_custom_firmware_the_player_starts_it) {
 TEST(the_older_version_says_so) {
     Updating psp;
     psp.put(oldFolder + "/EBOOT.PBP", "the old one");
+    psp.put(oldNote, "made up");
     psp.updates.place.fromSpare = true;
     psp.server.publish("0.1.0", "The same.");
-    psp.start().pass(60);
+    psp.start().download().pass(60);
     CHECK(psp.holds(oldFolder + "/EBOOT.PBP"));
     psp.site.replies["/stable/psp.json"] = {200, ""};
     psp.open_page();

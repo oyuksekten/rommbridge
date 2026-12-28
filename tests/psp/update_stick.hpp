@@ -14,6 +14,8 @@ using rb::UpdateFiles;
 using rb::UpdatePlace;
 
 inline const std::string gameMenu = "ms0:/PSP/GAME/", appFolder = gameMenu + "ROMMBRIDGE", spareFolder = appFolder + "-SPARE";
+// Says that an update has made the other folder.
+inline const std::string spareNote = appFolder + "/data/old-version.txt";
 inline const std::string appProgram = appFolder + "/EBOOT.PBP", spareProgram = spareFolder + "/EBOOT.PBP";
 
 // Programs as the PSP's menu takes them. The names are only to tell them apart.
@@ -41,6 +43,17 @@ struct Stick : Psp {
         http.chunk = 5000;
         http.served[offer.url] = {newProgram};
     }
+    // The version from before an update, as an update leaves it.
+    void put_spare(const std::string& program = oldProgram) {
+        disk.put(spareNote, "made up");
+        disk.put(spareProgram, program);
+    }
+    // Puts another stick in. It has the app too, but nothing of an update.
+    void other_stick_with_the_app() {
+        disk.exchange("with the app");
+        disk.put(appProgram, oldProgram);
+        disk.put(appFolder + "/data/account.txt", "another one");
+    }
     bool data_is_untouched() const {
         return std::ranges::all_of(data, [&](const auto& file) { return disk.content(file.first) == file.second; });
     }
@@ -65,5 +78,5 @@ struct Stick : Psp {
         return names;
     }
     // Nothing is left of an update but its program.
-    bool clean() const { return in(appFolder) == std::vector<std::string>{"EBOOT.PBP", "assets", "data"} && !disk.has(spareFolder); }
+    bool clean() const { return in(appFolder) == std::vector<std::string>{"EBOOT.PBP", "assets", "data"} && !disk.has(spareFolder) && !disk.has(spareNote); }
 };

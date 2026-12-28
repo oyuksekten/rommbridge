@@ -36,4 +36,5 @@ inline void lose_power(TestDisk& disk, int at, int variant) {
     disk.newFilesVanish = variant & 2;
     disk.unsyncedKept = variant & 4 ? 7 : 0;
     disk.changesVanish = variant & 8;
+    disk.halfDeletes = variant & 16;
 }

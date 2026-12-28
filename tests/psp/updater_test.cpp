@@ -28,13 +28,13 @@ struct Updating : Stick {
     std::atomic<bool> hold = false;
     std::string held;
     uint64_t clock = 1000;
-    bool batteryLow = false, usbOn = false;
-    int offers = 0;
+    bool batteryLow = false;
+    rb::UsbNow usb = rb::UsbNow::Off;
 
     // faults: see fake_romm.py, such as "/drop/40000".
     explicit Updating(const std::string& faults = "", const char* tls = "TLS_GOOD") {
         setting = {.url = "https://localhost:" + port(tls) + faults + "/kept/" + at, .channel = "stable", .key = Signer().key(),
-                   .place = {appFolder, spareFolder, false}, .batteryLow = [this] { return batteryLow; }, .usbOn = [this] { return usbOn; }};
+                   .place = {appFolder, spareFolder, false}, .batteryLow = [this] { return batteryLow; }, .usb = [this] { return usb; }};
         make();
     }
     void make() { updater = std::make_unique<Updater>(*files, setting, "0.1", [this] { return clock; }, nullptr); }
@@ -197,11 +197,12 @@ TEST(files_that_are_refused) {
     CHECK(file(wrongFile, changed));
     CHECK(file(wrongFile, newProgram.substr(0, 70'000)));
     CHECK(file(wrongFile, newProgram + "more"));
-    CHECK(file(wrongFile, "redirect"));
+    CHECK(file(wrongAnswer, "redirect"));
     CHECK(file(cutOff, newProgram, "/drop/40000"));
+    CHECK(file(wrongAnswer, "busy"));
     Updating missing;
     missing.upload("stable/psp.json", missing.a_release().envelope());
-    CHECK(missing.file_refused(wrongFile));
+    CHECK(missing.file_refused(wrongAnswer));
     // Signed, but nothing that a PSP starts.
     Updating text;
     text.publish(text.a_release("0.2.0", "not a program"));
@@ -226,9 +227,9 @@ TEST(battery_usb_and_a_hold_stop_it) {
     CHECK(one.updater->why_not() == "Battery is low. Connect the charger.");
     CHECK(one.install().message == "Battery is low. Connect the charger." && one.untouched());
     one.batteryLow = false;
-    one.usbOn = true;
+    one.usb = rb::UsbNow::On;
     CHECK(one.install().message == "Turn off the USB connection first." && one.untouched());
-    one.usbOn = false;
+    one.usb = rb::UsbNow::Off;
     one.hold = true;
     one.held = "The PSP is going to sleep.";
     CHECK(one.install().message == "The update was stopped. The PSP is going to sleep." && one.updater->state().stage == Stage::Available && one.untouched());
@@ -301,10 +302,10 @@ TEST(the_stick_comes_out_during_the_last_step) {
         if (other) {
             one.disk.exchange("other");
             CHECK(one.updater->work(*one.real, one.hold, nullptr) && !one.disk.has(appFolder));
-            one.disk.exchange("own");
-        } else {
-            one.disk.put_in();
         }
+        one.other_stick_with_the_app();
+        CHECK(one.updater->work(*one.real, one.hold, nullptr) && one.updater->state().stage == Stage::Unfinished && one.disk.content(appProgram) == oldProgram);
+        one.disk.exchange("own");
         CHECK(!one.updater->work(*one.real, one.hold, nullptr) && one.updater->state().stage == Stage::Installed);
         CHECK(one.disk.content(appProgram) == newProgram && one.data_is_untouched());
     }
@@ -313,18 +314,136 @@ TEST(the_stick_comes_out_during_the_last_step) {
 TEST(a_program_that_was_cut_off_is_repaired_by_the_older_one) {
     for (const bool ready : {true, false}) {
         Updating one;
-        one.disk.put(spareProgram, oldProgram);
+        one.put_spare();
         if (ready) one.disk.put(appProgram + ".new", newProgram);
         std::filesystem::remove(one.disk.real(appProgram));
         one.restart();
         one.setting.place.fromSpare = true;
         one.make();
-        CHECK(one.updater->state().fromSpare);
         one.disk.failAt = 3;  // the first try doesn't work
         CHECK(!one.updater->work(*one.real, one.hold, nullptr) && one.updater->state().stage == Stage::Idle);
         CHECK(!one.updater->work(*one.real, one.hold, nullptr) && one.updater->state().stage == Stage::Installed);
         CHECK(one.updater->state().message == "An update was cut off, and is repaired now." && one.data_is_untouched());
         CHECK(one.disk.content(appProgram) == (ready ? newProgram : oldProgram) && one.disk.content(spareProgram) == oldProgram);
+    }
+}
+
+const std::string stoppedByUsb = "The update was stopped. Turn off the USB connection first.",
+                  unfinishedByUsb = "The update isn't finished. Turn off the USB connection.";
+
+TEST(usb_comes_on_during_the_update) {
+    // At the first piece of the download, at the copy of the old version, and right before the last step.
+    for (const char* moment : {"write", "make_folder", "last"}) {
+        Updating one;
+        one.publish(one.a_release());
+        CHECK(one.check().stage == Stage::Available);
+        one.updater->install();
+        one.disk.before = [&](const char* name) {
+            const std::string_view call = name;
+            if (call == moment && one.disk.has(appProgram)) one.usb = rb::UsbNow::On;
+            // The copy is there with its name, and was read back.
+            if (std::string_view(moment) == "last" && one.disk.content(spareProgram) == oldProgram) one.usb = rb::UsbNow::On;
+        };
+        CHECK(!one.updater->work(*one.real, one.hold, [] { return std::string(); }));
+        one.disk.before = {};
+        const Updater::State state = one.updater->state();
+        if (state.message != stoppedByUsb) std::printf("  %s: %s\n", moment, state.message.c_str());
+        CHECK(state.stage == Stage::Available && state.message == stoppedByUsb && state.warns);
+        CHECK(one.disk.content(appProgram) == oldProgram && one.data_is_untouched());
+        one.usb = rb::UsbNow::Off;
+        CHECK(one.install().stage == Stage::Installed && one.disk.content(appProgram) == newProgram);
+    }
+}
+
+TEST(usb_waits_for_the_rest) {
+    // Between the two halves of the last step.
+    Updating one;
+    one.publish(one.a_release());
+    CHECK(one.check().stage == Stage::Available);
+    one.updater->install();
+    one.disk.before = [&](const char* call) {
+        if (std::string_view(call) == "sync" && !one.disk.has(appProgram)) one.usb = rb::UsbNow::On;
+    };
+    CHECK(one.updater->work(*one.real, one.hold, nullptr) && one.updater->state().stage == Stage::Unfinished && one.updater->state().message == unfinishedByUsb);
+    one.disk.before = {};
+    const int synced = one.disk.synced;
+    CHECK(one.updater->work(*one.real, one.hold, nullptr) && one.updater->state().message == unfinishedByUsb && one.disk.synced == synced);
+    one.usb = rb::UsbNow::Off;
+    CHECK(!one.updater->work(*one.real, one.hold, nullptr) && one.updater->state().stage == Stage::Installed && one.disk.content(appProgram) == newProgram);
+
+    // What the new version clears away, and the repair.
+    one.restart();
+    one.make();
+    one.usb = rb::UsbNow::On;
+    one.updater->tidy();
+    CHECK(one.disk.content(spareProgram) == oldProgram);
+    one.usb = rb::UsbNow::Off;
+    one.updater->tidy();
+    CHECK(one.clean());
+    one.put_spare();
+    std::filesystem::remove(one.disk.real(appProgram));
+    one.setting.place.fromSpare = true;
+    one.restart();
+    one.make();
+    one.usb = rb::UsbNow::Unknown;
+    CHECK(!one.updater->work(*one.real, one.hold, nullptr) && !one.disk.has(appProgram));
+    one.usb = rb::UsbNow::Off;
+    CHECK(!one.updater->work(*one.real, one.hold, nullptr) && one.disk.content(appProgram) == oldProgram);
+}
+
+TEST(usb_that_isnt_known) {
+    Updating one;
+    one.publish(one.a_release());
+    one.usb = rb::UsbNow::Unknown;
+    const std::string text = "The PSP doesn't say whether USB is on. Until it does, the app can't update itself.";
+    CHECK(one.updater->why_not() == text && one.check().stage == Stage::Available && one.install().message == text && one.untouched());
+}
+
+TEST(a_hold_ends_the_files_too) {
+    // The rest of the last step waits.
+    Updating one;
+    one.publish(one.a_release());
+    CHECK(one.check().stage == Stage::Available);
+    one.updater->install();
+    one.disk.before = [&](const char* call) {
+        if (std::string_view(call) == "sync" && !one.disk.has(appProgram) && one.disk.powered()) one.disk.take_out();
+    };
+    CHECK(one.updater->work(*one.real, one.hold, nullptr) && one.updater->state().stage == Stage::Unfinished);
+    one.disk.before = {};
+    one.disk.put_in();
+    one.hold = true;
+    const int calls = one.disk.calls;
+    CHECK(one.updater->work(*one.real, one.hold, nullptr) && one.disk.calls == calls && one.updater->state().stage == Stage::Unfinished);
+    one.hold = false;
+    CHECK(!one.updater->work(*one.real, one.hold, nullptr) && one.updater->state().stage == Stage::Installed);
+}
+
+TEST(a_hold_stops_the_repair) {
+    Updating one;
+    one.put_spare();
+    std::filesystem::remove(one.disk.real(appProgram));
+    one.setting.place.fromSpare = true;
+    one.make();
+    one.disk.before = [&](const char* call) { one.hold = one.hold || std::string_view(call) == "write"; };
+    CHECK(!one.updater->work(*one.real, one.hold, nullptr) && !one.disk.has(appProgram));
+    const int before = one.disk.calls;
+    CHECK(!one.updater->work(*one.real, one.hold, nullptr) && one.disk.calls == before);
+    one.disk.before = {};
+    one.hold = false;
+    CHECK(!one.updater->work(*one.real, one.hold, nullptr) && one.disk.content(appProgram) == oldProgram);
+}
+
+TEST(which_version_the_other_folder_has) {
+    // A newer one is there; and the same one, when the update was cut off before the two changed places.
+    for (const bool same : {false, true}) {
+        Updating one;
+        one.put_spare();
+        one.disk.put(appProgram, same ? oldProgram : newProgram);
+        if (same) one.disk.put(appProgram + ".new", newProgram);
+        one.setting.place.fromSpare = true;
+        one.make();
+        (void)one.updater->work(*one.real, one.hold, nullptr);
+        CHECK(one.updater->state().fromSpare == !same && one.updater->state().stage == Stage::Idle);
     }
 }
 
