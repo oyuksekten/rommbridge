@@ -1,4 +1,5 @@
 // My games also has what the player has put on the memory stick by hand. All names are made up.
+#include "../../core/source/disc_ids.hpp"
 #include "../../core/source/played.hpp"
 #include "app_tools_psp.hpp"
 
@@ -468,6 +469,43 @@ TEST(no_memory_in_a_step) {
         };
         psp.start().pass(25);
         CHECK(psp.number() == "4 games");
+    }
+}
+
+// It stays so. Then the games in RomM's lists are looked for all the same, and what is known is saved.
+TEST(memory_that_stays_short_ends_the_search) {
+    for (const int what : {0, 1, 2, 3}) {
+        Own psp;
+        psp.fill();
+        psp.site.games[0].files[0].size = 40'000;
+        psp.put("ms0:/ISO/Alpha.iso", an_iso("", 40'000));
+        bool isShort = true;
+        int tries = 0;
+        psp.files.before = [&](std::string_view call, const std::string& path) {
+            if (call != "list" || path != "ms0:/ROMs/gba" || !isShort) return;
+            ++tries;
+            throw std::bad_alloc();
+        };
+        psp.begin();
+        psp.lists_seen();
+        psp.pass(60);
+        const int before = tries;
+        CHECK(before >= 3 && psp.number() == "1 game" && psp.holds(data + "/my-games-" + rb::server_mark(origin) + ".dat"));
+        psp.pass(60);
+        CHECK(tries == before);
+        // Until something asks for it again.
+        isShort = false;
+        psp.pass(30);
+        CHECK(psp.number() == "1 game");
+        if (what == 0) psp.open();
+        if (what == 1) psp.wake();
+        if (what == 2) psp.download_one("Beta").download();
+        if (what == 3) {
+            psp.open().to_page("Alpha").go_to("Delete").press(Key::Ok).press({Key::Right, Key::Ok}).download();
+            CHECK(!psp.holds("ms0:/ISO/Alpha.iso"));
+        }
+        psp.pass(3);
+        CHECK(psp.number() == (what == 2 ? "6 games" : what == 3 ? "4 games" : "5 games"));
     }
 }
 

@@ -3029,7 +3029,7 @@ private:
             // Play's own look isn't interrupted for another Play: the player has left its page.
             if (stickScanned_ && !std::exchange(ownWhole_, true)) {
                 const std::lock_guard<Lock> guard(lock_);
-                my_.seek = true;
+                seek_own_games();
             }
             if (stickScanned_ || stickTried_ || playing_ || !do_play_jobs()) return;
         }
@@ -4904,6 +4904,7 @@ private:
                 std::ranges::move(disc_ids_of(item), std::back_inserter(newDiscIds_));
                 newlyPlaced = true;
                 if (item.origin == origin && origin == my_.origin) my_.fresh.push_back(rom_of(item));
+                if (my_.gaveUp) seek_own_games();
                 if (item.origin == origin && local_.used()) looks_.newHere.push_back(rom_of(item));
 #endif
                 spaceWanted_ = ps3gbaLook_ = ps3gbaGo_ = true;
@@ -6318,7 +6319,10 @@ private:
     // memory. These need lock_ held.
 
     bool my_games() const { return platform_.id == myGamesId; }
-    void open_my_games() { show_games({.id = myGamesId, .slug = "", .name = "My games", .romCount = 0}, ""); }
+    void open_my_games() {
+        if (my_.gaveUp) seek_own_games();
+        show_games({.id = myGamesId, .slug = "", .name = "My games", .romCount = 0}, "");
+    }
     // Of all of them. Empty while nobody knows it.
     std::string my_games_text() const {
         if (my_.away) return "Can't be read";
@@ -6401,7 +6405,13 @@ private:
     // Something on the stick is different now, or can be: they are looked at again, after all that the player waits for.
     void check_my_games() {
         myGames_.look_again();
+        seek_own_games();
+    }
+    // Somebody asks for the search, so what went wrong before doesn't count any more.
+    void seek_own_games() {
         my_.seek = true;
+        my_.seekTries = 0;
+        my_.gaveUp = false;
     }
     // The same, and games that nobody knew of can be there too. For jobs.
     void look_for_my_games() {
@@ -6564,7 +6574,7 @@ private:
                 changed = myGames_.put(game, console_name_of(game.rom)) || changed;
             } else if (looked.sure && myGames_.drop(id)) {
                 changed = true;
-                if (ownGames_.drop_rom(id)) my_.seek = true;  // another file of the game can still be there
+                if (ownGames_.drop_rom(id)) seek_own_games();  // another file of the game can still be there
                 through_.sure = false;  // the list that is looked through now can have it, and that is past it
             }
         }
@@ -6619,7 +6629,8 @@ private:
                 // A download that only waits for the network, or for the player, leaves the stick alone.
                 const bool quiet = to_go(items_) == 0 || queue_.line() != Line::Running;
                 seeks = (my_.seek || my_.seeks) && quiet;
-                searches = !my_.consoles.empty() && quiet;
+                // A console whose list is still to come would be passed over.
+                searches = !my_.consoles.empty() && quiet && !listsHalf_.all.going();
                 if (roms.empty() && !seeks && !searches && !myGames_.changed() && !ownGames_.changed() && !(played_.known() && played_.changed())) return false;
             }
             my_.again = seconds_() + walkSeconds;  // unless all goes well
@@ -6644,9 +6655,11 @@ private:
         try {
             return look_for_own_games();
         } catch (const std::exception&) {
-            // Out of memory, perhaps with only a part of what the step has found: from the start, once there is more.
+            // Out of memory, perhaps with only a part of what the step has found: from the start, once there is more. When that doesn't
+            // help, what comes after it has its turn: the looks through the lists, and saving.
             const std::lock_guard<Lock> guard(lock_);
-            end_own_games(true);
+            my_.gaveUp = ++my_.seekTries >= mostSeekTries;
+            end_own_games(!my_.gaveUp);
             throw;
         }
     }
@@ -6692,6 +6705,7 @@ private:
         const bool done = !finder_.running();
         if (done) {
             end_own_games(false);
+            my_.seekTries = 0;
             tell_consoles();
         }
         // To sort the list takes long, and the page waits for it: once a second is enough, see next_my_games.
@@ -7516,7 +7530,7 @@ private:
         bool sure = true;            // all of the stick could be read
         bool complete = true;        // each game of the list was in it
     } through_;
-    static constexpr int mostUnreadTries = 6;
+    static constexpr int mostUnreadTries = 6, mostSeekTries = 3;
     int unreadTries_ = 0;       // so often the file of My games couldn't be read
     uint64_t unreadAgain_ = 0;  // the second from which on another try counts
     const std::function<void(const char*, long long)> log_;
@@ -7684,6 +7698,8 @@ private:
         bool unsure = false;                  // whose drive it is couldn't be read at the last look, so the next step waits
         bool seek = false;                    // the games that aren't RomM's are to be looked for
         bool seeks = false;                   // that goes on, see finder_
+        int seekTries = 0;                    // so often in a row the memory was too short for it
+        bool gaveUp = false;                  // too often, so it waits until something asks for it: see seek_own_games
         bool unsettled = false;               // it has found some that the list doesn't show yet
         uint64_t settled = 0;                 // the second when the list was made the last time
         bool foreign = false;                 // it is, so myGames_ is about that one, and nothing is written

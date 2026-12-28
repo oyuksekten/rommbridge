@@ -429,6 +429,43 @@ TEST(own_games_are_found_while_all_covers_wait) {
     CHECK(psp.view().kind == Kind::Home && psp.view().tiles.at(0).detail == "1 game");
 }
 
+// The same while all lists wait. A console whose list isn't there yet is looked through later, once it is.
+TEST(the_look_through_the_lists_waits_for_all_lists) {
+    Shelves psp;
+    psp.restart().at(saveLists).press(Key::Ok);
+    psp.at(deleteLists).press(Key::Ok);
+    if (psp.view().asks) psp.press({Key::Right, Key::Ok});
+    psp.at(saveLists).press(Key::Ok);
+    CHECK(psp.lists().empty());
+    psp.choose(allLists).agree();
+    psp.until(orders, psp.site.count(orders) + 1);
+    psp.site.nets[origin] = rb::Net::Offline;
+    psp.put("ms0:/ROMs/snes/Other.sfc", "rom");
+    psp.put("ms0:/ISO/Mine.iso", a_named_disc("My disc"));
+    psp.app->hold("sleep");
+    psp.app->hold("");
+    psp.pass(2);
+    CHECK(psp.the(allLists) != "Done" && !psp.the(allLists).starts_with("Stopped") && !psp.the(allLists).empty());
+    const auto home = [&] {
+        for (int i = 0; i < 3 && psp.view().title != "Settings"; ++i) psp.press(Key::Back);
+        for (int i = 0; i < 4 && psp.view().kind != Kind::Home; ++i) psp.press(Key::NextTab);
+        CHECK(psp.view().kind == Kind::Home);
+    };
+    home();
+    CHECK(psp.view().tiles.at(0).detail == "2 games");
+
+    psp.site.nets.clear();
+    psp.app->network_back();
+    psp.pass(60);
+    psp.at(allLists);
+    CHECK(psp.the(allLists) == "Done" && psp.has_lists());
+    home();
+    psp.pass(2).open_platform("My games");
+    CHECK(psp.view().total == 2);
+    psp.to_game("Other").press(Key::Ok);
+    CHECK(std::ranges::contains(psp.row_texts(), "Delete"));
+}
+
 // The lists say nothing about it, and their copy doesn't either.
 TEST(all_covers_finds_a_game_that_no_list_has) {
     Shelves psp;
