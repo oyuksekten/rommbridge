@@ -106,7 +106,8 @@ void PlayChoices::take(std::string_view file) {
         // Without the end of its line it can be cut off. The key of a game has a colon.
         if (others && is_program_id(id)) {
             if (!more && needs_program(slug)) all[std::string(slug)] = id;
-            if (!name.empty() && slug.contains(':') && safe_in_header(slug) && safe_in_header(name) && !std::ranges::contains(games, slug, &OfGame::game))
+            const bool isNew = !std::ranges::contains(games, slug, &OfGame::game);
+            if (isNew && !name.empty() && slug.contains(':') && safe_in_header(slug) && safe_in_header(name))
                 games.push_back({std::string(slug), std::string(id), std::string(name), std::string(console.value_or(""))});
         }
         rest = others;

@@ -2,6 +2,7 @@
 #pragma once
 #include "../../core/source/disc_ids.hpp"
 #include "../../core/source/favourites.hpp"
+#include "../../core/source/play_with.hpp"
 #include "../../core/source/played.hpp"
 #include "../pngs.hpp"
 #include "app_tools_psp.hpp"
@@ -859,6 +860,54 @@ inline std::vector<Shot> all_shots() {
         shots.push_back({"play-hangs", end, {.wifi = {}}, {}});
         end.message = random_problem();
         shots.push_back({"start-without-ark", end, {.wifi = {}}, {}});
+    }
+
+    // ---- What can't be saved, and an emulator for a game that isn't here
+    {
+        Sample psp;
+        psp.startsGames = true;
+        std::string& all = psp.site.platforms;
+        const size_t at = all.rfind("{\"id\":", all.find("\"slug\":\"gba\"")) + 6;
+        all.replace(at, all.find(',', at) - at, "7");
+        psp.add("Copper Pocket", 8 * MB, "gba", ".gba");
+        const std::string game = "ms0:/ROMs/gba/Copper Pocket.gba", choices = data + "/play-with.txt";
+        psp.put(game, "game");
+        psp.put("ms0:/PSP/GAME/GBAdhoc/EBOOT.PBP", "program");
+        psp.put("ms0:/PSP/GAME/RETROARCH/cores/gpsp_libretro.PBP", "core");
+        psp.put("ms0:/PSP/GAME/RETROARCH/info/gpsp_libretro.info", "corename = \"gpSP\"\nsupported_extensions = \"gba\"\n");
+        rb::PlayChoices full;
+        full.take("");
+        for (size_t i = 0; i < rb::PlayChoices::mostGames; ++i) full.choose_for_game({rb::game_key("another", static_cast<int>(i) + 1), "gbadhoc", "GBAdhoc", "gba"});
+        psp.put(choices, *full.to_write());
+        const auto open = [&] { psp.home().open_library("Game Boy Advance").to_game("Copper Pocket").press(Key::Ok); };
+        psp.start();
+        open();
+        psp.press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Search);
+        keep(psp, "play-with-no-room");
+        psp.app->stop();
+        psp.settle();
+        psp.files.files.erase(choices);
+        psp.start();
+        open();
+        psp.files.before = [&](std::string_view call, const std::string& path) {
+            if (call == "write_atomic" && (path == choices || path.ends_with("/favourites.dat"))) psp.files.failAt = psp.files.calls + 1;
+        };
+        psp.press(Key::Select);
+        keep(psp, "favourite-not-saved");
+        psp.press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Search);
+        CHECK(psp.app->take_start());
+        psp.home();
+        keep(psp, "home-not-saved");
+        psp.files.before = nullptr;
+        psp.files.failAt = 0;
+        psp.app->stop();
+        psp.settle();
+        psp.files.files.erase(game);
+        psp.start();
+        open();
+        keep(psp, "always-with-not-here");
+        psp.go_to("Always with");
+        keep(psp, "always-with-not-here-chosen");
     }
 
     // ---- Play with
