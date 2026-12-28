@@ -2,6 +2,7 @@
 #include "../../core/source/disc_ids.hpp"
 #include "../../core/source/favourites.hpp"
 #include "../../core/source/played.hpp"
+#include "../short_memory.hpp"
 #include "app_tools_psp.hpp"
 
 using Strings = std::vector<std::string>;
@@ -255,10 +256,64 @@ TEST(a_failed_write_is_tried_again) {
         if (call == "write_atomic" && path == favouritesFile) psp.files.failAt = psp.files.calls + 1;
     };
     psp.mark("PSP", "Beta");
-    CHECK(!psp.holds(favouritesFile) && psp.tile() == "1 game");
+    CHECK(psp.view().message == "Favourites aren't saved yet.");
+    CHECK(!psp.holds(favouritesFile) && psp.tile() == "1 game" && psp.view().bar == "Favourites aren't saved yet.");
+    psp.pass(25);
+    CHECK(psp.view().bar == "Favourites aren't saved yet.");
     psp.files.before = nullptr;
     psp.files.failAt = 0;
+    psp.pass(25);
+    CHECK(psp.view().bar.empty() && psp.holds(favouritesFile));
     CHECK(psp.again().open().names() == Strings({"Beta"}));
+}
+
+// Until the app closes. What was there before is whole.
+TEST(a_write_that_never_works) {
+    Fav psp;
+    psp.begin();
+    psp.mark("PSP", "Beta");
+    const std::string before = psp.files.files.at(favouritesFile).data;
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "write_atomic" && path == favouritesFile) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.mark("PSP", "Alpha");
+    CHECK(psp.view().message == "Favourites aren't saved yet.");
+    psp.home();
+    psp.app->stop();
+    while (psp.app->work(Worker::Jobs)) {}
+    CHECK(psp.files.files.at(favouritesFile).data == before);
+    psp.files.before = nullptr;
+    psp.files.failAt = 0;
+    psp.start();
+    CHECK(psp.open().names() == Strings({"Beta"}) && psp.home().view().bar.empty());
+}
+
+// Wherever the memory runs out while it is saved, the change isn't taken for saved.
+TEST(short_memory_while_saving) {
+    int good = 0;
+    for (bool failed = true; failed; ++good) {
+        CHECK(good < 2000);
+        Fav psp;
+        psp.begin();
+        psp.open("PSP").to_page("Beta");
+        psp.app->key(Key::Select);
+        {
+            const ShortMemory memory(good);
+            for (int i = 0; i < 3; ++i) {
+                try {
+                    psp.app->work(Worker::Jobs);
+                } catch (const std::bad_alloc&) {
+                    CHECK(!"it has to stay inside");
+                }
+            }
+        }
+        failed = ShortMemory::failed();
+        psp.pass(12);
+        rb::Favourites kept;
+        kept.take(*rb::read_favourites(psp.files));
+        CHECK(kept.ids(rb::server_mark(origin)).size() == 1);
+    }
+    CHECK(good > 5);
 }
 
 TEST(no_room_for_more) {

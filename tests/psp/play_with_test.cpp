@@ -39,9 +39,9 @@ TEST(settings_come_back) {
     first.choose("snes", "core snes9x2005_plus");
     first.choose("snes", "");
     const auto text = first.to_write();
-    CHECK(text && !first.to_write() && !first.changed() && rb::write_play_choices(files, *text));
-    first.not_written();
-    CHECK(first.to_write() == text);
+    CHECK(text && first.to_write() == text && first.changed() && rb::write_play_choices(files, *text));
+    first.written(first.version());
+    CHECK(!first.changed() && !first.to_write());
     PlayChoices second;
     second.take(rb::read_play_choices(files).value());
     CHECK(second.of("gba") == "core gpsp" && second.of("gb") == "gbadhoc" && second.of("snes").empty() && !second.changed());
@@ -50,7 +50,7 @@ TEST(settings_come_back) {
 
 TEST(damaged_settings) {
     const std::string first = "play with 1\n";
-    for (const std::string& bad : {std::string(), first, std::string("gba\tcore gpsp\n"), std::string("play with 2\ngba\tcore gpsp\n"), first + "gba\tcore gps",
+    for (const std::string& bad : {std::string(), first, std::string("gba\tcore gpsp\n"), std::string("play with 2\ngba\tcore gpsp\n"), std::string("play with 3\ngba\tcore gpsp\n"), first + "gba\tcore gps",
                                    first + "gba\t\n", first + "gba\n", first + "gba\tsomething\n", first + "gba\tcore \n", first + "gba\tcore a\x01\n",
                                    first + "gba\tcore " + std::string(200, 'x') + "\n", first + "psp\tcore gpsp\n", first + "\tcore gpsp\n",
                                    std::string(20'000, '\0')}) {
@@ -84,6 +84,7 @@ TEST(single_games) {
     CHECK(second.of_game("home:7")->name == "RetroArch: mGBA" && !second.changed());
     second.choose_for_game({.game = "home:7"});
     CHECK(!second.of_game("home:7") && second.changed() && !second.to_write()->contains("home:7"));
+    second.written(second.version());
     second.choose_for_game({.game = "home:7"});
     CHECK(!second.changed());
 }
@@ -116,8 +117,17 @@ TEST(games_that_were_set_before_the_file_was_read) {
 TEST(only_so_many_games) {
     PlayChoices choices;
     choices.take("");
-    for (size_t i = 0; i < PlayChoices::mostGames + 2; ++i) choices.choose_for_game({"home:" + std::to_string(i), "gbadhoc", "GBAdhoc"});
-    CHECK(choices.games().size() == PlayChoices::mostGames && !choices.of_game("home:1") && choices.of_game("home:2"));
+    for (size_t i = 0; i < PlayChoices::mostGames; ++i) CHECK(choices.choose_for_game({"home:" + std::to_string(i), "gbadhoc", "GBAdhoc"}).empty());
+    choices.written(choices.version());
+    CHECK(choices.choose_for_game({"home:900", "gbadhoc", "GBAdhoc"}) == "There is no room for more games with their own emulator. Take one back first.");
+    CHECK(!choices.changed() && choices.games().size() == PlayChoices::mostGames && choices.of_game("home:0") && !choices.of_game("home:900"));
+    CHECK(choices.choose_for_game({"home:3", "core mgba", "RetroArch: mGBA"}).empty() && choices.of_game("home:3")->id == "core mgba");
+    CHECK(choices.choose_for_game({.game = "home:4"}).empty() && choices.choose_for_game({"home:900", "gbadhoc", "GBAdhoc"}).empty());
+    // One that turns out to be RomM's takes no more room.
+    choices.choose_for_game({.game = "home:5"});
+    choices.choose_for_game({"own:a", "gbadhoc", "GBAdhoc"});
+    choices.join("own:a", "home:5");
+    CHECK(choices.of_game("home:5") && !choices.of_game("own:a") && choices.games().size() == PlayChoices::mostGames);
     // However long their names are, the file can be read again.
     MemoryFiles files;
     PlayChoices large;
@@ -139,6 +149,51 @@ TEST(a_game_that_turned_out_to_be_romms) {
     choices.join("own:b", "home:2");
     choices.join("own:c", "home:3");
     CHECK(choices.games().size() == 2 && choices.of_game("home:1")->id == "gbadhoc" && choices.of_game("home:2")->id == "core mgba");
+}
+
+// The number of a game that the server doesn't have any more, given to one of another console.
+TEST(the_same_number_on_another_console) {
+    MemoryFiles files;
+    PlayChoices choices;
+    choices.take("");
+    choices.choose_for_game({"home:7", "core gpsp", "RetroArch: gpSP", "gba"});
+    choices.choose_for_game({"own:a", "gbadhoc", "GBAdhoc", "gba"});
+    CHECK(rb::write_play_choices(files, choices.to_write().value()));
+    PlayChoices after;
+    after.take(rb::read_play_choices(files).value());
+    CHECK(after.games() == choices.games() && after.of_game("home:7", "gba") && after.of_game("home:7") && !after.of_game("home:7", "snes"));
+    after.join("own:a", "home:7");
+    CHECK(after.games().size() == 1 && after.of_game("home:7", "gba")->id == "core gpsp");
+    after.choose_for_game({"home:7", "core snes9x", "RetroArch: Snes9x", "snes"});
+    CHECK(after.games().size() == 1 && after.of_game("home:7", "snes") && !after.of_game("home:7", "gba"));
+}
+
+// Whatever is damaged, none of it counts: a line that still looks right can be about another game.
+TEST(a_damaged_file_counts_as_none) {
+    MemoryFiles files;
+    PlayChoices choices;
+    choices.take("");
+    choices.choose("gba", "gbadhoc");
+    choices.choose_for_game({"home:17", "core gpsp", "RetroArch: gpSP", "gba"});
+    choices.choose_for_game({"home:18", "core gpsp", "RetroArch: gpSP", "gba"});
+    const std::string good = choices.to_write().value();
+    const auto none = [&](const std::string& bad) {
+        files.files[file] = {bad, bad.size(), true};
+        PlayChoices read;
+        read.take(rb::read_play_choices(files).value());
+        CHECK(read.known() && read.games().empty() && read.consoles().empty());
+    };
+    for (size_t at = 0; at < good.size(); ++at) {
+        std::string bad = good;
+        bad[at] ^= 1;
+        none(bad);
+        none(good.substr(0, at));
+    }
+    none(good + "gb\tgbadhoc\n");
+    // Only a part of it could be read: nobody knows the rest, so it isn't written over.
+    files.files[file] = {good, good.size(), true};
+    files.shortReads = 20;
+    CHECK(!rb::read_play_choices(files));
 }
 
 // Nobody knows what the file says, so it isn't written over.

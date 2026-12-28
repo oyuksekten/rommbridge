@@ -547,7 +547,6 @@ public:
                     write_notes(*half);
                 }
                 write_records();
-                save_play_choices();
                 write_my_games_at_end();
 #endif
                 delete_old_covers();  // the last, because it can take all of the time
@@ -4611,7 +4610,10 @@ private:
 #ifdef RB_PSP
         if (kind == GameRow::Play) return play(shown);
         if (kind == GameRow::Delete) return delete_shown(shown);
-        if (kind == GameRow::Program) return set_program_of_game({.game = kept_key(shown)});
+        if (kind == GameRow::Program) {
+            set_program_of_game({.game = kept_key(shown)});
+            return;
+        }
 #endif
         if (kind == GameRow::Licence) download_licence();
         if (kind == GameRow::Download) choose({chosen(shown.game.rom)}, From::GamePage);
@@ -5617,6 +5619,7 @@ private:
                 if (console && !console->why.empty()) return console->why;
                 const size_t left = to_go(items_);
                 if (left > 0 && !held_.empty()) return held_;
+                if (std::string text = unsaved_text(); !text.empty()) return text;
                 if (left == 0 && !copyNote_.empty()) return copyNote_;
                 if (left == 0) {
                     std::string text = all_left_text();
@@ -5630,6 +5633,7 @@ private:
             case Screen::Sort: {
                 uint64_t bytes = 0;
                 for (const Game& game : selected_) bytes += game.bytes;
+                if (std::string text = unsaved_text(); selected_.empty() && !text.empty()) return text;
                 if (selected_.empty()) return games_.total() > 0 && walking() != Walking::No ? walk_text() : my_games() ? "" : copyNote_;
                 return selection_text(selected_.size(), bytes, {});
             }
@@ -5790,7 +5794,7 @@ private:
         const Item* queued = queued_game(shown);
         const bool own = queueGame_ && &shown == &*queueGame_;
         const bool offered = !own || queueGame_->says.offered();
-        const PlayChoices::OfGame* const set = needs_program(shown.game.rom.platformSlug) ? playChoices_.of_game(kept_key(shown)) : nullptr;
+        const PlayChoices::OfGame* const set = needs_program(shown.game.rom.platformSlug) ? playChoices_.of_game(kept_key(shown), shown.game.rom.platformSlug) : nullptr;
         const std::string program = set ? set->name : "";
         if (is_own(shown.game.rom)) own_game_page(shown.game, can_play(shown, nullptr), program, rows, gameRows);
         else game_page(shown.game, place(shown.game.rom, folders_), queued, progress(), expected_speed(), offered, can_play(shown, queued),
@@ -5875,7 +5879,7 @@ private:
     }
     // Needs lock_ held.
     std::string program_for(const std::string& game, const std::string& slug) const {
-        const PlayChoices::OfGame* const own = playChoices_.of_game(game);
+        const PlayChoices::OfGame* const own = playChoices_.of_game(game, slug);
         return own ? own->id : playChoices_.of(slug);
     }
     // The one of the setting, or the only one. Else the player says which.
@@ -5906,7 +5910,13 @@ private:
                 own_.push_back(std::make_unique<PlayWithPage>(rom.name, found, set, [this, at, rom, file, game](const Program& program, PlayWithPage::For what) {
                     close_own();
                     if (open_screen() != at) return;
-                    if (what == PlayWithPage::For::Game) set_program_of_game({game, program.id, program.name});
+                    if (what == PlayWithPage::For::Game) {
+                        // The game doesn't start, so that the player sees why.
+                        if (std::string why = set_program_of_game({game, program.id, program.name, rom.platformSlug}); !why.empty()) {
+                            page(at).message = std::move(why);
+                            return;
+                        }
+                    }
                     if (what == PlayWithPage::For::Console) {
                         set_program(rom.platformSlug, program.id);
                         set_program_of_game({.game = game});  // else that one would still come first
@@ -6086,38 +6096,21 @@ private:
             const std::lock_guard<Lock> guard(lock_);
             if (playChoices_.known() || my_.foreign) return;
         }
+        if (is_another_drive().value_or(true)) return;
         const std::optional<std::string> file = read_play_choices(files_);
         const std::lock_guard<Lock> guard(lock_);
         if (file) playChoices_.take(*file);
     }
-    // After a failure it is tried again with the next change, and when the app closes. Doesn't throw.
-    void save_play_choices() {
-        std::optional<std::string> text;
-        try {
-            {
-                const std::lock_guard<Lock> guard(lock_);
-                if (!playChoices_.changed() || my_.foreign) return;
-            }
-            load_play_choices();
-            {
-                const std::lock_guard<Lock> guard(lock_);
-                text = playChoices_.to_write();
-            }
-            if (!text || write_play_choices(files_, *text)) return;
-        } catch (const std::exception&) {
-            if (!text) return;
-        }
-        const std::lock_guard<Lock> guard(lock_);
-        playChoices_.not_written();
-    }
     void set_program(const std::string& slug, const std::string& id) {
-        later([this] { save_play_choices(); });  // does nothing when the next line throws
+        later([this] { save_my_games(true); });  // does nothing when the next line throws
         playChoices_.choose(slug, id);
     }
-    void set_program_of_game(PlayChoices::OfGame one) {
-        later([this] { save_play_choices(); });
-        playChoices_.choose_for_game(std::move(one));
+    // Why it can't be kept, for the player. Empty when it is.
+    std::string set_program_of_game(PlayChoices::OfGame one) {
+        later([this] { save_my_games(true); });
+        std::string why = playChoices_.choose_for_game(std::move(one));
         list_open_games();
+        return why;
     }
     // Those on Home that need a program, and those with a setting.
     std::vector<PlayConsole> consoles_to_play() const {
@@ -6856,6 +6849,7 @@ private:
             const std::lock_guard<Lock> guard(lock_);
             if (favourites_.known() || my_.foreign) return;
         }
+        if (is_another_drive().value_or(false)) return;
         const std::optional<std::string> found = read_favourites(files_);
         const std::lock_guard<Lock> guard(lock_);
         if (!found) return;
@@ -6867,6 +6861,7 @@ private:
             const std::lock_guard<Lock> guard(lock_);
             if (played_.known() || my_.foreign) return;
         }
+        if (is_another_drive().value_or(false)) return;
         const std::optional<std::string> found = read_played(files_);
         const std::lock_guard<Lock> guard(lock_);
         if (!found) return;
@@ -7015,7 +7010,6 @@ private:
             ownGames_.each_of_romm([&](std::string_view path, int rom) {
                 if (const std::string key = name_key(std::string(path)); myGames_.has(rom) && own.contains(key)) joined.emplace_back(own_key(key), rom);
             });
-        if (!joined.empty()) later([this] { save_play_choices(); });
         for (const auto& [game, rom] : joined) {
             const std::string key = game_key(myGames_.server(), rom);
             played_.join(game, key);
@@ -7343,8 +7337,44 @@ private:
         if (std::exchange(idUnread_, false)) driveId_ = now;
         return result == FileResult::Ok && now == (driveId_.empty() ? installId_ : driveId_);
     }
-    // Needs lock_ held. What the app keeps about games, whichever are here.
-    bool notes_changed() const { return (played_.known() && played_.changed()) || (favourites_.known() && favourites_.changed()); }
+    // Whether this one belongs to another installation, so that nothing on it is about the player's games here. One without any id has nothing
+    // of another one. Nothing when it can't be read now.
+    std::optional<bool> is_another_drive() {
+        const std::optional<bool> own = own_drive();
+        if (!own) return {};
+        return !*own && files_.exists(install_id_path());
+    }
+    // Needs lock_ held. What the app keeps about games, whichever are here. What was chosen for Play can be there before its file was read.
+    bool notes_changed() const {
+        return (played_.known() && played_.changed()) || (favourites_.known() && favourites_.changed()) || playChoices_.changed();
+    }
+    // One of those files. Locks, and doesn't throw. unsaved: whether the player has to know that it isn't there yet.
+    template <typename Kept, typename Write>
+    bool save_note(Kept& kept, bool& unsaved, Write write) {
+        bool well = false;
+        uint32_t version = 0;
+        try {
+            std::optional<std::string> content;
+            {
+                const std::lock_guard<Lock> guard(lock_);
+                if (!kept.changed()) return !(unsaved = false);
+                version = kept.version();
+                content = kept.to_write();
+            }
+            well = content && write(files_, std::move(*content));
+        } catch (const std::exception&) {
+            well = false;  // out of memory
+        }
+        const std::lock_guard<Lock> guard(lock_);
+        if (well) kept.written(version);
+        unsaved = !well;
+        return well;
+    }
+    // Needs lock_ held.
+    std::string unsaved_text() const {
+        if (favouritesUnsaved_ && choicesUnsaved_) return "Favourites and the choice of emulator aren't saved yet.";
+        return favouritesUnsaved_ ? "Favourites aren't saved yet." : choicesUnsaved_ ? "The choice of emulator isn't saved yet." : "";
+    }
     // What was played, the favourites, and which games are here. False when something couldn't be written, so that it is tried again. Writes nothing
     // while the PSP is about to sleep.
     bool save_my_games(bool onlyNotes = false) {
@@ -7361,7 +7391,7 @@ private:
             ~Done() { saves = false; }
         } const done{savesRecords_};
         const std::optional<bool> own = own_drive();  // first, because packing thousands of games takes long
-        std::optional<std::string> games, others, played, favourites;
+        std::optional<std::string> games, others;
         std::string server;
         {
             const std::lock_guard<Lock> guard(lock_);
@@ -7370,11 +7400,26 @@ private:
                 if (!*own) return true;
                 saves = false;
             }
-            if (!own || !*own) return false;
+            if (!own || !*own) {
+                favouritesUnsaved_ = favourites_.known() && favourites_.changed();
+                choicesUnsaved_ = playChoices_.changed();
+                return false;
+            }
+        }
+        // The small ones first and each by itself: a failure of one, or too little memory for the large ones, doesn't keep back the others.
+        bool playedUnsaved = false;
+        const bool playedWell = !played_.known() || save_note(played_, playedUnsaved, write_played);
+        const bool favouritesWell = save_note(favourites_, favouritesUnsaved_, write_favourites);
+        try {
+            load_play_choices();  // what was chosen before the file could be read is only a part of it
+        } catch (const std::exception&) {
+            // Then it isn't written.
+        }
+        const bool choicesWell = save_note(playChoices_, choicesUnsaved_, write_play_choices);
+        {
+            const std::lock_guard<Lock> guard(lock_);
             if (saves && myGames_.changed()) games = myGames_.to_write();
             if (saves && ownGames_.changed()) others = ownGames_.to_write();
-            played = played_.to_write();
-            favourites = favourites_.to_write();
             server = myGames_.server();
         }
         const auto written = [](std::optional<std::string>& content, const auto& write) {
@@ -7384,23 +7429,19 @@ private:
                 return false;
             }
         };
-        const bool playedWell = written(played, [&](std::string text) { return write_played(files_, std::move(text)); });
-        const bool favouritesWell = written(favourites, [&](std::string text) { return write_favourites(files_, std::move(text)); });
         const bool gamesWell = written(games, [&](std::string text) { return write_my_games(files_, server, std::move(text)); });
         const bool othersWell = written(others, [&](std::string text) { return write_own_games(files_, std::move(text)); });
         const std::lock_guard<Lock> guard(lock_);
-        if (!playedWell) played_.not_written();
-        if (!favouritesWell) favourites_.not_written();
         if (games) myGames_.written(gamesWell);
         if (others) ownGames_.written(othersWell);
-        return playedWell && favouritesWell && gamesWell && othersWell;
+        return playedWell && favouritesWell && choicesWell && gamesWell && othersWell;
     }
     // Before the app closes. Doesn't throw.
     void write_my_games_at_end() {
         try {
             save_my_games();
         } catch (const std::exception&) {
-            // The next start finds the games again.
+            // The next start finds the games again. The rest is there: it was written first.
         }
     }
     // The player waits for the game, so it starts whatever happens here.
@@ -7750,6 +7791,9 @@ private:
         view.message = screen == Screen::Downloads ? downloads_message() : page.message;
         const bool game = screen == Screen::Game || screen == Screen::QueueGame;
         if (game && view.message.empty()) view.message = game_page_of(screen).note;
+#ifdef RB_PSP
+        if (game && view.message.empty()) view.message = unsaved_text();
+#endif
         if (screen == Screen::Home && view.message.empty() && !busy_ && !consoles_.empty() && shown_consoles() == 0)
             view.message = "Your RomM server has no games for this " RB_DEVICE ".\nSettings can show all consoles.";
         if (screen == Screen::Address && view.message.empty())
@@ -8232,6 +8276,7 @@ private:
     uint64_t tidyAt_ = 0;          // the second for the next time
     int tidies_ = 5;               // how many more
     PlayChoices playChoices_;    // which program starts the games of a console
+    bool favouritesUnsaved_ = false, choicesUnsaved_ = false;  // the last try failed: see unsaved_text
     CoreInfos coreInfos_;        // only for the Jobs thread
     Folders chosenFolders_;      // what folders_ is or will be
     bool foldersKnown_ = false;  // the player has seen the page about them, or can have

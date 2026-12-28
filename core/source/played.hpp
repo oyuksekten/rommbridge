@@ -4,6 +4,7 @@
 // All but the file's reading and writing needs App's lock.
 #pragma once
 #ifdef RB_PSP
+#include "kept_file.hpp"
 #include "rb/files.hpp"
 
 #include <cstdint>
@@ -47,14 +48,16 @@ public:
     void join(std::string_view from, const std::string& to);
     const std::vector<Played>& games() const { return games_; }  // the last one first
 
-    // What is to be written, once.
-    bool changed() const { return changed_; }
-    std::optional<std::string> to_write();
-    void not_written() { changed_ = true; }
+    // What is to be written when something has changed, and the version that this is. written: that one is in the file now.
+    bool changed() const { return unsaved_.any(); }
+    std::optional<std::string> to_write() const;
+    uint32_t version() const { return unsaved_.now(); }
+    void written(uint32_t version) { unsaved_.written(version); }
 
 private:
     std::vector<Played> games_;
-    bool known_ = false, changed_ = false;
+    bool known_ = false;
+    Unsaved unsaved_;
 };
 // For jobs. Nothing when the file can't be read now.
 std::optional<std::string> read_played(Files&);

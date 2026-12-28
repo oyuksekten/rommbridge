@@ -5,6 +5,7 @@
 // Without a lock. All but the file's reading and writing needs App's. No server address is in the file.
 #pragma once
 #ifdef RB_PSP
+#include "kept_file.hpp"
 #include "my_games.hpp"
 #include "rb/files.hpp"
 
@@ -29,9 +30,11 @@ public:
     bool known() const { return known_; }
     // Anything that isn't such a file counts as none.
     void take(std::string_view content);
-    std::optional<std::string> to_write();  // once after a change
-    bool changed() const { return changed_; }
-    void not_written() { changed_ = true; }
+    // What is to be written when something has changed, and the version that this is. written: that one is in the file now.
+    bool changed() const { return unsaved_.any(); }
+    std::optional<std::string> to_write() const;
+    uint32_t version() const { return unsaved_.now(); }
+    void written(uint32_t version) { unsaved_.written(version); }
 
     bool has(std::string_view key) const { return find(key) != nullptr; }
     // Why it can't be one, for the player. Empty when it is one now. rom: with the name of its console. Of an own game only the key is kept.
@@ -60,7 +63,8 @@ private:
 
     std::vector<One> games_;  // by their keys
     size_t bytes_ = 0;        // bytes_of all of them
-    bool known_ = false, changed_ = false;
+    bool known_ = false;
+    Unsaved unsaved_;
 };
 // For jobs. Nothing when the file can't be read now.
 std::optional<std::string> read_favourites(Files&);

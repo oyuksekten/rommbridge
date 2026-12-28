@@ -2,6 +2,7 @@
 // Play asks with, and those in Settings. All but the file's reading and writing needs App's lock.
 #pragma once
 #ifdef RB_PSP
+#include "kept_file.hpp"
 #include "own_page.hpp"
 #include "play.hpp"
 
@@ -11,12 +12,15 @@
 
 namespace rb {
 
+inline constexpr char noRoomForChoices[] = "There is no room for more games with their own emulator. Take one back first.";
+
 // The settings, by the console's slug, and by the game's key as in played.hpp: that one comes first. Without any Play asks.
 class PlayChoices {
 public:
-    static constexpr size_t mostGames = 500;  // then the oldest goes, and Play asks again
+    static constexpr size_t mostGames = 500;
     struct OfGame {
         std::string game, id = {}, name = {};  // name: the program's, for the game's page
+        std::string slug = {};                 // the console of the game. Empty in the first version of the file
         bool operator==(const OfGame&) const = default;
     };
 
@@ -24,27 +28,30 @@ public:
     std::string of(const std::string& slug) const;
     void choose(const std::string& slug, std::string id);  // an empty id: ask each time
     std::vector<std::string> consoles() const;             // that have a setting
-    const OfGame* of_game(std::string_view game) const;    // null without one
-    void choose_for_game(OfGame);                          // an empty id: as its console says
+    // Null without one, or when it was for a game of another console: the server gave that one's number to this game.
+    const OfGame* of_game(std::string_view game, std::string_view slug = {}) const;
+    // An empty id: as its console says. Why it can't be kept, for the player. Empty when it is.
+    std::string choose_for_game(OfGame);
     const std::vector<OfGame>& games() const { return games_; }  // the oldest first
     // The own game `from` turned out to be `to` of the server. One that this has already stays.
     void join(std::string_view from, const std::string& to);
 
     // Whether it is known what the file says. Until then nothing is written, so that nothing in it gets lost.
     bool known() const { return known_; }
-    // What the player has chosen since stays. Anything that isn't a setting counts as none.
+    // What the player has chosen since stays. A damaged file counts as none. The first version of it has no sum: there each line that isn't a
+    // setting counts as none.
     void take(std::string_view file);
-    // What is to be written, once.
-    bool changed() const { return toWrite_; }
-    std::optional<std::string> to_write();
-    void not_written() { toWrite_ = true; }
+    // As in PlayedGames.
+    bool changed() const { return unsaved_.any(); }
+    std::optional<std::string> to_write() const;
+    uint32_t version() const { return unsaved_.now(); }
+    void written(uint32_t version) { unsaved_.written(version); }
 
 private:
-    void keep_newest();
-
     std::map<std::string, std::string> chosen_;
     std::vector<OfGame> games_;  // before the file is known also with empty ids, for what was taken away
-    bool known_ = false, toWrite_ = false;
+    bool known_ = false;
+    Unsaved unsaved_;
 };
 // For jobs. Nothing when the file can't be read now.
 std::optional<std::string> read_play_choices(Files&);

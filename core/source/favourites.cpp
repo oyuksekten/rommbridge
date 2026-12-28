@@ -1,7 +1,6 @@
 #include "favourites.hpp"
 
 #ifdef RB_PSP
-#include "kept_file.hpp"
 #include "own_games.hpp"
 #include "packing.hpp"
 #include "played.hpp"
@@ -50,7 +49,7 @@ void Favourites::set(One& one, std::string data) {
     data.shrink_to_fit();
     bytes_ = bytes_ - one.data.size() + data.size();
     one.data = std::move(data);
-    changed_ = true;
+    unsaved_.change();
 }
 
 std::string Favourites::add(const std::string& key, const Rom& rom) {
@@ -62,7 +61,7 @@ std::string Favourites::add(const std::string& key, const Rom& rom) {
     const size_t bytes = bytes_of(one);
     games_.insert(place_of(key), std::move(one));
     bytes_ += bytes;
-    changed_ = true;
+    unsaved_.change();
     return {};
 }
 void Favourites::remove(std::string_view key) {
@@ -70,7 +69,7 @@ void Favourites::remove(std::string_view key) {
     if (place == games_.end() || place->key != key) return;
     bytes_ -= bytes_of(*place);
     games_.erase(place);
-    changed_ = true;
+    unsaved_.change();
 }
 bool Favourites::learn(const std::string& key, const Rom& now) {
     const auto place = place_of(key);
@@ -148,10 +147,10 @@ void Favourites::take(std::string_view content) {
     games_ = std::move(all);
     bytes_ = bytes;
     known_ = true;
-    changed_ = false;
+    unsaved_ = {};
 }
-std::optional<std::string> Favourites::to_write() {
-    if (!known_ || !changed_) return {};
+std::optional<std::string> Favourites::to_write() const {
+    if (!known_ || !changed()) return {};
     Writer to;
     to.data.reserve(bytes_ + 16);
     to.number(games_.size(), 4);
@@ -159,7 +158,6 @@ std::optional<std::string> Favourites::to_write() {
         to.text(one.key);
         to.text(one.data);
     }
-    changed_ = false;
     return std::move(to.data);
 }
 

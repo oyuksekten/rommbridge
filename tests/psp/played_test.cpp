@@ -18,7 +18,9 @@ std::string order(const PlayedGames& games) {
 }
 bool save(PlayedGames& games, MemoryFiles& files) {
     const auto content = games.to_write();
-    return content && rb::write_played(files, *content);
+    if (!content || !rb::write_played(files, *content)) return false;
+    games.written(games.version());
+    return true;
 }
 PlayedGames read(MemoryFiles& files) {
     PlayedGames games;
@@ -87,9 +89,9 @@ TEST(a_failed_write_can_be_tried_again) {
     PlayedGames games;
     games.take("");
     games.started({.game = "a"});
-    CHECK(games.to_write() && !games.to_write());
-    games.not_written();
-    CHECK(games.to_write());
+    CHECK(games.to_write() && games.changed());
+    games.written(games.version());
+    CHECK(!games.to_write() && !games.changed());
 }
 
 TEST(only_the_oldest_go) {
@@ -120,6 +122,7 @@ TEST(two_that_turn_out_to_be_one_game) {
     games.join("c", "home:9");
     CHECK(order(games) == "home:7 home:9 b");
     CHECK(games.to_write());
+    games.written(games.version());
     games.join("x", "b");
     CHECK(!games.changed() && order(games) == "home:7 home:9 b");
     CHECK(games.turns_of_files().at("ms0:/d") == games.turn_of("home:7"));

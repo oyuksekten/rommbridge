@@ -35,7 +35,10 @@ Favourites read(MemoryFiles& files) {
 }
 bool save(Favourites& all, MemoryFiles& files) {
     const auto content = all.to_write();
-    return content && rb::write_favourites(files, *content);
+    const uint32_t version = all.version();
+    if (!content || !rb::write_favourites(files, *content)) return false;
+    all.written(version);
+    return true;
 }
 Favourites empty() {
     Favourites all;
@@ -58,9 +61,7 @@ TEST(they_are_there_after_a_restart) {
     CHECK(all.known() && !all.to_write() && all.ids(home).empty());
     CHECK(all.add(game_key(home, 70), a_rom(70, "\u00c7ilek")).empty() && all.add(game_key(home, 8), a_rom(8, "Kid")).empty());
     CHECK(all.add(own_key("ms0:/ISO/Mine.iso"), a_rom(-2, "My disc")).empty());
-    CHECK(save(all, files) && !all.changed());
-    all.not_written();
-    CHECK(all.to_write());
+    CHECK(all.to_write() && all.changed() && save(all, files) && !all.changed() && !all.to_write());
 
     const Favourites after = read(files);
     CHECK(after.ids(home) == Ids({8, 70}) && after.own() == Strings({own_key("ms0:/iso/mine.ISO")}) && !after.changed() && after.bytes() == all.bytes());
@@ -82,11 +83,24 @@ TEST(two_servers_with_the_same_ids) {
     CHECK(all.has(game_key(home, 7)) && all.ids(other) == Ids({8}));
 }
 
+// It isn't in the file that is written just now.
+TEST(a_change_while_the_file_is_written) {
+    MemoryFiles files;
+    Favourites all = empty();
+    all.add(game_key(home, 7), a_rom(7, "Alpha"));
+    const uint32_t version = all.version();
+    const std::string content = *all.to_write();
+    all.add(game_key(home, 8), a_rom(8, "Beta"));
+    CHECK(rb::write_favourites(files, content));
+    all.written(version);
+    CHECK(all.changed() && save(all, files) && read(files).ids(home) == Ids({7, 8}));
+}
+
 TEST(taken_away) {
     Favourites all = empty();
     const size_t none = all.bytes();
     all.add(game_key(home, 7), a_rom(7, "Alpha"));
-    CHECK(all.to_write());
+    all.written(all.version());
     all.remove(game_key(home, 8));
     CHECK(!all.changed());
     all.remove(game_key(home, 7));
@@ -96,7 +110,7 @@ TEST(taken_away) {
 TEST(another_name_in_romm) {
     Favourites all = empty();
     all.add(game_key(home, 7), a_rom(7, "Alpha"));
-    CHECK(all.to_write());
+    all.written(all.version());
     CHECK(!all.learn(game_key(home, 7), a_rom(7, "Alpha")) && !all.learn(game_key(home, 8), a_rom(8, "Alpha")) && !all.changed());
     Rom now = a_rom(7, "Alpha II");
     now.console.clear();

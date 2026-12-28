@@ -17,6 +17,7 @@ public:
     };
     std::map<std::string, File> files;
     uint64_t space = 1ull << 40;
+    size_t shortReads = SIZE_MAX;  // a read gives at most so many bytes, and says that all is well
     std::set<std::string> noDrives;  // free_bytes fails for paths on these, such as "ef0:"
     std::set<std::string> links;  // list_kinds says that these files and folders are links
     std::map<std::string, uint64_t> freeOn;  // by drive: what free_bytes says there, instead of space
@@ -54,7 +55,7 @@ public:
         got = 0;
         return look(path, [&](const File& file) {
             if (offset >= file.data.size()) return;
-            got = std::min<uint64_t>(length, file.data.size() - offset);
+            got = std::min({static_cast<uint64_t>(length), file.data.size() - offset, static_cast<uint64_t>(shortReads)});
             std::memcpy(buffer, file.data.data() + offset, got);
         });
     }
