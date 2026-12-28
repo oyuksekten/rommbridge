@@ -840,6 +840,30 @@ TEST(a_problem_report_without_the_server) {
     CHECK(has(ps3.view().message, "couldn't save the report"));
 }
 
+TEST(games_found_by_their_own_id) {
+    Ps3 ps3;
+    ps3.site.games = {{11, "Alpha", "ps3", {{111, "alpha.pkg", 1000}}}, {12, "Bravo", "ps3", {{121, "bravo.iso", 1000}}},
+                      {13, "Gamma", "ps3", {{131, "gamma.iso", 1000}}}};
+    ps3.site.games[0].titleId = "BLUS00001";
+    ps3.site.games[1].titleId = "BLUS-00002";
+    ps3.files.write_atomic("/dev_hdd0/game/BLUS00001/PARAM.SFO", a_sfo("BLUS00001"));
+    ps3.files.write_atomic("/dev_hdd0/game/BLUS00001/USRDIR/EBOOT.BIN", "program");
+    std::string disc(0x9000, '\0');
+    ps3.files.write_atomic("/dev_hdd0/PS3ISO/my disc.iso", disc.replace(0x810, 10, "BLUS-00002"));
+    ps3.start().open_platform("PlayStation 3");
+    CHECK(ps3.view().cells.size() == 3);
+    CHECK(ps3.view().cells[0].onThisPs3 && ps3.view().cells[1].onThisPs3 && !ps3.view().cells[2].onThisPs3);
+    ps3.press(Key::Ok);
+    CHECK(has(all_text(ps3.view()), "installed on this PS3. Start it from the home screen") && !has(ps3.view().message, "Package Manager"));
+    ps3.press({Key::Back, Key::Right, Key::Ok});
+    CHECK(has(all_text(ps3.view()), "on this PS3 as my disc.iso"));
+    // Only a yes downloads it again, and then beside the other one.
+    ps3.go_to("Download again").press(Key::Ok);
+    CHECK(ps3.app->view().title != "Downloads" && has(all_text(ps3.view()), "Download again what is already on this PS3"));
+    CHECK(!has(all_text(ps3.view()), "Replace"));
+    CHECK(ps3.files.files.contains("/dev_hdd0/PS3ISO/my disc.iso"));
+}
+
 TEST(search_all) {
     Ps3 ps3;
     ps3.site.games = {{11, "Alpha", "snes", {{111, "alpha.sfc", 1000}}},

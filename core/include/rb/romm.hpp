@@ -45,6 +45,7 @@ struct Rom {
     std::string fsName = {};   // the game's file or folder name on the server
     std::string consoleFolder = {};  // of its platform, as in Platform::folder. Can be empty
     std::string updatedAt = {};      // by the server's clock, as RomM sends it. Can be empty
+    std::string titleId = {};        // the console's own id for the game, such as BLUS-00001, as RomM read it from the file. Can be empty
 };
 // Where the games with this first letter begin.
 struct Letter {

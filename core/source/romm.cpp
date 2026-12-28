@@ -166,6 +166,7 @@ bool read_rom(json_object* from, Rom& rom) {
     rom.fsName = std::move(fileName);
     rom.consoleFolder = optional_text(from, "platform_fs_slug");
     rom.updatedAt = optional_text(from, "updated_at");
+    rom.titleId = optional_text(from, "title_id");
     return true;
 }
 

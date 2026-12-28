@@ -11,6 +11,14 @@
 namespace rb {
 
 class Stick;
+class SameIds;
+
+// Of a game that is on a PS3, but not as a file with the name that a download would give it.
+struct OtherName {
+    bool installed = false;  // from a package
+    std::string name = {};   // else the name of its disc image
+    bool operator==(const OtherName&) const = default;
+};
 
 // What becomes of the games chosen together. A game chosen twice counts once. Each one ends in exactly one of start,
 // existing, noSpace, unsupported or nameClash, unless it is in queued.
@@ -39,6 +47,9 @@ struct BatchPlan {
         uint64_t served = 0;  // the size of RomM's
     };
     std::map<int, Zip> onlyZip;
+    // On a PS3, by their id in RomM: games that were found only by their own id. They are in existing, or with replaceExisting in
+    // start, but then as a second one that replaces nothing.
+    std::map<int, OtherName> otherNames;
 };
 
 // Only looks at the files. existing stays empty with replaceExisting. origin: the server of the games. It tells a queued
@@ -48,9 +59,10 @@ struct BatchPlan {
 // anySize: noSpace stays empty, because the player can make room.
 // On a PSP a game counts as there too when `stick` has it anywhere, and a game of another console when its folder has a file
 // with the same name and another ending. stick: scanned before; without it only the game's own place counts.
+// sameIds: on a PS3, a game counts as there too when this finds it.
 BatchPlan plan_batch(const std::vector<Rom>&, const Folders&, Files&, const std::vector<Item>& queued,
                      bool replaceExisting, const std::string& origin = {}, bool keepZips = false,
-                     const Stick* stick = nullptr, bool anySize = false);
+                     const Stick* stick = nullptr, bool anySize = false, SameIds* sameIds = nullptr);
 
 // What the download still takes on the drive, with the games that are in its zips.
 uint64_t bytes_needed(const Item&);

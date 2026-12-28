@@ -1,4 +1,5 @@
 #pragma once
+#include "rb/batch.hpp"
 #include "rb/romm.hpp"
 #include "sbui/nav.hpp"
 
@@ -27,6 +28,7 @@ struct Game {
     // onThisPs3 is false, but a zip with its name is where a download would put it, and Play can start that.
     bool hereAsZip = false;
     bool zipDiffers = false;  // that one hasn't the size of RomM's
+    std::optional<OtherName> otherName = {};  // on a PS3, when it was found only by its own id
     // For the player.
     bool is_here() const { return onThisPs3 || hereAsZip; }
 };

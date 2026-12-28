@@ -4,6 +4,8 @@
 #ifdef RB_PSP
 #include "rb/identity.hpp"
 #include "rb/room.hpp"
+#else
+#include "same_ids.hpp"
 #endif
 
 #include <algorithm>
@@ -97,8 +99,11 @@ std::string why_not(const Rom& rom, const Placement& placed) {
 
 BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files& files, const std::vector<Item>& queued,
                      bool replaceExisting, const std::string& origin, bool keepZips, [[maybe_unused]] const Stick* stick,
-                     bool anySize) {
+                     bool anySize, [[maybe_unused]] SameIds* sameIds) {
     BatchPlan plan;
+#ifndef RB_PSP
+    if (sameIds) sameIds->begin(roms);
+#endif
     const std::string drive = folders.drive.empty() ? games_drive() : folders.drive;
     const bool spaceKnown = plan.spaceKnown = files.free_bytes(drive, plan.freeBytes) == FileResult::Ok;
     if (!spaceKnown) plan.freeBytes = 0;
@@ -200,6 +205,7 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
     for (const Rom& rom : roms) {
         if (!seen.insert(rom.id).second) continue;
         Item item;
+        bool hasOtherName = false;  // so a download would be a second one and replace nothing
         item.rom = rom;
         item.place = place(rom, folders);
         const bool onlyLicence = only_licences(item.place);
@@ -227,8 +233,13 @@ BatchPlan plan_batch(const std::vector<Rom>& roms, const Folders& folders, Files
         item.replace = std::ranges::any_of(item.place.files, [&](const auto& file) {
             return !is_licence(file.second) && there(rom, file);
         });
+        if (!item.replace && sameIds)
+            if (std::optional<OtherName> found = sameIds->find(rom, item.place)) {
+                hasOtherName = true;
+                plan.otherNames.emplace(rom.id, std::move(*found));
+            }
 #endif
-        if (item.replace && !replaceExisting) {
+        if ((item.replace || hasOtherName) && !replaceExisting) {
             plan.existing.push_back(rom);
             continue;
         }

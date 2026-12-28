@@ -42,6 +42,7 @@
 #include "room_page.hpp"
 #include "saved_covers.hpp"
 #include "saved_lists.hpp"
+#include "same_ids.hpp"
 #include "server_page.hpp"
 #include "sfo.hpp"
 #include "text.hpp"
@@ -3017,13 +3018,13 @@ private:
         const std::vector<Item> queued = queue_.items();
         const bool keepZips = keeps_zips();
         const Stick* stick = stick_for(roms, true);
-        offer.keep = plan_batch(roms, folders_, files_, queued, false, origin, keepZips, stick, !listsWhatDoesntFit);
+        offer.keep = plan_batch(roms, folders_, files_, queued, false, origin, keepZips, stick, !listsWhatDoesntFit, same_ids());
         if (!offer.keep.existing.empty())
-            offer.replace = plan_batch(roms, folders_, files_, queued, true, origin, keepZips, stick, !listsWhatDoesntFit);
+            offer.replace = plan_batch(roms, folders_, files_, queued, true, origin, keepZips, stick, !listsWhatDoesntFit, same_ids());
 #ifndef RB_PSP
         const auto all = [&](const BatchPlan& plan, bool replaces) -> std::shared_ptr<const RoomWish> {
             if (plan.noSpace.empty()) return {};
-            BatchPlan whole = plan_batch(roms, folders_, files_, queued, replaces, origin, keepZips, stick, true);
+            BatchPlan whole = plan_batch(roms, folders_, files_, queued, replaces, origin, keepZips, stick, true, same_ids());
             return std::make_shared<const RoomWish>(RoomWish{.items = std::move(whole.start), .drive = drive()});
         };
         offer.keepRoom = all(offer.keep, false);
@@ -4154,6 +4155,22 @@ private:
         return part.visit == listVisit_ && part.networkReturns == networkReturns_ && games_.wanted() == part.first;
     }
 
+    // Only for the Jobs thread.
+    SameIds* same_ids() {
+#ifdef RB_PSP
+        return nullptr;
+#else
+        if (std::string origin = account_now().origin; origin != idsOrigin_) {
+            sameIds_.forget_games();  // another server numbers its games anew
+            idsOrigin_ = std::move(origin);
+        }
+        return &sameIds_;
+#endif
+    }
+    static std::optional<OtherName> other_name(const BatchPlan& plan, int id) {
+        const auto found = plan.otherNames.find(id);
+        return found == plan.otherNames.end() ? std::nullopt : std::optional(found->second);
+    }
     // Asks the server and looks at the drive, so only for the Jobs thread.
     void load(const WantedPart& part) {
         ReadPart read;
@@ -4180,7 +4197,7 @@ private:
         tell_disc_ids(account_now().origin, roms);
         // With an empty queue this only finds out what is on the drive.
         const Stick* stick = stick_for(roms, false);
-        const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick);
+        const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick, false, same_ids());
         const bool sure = saw_all(stick);
         GamePart loaded{.games = {}, .total = read.total, .letters = {}};
         if (part.query.letters) loaded.letters = std::move(read.letters);
@@ -4190,6 +4207,7 @@ private:
             game = Game{.rom = std::move(*rom)};
             game->rom.files = std::ranges::find(roms, game->rom.id, &Rom::id)->files;  // with their ids
             game->onThisPs3 = std::ranges::contains(here.existing, game->rom.id, &Rom::id);
+            game->otherName = other_name(here, game->rom.id);
             find_on_stick(*game, stick, here);
             game->licences = licences_of(game->rom);
             game->licencesHere = licences_here(game->licences);
@@ -4458,7 +4476,10 @@ private:
             }
             if (game.onThisPs3) {
                 const std::string& how = (onlyLicence ? placed : wanted).whenReady;
-                note = "This game is on this " RB_DEVICE "." + (how.empty() ? "" : " " + how);
+                if (game.otherName && game.otherName->installed)
+                    note = "This game is installed on this " RB_DEVICE ". Start it from the home screen.";
+                else
+                    note = "This game is on this " RB_DEVICE + (game.otherName ? " as " + game.otherName->name : "") + "." + (how.empty() ? "" : " " + how);
                 howIsSaid = true;
             }
             if (onlyLicence && licences == 0)
@@ -4647,9 +4668,10 @@ private:
         Game game;
         BatchPlan here;
         if (api == Api::Ok) {
-            here = plan_batch({rom}, folders_, files_, {}, false);
+            here = plan_batch({rom}, folders_, files_, {}, false, {}, false, nullptr, false, same_ids());
             game = Game{.rom = std::move(rom)};
             game.onThisPs3 = !here.existing.empty();
+            game.otherName = other_name(here, game.rom.id);
             game.licences = licences_of(game.rom);
             game.licencesHere = licences_here(game.licences);
         }
@@ -4859,7 +4881,8 @@ private:
         }
 #endif
         if (!offer.keep.existing.empty()) {
-            rows.push_back({.text = "Replace the games that are already on this " RB_DEVICE,
+            rows.push_back({.text = offer.keep.otherNames.empty() ? "Replace the games that are already on this " RB_DEVICE
+                                                                 : "Download again what is already on this " RB_DEVICE,
                             .tick = offer.replacing ? Tick::On : Tick::Off});
             choices.push_back(Choice::Replace);
         }
@@ -4988,7 +5011,9 @@ private:
         set_rows(shown, std::move(rows));
 
         const auto mark = [&](Game& game) {
-            if (arrived_.contains(std::to_string(game.rom.id))) game.onThisPs3 = true;
+            if (!arrived_.contains(std::to_string(game.rom.id))) return;
+            game.onThisPs3 = true;
+            game.otherName.reset();  // now it has its own name
         };
         games_.each(mark);
         mark(library_.game);
@@ -5236,7 +5261,9 @@ private:
                 offer->retried = item.id;
                 offer->replacing = findsGamesHere && item.replace && replaceable(fresh, *offer);
                 const Placement now = place(fresh, folders_);
-                if (same_files(now, item.place, findsGamesHere) && (item.replace || offer->keep.existing.empty())) offer.reset();
+                // One with another name isn't in its way.
+                const bool free = offer->keep.existing.empty() || !offer->keep.otherNames.empty();
+                if (same_files(now, item.place, findsGamesHere) && (item.replace || free)) offer.reset();
                 // Its licence is gone or no longer good. Trying again says so.
                 if (is_licence_only(item) && now.files.empty()) offer.reset();
             }
@@ -6226,7 +6253,7 @@ private:
     Looked look_for(std::vector<Rom> roms, const std::string& origin, bool patient = false) {
         tell_disc_ids(origin, roms);
         const Stick* stick = patient && stickTried_ ? stick_for_psp(roms) : stick_for(roms, false);
-        const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick, true);
+        const BatchPlan here = plan_batch(roms, folders_, files_, {}, false, {}, false, stick, true, same_ids());
         Looked looked{.sure = saw_all(stick)};
         looked.there = here.spaceKnown && drive_is_there();
         if (here.spaceKnown) looked.free = here.freeBytes;
@@ -6234,6 +6261,7 @@ private:
             const int id = rom.id;
             Game& game = looked.games[id] = {.rom = std::move(rom)};
             game.onThisPs3 = std::ranges::contains(here.existing, id, &Rom::id);
+            game.otherName = other_name(here, id);
             find_on_stick(game, stick, here);
         }
         return looked;
@@ -7013,6 +7041,10 @@ private:
     std::vector<Choice> choices_;
 
     std::vector<std::unique_ptr<OwnPage>> own_;  // the pages of their own that are open, the one on top last
+#ifndef RB_PSP
+    SameIds sameIds_{files_};  // these two only for the Jobs thread
+    std::string idsOrigin_;    // the server of the games in it
+#endif
     int ownVisit_ = 0;                           // another one each time that one of them is closed
     std::optional<uint64_t> serverFailed_;       // the second when the server last didn't give its games for making room
     bool roomChecked_ = false;                   // the open page for making room knows what the server has

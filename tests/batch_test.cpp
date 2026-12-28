@@ -1,3 +1,4 @@
+#include "../core/source/same_ids.hpp"
 #include "check.hpp"
 #include "memory_files.hpp"
 #include "rb/batch.hpp"
@@ -474,6 +475,23 @@ TEST(why_a_game_with_a_licence_cannot_be_downloaded) {
     gone.missing = true;
     CHECK(refusal(rom(1, {rap(contentId + ".rap"), gone}, "ps3")) == "Missing on the server");
     CHECK(refusal(rom(1, {rap(contentId + ".rap")}, "ps3")) == "This game has a licence file but no package");
+}
+
+TEST(a_game_that_has_another_name) {
+    MemoryFiles files;
+    std::string disc(0x9000, '\0');
+    files.files["/dev_hdd0/PS3ISO/other.iso"] = {disc.replace(0x810, 10, "BLUS-00001"), 0x9000, true};
+    Rom stone = rom(1, {sized("stone.iso", 1000)}, "ps3");
+    stone.titleId = "BLUS00001";
+    rb::SameIds ids(files);
+    const BatchPlan keep = rb::plan_batch({stone}, {}, files, {}, false, {}, false, nullptr, false, &ids);
+    CHECK(keep.start.empty() && names(keep.existing) == Names{"Game 1"} && keep.otherNames.at(1).name == "other.iso");
+    const BatchPlan again = rb::plan_batch({stone}, {}, files, {}, true, {}, false, nullptr, false, &ids);
+    CHECK(again.start.size() == 1 && !again.start[0].replace && again.existing.empty());
+    // Its own name says it first.
+    put(files, "/dev_hdd0/PS3ISO/stone.iso");
+    const BatchPlan own = rb::plan_batch({stone}, {}, files, {}, true, {}, false, nullptr, false, &ids);
+    CHECK(own.start.size() == 1 && own.start[0].replace && own.otherNames.empty());
 }
 
 TEST_MAIN
