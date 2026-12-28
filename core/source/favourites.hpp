@@ -1,0 +1,82 @@
+// The player's favourites on this PSP, which have nothing to do with those in RomM. They can be games of the server, also when they aren't
+// on the memory stick: then all that their page needs is kept here, but no hashes, because a download asks for them again. And they can be
+// the player's own files, see own_games.hpp. They are known by the keys of played.hpp, so a game that gets another name stays one.
+//
+// Without a lock. All but the file's reading and writing needs App's. No server address is in the file.
+#pragma once
+#ifdef RB_PSP
+#include "my_games.hpp"
+#include "rb/files.hpp"
+
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace rb {
+
+inline constexpr char noRoomForFavourites[] = "There is no room for more favourites. Take one away first.";
+inline constexpr char tooLongForFavourites[] = "This game has too many files to be a favourite.";
+
+class Favourites {
+public:
+    static constexpr size_t most = 500;          // of one server, and the same of the player's own
+    static constexpr size_t longest = 16 << 10;  // bytes of one
+    static constexpr size_t mostBytes = 512 << 10;  // of all
+
+    // What the file says. Before that nothing may be changed here, and nothing is written.
+    bool known() const { return known_; }
+    // Anything that isn't such a file counts as none.
+    void take(std::string_view content);
+    std::optional<std::string> to_write();  // once after a change
+    bool changed() const { return changed_; }
+    void not_written() { changed_ = true; }
+
+    bool has(std::string_view key) const { return find(key) != nullptr; }
+    // Why it can't be one, for the player. Empty when it is one now. rom: with the name of its console. Of an own game only the key is kept.
+    std::string add(const std::string& key, const Rom& rom);
+    void remove(std::string_view key);
+    // What the server says of it now, such as another name. False when there is nothing new, or it is no favourite.
+    bool learn(const std::string& key, const Rom& rom);
+    // The own game `from` turned out to be this one of the server.
+    void join(std::string_view from, const std::string& to, const Rom& rom);
+
+    std::vector<int> ids(const std::string& server) const;  // sorted
+    std::vector<std::string> own() const;                   // their keys, sorted
+    std::optional<Rom> rom(const std::string& server, int id) const;
+    void each(const std::string& server, const std::function<void(int id, std::string_view console, std::string_view name)>&) const;
+
+    size_t bytes() const { return bytes_; }
+
+private:
+    struct One {
+        std::string key, data;  // data: empty of an own one
+    };
+    static size_t bytes_of(const One& one) { return one.key.size() + one.data.size() + 4; }
+    const One* find(std::string_view key) const;
+    std::vector<One>::iterator place_of(std::string_view key);
+    void set(One& one, std::string data);
+
+    std::vector<One> games_;  // by their keys
+    size_t bytes_ = 0;        // bytes_of all of them
+    bool known_ = false, changed_ = false;
+};
+// For jobs. Nothing when the file can't be read now.
+std::optional<std::string> read_favourites(Files&);
+bool write_favourites(Files&, std::string content);
+
+// What the list of the favourites has besides the games of MyGames: those that aren't on this PSP, and `own`.
+class MoreFavourites final : public MoreGames {
+public:
+    MoreFavourites(const Favourites& all, const MyGames& here, const MoreGames& own) : all_(all), here_(here), own_(own) {}
+    void each_shown(const std::function<void(const More&)>&) const override;
+
+private:
+    const Favourites& all_;
+    const MyGames& here_;
+    const MoreGames& own_;
+};
+
+}  // namespace rb
+#endif

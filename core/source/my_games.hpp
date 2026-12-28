@@ -30,6 +30,9 @@ struct MyFilter {
     bool operator==(const MyFilter&) const = default;
 };
 
+// What is on, such as "PSP, not in RomM". console: its name as it is shown.
+std::string filter_text(const MyFilter&, const std::string& console);
+
 // Others that the same list has, see own_games.hpp.
 class MoreGames {
 public:
@@ -63,10 +66,11 @@ public:
     bool has(int id) const { return find(id) != nullptr; }
     std::optional<Game> game(int id) const;  // without what comes from the folders of downloads, see measure
     int id_after(int id) const;  // the next larger one, 0 without one
-    std::vector<std::string> consoles(const MoreGames* more = nullptr) const;  // the names of those that have a game, in their order
-    // search: all of its words are in the name.
+    // The names of those that have a game, in their order.
+    std::vector<std::string> consoles(const MoreGames* more = nullptr, const std::function<bool(int id)>& wanted = {}) const;
+    // search: all of its words are in the name. wanted: only those for which it says yes.
     RomOrder order(MySort, const MyFilter&, std::string_view search, const std::function<uint32_t(int id)>& turn_of,
-                   const MoreGames* more = nullptr) const;
+                   const MoreGames* more = nullptr, const std::function<bool(int id)>& wanted = {}) const;
 
     // What a look has found. False when that was known. What the look didn't know of the game stays.
     bool put(const Game&, const std::string& console);
@@ -115,6 +119,12 @@ private:
     size_t inFile_ = 0;       // bytes_in_file of all of them
     std::map<int, Mark> marks_;  // by Platform::id
 };
+
+// A game's files without their hashes, for the files that the app keeps. After Rom::fsName: most of them are only that.
+class Writer;
+class Reader;
+void pack_files(Writer&, const Rom&);
+void unpack_files(Reader&, Rom&);
 
 // For jobs. Nothing when the file can't be read now.
 std::optional<std::string> read_my_games(Files&, const std::string& server);

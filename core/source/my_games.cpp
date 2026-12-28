@@ -3,6 +3,7 @@
 #ifdef RB_PSP
 #include "kept_file.hpp"
 #include "packing.hpp"
+#include "rb/app.hpp"
 #include "rb/console.hpp"
 #include "text.hpp"
 
@@ -45,6 +46,12 @@ std::string my_sort_text(MySort sort) {
     return "";
 }
 
+std::string filter_text(const MyFilter& filter, const std::string& console) {
+    std::string text = console;
+    if (filter.notInRomm) text += text.empty() ? notInRommText : ", not in RomM";
+    return text;
+}
+
 void MyGames::begin(std::string server) {
     *this = MyGames();
     server_ = std::move(server);
@@ -52,12 +59,7 @@ void MyGames::begin(std::string server) {
 
 // ---- One game: its name, the bytes and the path that it has here, its cover, its name on the server, and its files.
 
-std::string MyGames::pack(const Game& game) const {
-    const Rom& rom = game.rom;
-    Writer to;
-    to.text(rom.name);
-    to.number(game.hereBytes, 8);
-    for (const std::string* text : {&game.herePath, &rom.cover, &rom.fsName}) to.text(*text);
+void pack_files(Writer& to, const Rom& rom) {
     to.number(rom.files.size(), 2);
     for (const RomFile& file : rom.files) {
         const bool same = file.name == rom.fsName;  // most games are one file
@@ -67,6 +69,27 @@ std::string MyGames::pack(const Game& game) const {
         if (!same) to.text(file.name);
         for (const std::string* text : {&file.folder, &file.category, &file.discId}) to.text(*text);
     }
+}
+void unpack_files(Reader& from, Rom& rom) {
+    const uint64_t files = from.number(2);
+    for (uint64_t i = 0; i < files && from.good(); ++i) {
+        RomFile& file = rom.files.emplace_back();
+        file.id = from.whole();
+        file.size = from.number(8);
+        const uint64_t flags = from.number(1);
+        file.missing = flags & 1;
+        file.name = flags & 2 ? rom.fsName : from.text();
+        for (std::string* text : {&file.folder, &file.category, &file.discId}) *text = from.text();
+    }
+}
+
+std::string MyGames::pack(const Game& game) const {
+    const Rom& rom = game.rom;
+    Writer to;
+    to.text(rom.name);
+    to.number(game.hereBytes, 8);
+    for (const std::string* text : {&game.herePath, &rom.cover, &rom.fsName}) to.text(*text);
+    pack_files(to, rom);
     return std::move(to.data);
 }
 std::optional<Game> MyGames::unpack(const One& one) const {
@@ -81,16 +104,7 @@ std::optional<Game> MyGames::unpack(const One& one) const {
     rom.name = from.text();
     game.hereBytes = from.number(8);
     for (std::string* text : {&game.herePath, &rom.cover, &rom.fsName}) *text = from.text();
-    const uint64_t files = from.number(2);
-    for (uint64_t i = 0; i < files && from.good(); ++i) {
-        RomFile& file = rom.files.emplace_back();
-        file.id = from.whole();
-        file.size = from.number(8);
-        const uint64_t flags = from.number(1);
-        file.missing = flags & 1;
-        file.name = flags & 2 ? rom.fsName : from.text();
-        for (std::string* text : {&file.folder, &file.category, &file.discId}) *text = from.text();
-    }
+    unpack_files(from, rom);
     if (!from.done()) return {};
     game.onThisPs3 = one.flags & whole;
     game.hereAsZip = one.flags & asZip;
@@ -149,13 +163,15 @@ bool MyGames::drop(int id) {
     return changed_ = true;
 }
 
-std::vector<std::string> MyGames::consoles(const MoreGames* more) const {
+std::vector<std::string> MyGames::consoles(const MoreGames* more, const std::function<bool(int)>& wanted) const {
     std::set<uint16_t> used;
-    for (const One& one : games_) used.insert(one.console);
+    for (const One& one : games_)
+        if (!wanted || wanted(one.id)) used.insert(one.console);
     std::vector<std::string> names, last;
     for (const uint16_t place : used) names.push_back(consoles_[place].name);
     if (more)
         more->each_shown([&](const MoreGames::More& one) {
+            if (wanted && !wanted(one.id)) return;
             std::vector<std::string>& to = one.last ? last : names;
             if (!std::ranges::contains(to, one.console)) to.emplace_back(one.console);
         });
@@ -166,7 +182,7 @@ std::vector<std::string> MyGames::consoles(const MoreGames* more) const {
 }
 
 RomOrder MyGames::order(MySort sort, const MyFilter& filter, std::string_view search, const std::function<uint32_t(int)>& turn_of,
-                        const MoreGames* more) const {
+                        const MoreGames* more, const std::function<bool(int)>& wanted) const {
     struct Key {
         uint32_t turn;        // largest first
         std::string console;
@@ -176,6 +192,7 @@ RomOrder MyGames::order(MySort sort, const MyFilter& filter, std::string_view se
     const std::string words = lower(search);
     std::vector<Key> keys;
     const auto add = [&](int id, std::string_view console, std::string_view shown, bool last) {
+        if (wanted && !wanted(id)) return;
         if (!filter.console.empty() && console != filter.console) return;
         std::string name = lower(shown);
         if (!holds_words(name, words)) return;
