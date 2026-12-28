@@ -31,6 +31,7 @@ public:
     bool remove_folder(const std::string& path) override;
     rb::FileResult free_bytes(const std::string& path, uint64_t& bytes) override;
     rb::FileResult list(const std::string& folder, std::vector<std::string>& names) override;
+    rb::FileResult list_kinds(const std::string& folder, std::vector<rb::Listed>& found) override;
 
     // Whether the games' drive is there. It doesn't wait for another call: while one is at work, this is the last answer.
     bool present();
@@ -57,7 +58,7 @@ private:
     bool write_new(const std::string& path, std::string_view content);
     bool make_folders_for(const std::string& path);
     bool open_or_create(const std::string& path, disk::Mode mode, int& handle);
-    disk::Error names_in(const std::string& folder, std::vector<std::string>& names);
+    disk::Error names_in(const std::string& folder, std::vector<std::string>& names, std::vector<disk::Info>* infos = nullptr);
     bool open_reader(const std::string& path, rb::FileResult& problem);
     bool add(const std::string& path, std::optional<uint64_t> position, std::string_view data);
     bool open_writer(const std::string& path, std::optional<uint64_t> position);

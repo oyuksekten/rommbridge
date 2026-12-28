@@ -41,6 +41,10 @@ public:
     const Played* of(std::string_view game) const;
     uint32_t turn_of(std::string_view game) const;  // 0: never
     std::map<int, uint32_t> turns(const std::string& server) const;  // the same for all games of one server, by their ids there
+    // By the file that was started, as name_key gives it.
+    std::map<std::string, uint32_t> turns_of_files() const;
+    // What is known of `from` is about `to` from now on: they are the same game.
+    void join(std::string_view from, const std::string& to);
     const std::vector<Played>& games() const { return games_; }  // the last one first
 
     // What is to be written, once.

@@ -33,6 +33,15 @@ TEST(sizes_folders_and_names) {
     std::ranges::sort(names);
     CHECK(names == std::vector<std::string>{"a", "e"});
     CHECK(psp.files->list("ms0:/x", names) == FileResult::Missing && names.empty());
+    std::vector<rb::Listed> found;
+    CHECK(psp.files->list_kinds("ms0:/d", found) == FileResult::Ok && !found.empty());
+    for (const rb::Listed& one : found) {
+        uint64_t bytes = 0;
+        const FileResult size = psp.files->size("ms0:/d/" + one.name, bytes);
+        CHECK(one.kind == (size == FileResult::Ok ? rb::FileKind::File : rb::FileKind::Folder) && one.bytes == bytes);
+    }
+    CHECK(psp.files->list_kinds("ms0:/x", found) == FileResult::Missing && found.empty());
+    CHECK(psp.files->list_kinds("ms0:/d/a", found) == FileResult::Failed && found.empty());
     CHECK(psp.files->list("ms0:/d/a", names) == FileResult::Failed && psp.files->list("ms0:/d/x", names) == FileResult::Missing);
 }
 

@@ -49,6 +49,13 @@ public:
     bool scan(const Folders&, const std::atomic<bool>& stop);
     // Largest first. Empty before the first scan.
     const std::vector<Installed>& games() const { return games_; }
+    // What the same scan has seen and left out, because it may be a program or its folder holds something else too. It may be shown and
+    // started, but nothing here can be deleted. By the names alone, so some may be no games at all. Not this app itself.
+    struct Other {
+        OnStick kind;      // Disc or Eboot
+        std::string path;  // as in Installed
+    };
+    const std::vector<Other>& others() const { return others_; }
     // Then games() has only the one at this path, if it is still there. Nothing else is looked at.
     void look_at(const std::string& path);
     // This one was deleted since.
@@ -62,6 +69,7 @@ public:
 private:
     Files& files_;
     std::vector<Installed> games_;
+    std::vector<Other> others_;
 };
 
 // For each kind of game the folder on this drive that has the most of them, else the usual one. drive: "ms0:" or "ef0:".

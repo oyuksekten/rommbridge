@@ -94,7 +94,7 @@ bool free_bytes(const std::string& drive, uint64_t& bytes) {
     return true;
 }
 
-Error list(const std::string& folder, std::vector<std::string>& names) {
+Error list(const std::string& folder, std::vector<std::string>& names, std::vector<Info>* infos) {
     const SceUID handle = sceIoDopen(folder.c_str());
     if (handle < 0) return error_of(handle);
     int result = 0;
@@ -102,7 +102,10 @@ Error list(const std::string& folder, std::vector<std::string>& names) {
         for (;;) {
             SceIoDirent entry = {};  // the driver looks at d_private
             if ((result = sceIoDread(handle, &entry)) <= 0) break;
-            if (const std::string name = entry.d_name; name != "." && name != "..") names.push_back(name);
+            const std::string name = entry.d_name;
+            if (name == "." || name == "..") continue;
+            names.push_back(name);
+            if (infos) infos->push_back({FIO_S_ISDIR(entry.d_stat.st_mode), static_cast<uint64_t>(entry.d_stat.st_size)});
         }
     } catch (...) {
         sceIoDclose(handle);

@@ -179,6 +179,9 @@ public:
         for (const std::string& name : names) {
             const std::string path = folder + "/" + name;
             found.push_back({name, links.contains(path) ? rb::FileKind::Other : files.contains(path) ? rb::FileKind::File : rb::FileKind::Folder});
+#ifdef RB_PSP
+            if (const auto file = files.find(path); file != files.end()) found.back().bytes = file->second.data.size();
+#endif
         }
         return result;
     }

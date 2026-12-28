@@ -420,11 +420,11 @@ FileResult PspFiles::free_bytes(const std::string& path, uint64_t& bytes) {
 }
 
 // Missing is certain, and None is a folder.
-Error PspFiles::names_in(const std::string& folder, std::vector<std::string>& names) {
+Error PspFiles::names_in(const std::string& folder, std::vector<std::string>& names, std::vector<Info>* infos) {
     Info info;
     if (const Error error = look(folder, info); error != Error::None) return error;
     // The list can have ended early because the drive went.
-    return info.folder && disk::list(folder, names) == Error::None && there(folder) ? Error::None : Error::Other;
+    return info.folder && disk::list(folder, names, infos) == Error::None && there(folder) ? Error::None : Error::Other;
 }
 
 FileResult PspFiles::list(const std::string& folder, std::vector<std::string>& names) {
@@ -435,4 +435,18 @@ FileResult PspFiles::list(const std::string& folder, std::vector<std::string>& n
     if (error == Error::None) return FileResult::Ok;
     names.clear();
     return error == Error::Missing ? FileResult::Missing : FileResult::Failed;
+}
+
+// The PSP has no links.
+FileResult PspFiles::list_kinds(const std::string& folder, std::vector<rb::Listed>& found) {
+    found.clear();
+    if (!lock_.ready()) return FileResult::Failed;
+    const Turn turn(*this);
+    std::vector<std::string> names;
+    std::vector<Info> infos;
+    const Error error = names_in(folder, names, &infos);
+    if (error != Error::None) return error == Error::Missing ? FileResult::Missing : FileResult::Failed;
+    for (size_t i = 0; i < names.size(); ++i)
+        found.push_back({std::move(names[i]), infos[i].folder ? rb::FileKind::Folder : rb::FileKind::File, infos[i].bytes});
+    return FileResult::Ok;
 }

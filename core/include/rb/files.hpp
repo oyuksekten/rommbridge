@@ -14,6 +14,9 @@ enum class FileKind { File, Folder, Other };
 struct Listed {
     std::string name;
     FileKind kind;
+#ifdef RB_PSP
+    uint64_t bytes = 0;  // of a file
+#endif
 };
 
 // Paths are absolute. When the memory is short a call may throw std::bad_alloc; otherwise nothing throws. Calls that create a file also create its missing folders.

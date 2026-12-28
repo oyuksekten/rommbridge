@@ -46,6 +46,7 @@ Error remove_folder(const std::string& path);
 // Quick, without reading files.
 bool there(const std::string& drive);
 bool free_bytes(const std::string& drive, uint64_t& bytes);
-Error list(const std::string& folder, std::vector<std::string>& names);
+// infos: optional, one for each name.
+Error list(const std::string& folder, std::vector<std::string>& names, std::vector<Info>* infos = nullptr);
 
 }  // namespace disk

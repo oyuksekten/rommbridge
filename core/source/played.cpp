@@ -3,6 +3,7 @@
 #ifdef RB_PSP
 #include "kept_file.hpp"
 #include "packing.hpp"
+#include "place_names.hpp"
 #include "rb/console.hpp"
 #include "text.hpp"
 
@@ -66,6 +67,27 @@ const Played* PlayedGames::of(std::string_view game) const {
 uint32_t PlayedGames::turn_of(std::string_view game) const {
     const Played* const found = of(game);
     return found ? found->turn : 0;
+}
+
+std::map<std::string, uint32_t> PlayedGames::turns_of_files() const {
+    std::map<std::string, uint32_t> found;
+    for (const Played& one : games_) found.try_emplace(name_key(one.file), one.turn);  // the last start of it comes first
+    return found;
+}
+void PlayedGames::join(std::string_view from, const std::string& to) {
+    const auto old = std::ranges::find(games_, from, &Played::game);
+    if (old == games_.end() || from == to) return;
+    const auto other = std::ranges::find(games_, to, &Played::game);
+    if (other != games_.end()) {
+        // The one that was started last stays, with its place.
+        const auto last = std::min(old, other), first = std::max(old, other);
+        last->times += first->times;
+        last->game = to;
+        games_.erase(first);
+    } else {
+        old->game = to;
+    }
+    changed_ = true;
 }
 
 std::map<int, uint32_t> PlayedGames::turns(const std::string& server) const {

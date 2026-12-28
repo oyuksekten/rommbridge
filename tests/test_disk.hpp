@@ -437,14 +437,17 @@ bool free_bytes(const std::string& drive, uint64_t& bytes) {
     return disk.next(false).act && disk.has(drive);
 }
 // Of a file: nothing in it.
-Error list(const std::string& folder, std::vector<std::string>& names) {
+Error list(const std::string& folder, std::vector<std::string>& names, std::vector<Info>* infos) {
     test::begin("list");
     TestDisk& disk = *TestDisk::now();
     const std::lock_guard lock(disk.mutex);
     if (!disk.next(false).act) return test::away(disk);
     if (std::filesystem::is_regular_file(disk.real(folder))) return Error::None;
     if (!disk.has(folder)) return Error::Missing;
-    for (const auto& entry : std::filesystem::directory_iterator(disk.real(folder))) names.push_back(entry.path().filename());
+    for (const auto& entry : std::filesystem::directory_iterator(disk.real(folder))) {
+        names.push_back(entry.path().filename());
+        if (infos) infos->push_back({entry.is_directory(), entry.is_directory() ? 0 : entry.file_size()});
+    }
     return Error::None;
 }
 

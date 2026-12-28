@@ -27,6 +27,11 @@ struct Game {
     // onThisPs3 is false, but a zip with its name is where a download would put it, and Play can start that.
     bool hereAsZip = false;
     bool zipDiffers = false;  // that one hasn't the size of RomM's
+#ifdef RB_PSP
+    // Of a game that isn't RomM's, see own_games.hpp: its file that is started, and whether it is known that RomM doesn't have it.
+    std::string ownFile = {};
+    bool notInRomm = false;
+#endif
     // For the player.
     bool is_here() const { return onThisPs3 || hereAsZip; }
 };

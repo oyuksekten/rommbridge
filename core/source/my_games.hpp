@@ -25,8 +25,22 @@ enum class MySort { Played, Name, Console };
 std::string my_sort_text(MySort);  // "Last played"
 struct MyFilter {
     std::string console = {};  // its name; empty: all of them
+    bool notInRomm = false;    // only those that RomM doesn't have
     bool any() const { return *this != MyFilter(); }
     bool operator==(const MyFilter&) const = default;
+};
+
+// Others that the same list has, see own_games.hpp.
+class MoreGames {
+public:
+    virtual ~MoreGames() = default;
+    struct More {
+        int id;
+        std::string_view console, name;  // only during the call
+        bool last;       // its console comes after all others
+        bool notInRomm;  // that is known
+    };
+    virtual void each_shown(const std::function<void(const More&)>&) const = 0;
 };
 
 class MyGames {
@@ -48,9 +62,11 @@ public:
     size_t size() const { return games_.size(); }
     bool has(int id) const { return find(id) != nullptr; }
     std::optional<Game> game(int id) const;  // without what comes from the folders of downloads, see measure
-    std::vector<std::string> consoles() const;  // the names of those that have a game, in their order
+    std::optional<Game> game_at(size_t place) const { return place < games_.size() ? unpack(games_[place]) : std::nullopt; }
+    std::vector<std::string> consoles(const MoreGames* more = nullptr) const;  // the names of those that have a game, in their order
     // search: all of its words are in the name.
-    RomOrder order(MySort, const MyFilter&, std::string_view search, const std::function<uint32_t(int id)>& turn_of) const;
+    RomOrder order(MySort, const MyFilter&, std::string_view search, const std::function<uint32_t(int id)>& turn_of,
+                   const MoreGames* more = nullptr) const;
 
     // What a look has found. False when that was known. What the look didn't know of the game stays.
     bool put(const Game&, const std::string& console);
@@ -67,6 +83,7 @@ public:
     uint32_t mark_of(int console) const;
     void set_mark(int console, const std::string& slug, uint32_t mark);
     void forget_marks();
+    void forget_mark(const std::string& slug);
 
     size_t bytes() const;  // in memory
 

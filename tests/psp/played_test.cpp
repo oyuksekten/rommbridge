@@ -106,4 +106,23 @@ TEST(the_turns_of_one_server) {
     CHECK((games.turns("one") == std::map<int, uint32_t>{{7, 1}, {3, 3}}) && (games.turns("two") == std::map<int, uint32_t>{{7, 2}}));
 }
 
+TEST(two_that_turn_out_to_be_one_game) {
+    PlayedGames games;
+    games.take("");
+    for (const char* game : {"own:a", "b", "own:a", "c", "home:7", "home:7", "home:7"}) games.started({.game = game, .file = std::string("ms0:/") + game});
+    games.started({.game = "own:d", .file = "MS0:/D"});
+    const uint32_t last = games.turn_of("home:7");
+    games.join("own:a", "home:7");
+    CHECK(order(games) == "own:d home:7 c b" && games.of("home:7")->times == 5 && games.turn_of("home:7") == last);
+    // The own one was the last.
+    games.join("own:d", "home:7");
+    CHECK(order(games) == "home:7 c b" && games.of("home:7")->times == 6);
+    games.join("c", "home:9");
+    CHECK(order(games) == "home:7 home:9 b");
+    CHECK(games.to_write());
+    games.join("x", "b");
+    CHECK(!games.changed() && order(games) == "home:7 home:9 b");
+    CHECK(games.turns_of_files().at("ms0:/d") == games.turn_of("home:7"));
+}
+
 TEST_MAIN

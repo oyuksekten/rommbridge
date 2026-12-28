@@ -167,6 +167,27 @@ TEST(programs_are_never_listed) {
     CHECK(card.paths().empty());
 }
 
+// They are told apart from the games, because only those can make room. This app itself is never told.
+TEST(what_may_not_be_deleted_is_told_apart) {
+    Card card;
+    card.eboot("PSP/GAME/Good").eboot("PSP/GAME/Tool", "MG").eboot("PSP/GAME/Extra").put("PSP/GAME/Extra/readme.txt", "x");
+    card.eboot("PSP/GAME/CAT_APPS/App").eboot("PSP/GAME/SaveBridge", "MG").eboot("PSP/GAME/ARK_01234", "MG").eboot("PSP/GAME/CAT_X/Tool 2", "MG");
+    card.eboot("PSP/GAME/ROMMBRIDGE", "MG").eboot("PSP/GAME/ROMMBRIDGE-SPARE", "MG").eboot("PSP/GAME/CAT_APPS/rommbridge", "MG");
+    card.put("ISO/a.iso", "x").put("ISO/CAT_APPS/b.iso", "x").put("ISO/VIDEO/c.iso", "x").put("ISO/savebridge.cso", "x").put("ISO/._d.iso", "x");
+    Stick stick(card.files);
+    CHECK(stick.scan({}, card.stop));
+    CHECK(card.paths() == Strings({"ms0:/ISO/a.iso", "ms0:/PSP/GAME/Good"}));
+    Strings others;
+    for (const Stick::Other& other : stick.others()) {
+        others.push_back(other.path);
+        CHECK((other.kind == OnStick::Disc) == other.path.starts_with("ms0:/ISO"));
+        CHECK(stick.find(rb::key_of_name(other.path.substr(other.path.rfind('/') + 1))) == nullptr);
+    }
+    std::ranges::sort(others);
+    CHECK(others == Strings({"ms0:/ISO/CAT_APPS/b.iso", "ms0:/ISO/savebridge.cso", "ms0:/PSP/GAME/ARK_01234", "ms0:/PSP/GAME/CAT_APPS/App",
+                             "ms0:/PSP/GAME/CAT_X/Tool 2", "ms0:/PSP/GAME/Extra", "ms0:/PSP/GAME/SaveBridge", "ms0:/PSP/GAME/Tool"}));
+}
+
 TEST(names_that_only_look_like_a_program) {
     Card card;
     for (const char* disc : {"Dark Alpha.iso", "ark.iso", "CAT_PSP/ARK_01234.cso"}) card.put(std::string("ISO/") + disc, "x");

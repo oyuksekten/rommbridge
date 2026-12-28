@@ -32,6 +32,8 @@ bool can_be_disc(std::string_view name) {
 }
 bool can_hold_discs(std::string_view name) { return !no_name(name) && !same_name(name, "VIDEO") && !of_a_program(name, true); }
 bool can_hold_eboots(std::string_view name) { return !no_name(name) && !of_a_program(name, true); }
+// What isn't even told to be there: this app, and the videos.
+bool is_left_out(std::string_view name) { return no_name(name) || lower(name).contains("rommbridge") || same_name(name, "VIDEO"); }
 
 struct Found {
     OnStick kind;
@@ -44,8 +46,9 @@ struct Found {
 // One pass over the games of a drive.
 class Walk {
 public:
-    // only: when it isn't empty, nothing is looked at but the game with this path.
-    Walk(Files& files, const std::atomic<bool>& stop, std::string only = {}) : files_(files), stop_(stop), only_(std::move(only)) {}
+    // only: when it isn't empty, nothing is looked at but the game with this path. others: where to put what may not be deleted.
+    Walk(Files& files, const std::atomic<bool>& stop, std::string only = {}, std::vector<Stick::Other>* others = nullptr)
+        : files_(files), stop_(stop), only_(std::move(only)), others_(others) {}
 
     std::vector<Found> found;
     bool whole = true;  // false: stopped, or something couldn't be read
@@ -81,14 +84,24 @@ private:
         if (files_.list(path, names) != FileResult::Ok) whole = false;
     }
 
-    // top: also the folders in it.
-    void discs(const std::string& folder, bool top) {
+    void leave_out(OnStick kind, std::string path) {
+        if (others_) others_->push_back({kind, std::move(path)});
+    }
+
+    // top: also the folders in it. ours: no file in it may be deleted, but they are told all the same.
+    void discs(const std::string& folder, bool top, bool ours = true) {
         std::vector<std::string> names;
         if (stopped() || !on_the_way(folder) || !list(folder, names)) return;
         for (const std::string& name : names) {
             if (stopped()) return;
             const std::string path = folder + "/" + name;
             if (!on_the_way(path)) continue;
+            if (others_ && !is_left_out(name)) {
+                const bool isDisc = has_word(discEndings, lower(ending_of(name)));
+                if (isDisc && (!ours || !can_be_disc(name))) leave_out(OnStick::Disc, path);
+                else if (!isDisc && top && !can_hold_discs(name)) discs(path, false, false);
+            }
+            if (!ours) continue;
             uint64_t bytes = 0;
             const bool disc = can_be_disc(name);
             const FileResult size = disc ? files_.size(path, bytes) : FileResult::Failed;
@@ -99,43 +112,51 @@ private:
         }
     }
 
-    void eboots(const std::string& folder, bool top) {
+    void eboots(const std::string& folder, bool top, bool ours = true) {
         std::vector<std::string> names, inside;
         if (stopped() || !on_the_way(folder) || !list(folder, names)) return;
         for (const std::string& name : names) {
             if (stopped()) return;
             const std::string path = folder + "/" + name;
-            if (!can_hold_eboots(name) || !on_the_way(path) || !list(path, inside)) continue;
+            const bool may = ours && can_hold_eboots(name);
+            if (!may && (!others_ || is_left_out(name))) continue;
+            if (!on_the_way(path) || !list(path, inside)) continue;
             const auto eboot = std::ranges::find_if(inside, [](const std::string& one) { return same_name(one, "EBOOT.PBP"); });
-            if (eboot != inside.end()) add_eboot(folder, name, inside, *eboot);
-            else if (top) eboots(path, false);
+            if (eboot == inside.end()) {
+                if (top) eboots(path, false, may);
+            } else if (!may || !add_eboot(folder, name, inside, *eboot)) {
+                leave_out(OnStick::Eboot, path);
+            }
         }
     }
 
-    void add_eboot(const std::string& folder, const std::string& name, const std::vector<std::string>& inside, const std::string& eboot) {
+    // False when it isn't a game that may be deleted. When something couldn't be read, that isn't known.
+    bool add_eboot(const std::string& folder, const std::string& name, const std::vector<std::string>& inside, const std::string& eboot) {
         const bool onlyGame = std::ranges::all_of(inside, [](const std::string& one) {
             return same_name(one, "EBOOT.PBP") || same_name(one, "KEYS.BIN") || same_name(one, "DOCUMENT.DAT");
         });
-        if (!onlyGame) return;
+        if (!onlyGame) return false;
         const std::string path = folder + "/" + name + "/";
         start_.resize(pbpStartBytes);
         size_t got = 0;
         const FileResult result = files_.read(path + eboot, 0, start_.data(), start_.size(), got);
         if (result == FileResult::Failed) not_read(path + eboot);
-        if (result != FileResult::Ok) return;
+        if (result != FileResult::Ok) return true;
         std::optional<Sfo> sfo = read_sfo(std::string_view(start_).substr(0, got));
-        if (!sfo || (sfo->category != "ME" && sfo->category != "EG")) return;
+        if (!sfo || (sfo->category != "ME" && sfo->category != "EG")) return false;
         uint64_t all = 0, bytes = 0;
         for (const std::string& one : inside) {
-            if (files_.size(path + one, bytes) != FileResult::Ok) return not_read(path + one);
+            if (files_.size(path + one, bytes) != FileResult::Ok) return not_read(path + one), true;
             all += bytes;
         }
         found.push_back({OnStick::Eboot, folder, name, all, std::move(*sfo)});
+        return true;
     }
 
     Files& files_;
     const std::atomic<bool>& stop_;
     const std::string only_;
+    std::vector<Stick::Other>* const others_;
     std::string start_;
 };
 
@@ -274,7 +295,8 @@ std::optional<Installed> find_game(Files& files, const std::string& path, bool& 
 
 bool Stick::scan(const Folders& folders, const std::atomic<bool>& stop) {
     games_.clear();
-    Walk walk(files_, stop);
+    others_.clear();
+    Walk walk(files_, stop, {}, &others_);
     walk.drive(std::ranges::contains(gameDrives, folders.drive) ? folders.drive : games_drive());
 
     Index index(files_);
@@ -316,6 +338,7 @@ bool Stick::scan(const Folders& folders, const std::atomic<bool>& stop) {
 
 void Stick::look_at(const std::string& path) {
     games_.clear();
+    others_.clear();
     bool whole = false;
     if (std::optional<Installed> game = find_game(files_, path, whole)) games_.push_back(std::move(*game));
 }

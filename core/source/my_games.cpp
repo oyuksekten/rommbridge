@@ -145,17 +145,24 @@ bool MyGames::drop(int id) {
     return changed_ = true;
 }
 
-std::vector<std::string> MyGames::consoles() const {
+std::vector<std::string> MyGames::consoles(const MoreGames* more) const {
     std::set<uint16_t> used;
     for (const One& one : games_) used.insert(one.console);
-    std::vector<std::string> names;
+    std::vector<std::string> names, last;
     for (const uint16_t place : used) names.push_back(consoles_[place].name);
+    if (more)
+        more->each_shown([&](const MoreGames::More& one) {
+            std::vector<std::string>& to = one.last ? last : names;
+            if (!std::ranges::contains(to, one.console)) to.emplace_back(one.console);
+        });
     std::ranges::sort(names, {}, [](const std::string& name) { return lower(name); });
     names.erase(std::unique(names.begin(), names.end()), names.end());
+    names.insert(names.end(), last.begin(), last.end());
     return names;
 }
 
-RomOrder MyGames::order(MySort sort, const MyFilter& filter, std::string_view search, const std::function<uint32_t(int)>& turn_of) const {
+RomOrder MyGames::order(MySort sort, const MyFilter& filter, std::string_view search, const std::function<uint32_t(int)>& turn_of,
+                        const MoreGames* more) const {
     struct Key {
         uint32_t turn;        // largest first
         std::string console;
@@ -164,13 +171,19 @@ RomOrder MyGames::order(MySort sort, const MyFilter& filter, std::string_view se
     };
     const std::string words = lower(search);
     std::vector<Key> keys;
-    for (const One& one : games_) {
-        const std::string& console = consoles_[one.console].name;
-        if (!filter.console.empty() && console != filter.console) continue;
-        std::string name = lower(name_in(one.data));
-        if (!holds_words(name, words)) continue;
-        keys.push_back({sort == MySort::Played ? turn_of(one.id) : 0, sort == MySort::Console ? lower(console) : "", std::move(name), one.id});
-    }
+    const auto add = [&](int id, std::string_view console, std::string_view shown, bool last) {
+        if (!filter.console.empty() && console != filter.console) return;
+        std::string name = lower(shown);
+        if (!holds_words(name, words)) return;
+        std::string group = sort == MySort::Console ? (last ? "\xff" : "") + lower(console) : "";
+        keys.push_back({sort == MySort::Played ? turn_of(id) : 0, std::move(group), std::move(name), id});
+    };
+    if (!filter.notInRomm)
+        for (const One& one : games_) add(one.id, consoles_[one.console].name, name_in(one.data), false);
+    if (more)
+        more->each_shown([&](const MoreGames::More& one) {
+            if (one.notInRomm || !filter.notInRomm) add(one.id, one.console, one.name, one.last);
+        });
     std::vector<const Key*> sorted;
     sorted.reserve(keys.size());
     for (const Key& key : keys) sorted.push_back(&key);
@@ -208,6 +221,9 @@ void MyGames::forget_marks() {
     if (marks_.empty()) return;
     marks_.clear();
     changed_ = true;
+}
+void MyGames::forget_mark(const std::string& slug) {
+    if (std::erase_if(marks_, [&](const auto& mark) { return mark.second.slug == slug; }) > 0) changed_ = true;
 }
 uint32_t MyGames::mark_of(int console) const {
     const auto found = marks_.find(console);
