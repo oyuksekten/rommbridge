@@ -86,6 +86,8 @@ TEST(markdown) {
     CHECK(gives("\\*not thin\\* and \\# and \\_", "*not thin* and # and _"));
     CHECK(gives("[open", "[open"));
     CHECK(gives("[open](never", "[open](never"));
+    CHECK(gives("[a [b](x) c", "[a b c") && gives("[a [b](x) c](y (z)) d", "a b c d") && gives(") [a](x) ]", ") a ]") && gives("[a](x [b](y)", "[a](x b"));
+    CHECK(gives("[a\\]](x)", "a]") && gives("[[[[a](b)", "[[[a"));
 }
 TEST(html) {
     CHECK(gives("<p>One.</p><p>Two<br>three<br/>four.</p>", "One.\n\nTwo\nthree\nfour."));
@@ -98,6 +100,9 @@ TEST(html) {
     CHECK(gives("<!-- never closed", "<!-- never closed"));
     // What comes out of a reference is no tag.
     CHECK(gives("&lt;b&gt;", "<b>"));
+    // Quotes, also with their end missing.
+    CHECK(gives("<a title=\"1 > 0\">Play</a> <a title = '>' href='x'>on</a>", "Play on"));
+    CHECK(gives("<a title=\"1>Play</a>", "Play") && gives("<b it's>Play</b>", "Play") && gives("<a x=>Play", "Play"));
 }
 TEST(bad_letters) {
     const std::string found = plain_text("a\xff" "b\xc3");
@@ -141,6 +146,7 @@ TEST(names) {
     CHECK(rb::names_text({}).empty() && rb::names_text({"", " "}).empty());
     CHECK(rb::names_text({"Puzzle", " Racing ", "Puzzle", "<b>x</b>"}).starts_with("Puzzle, Racing, "));
     CHECK(rb::names_text({std::string(5000, 'x'), "Puzzle"}) == "Puzzle");
+    CHECK(rb::names_text({"<b>Lantern</b> &amp; Sons", "One<br>Two", "Lantern & Sons"}) == "Lantern & Sons, One Two");
     const std::string sixty(60, 'a'), more(60, 'b'), third(60, 'c'), fourth(60, 'd');
     CHECK(rb::names_text({sixty, more, third, fourth}) == sixty + ", " + more + ", " + third);
 }

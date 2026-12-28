@@ -76,6 +76,21 @@ size_t read_reference(std::string_view text, std::string& to) {
     add_character(to, number);
     return end + 1;
 }
+// Behind the tag at the start of the text, whose name ends at `at`. A ">" within quotes doesn't end it, unless the quotes have no end.
+// npos when it isn't closed.
+size_t end_of_tag(std::string_view text, size_t at) {
+    text = text.substr(0, longestTag);
+    const size_t first = text.find('>', at);
+    for (size_t i = at; first != text.npos && i < text.size(); ++i) {
+        if (text[i] == '>') return i;
+        if (text[i] != '=') continue;
+        i = text.find_first_not_of(' ', i + 1);
+        if (i != text.npos && (text[i] == '"' || text[i] == '\'')) i = text.find(text[i], i + 1);
+        else if (i != text.npos) --i;
+        if (i == text.npos) break;
+    }
+    return first;
+}
 std::string without_html(std::string_view text) {
     std::string result;
     result.reserve(text.size());
@@ -105,7 +120,7 @@ std::string without_html(std::string_view text) {
         while (at < text.size() && at < start + 12 && (is_letter(text[at]) || is_digit(text[at]))) ++at;
         const std::string name = lower(text.substr(start, at - start));
         const auto instead = in_place_of(name, ends);
-        const size_t end = text.substr(0, longestTag).find('>', at);
+        const size_t end = instead ? end_of_tag(text, at) : text.npos;
         if (!instead || end == text.npos || (text[at] != '>' && text[at] != '/' && static_cast<unsigned char>(text[at]) > ' ')) {
             result += '<';
             text.remove_prefix(1);
@@ -148,20 +163,34 @@ bool is_ruler(std::string_view line) {
     if (line.empty() || !std::string_view("-*_=").contains(line[0])) return false;
     return std::ranges::all_of(line, [&](char c) { return c == line[0] || c == ' '; }) && std::ranges::count(line, line[0]) >= 3;
 }
-// Where the bracket at `at` is closed. npos when it isn't.
-size_t closed_at(std::string_view line, size_t at) {
-    const char open = line[at], close = open == '[' ? ']' : ')';
-    int depth = 0;
-    for (size_t i = at; i < std::min(line.size(), at + longestTag); ++i) {
-        if (line[i] == '\\') ++i;
-        else if (line[i] == open) ++depth;
-        else if (line[i] == close && --depth == 0) return i;
+// Where each bracket of the line is closed, 0 when it isn't. Nothing in a line that can't have a link.
+std::vector<uint16_t> closed_brackets(std::string_view line) {
+    if (!line.contains("](")) return {};
+    constexpr uint16_t none = UINT16_MAX;
+    static_assert(mostAboutRead <= none + 1);
+    std::vector<uint16_t> closed(line.size());  // of one that is still open: the open one around it
+    uint16_t open[2] = {none, none};            // the last one of each kind
+    for (size_t i = 0; i < std::min<size_t>(line.size(), none); ++i) {
+        const char c = line[i];
+        uint16_t& last = open[c == '(' || c == ')'];
+        if (c == '\\') {
+            ++i;
+        } else if (c == '[' || c == '(') {
+            closed[i] = std::exchange(last, static_cast<uint16_t>(i));
+        } else if ((c == ']' || c == ')') && last != none) {
+            const uint16_t around = closed[last];
+            closed[last] = static_cast<uint16_t>(i);
+            last = around;
+        }
     }
-    return line.npos;
+    for (uint16_t last : open)
+        while (last != none) last = std::exchange(closed[last], 0);
+    return closed;
 }
 std::string without_marks(std::string_view line) {
     std::string gone(line.size(), '\0');  // one for each byte that is only markup
     const auto drop = [&](size_t from, size_t count) { std::fill_n(gone.begin() + static_cast<std::ptrdiff_t>(from), count, '\1'); };
+    const std::vector<uint16_t> closed = closed_brackets(line);
     const auto length_at = [&](size_t at) { return std::min(line.find_first_not_of(line[at], at), line.size()) - at; };
     for (size_t at = 0; at < line.size();) {
         const char c = line[at];
@@ -171,9 +200,9 @@ std::string without_marks(std::string_view line) {
             drop(at, 1);
             at += 2;
         } else if (c == '[') {
-            const size_t end = closed_at(line, at);
-            if (end != line.npos && end + 1 < line.size() && line[end + 1] == '(')
-                if (const size_t address = closed_at(line, end + 1); address != line.npos) {
+            const size_t end = closed.empty() ? 0 : closed[at];
+            if (end != 0 && end + 1 < line.size() && line[end + 1] == '(')
+                if (const size_t address = closed[end + 1]; address != 0) {
                     drop(at, 1);
                     if (at > 0 && line[at - 1] == '!') drop(at - 1, 1);
                     drop(end, address - end + 1);
@@ -272,7 +301,7 @@ std::string names_text(const std::vector<std::string_view>& names) {
     std::vector<std::string> known;
     for (const std::string_view raw : names) {
         if (raw.size() > mostAboutFact) continue;
-        std::string name = plain_line(raw);
+        std::string name = plain_line(without_html(raw));
         if (name.empty() || std::ranges::contains(known, name)) continue;
         if (result.size() + 2 + name.size() > mostAboutFact) break;
         result += (result.empty() ? "" : ", ") + name;
