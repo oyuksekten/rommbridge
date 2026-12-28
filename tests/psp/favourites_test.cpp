@@ -132,6 +132,58 @@ TEST(an_own_one_that_is_romms) {
     CHECK(all.ids(home) == Ids({7}));
 }
 
+// RomM can give the number of a game that is gone to another one.
+TEST(the_same_number_on_another_console) {
+    Favourites all = empty();
+    all.add(game_key(home, 7), a_rom(7, "Alpha"));
+    all.written(all.version());
+    Rom another = a_rom(7, "Beta");
+    another.platformSlug = "gba";
+    CHECK(all.is(game_key(home, 7), "snes") && all.is(game_key(home, 7), "") && !all.is(game_key(home, 7), "gba") && !all.is(game_key(home, 8), "snes"));
+    // What the queue still says can be older than the favourite.
+    CHECK(!all.learn(game_key(home, 7), another) && !all.changed() && all.rom(home, 7)->name == "Alpha");
+    CHECK(all.learn(game_key(home, 7), another, true) && all.changed() && all.ids(home).empty());
+    // Another name or file of the same game is nothing of that.
+    all.add(game_key(home, 7), a_rom(7, "Alpha"));
+    CHECK(all.learn(game_key(home, 7), a_rom(7, "Alpha II"), true) && all.rom(home, 7)->fsName == "Alpha II.sfc");
+    another.platformSlug.clear();
+    CHECK(all.learn(game_key(home, 7), another, true) && all.rom(home, 7)->platformSlug == "snes");
+}
+
+// They are favourites already, so it isn't a new one that needs room.
+TEST(an_own_one_that_is_romms_when_there_is_no_room) {
+    MemoryFiles files;
+    const std::string own = own_key("ms0:/ISO/Mine.iso");
+    Favourites all = empty();
+    all.add(own, {});
+    for (int id = 1; id <= static_cast<int>(Favourites::most); ++id) all.add(game_key(home, id), a_rom(id, "Game"));
+    all.join(own, game_key(home, 900), a_rom(900, "Mine"));
+    CHECK(all.own().empty() && all.has(game_key(home, 900)) && all.ids(home).size() == Favourites::most + 1);
+    CHECK(save(all, files) && read(files).ids(home).size() == Favourites::most + 1);
+    CHECK(!all.add(game_key(home, 901), a_rom(901, "One more")).empty());
+
+    // With more files than one can have, its page asks for them again.
+    Rom large = a_rom(5, "Many files");
+    for (int i = 0; i < 1000; ++i) large.files.push_back({.id = i, .name = "file " + std::to_string(i), .folder = "x", .category = "", .size = 1, .updatedAt = "", .sha1 = "", .md5 = "", .missing = false});
+    Favourites few = empty();
+    few.add(own, {});
+    few.join(own, game_key(home, 5), large);
+    CHECK(few.own().empty() && few.rom(home, 5)->name == "Many files" && few.rom(home, 5)->files.empty() && save(few, files) && read(files).has(game_key(home, 5)));
+}
+
+TEST(no_server_address_in_the_file) {
+    const std::string origin = "https://romm.example:443", cover = "/assets/romm/resources/7.png?ts=1";
+    CHECK(rb::cover_without_server(origin, cover) == cover && rb::cover_without_server(origin, "").empty());
+    CHECK(rb::cover_without_server(origin, "https://romm.example" + cover) == cover);
+    CHECK(rb::cover_without_server(origin, "https://elsewhere.example" + cover).empty() && rb::cover_without_server(origin, "//romm.example" + cover).empty());
+    CHECK(rb::cover_without_server(origin, "/proxy?of=https%3A%2F%2Felsewhere.example").empty());
+    Favourites all = empty();
+    Rom rom = a_rom(7, "Alpha");
+    rom.cover = "HTTPS://romm.example" + cover;
+    all.add(game_key(home, 7), rom);
+    CHECK(!all.to_write()->contains("romm.example") && all.rom(home, 7)->cover.empty());
+}
+
 TEST(a_damaged_file_counts_as_none) {
     MemoryFiles files;
     Favourites all = read(files);
@@ -147,15 +199,23 @@ TEST(a_damaged_file_counts_as_none) {
         files.files.at(path).data = good.substr(0, at);
         CHECK(read(files).known() && read(files).ids(home).empty());
     }
-    // Also what has a right sum but isn't one.
-    for (size_t at = 0; at < content.size(); ++at) {
+    // Also what has a right sum but isn't one: all of it, or none.
+    for (size_t at = 1; at < content.size(); ++at) {
         Favourites cut = empty(), wrong = empty();
         cut.take(std::string_view(content).substr(0, at));
-        CHECK(cut.ids(home).empty() && cut.own().empty());
+        CHECK(cut.known() && cut.ids(home).empty() && cut.own().empty() && cut.bytes() == 0);
         std::string damaged = content;
         damaged[at] ^= 0x41;
         wrong.take(damaged);
-        for (const int id : wrong.ids(home)) wrong.rom(home, id);
+        const bool none = wrong.bytes() == 0 && wrong.own().empty() && wrong.to_write().value_or("").empty();
+        // Other letters in a name or a path are nothing that it can know.
+        const bool whole = wrong.bytes() == all.bytes();
+        CHECK(wrong.known() && (none || whole));
+        if (none) continue;
+        wrong.add(game_key(other, 1), a_rom(1, "Alpha"));
+        CHECK(wrong.own().size() == 1);
+        for (const std::string& server : {home, other})
+            for (const int id : wrong.ids(server)) CHECK(wrong.rom(server, id));
     }
     files.files.at(path).data = good;
     files.failAt = files.calls + 1;
