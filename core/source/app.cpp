@@ -379,6 +379,8 @@ public:
         if (auto folders = load_folders(files_, foldersUnread_)) folders_ = chosenFolders_ = std::move(*folders);
         else foldersKnown_ = foldersUnread_;
         foldersKnown_ = foldersKnown_ || !folders_.drive.empty();
+#else
+        const auto moved = stored ? load_moved_server(files_) : std::nullopt;
 #endif
         const std::lock_guard<Lock> guard(lock_);
         // First, so before the consoles or a library are there.
@@ -402,7 +404,7 @@ public:
         if (stored) {
             set_account(*stored);
 #ifndef RB_PSP
-            follow_server(stored->origin);
+            follow_server(moved, stored->origin);
 #endif
             show_home("");
         } else {
@@ -3555,8 +3557,7 @@ private:
         refresh();
     }
     // At the start. The PS3 can have been switched off before queue.tsv had the new address.
-    void follow_server(const std::string& origin) {
-        const auto moved = load_moved_server(files_);
+    void follow_server(const std::optional<MovedServer>& moved, const std::string& origin) {
         if (moved && moved->to == origin) queue_.move_server(moved->from, moved->to);
         movedToDelete_ = true;
     }
