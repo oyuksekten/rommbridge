@@ -889,6 +889,15 @@ inline std::vector<Shot> all_shots() {
         keep(psp, "play-choice-of-programs");
         psp.press(Key::Ok);
         keep(psp, "play-with");
+        psp.go_to("RetroArch: gpSP").press(Key::Search);
+        CHECK(psp.app->take_start());
+        keep(psp, "play-always-for-this-game");
+        psp.go_to("Always with");
+        keep(psp, "play-always-for-this-game-chosen");
+        psp.press(Key::Ok);
+        psp.pass(3);
+        keep(psp, "play-always-taken-back");
+        psp.press(Key::Ok);
         psp.press(Key::Down).press(Key::Select);
         psp.files.files.erase(retroArch + "/cores/gpsp_libretro.PBP");
         psp.press(Key::Ok);

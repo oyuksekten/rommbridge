@@ -1,5 +1,5 @@
-// Which program starts a retro game on a PSP: what the player has set for each console, with its file, the page that Play asks with,
-// and those in Settings. All but the file's reading and writing needs App's lock.
+// Which program starts a retro game on a PSP: what the player has set for each console and for single games, with its file, the page that
+// Play asks with, and those in Settings. All but the file's reading and writing needs App's lock.
 #pragma once
 #ifdef RB_PSP
 #include "own_page.hpp"
@@ -11,13 +11,24 @@
 
 namespace rb {
 
-// The settings, by the console's slug. Without one Play asks.
+// The settings, by the console's slug, and by the game's key as in played.hpp: that one comes first. Without any Play asks.
 class PlayChoices {
 public:
+    static constexpr size_t mostGames = 500;  // then the oldest goes, and Play asks again
+    struct OfGame {
+        std::string game, id = {}, name = {};  // name: the program's, for the game's page
+        bool operator==(const OfGame&) const = default;
+    };
+
     // The id of a program, or an empty text.
     std::string of(const std::string& slug) const;
     void choose(const std::string& slug, std::string id);  // an empty id: ask each time
     std::vector<std::string> consoles() const;             // that have a setting
+    const OfGame* of_game(std::string_view game) const;    // null without one
+    void choose_for_game(OfGame);                          // an empty id: as its console says
+    const std::vector<OfGame>& games() const { return games_; }  // the oldest first
+    // The own game `from` turned out to be `to` of the server. One that this has already stays.
+    void join(std::string_view from, const std::string& to);
 
     // Whether it is known what the file says. Until then nothing is written, so that nothing in it gets lost.
     bool known() const { return known_; }
@@ -29,7 +40,10 @@ public:
     void not_written() { toWrite_ = true; }
 
 private:
+    void keep_newest();
+
     std::map<std::string, std::string> chosen_;
+    std::vector<OfGame> games_;  // before the file is known also with empty ids, for what was taken away
     bool known_ = false, toWrite_ = false;
 };
 // For jobs. Nothing when the file can't be read now.
@@ -39,15 +53,16 @@ bool write_play_choices(Files&, const std::string&);
 // "Play with", before a game starts.
 class PlayWithPage final : public OwnPage {
 public:
-    // set: the program of the setting, when that can't start the game. use: always is for "Always use this one".
-    PlayWithPage(const std::string& game, Programs, const std::string& set, std::function<void(const Program&, bool always)> use);
+    enum class For { Once, Console, Game };
+    // set: the program of the setting, when that can't start the game.
+    PlayWithPage(const std::string& game, Programs, const std::string& set, std::function<void(const Program&, For)> use);
 
-    Keys keys() const override { return {{Key::Ok, "Play"}, {Key::Select, "Always use this one"}}; }
+    Keys keys() const override { return {{Key::Ok, "Play"}, {Key::Select, "Always use this one"}, {Key::Search, "Always for this game"}}; }
     Action press(Key) override;
 
 private:
     std::vector<Program> programs_;
-    std::function<void(const Program&, bool)> use_;
+    std::function<void(const Program&, For)> use_;
 };
 
 // A console in Settings > "Play with".

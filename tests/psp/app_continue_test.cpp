@@ -1,5 +1,6 @@
 // "Continue" on Home, in the whole app: what it offers, what it starts, and that nothing moves under the player's finger. All names are
 // made up.
+#include "../../core/source/disc_ids.hpp"
 #include "../../core/source/played.hpp"
 #include "app_tools_psp.hpp"
 
@@ -311,6 +312,31 @@ TEST(the_program_of_the_last_time) {
 }
 
 // The disc of the last time, without the question.
+// Whatever is set for the game since: the player goes on where they were.
+TEST(the_program_of_the_last_time_and_one_for_this_game) {
+    Player psp;
+    for (const char* core : {"snes9x2002", "snes9x2005"}) psp.put_core(core);
+    psp.begin().play("Kid", "RetroArch: snes9x2005");
+    psp.end();
+    const std::string key = rb::game_key(rb::server_mark(origin), 0);
+    std::string id;
+    for (const auto& game : psp.site.games)
+        if (game.name == "Kid") id = std::to_string(game.id);
+    psp.put(data + "/play-with.txt", "play with 1\n" + key.substr(0, key.size() - 1) + id + "\tcore snes9x2002\tRetroArch: snes9x2002\n");
+    psp.start();
+    psp.seen();
+    psp.press(Key::Ok);
+    const auto start = psp.app->take_start();
+    CHECK(start && start->file.ends_with("snes9x2005_libretro.PBP"));
+    psp.again();
+    psp.home().open_platform("My games");
+    psp.to_game("Kid").press(Key::Ok);
+    CHECK(row(psp.view(), "Always with").detail == "RetroArch: snes9x2002");
+    psp.press(Key::Ok);
+    const auto page = psp.app->take_start();
+    CHECK(page && page->file.ends_with("snes9x2002_libretro.PBP"));
+}
+
 TEST(one_of_several_discs) {
     Player psp;
     psp.site.games.push_back({90, "Saga", "snes", {{901, "Saga (Disc 1).sfc", 1000}, {902, "Saga (Disc 2).sfc", 1000}}, true, "Saga"});

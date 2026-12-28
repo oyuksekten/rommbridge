@@ -4611,6 +4611,7 @@ private:
 #ifdef RB_PSP
         if (kind == GameRow::Play) return play(shown);
         if (kind == GameRow::Delete) return delete_shown(shown);
+        if (kind == GameRow::Program) return set_program_of_game({.game = kept_key(shown)});
 #endif
         if (kind == GameRow::Licence) download_licence();
         if (kind == GameRow::Download) choose({chosen(shown.game.rom)}, From::GamePage);
@@ -5697,6 +5698,7 @@ private:
                     const GameRow::Kind kind = shown.rows[page.cursor].kind;
                     if (kind == GameRow::Play) add(Key::Ok, "Play");
                     if (kind == GameRow::Queued) add(Key::Ok, "Open Downloads");
+                    if (kind == GameRow::Program) add(Key::Ok, "Take back");
                     if (kind == GameRow::Delete) add(Key::Ok, "Delete from this " RB_DEVICE);
                     if (kind == GameRow::Download) add(Key::Ok, shown.game.onThisPs3 ? "Download again" : "Download");
                 }
@@ -5788,9 +5790,11 @@ private:
         const Item* queued = queued_game(shown);
         const bool own = queueGame_ && &shown == &*queueGame_;
         const bool offered = !own || queueGame_->says.offered();
-        if (is_own(shown.game.rom)) own_game_page(shown.game, can_play(shown, nullptr), rows, gameRows);
+        const PlayChoices::OfGame* const set = needs_program(shown.game.rom.platformSlug) ? playChoices_.of_game(kept_key(shown)) : nullptr;
+        const std::string program = set ? set->name : "";
+        if (is_own(shown.game.rom)) own_game_page(shown.game, can_play(shown, nullptr), program, rows, gameRows);
         else game_page(shown.game, place(shown.game.rom, folders_), queued, progress(), expected_speed(), offered, can_play(shown, queued),
-                  deleting_.has(shown.game.rom.id, origin_of_page(shown)), rows, gameRows);
+                  deleting_.has(shown.game.rom.id, origin_of_page(shown)), program, rows, gameRows);
         Page& on = page(shown.screen);
         const KeptCursor kept = keep_cursor(shown.rows, on.cursor, shown.moved, gameRows);
         // A press that was meant for what was there until a moment ago does nothing, for 1 to 2 seconds.
@@ -5869,22 +5873,28 @@ private:
             }
         });
     }
+    // Needs lock_ held.
+    std::string program_for(const std::string& game, const std::string& slug) const {
+        const PlayChoices::OfGame* const own = playChoices_.of_game(game);
+        return own ? own->id : playChoices_.of(slug);
+    }
     // The one of the setting, or the only one. Else the player says which.
     void choose_program(Screen screen, const Rom& rom, const GameFile& file) {
         if (!needs_program(rom.platformSlug)) return prepare_start(screen, rom, file, {});
         // "Continue" takes the one of the last time, whatever the setting says since.
         const std::string last = screen == Screen::Continue ? continued_->program : "";
-        const auto look = [this, rom, file, last] {
+        const std::string game = kept_key(game_page_of(screen));
+        const auto look = [this, rom, file, last, game] {
             load_play_choices();
             std::string set = last;
             if (set.empty()) {
                 const std::lock_guard<Lock> guard(lock_);
-                set = playChoices_.of(rom.platformSlug);
+                set = program_for(game, rom.platformSlug);
             }
             return find_programs(files_, coreInfos_, rom, file, set);
         };
-        look_for_play(screen, look, [this, rom, file, last](Screen at, const Programs& found) {
-            const std::string set = last.empty() ? playChoices_.of(rom.platformSlug) : last;
+        look_for_play(screen, look, [this, rom, file, last, game](Screen at, const Programs& found) {
+            const std::string set = last.empty() ? program_for(game, rom.platformSlug) : last;
             const auto chosen = std::ranges::find(found.programs, set, &Program::id);
             if (found.programs.empty()) {
                 page(at).message = found.problem;
@@ -5893,10 +5903,14 @@ private:
             } else if (set.empty() && found.programs.size() == 1 && !found.programs[0].risky) {
                 prepare_start(at, rom, file, found.programs[0]);
             } else {
-                own_.push_back(std::make_unique<PlayWithPage>(rom.name, found, set, [this, at, rom, file](const Program& program, bool always) {
+                own_.push_back(std::make_unique<PlayWithPage>(rom.name, found, set, [this, at, rom, file, game](const Program& program, PlayWithPage::For what) {
                     close_own();
                     if (open_screen() != at) return;
-                    if (always) set_program(rom.platformSlug, program.id);
+                    if (what == PlayWithPage::For::Game) set_program_of_game({game, program.id, program.name});
+                    if (what == PlayWithPage::For::Console) {
+                        set_program(rom.platformSlug, program.id);
+                        set_program_of_game({.game = game});  // else that one would still come first
+                    }
                     prepare_start(at, rom, file, program);
                 }));
             }
@@ -6070,7 +6084,7 @@ private:
     void load_play_choices() {
         {
             const std::lock_guard<Lock> guard(lock_);
-            if (playChoices_.known()) return;
+            if (playChoices_.known() || my_.foreign) return;
         }
         const std::optional<std::string> file = read_play_choices(files_);
         const std::lock_guard<Lock> guard(lock_);
@@ -6082,7 +6096,7 @@ private:
         try {
             {
                 const std::lock_guard<Lock> guard(lock_);
-                if (!playChoices_.changed()) return;
+                if (!playChoices_.changed() || my_.foreign) return;
             }
             load_play_choices();
             {
@@ -6099,6 +6113,11 @@ private:
     void set_program(const std::string& slug, const std::string& id) {
         later([this] { save_play_choices(); });  // does nothing when the next line throws
         playChoices_.choose(slug, id);
+    }
+    void set_program_of_game(PlayChoices::OfGame one) {
+        later([this] { save_play_choices(); });
+        playChoices_.choose_for_game(std::move(one));
+        list_open_games();
     }
     // Those on Home that need a program, and those with a setting.
     std::vector<PlayConsole> consoles_to_play() const {
@@ -6816,6 +6835,7 @@ private:
         }
         learn_played();
         learn_favourites();
+        load_play_choices();
         read_index();
     }
     // Needs lock_ held.
@@ -6915,6 +6935,7 @@ private:
         }
         learn_played();
         learn_favourites();
+        load_play_choices();
         read_index();
         const std::lock_guard<Lock> guard(lock_);
         if (!myGames_.known()) return;
@@ -6987,14 +7008,18 @@ private:
             if (is_own_key(one.game)) own.insert(path_of_key(one.game));
         const std::vector<std::string> favourites = favourites_.own();
         for (const std::string& key : favourites) own.insert(path_of_key(key));
+        for (const PlayChoices::OfGame& one : playChoices_.games())
+            if (is_own_key(one.game)) own.insert(path_of_key(one.game));
         std::vector<std::pair<std::string, int>> joined;
         if (!own.empty())
             ownGames_.each_of_romm([&](std::string_view path, int rom) {
                 if (const std::string key = name_key(std::string(path)); myGames_.has(rom) && own.contains(key)) joined.emplace_back(own_key(key), rom);
             });
+        if (!joined.empty()) later([this] { save_play_choices(); });
         for (const auto& [game, rom] : joined) {
             const std::string key = game_key(myGames_.server(), rom);
             played_.join(game, key);
+            playChoices_.join(game, key);
             if (favourites_.has(game))
                 if (const std::optional<Game> now = myGames_.game(rom)) favourites_.join(game, key, now->rom);
         }

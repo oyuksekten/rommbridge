@@ -11,9 +11,14 @@
 #include <cctype>
 
 namespace rb {
+namespace {
+
+Row row_of_program(const std::string& name) { return {.text = "Always with", .detail = name}; }
+
+}  // namespace
 
 void game_page(const Game& game, const Placement& placed, const Item* queued, const Progress& progress, uint64_t bytesPerSecond, bool offered,
-               bool plays, bool deleting, std::vector<Row>& rows, std::vector<GameRow>& gameRows) {
+               bool plays, bool deleting, const std::string& program, std::vector<Row>& rows, std::vector<GameRow>& gameRows) {
     const auto add = [&](Row row, GameRow::Kind kind, int file = 0) {
         rows.push_back(std::move(row));
         gameRows.push_back({kind, file});
@@ -35,7 +40,8 @@ void game_page(const Game& game, const Placement& placed, const Item* queued, co
         while (rest && !rest->empty()) {
             const size_t end = rest->find(". ");
             const std::string_view one = rest->substr(0, end);
-            if (plays && one.starts_with("Open")) fact(first_sentence(play_text(game.rom.platformSlug, !game.onThisPs3)));
+            if (plays && one.starts_with("Open") && !program.empty()) add(row_of_program(program), GameRow::Program);
+            else if (plays && one.starts_with("Open")) fact(first_sentence(play_text(game.rom.platformSlug, !game.onThisPs3)));
             else if (plays && one.starts_with("Start")) fact("Or s" + first_sentence(one).substr(1));
             else if (one.starts_with("Open") || one.starts_with("Start")) fact(first_sentence(one));
             else fact(std::string(one) + (one.ends_with('.') ? "" : "."), Tone::Warning);
@@ -96,7 +102,7 @@ void game_page(const Game& game, const Placement& placed, const Item* queued, co
         for (const auto& [file, why] : placed.refused) add({file.name, why}, GameRow::File, file.id);
 }
 
-void own_game_page(const Game& game, bool plays, std::vector<Row>& rows, std::vector<GameRow>& gameRows) {
+void own_game_page(const Game& game, bool plays, const std::string& program, std::vector<Row>& rows, std::vector<GameRow>& gameRows) {
     if (plays) {
         rows.push_back({.text = "Play", .kind = RowKind::Button, .icon = RowIcon::Play});
         gameRows.push_back({GameRow::Play});
@@ -110,7 +116,11 @@ void own_game_page(const Game& game, bool plays, std::vector<Row>& rows, std::ve
     const std::string where = folder_text(game.herePath.substr(0, game.herePath.rfind('/')));
     fact(game.hereBytes > 0 ? size_text(game.hereBytes) + " in " + where : "In " + where);
     if (game.notInRomm) fact(notInRommText);
-    if (const std::string how = play_text(game.rom.platformSlug, lower(game.herePath).ends_with(".zip")); plays && !how.empty()) fact(first_sentence(how));
+    const std::string how = plays ? play_text(game.rom.platformSlug, lower(game.herePath).ends_with(".zip")) : "";
+    if (how.empty()) return;
+    if (program.empty()) return fact(first_sentence(how));
+    rows.push_back(row_of_program(program));
+    gameRows.push_back({GameRow::Program});
 }
 
 namespace {

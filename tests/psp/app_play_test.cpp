@@ -175,6 +175,44 @@ TEST(always_this_program) {
     CHECK(later.wanted()->file.ends_with("gpsp_libretro.PBP"));
 }
 
+// It comes before the console's, the page shows it, and X there takes it back.
+TEST(always_for_this_game) {
+    Player psp;
+    psp.open_pocket().press(Key::Ok);
+    CHECK(label(psp.view(), Key::Search) == "Always for this game");
+    psp.go_to("RetroArch: gpSP").press(Key::Search);
+    CHECK(psp.wanted()->file.ends_with("gpsp_libretro.PBP") && has(psp.setting(), "\tcore gpsp\tRetroArch: gpSP\n") && !has(psp.setting(), "gba\t") &&
+          !has(psp.setting(), "romm.example"));
+    CHECK(row(psp.view(), "Always with").detail == "RetroArch: gpSP" && !holds_row(psp.view(), "Play opens it in GBAdhoc or RetroArch"));
+
+    Player later;
+    later.put(playFile, "play with 1\ngba\tgbadhoc\n" + psp.setting().substr(psp.setting().find('\n') + 1));
+    later.open_pocket();
+    CHECK(holds_row(later.view(), "Always with"));
+    later.press(Key::Ok);
+    CHECK(!later.asks_which() && later.wanted()->file.ends_with("gpsp_libretro.PBP"));
+    later.go_to("Always with");
+    CHECK(label(later.view(), Key::Ok) == "Take back");
+    later.press(Key::Ok);
+    CHECK(!holds_row(later.view(), "Always with") && holds_row(later.view(), "Play opens it in GBAdhoc or RetroArch") && later.setting() == "play with 1\ngba\tgbadhoc\n");
+    later.pass(3);
+    later.press(Key::Ok);
+    CHECK(later.wanted()->kind == StartKind::GbAdhoc);
+}
+
+TEST(the_program_of_a_game_that_is_gone) {
+    Player psp;
+    psp.open_pocket().press(Key::Ok);
+    psp.go_to("RetroArch: gpSP").press(Key::Search);
+    CHECK(psp.wanted());
+    psp.files.files.erase("ms0:/PSP/GAME/RETROARCH/cores/gpsp_libretro.PBP");
+    psp.press(Key::Ok);
+    CHECK(psp.asks_which() && !psp.wanted() && psp.message() == "RetroArch: gpSP isn't there now.");
+    // For the whole console now, and so for this game too.
+    psp.go_to("RetroArch: mGBA").press(Key::Select);
+    CHECK(psp.wanted()->file.ends_with("mgba_libretro.PBP") && psp.setting() == "play with 1\ngba\tcore mgba\n" && !holds_row(psp.view(), "Always with"));
+}
+
 // Which program comes before the extra memory, and that before the downloads. GBAdhoc needs none of it.
 TEST(the_order_of_the_questions) {
     Player psp;

@@ -66,6 +66,81 @@ TEST(damaged_settings) {
     CHECK((choices.consoles() == Strings{"gb"}));
 }
 
+TEST(single_games) {
+    MemoryFiles files;
+    PlayChoices first;
+    first.take("");
+    first.choose("gba", "gbadhoc");
+    first.choose_for_game({"home:7", "core gpsp", "RetroArch: gpSP"});
+    first.choose_for_game({"away:7", "core mgba", "RetroArch: mGBA"});
+    first.choose_for_game({"own:ms0:/roms/gba/\u00e7a.gba", "gbadhoc", "GBAdhoc"});
+    CHECK(first.of_game("home:7")->id == "core gpsp" && first.of_game("away:7")->id == "core mgba" && !first.of_game("home:8"));
+    first.choose_for_game({"home:7", "core mgba", "RetroArch: mGBA"});
+    first.choose_for_game({.game = "home:8"});
+    CHECK(rb::write_play_choices(files, first.to_write().value()));
+    PlayChoices second;
+    second.take(rb::read_play_choices(files).value());
+    CHECK(second.games() == first.games() && second.games().size() == 3 && second.of("gba") == "gbadhoc" && second.consoles() == Strings{"gba"});
+    CHECK(second.of_game("home:7")->name == "RetroArch: mGBA" && !second.changed());
+    second.choose_for_game({.game = "home:7"});
+    CHECK(!second.of_game("home:7") && second.changed() && !second.to_write()->contains("home:7"));
+    second.choose_for_game({.game = "home:7"});
+    CHECK(!second.changed());
+}
+
+TEST(damaged_settings_of_games) {
+    const std::string first = "play with 1\n", good = "home:7\tcore gpsp\tRetroArch: gpSP\n";
+    for (const std::string& bad : {std::string("home:7\tcore gpsp\tRetroArch"), std::string("home:7\tcore gpsp\t\n"), std::string("home:7\tcore gpsp\n"),
+                                   std::string("home:7\tnothing\tRetroArch: gpSP\n"), std::string("gba\tcore gpsp\tRetroArch: gpSP\n"),
+                                   std::string("home:7\tcore gpsp\ta\tb\n"), std::string("\tcore gpsp\tRetroArch: gpSP\n")}) {
+        PlayChoices choices;
+        choices.take(first + "own:a\tgbadhoc\tGBAdhoc\n" + bad);
+        CHECK(choices.games().size() == 1 && choices.of_game("own:a") && choices.consoles().empty());
+    }
+    PlayChoices twice;
+    twice.take(first + good + good);
+    CHECK(twice.games().size() == 1);
+}
+
+// What was chosen or taken away before the file could be read counts, and the rest of the file stays.
+TEST(games_that_were_set_before_the_file_was_read) {
+    PlayChoices choices;
+    choices.choose_for_game({"home:1", "gbadhoc", "GBAdhoc"});
+    choices.choose_for_game({.game = "home:2"});
+    CHECK(!choices.of_game("home:2") && !choices.to_write());
+    choices.take("play with 1\nhome:1\tcore gpsp\tA\nhome:2\tcore gpsp\tB\nhome:3\tcore gpsp\tC\n");
+    CHECK(choices.of_game("home:1")->id == "gbadhoc" && !choices.of_game("home:2") && choices.of_game("home:3") && choices.games().size() == 2);
+    CHECK(choices.to_write().has_value());
+}
+
+TEST(only_so_many_games) {
+    PlayChoices choices;
+    choices.take("");
+    for (size_t i = 0; i < PlayChoices::mostGames + 2; ++i) choices.choose_for_game({"home:" + std::to_string(i), "gbadhoc", "GBAdhoc"});
+    CHECK(choices.games().size() == PlayChoices::mostGames && !choices.of_game("home:1") && choices.of_game("home:2"));
+    // However long their names are, the file can be read again.
+    MemoryFiles files;
+    PlayChoices large;
+    large.take("");
+    for (int i = 0; i < 400; ++i) large.choose_for_game({"own:" + std::to_string(i) + std::string(400, 'x'), "gbadhoc", "GBAdhoc"});
+    CHECK(large.games().size() < 400 && large.games().size() > 100 && rb::write_play_choices(files, large.to_write().value()));
+    PlayChoices after;
+    after.take(rb::read_play_choices(files).value());
+    CHECK(after.games() == large.games());
+}
+
+TEST(a_game_that_turned_out_to_be_romms) {
+    PlayChoices choices;
+    choices.take("");
+    choices.choose_for_game({"own:a", "gbadhoc", "GBAdhoc"});
+    choices.choose_for_game({"own:b", "gbadhoc", "GBAdhoc"});
+    choices.choose_for_game({"home:2", "core mgba", "RetroArch: mGBA"});
+    choices.join("own:a", "home:1");
+    choices.join("own:b", "home:2");
+    choices.join("own:c", "home:3");
+    CHECK(choices.games().size() == 2 && choices.of_game("home:1")->id == "gbadhoc" && choices.of_game("home:2")->id == "core mgba");
+}
+
 // Nobody knows what the file says, so it isn't written over.
 TEST(settings_that_cannot_be_read) {
     MemoryFiles files;
@@ -80,7 +155,8 @@ TEST(settings_that_cannot_be_read) {
 
 TEST(the_page_before_a_game) {
     std::string used;
-    const auto use = [&](const Program& program, bool always) { used = program.id + (always ? " always" : ""); };
+    using For = rb::PlayWithPage::For;
+    const auto use = [&](const Program& program, For what) { used = program.id + (what == For::Console ? " always" : what == For::Game ? " this game" : ""); };
     rb::PlayWithPage page("Alpha", {.programs = {adhoc, gpsp, mgba}}, "", use);
     CHECK(page.page().title == "Alpha" && page.page().detail == "Play with" && page.page().message.empty() && page.page().cursor == 0);
     CHECK((details(page) == Strings{"GBAdhoc: ", "RetroArch: gpSP: ", "RetroArch: mGBA: Can turn the PSP off"}));
@@ -90,8 +166,10 @@ TEST(the_page_before_a_game) {
     press(page, Key::Select);
     CHECK(used == "core gpsp always");
     used.clear();
-    press(page, Key::Search);
+    press(page, Key::Sort);
     CHECK(used.empty());
+    press(page, Key::Search);
+    CHECK(used == "core gpsp this game" && page.keys().size() == 3 && page.keys().back().second == "Always for this game");
     CHECK(rb::PlayWithPage("Alpha", {.programs = {gpsp}, .gone = "RetroArch: VBA"}, "core vba", use).page().message == "RetroArch: VBA isn't there now.");
     CHECK(rb::PlayWithPage("Alpha", {.programs = {gpsp}, .others = {adhoc}}, "gbadhoc", use).page().message == "GBAdhoc can't open this file.");
 }

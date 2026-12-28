@@ -630,7 +630,7 @@ TEST(every_row_of_a_game_can_be_seen) {
                                             .total = 9 * MB, .origin = ""};
                         rb::Page page{"", "", {}};
                         std::vector<rb::GameRow> kinds;
-                        rb::game_page(game, rb::place(game.rom, {}), state == "queued" ? &item : nullptr, {}, MB, true, has(state, "plays"), false,
+                        rb::game_page(game, rb::place(game.rom, {}), state == "queued" ? &item : nullptr, {}, MB, true, has(state, "plays"), false, "",
                                       page.rows, kinds);
                         rb::Cell cell{};
                         cell.onThisPs3 = game.onThisPs3;
