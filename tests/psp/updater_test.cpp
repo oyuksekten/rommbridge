@@ -315,7 +315,7 @@ TEST(a_program_that_was_cut_off_is_repaired_by_the_older_one) {
     for (const bool ready : {true, false}) {
         Updating one;
         one.put_spare();
-        if (ready) one.disk.put(appProgram + ".new", newProgram);
+        if (ready) one.disk.put(appProgram + ".update-new", newProgram);
         std::filesystem::remove(one.disk.real(appProgram));
         one.restart();
         one.setting.place.fromSpare = true;
@@ -527,7 +527,7 @@ TEST(which_version_the_other_folder_has) {
         Updating one;
         one.put_spare();
         one.disk.put(appProgram, same ? oldProgram : newProgram);
-        if (same) one.disk.put(appProgram + ".new", newProgram);
+        if (same) one.disk.put(appProgram + ".update-new", newProgram);
         one.setting.place.fromSpare = true;
         one.make();
         (void)one.updater->work(*one.real, one.hold, nullptr);

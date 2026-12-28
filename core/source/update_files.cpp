@@ -123,12 +123,12 @@ UpdateFiles::Spare UpdateFiles::spare() {
     uint64_t bytes = 0;
     const FileResult note = files_.size(place_.folder + std::string(noteName), bytes);
     if (found == FileResult::Failed || note == FileResult::Failed) return Spare::Unknown;
-    const bool ours = std::ranges::all_of(names, [](const std::string& name) { return same_text(name, "EBOOT.PBP") || same_text(name, "EBOOT.PBP.part"); });
+    const bool ours = std::ranges::all_of(names, [](const std::string& name) { return same_text(name, "EBOOT.PBP") || same_text(name, half_of("EBOOT.PBP")); });
     return note == FileResult::Ok && ours ? Spare::Ours : Spare::Taken;
 }
 // Only for None and Ours. The note goes last, so whatever is left of the folder is still known.
 bool UpdateFiles::remove_spare() {
-    const std::string program = place_.spare_program(), half = program + ".part";
+    const std::string program = place_.spare_program(), half = half_of(program);
     if (!remove(half)) return false;
     uint64_t bytes = 0;
     const FileResult there = files_.size(program, bytes);
@@ -137,7 +137,7 @@ bool UpdateFiles::remove_spare() {
 }
 
 UpdateEnd UpdateFiles::copy(const std::string& from, const std::string& to, const Go& go, const Progress& progress) {
-    const std::string half = to + ".part";
+    const std::string half = half_of(to);
     const auto stop = [&] {
         remove(half);
         return go() ? UpdateEnd::Drive : UpdateEnd::Stopped;

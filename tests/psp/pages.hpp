@@ -918,7 +918,7 @@ inline std::vector<Shot> all_shots() {
         psp.files.files.erase(ownProgram);
         psp.put(oldFolder + "/EBOOT.PBP", server.before);
         psp.put(oldNote, "made up");
-        psp.put(ownProgram + ".new", server.after);
+        psp.put(ownProgram + ".update-new", server.after);
         psp.start().download();
         psp.to_tab("Settings").go_to("App updates").press({Key::Ok, Key::Back});
         keep(psp, "update-repaired");
@@ -947,7 +947,7 @@ inline std::vector<Shot> all_shots() {
         psp.downloads.onChunk = {};
         server.usb = rb::UsbNow::Off;
         psp.files.before = [&](std::string_view call, const std::string& path) {
-            if (call == "rename" && path == ownProgram + ".new") psp.files.failAt = psp.files.calls + 1;
+            if (call == "rename" && path == ownProgram + ".update-new") psp.files.failAt = psp.files.calls + 1;
         };
         install();
         keep(psp, "update-unfinished");

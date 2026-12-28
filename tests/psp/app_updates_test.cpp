@@ -21,7 +21,7 @@ struct Updating : Psp {
         CHECK(!view().asks);
         return *this;
     }
-    bool untouched() const { return files.files.at(ownProgram).data == server.before && !holds(oldFolder + "/EBOOT.PBP") && !holds(ownProgram + ".new"); }
+    bool untouched() const { return files.files.at(ownProgram).data == server.before && !holds(oldFolder + "/EBOOT.PBP") && !holds(ownProgram + ".update-new"); }
     std::string home_note() {
         while (view().title == "App updates") press(Key::Back);
         to_tab("RomMBridge");
@@ -191,7 +191,7 @@ TEST(not_beside_a_delete_and_a_delete_waits) {
     };
     bool stillThere = false;
     psp.files.before = [&](std::string_view call, const std::string& path) {
-        if (call == "rename" && path == ownProgram + ".new") stillThere = psp.files.files.contains("ms0:/ISO/Alpha.iso");
+        if (call == "rename" && path == ownProgram + ".update-new") stillThere = psp.files.files.contains("ms0:/ISO/Alpha.iso");
     };
     psp.download();
     psp.files.before = {};
@@ -203,7 +203,7 @@ TEST(nothing_else_begins_until_the_last_step_is_done) {
     psp.start();
     psp.open_page().install();
     psp.files.before = [&](std::string_view call, const std::string& path) {
-        if (call == "rename" && path == ownProgram + ".new") psp.files.failAt = psp.files.calls + 1;
+        if (call == "rename" && path == ownProgram + ".update-new") psp.files.failAt = psp.files.calls + 1;
     };
     psp.app->work(Worker::Downloads);
     psp.pass(1);

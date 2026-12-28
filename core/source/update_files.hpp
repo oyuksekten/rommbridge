@@ -1,8 +1,8 @@
-// The files of an update. Only EBOOT.PBP changes, and data/ beside it is never touched:
-//   1. The new program comes to EBOOT.PBP.part. When its signature is right and the stick has kept every byte, it becomes EBOOT.PBP.new.
-//   2. The old program is copied to a folder of its own beside the app's, which the PSP's menu shows too. A note in data/ says before that
-//      that this folder is an update's. Without it the folder is the player's, and nothing here changes it.
-//   3. EBOOT.PBP becomes EBOOT.PBP.before-update, and EBOOT.PBP.new gets its name. A PSP can't do both in one step. Then the first is deleted.
+// The files of an update. Only EBOOT.PBP changes, and nothing in data/ but a note:
+//   1. The new program comes to EBOOT.PBP.update-part. When its signature is right and the stick has kept every byte, it becomes EBOOT.PBP.update-new.
+//   2. The old program is copied to a folder of its own beside the app's, which the PSP's menu shows too. The note says before that
+//      this folder is an update's. Without it the folder is the player's, and nothing here changes it.
+//   3. EBOOT.PBP becomes EBOOT.PBP.before-update, and EBOOT.PBP.update-new gets its name. A PSP can't do both in one step. Then the first is deleted.
 //   4. Once the new program has run for a while, it deletes the copy.
 // No file with a name that the menu starts is ever deleted: it gets another name first. So a delete that is cut off can't leave a program
 // that only looks whole.
@@ -58,10 +58,11 @@ public:
     Found restore(const Go&);
 
 private:
-    std::string part() const { return place_.program() + ".part"; }
-    std::string next() const { return place_.program() + ".new"; }
-    // Not .old: the player may have a file with that name.
+    // Names of our own: the player may have an EBOOT.PBP.old, .new or .part, and those stay.
+    std::string part() const { return half_of(place_.program()); }
+    std::string next() const { return place_.program() + ".update-new"; }
     std::string old() const { return place_.program() + ".before-update"; }
+    static std::string half_of(const std::string& path) { return path + ".update-part"; }
     bool may_write() const { return !mayWrite_ || mayWrite_(); }
     bool remove(const std::string& path) { return may_write() && files_.remove(path); }
     bool rename(const std::string& from, const std::string& to) { return may_write() && files_.rename(from, to); }

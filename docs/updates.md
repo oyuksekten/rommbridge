@@ -71,11 +71,11 @@ another `layout`, and older apps refuse it.
 The files are in `core/source/update_files.hpp`, the order of things in `core/source/updater.hpp`.
 
 1. The feed is asked for again and has to be the one that the player saw.
-2. The file comes to `EBOOT.PBP.part` and is hashed on its way. Its size and signature have to be right, the stick has to give back the same bytes, and it
-   has to be a homebrew program. Then it is called `EBOOT.PBP.new`.
+2. The file comes to `EBOOT.PBP.update-part` and is hashed on its way. Its size and signature have to be right, the stick has to give back the same bytes, and it
+   has to be a homebrew program. Then it is called `EBOOT.PBP.update-new`.
 3. The old program is copied to `PSP/GAME/ROMMBRIDGE-SPARE`, and compared. `data/old-version.txt` is written before, and says that this folder is an update's.
    A folder with that name but without this note is the player's: nothing changes it, and the update asks to rename or move it.
-4. `EBOOT.PBP` becomes `EBOOT.PBP.before-update`, `EBOOT.PBP.new` gets its name, and the old one is deleted. This can't be stopped by the player, the battery check or a sleep that is asked for.
+4. `EBOOT.PBP` becomes `EBOOT.PBP.before-update`, `EBOOT.PBP.update-new` gets its name, and the old one is deleted. This can't be stopped by the player, the battery check or a sleep that is asked for.
 5. The app asks to start again. When the new version has run for 20 seconds, it deletes `ROMMBRIDGE-SPARE` and the note.
 
 A PSP can't replace a file in one step. So when the power goes between the two halves of step 4, the PSP's menu starts the program in `ROMMBRIDGE-SPARE`. That one
