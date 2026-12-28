@@ -150,6 +150,21 @@ TEST(the_same_number_on_another_console) {
     CHECK(all.learn(game_key(home, 7), another, true) && all.rom(home, 7)->platformSlug == "snes");
 }
 
+// The mark of an older game with that number is no reason to lose this one, and stays itself until the server has said that it is gone.
+TEST(an_own_one_whose_number_is_marked_for_another_console) {
+    Favourites all = empty();
+    const std::string own = own_key("ms0:/ROMs/gba/Mine.gba");
+    all.add(own, {});
+    all.add(game_key(home, 7), a_rom(7, "Alpha"));
+    Rom mine = a_rom(7, "Mine");
+    mine.platformSlug = "gba";
+    all.join(own, game_key(home, 7), mine);
+    CHECK(all.has(own) && all.is(game_key(home, 7), "snes"));
+    CHECK(all.learn(game_key(home, 7), mine, true) && !all.has(game_key(home, 7)));
+    all.join(own, game_key(home, 7), mine);
+    CHECK(!all.has(own) && all.is(game_key(home, 7), "gba"));
+}
+
 // They are favourites already, so it isn't a new one that needs room.
 TEST(an_own_one_that_is_romms_when_there_is_no_room) {
     MemoryFiles files;

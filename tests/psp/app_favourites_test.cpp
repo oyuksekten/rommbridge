@@ -247,6 +247,20 @@ TEST(another_game_with_the_same_number) {
     CHECK(psp.again().open().names() == Strings({"Alpha", "Newcomer"}));
 }
 
+// The same, and that game is on the stick and found by a search through all consoles, which loads its list page by page.
+TEST(another_game_with_the_same_number_in_a_search) {
+    Fav psp;
+    psp.begin();
+    psp.mark("PSP", "Beta").mark("PSP", "Alpha").home();
+    for (Game& game : psp.site.games)
+        if (game.name == "Beta") game = {game.id, "Newcomer", "snes", {{game.id * 10, "Newcomer.sfc", 1000}}, true, "Newcomer.sfc"};
+    psp.put("ms0:/ROMs/snes/Newcomer.sfc", std::string(1000, 'x'));
+    psp.again();
+    psp.press(Key::Search).type("Newc");
+    CHECK(psp.names() == Strings({"Newcomer"}) && !psp.cell_of("Newcomer").favourite);
+    CHECK(psp.open().names() == Strings({"Alpha"}) && psp.tile() == "1 game");
+}
+
 // Its page is opened from Downloads, and the server that is paired now has another game with that number.
 TEST(a_download_of_the_server_before) {
     Fav psp;
@@ -496,6 +510,80 @@ TEST(own_games_can_be_favourites) {
     CHECK(kept.own().empty() && kept.ids(rb::server_mark(origin)).size() == 1);
 }
 
+// Two at once, and the memory runs out somewhere in it.
+TEST(short_memory_when_own_games_turn_out_to_be_romms) {
+    int good = 0;
+    for (bool failed = true; failed; good += 1 + good / 20) {
+        CHECK(good < 100'000);
+        Fav psp;
+        psp.put("ms0:/ISO/Mine.iso", a_named_disc("My disc"));
+        psp.put("ms0:/ISO/Second.iso", a_named_disc("My second"));
+        psp.begin();
+        psp.mark("My games", "My disc").mark("My games", "My second");
+        psp.add("Mine", 1000);
+        psp.add("Second", 1000);
+        psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":11},{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":2}])";
+        psp.again().home().go_to_tile("PSP");
+        psp.app->key(Key::Ok);
+        failed = false;
+        for (bool more = true; more;) {
+            {
+                const ShortMemory memory(good);
+                try {
+                    more = psp.app->work(Worker::Jobs);
+                } catch (const std::bad_alloc&) {
+                    more = false;
+                }
+            }
+            failed = failed || ShortMemory::failed();
+        }
+        psp.pass(25);
+        CHECK(psp.open().names() == Strings({"Mine", "Second"}));
+        rb::Favourites kept;
+        psp.end();
+        kept.take(*rb::read_favourites(psp.files));
+        CHECK(kept.own().empty() && kept.ids(rb::server_mark(origin)).size() == 2);
+    }
+    CHECK(good > 5);
+}
+
+// The list of the favourites can't be made again. What else there is to do goes on.
+TEST(short_memory_for_a_long_time) {
+    const std::string played = data + "/played.dat";
+    Fav psp;
+    psp.put_game("Alpha");
+    rb::Favourites many;
+    many.take("");
+    for (int i = 0; i < 400; ++i)
+        many.add(rb::game_key(rb::server_mark(origin), 5000 + i), {.id = 5000 + i, .name = "Game " + std::to_string(100 + i), .platformSlug = "psp", .cover = "", .files = {}});
+    CHECK(rb::write_favourites(psp.files, *many.to_write()));
+    psp.begin();
+    psp.pass(25);
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "write_atomic" && path == played) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.open("My games").to_page("Alpha").go_to("Play").press(Key::Ok);
+    CHECK(psp.app->take_start() && !psp.holds(played));
+    psp.open().press(Key::Ok);
+    psp.app->key(Key::Select);
+    {
+        const ShortMemory memory(0, 1500);
+        psp.app->work(Worker::Jobs);  // the save right after the change
+        psp.files.before = nullptr;
+        psp.files.failAt = 0;
+        CHECK(!psp.holds(played));
+        for (int i = 0; i < 25; ++i) {
+            ++psp.clock;
+            psp.app->tick();
+            for (int j = 0; j < 50 && psp.app->work(Worker::Jobs); ++j) {}
+        }
+    }
+    CHECK(ShortMemory::failed() && psp.holds(played));
+    psp.pass(12);
+    psp.press(Key::Back);
+    CHECK(psp.view().total == 399);
+}
+
 TEST(a_damaged_file_breaks_nothing) {
     Fav psp;
     psp.begin();
@@ -714,6 +802,24 @@ TEST(the_filter_of_a_library) {
     psp.press(Key::Back).press(Key::Sort).go_to("Favourites").press(Key::Ok).go_to("On this PSP").press({Key::Ok, Key::Ok, Key::Back});
     psp.settle();
     CHECK(psp.names() == Strings({"Beta"}) && psp.view().detail == "Not on this PSP, Favourites: 1 game");
+}
+
+// The last one leaves the list between what the player saw and their press, which was meant for that game.
+TEST(a_press_when_the_last_one_has_just_left) {
+    Fav psp;
+    psp.begin();
+    psp.mark("PSP", "Alpha").home();
+    psp.open_platform("PSP");
+    psp.press(Key::Sort).go_to("Favourites").press({Key::Ok, Key::Back});
+    psp.to_page("Alpha");
+    psp.app->key(Key::Select);
+    psp.app->key(Key::Back);
+    CHECK(psp.names() == Strings({"Alpha"}));
+    while (psp.app->work(Worker::Jobs)) {}
+    psp.app->key(Key::Ok);
+    CHECK(psp.names().empty() && has(psp.view().message, "No game matches the filters"));
+    psp.press(Key::Ok);
+    CHECK(psp.names().size() == 3);
 }
 
 TEST_MAIN

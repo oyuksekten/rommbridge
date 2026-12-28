@@ -119,7 +119,8 @@ bool Favourites::learn(const std::string& key, const Rom& now, bool newest) {
 }
 void Favourites::join(std::string_view from, const std::string& to, const Rom& rom) {
     if (!has(from) || from == to) return;
-    if (has(to)) return remove(from);
+    if (is(to, rom.platformSlug)) return remove(from);
+    if (has(to)) return;  // of another game: `from` stays until the server has said that this one is gone
     One one{to, pack(rom)};
     const auto fits = [&] { return one.data.size() <= longest && bytes_ + bytes_of(one) <= mostBytes; };
     if (!fits()) {

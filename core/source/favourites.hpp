@@ -48,6 +48,7 @@ public:
     // Then the favourite goes when its number is that of a game of another console.
     bool learn(const std::string& key, const Rom& rom, bool newest = false);
     // The own game `from` turned out to be this one of the server. It stays a favourite, also without room for one more.
+    // Nothing changes while that number is marked for a game of another console.
     void join(std::string_view from, const std::string& to, const Rom& rom);
 
     std::vector<int> ids(const std::string& server) const;  // sorted
