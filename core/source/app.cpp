@@ -7415,7 +7415,7 @@ private:
             ownWhole_ = true;
             if (!stickTried_) scan_stick(false);
             ownWhole_ = stickScanned_;
-            finder_.begin(stick_, stickScanned_, consoles_to_seek(), updater_.place());
+            finder_.begin(stick_, stickScanned_, consoles_to_seek());
         }
         const OwnFinder::Change change = finder_.step(ownGames_, myGames_, folders_);
         const bool there = drive_is_there(), differs = !change.gone.empty() || !change.fresh.empty();
@@ -7512,7 +7512,8 @@ private:
             const std::vector<Rom> one = {{.id = 0, .name = "", .platformSlug = console.slug, .cover = "", .files = {}}};
             if (const Stick* stick = stickTried_ ? stick_for_psp(one) : stick_for(one, false)) {
                 for (const Installed& game : stick->games()) here.push_back(game.path + " " + std::to_string(game.bytes));
-                for (const Stick::Other& other : stick->others()) here.push_back(other.path);
+                for (const Stick::Other& other : stick->others())
+                    if (!is_this_app(files_, other.path).value_or(true)) here.push_back(other.path);  // an update changes those
             }
         } else {
             files_.list(folder, here);

@@ -130,7 +130,7 @@ TEST(all_kinds_with_their_names) {
 
 TEST(what_is_left_out) {
     Card card;
-    card.put("PSP/GAME/ROMMBRIDGE/EBOOT.PBP", an_eboot("MG")).put("PSP/GAME/ROMMBRIDGE-SPARE/EBOOT.PBP", an_eboot("MG"));
+    card.put("PSP/GAME/ROMMBRIDGE/EBOOT.PBP", an_eboot("MG")).put("PSP/GAME/ROMMBRIDGE-SPARE/EBOOT.PBP", an_eboot("MG")).put("PSP/GAME/ROMMBRIDGE/data/old-version.txt");
     card.put("PSP/GAME/CAT_APPS/RomMBridge 2/EBOOT.PBP", an_eboot("MG")).put("PSP/GAME/UPDATE/EBOOT.PBP", an_eboot("MG"));
     card.put("PSP/GAME/ULES00001/PBOOT.PBP", an_eboot("EG")).put("PSP/GAME/ULES00002/PARAM.PBP").put("PSP/GAME/ULES00003/EBOOT.PBP", an_eboot("PG"));
     card.put("PSP/GAME/__SCE__five/EBOOT.PBP", an_eboot("MG")).put("PSP/GAME/%__SCE__five/EBOOT.PBP", an_eboot("MG")).put("PSP/GAME/.six/EBOOT.PBP", an_eboot("ME"));

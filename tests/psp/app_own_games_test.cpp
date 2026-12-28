@@ -161,6 +161,7 @@ TEST(savebridge_can_be_started_and_this_app_is_not_there) {
     psp.put("ms0:/PSP/GAME/SaveBridge/EBOOT.PBP", an_eboot("MG", "", "SaveBridge"));
     psp.put("ms0:/PSP/GAME/ROMMBRIDGE/EBOOT.PBP", an_eboot("MG", "", "RomMBridge"));
     psp.put("ms0:/PSP/GAME/ROMMBRIDGE-SPARE/EBOOT.PBP", an_eboot("MG", "", "RomMBridge"));
+    psp.put(data + "/old-version.txt", "made up");
     psp.begin();
     CHECK(psp.open().names() == Strings({"SaveBridge"}));
     psp.to_page("SaveBridge").only_play();

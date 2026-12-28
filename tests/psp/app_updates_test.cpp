@@ -453,16 +453,37 @@ TEST(the_search_for_own_games_waits_for_an_update) {
     CHECK(psp.view().tiles.at(0).name == "My games" && psp.view().tiles.at(0).detail == "1 game");
 }
 
-// The app can have been copied to a folder with another name, and then an update's folder has that name too.
+// The app can have been copied to a folder with another name, and then an update's folder has that name too. Also without updates.
 TEST(the_apps_own_folders_are_no_games) {
-    const std::string other = "ms0:/PSP/GAME/Bridge";
-    Updating psp;
-    psp.updates.place = {other, other + "-SPARE", false};
-    for (const char* folder : {"", "-SPARE"}) psp.put(other + folder + "/EBOOT.PBP", an_eboot("MG", "", "RomMBridge"));
-    psp.put(other + "s/EBOOT.PBP", an_eboot("MG", "", "Another one"));
-    psp.start();
-    psp.open_platform("My games");
-    CHECK(psp.view().cells.size() == 1 && psp.view().cells.at(0).name == "Another one");
+    struct Elsewhere {
+        const std::string before = rb::data_folder();
+        explicit Elsewhere(const std::string& folder) { rb::set_data_folder(folder + "/data"); }
+        ~Elsewhere() { rb::set_data_folder(before); }
+    };
+    for (const std::string own : {"ms0:/PSP/GAME/Bridge", "ms0:/PSP/GAME/ROMMBRIDGE", "ms0:/PSP/GAME/CAT_X/bridge"})
+        for (const bool updates : {true, false})
+            for (const bool ours : {true, false}) {
+                const Elsewhere elsewhere(own);
+                Updating psp;
+                psp.files.files.erase(ownProgram);
+                if (own != ownFolder) {
+                    const auto kept = psp.files.files;
+                    for (const auto& [path, file] : kept)
+                        if (path.starts_with(data + "/")) psp.files.files[own + path.substr(ownFolder.size())] = file;
+                }
+                psp.updates.place = {own, own + "-SPARE", false};
+                if (!updates) psp.updates = {};
+                psp.put(own + "/EBOOT.PBP", an_eboot("MG", "", "RomMBridge"));
+                psp.put(own + "-SPARE/EBOOT.PBP", an_eboot("MG", "", "The other"));
+                if (ours) psp.put(own + "/data/old-version.txt", "made up");
+                psp.put("ms0:/PSP/GAME/Bridges/EBOOT.PBP", an_eboot("MG", "", "Another one"));
+                psp.start();
+                psp.open_platform("My games");
+                Strings names;
+                for (const Cell& cell : psp.view().cells) names.push_back(cell.name);
+                std::erase(names, "Surprise me");
+                CHECK(names == (ours ? Strings{"Another one"} : Strings{"Another one", "The other"}));
+            }
 }
 
 TEST(short_memory_only_loses_the_try) {

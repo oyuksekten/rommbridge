@@ -32,8 +32,8 @@ bool can_be_disc(std::string_view name) {
 }
 bool can_hold_discs(std::string_view name) { return !no_name(name) && !same_name(name, "VIDEO") && !of_a_program(name, true); }
 bool can_hold_eboots(std::string_view name) { return !no_name(name) && !of_a_program(name, true); }
-// What isn't even told to be there: this app, and the videos.
-bool is_left_out(std::string_view name) { return no_name(name) || lower(name).contains("rommbridge") || same_name(name, "VIDEO"); }
+// What isn't even told to be there: the videos.
+bool is_left_out(std::string_view name) { return no_name(name) || same_name(name, "VIDEO"); }
 
 struct Found {
     OnStick kind;

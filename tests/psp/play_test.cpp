@@ -147,7 +147,8 @@ TEST(a_program_that_is_not_romms) {
     Psp psp;
     rb::Rom own = psp.rom("psp", {});
     own.id = -2;
-    for (const std::string folder : {"Tool", "SAVEBRIDGE", "CAT_APPS/Tool", "ARK_01234", "ROMMBRIDGE", "RomMBridge-Spare", "UPDATE", "100%"}) {
+    for (const std::string folder : {"Tool", "SAVEBRIDGE", "CAT_APPS/Tool", "ARK_01234", "ROMMBRIDGE", "RomMBridge-Spare", "RomMBridge 2", "UPDATE", "100%"}) {
+        if (folder == "RomMBridge-Spare") psp.put("ms0:/PSP/GAME/ROMMBRIDGE/data/old-version.txt", "made up");
         const std::string path = "ms0:/PSP/GAME/" + folder + "/EBOOT.PBP";
         psp.put(path, an_eboot("MG"));
         const rb::GameFiles files = rb::find_own_file(psp.files, path);
@@ -156,6 +157,9 @@ TEST(a_program_that_is_not_romms) {
         const bool refused = folder == "UPDATE" || folder == "100%" || folder.starts_with("R");
         CHECK(refused ? !start && start.error().ends_with(fromMenu) : is(start, StartKind::Homebrew, 0x141, path, "game", path, 0, "", 0));
     }
+    // Without the note that folder is the player's.
+    psp.files.files.erase("ms0:/PSP/GAME/ROMMBRIDGE/data/old-version.txt");
+    CHECK(rb::how_to_start(psp.files, own, {"ms0:/PSP/GAME/RomMBridge-Spare/EBOOT.PBP", 1}, nullptr).has_value());
     const rb::GameFiles gone = rb::find_own_file(psp.files, "ms0:/ISO/x.iso");
     CHECK(gone.files.empty() && gone.problem == "This game isn't on the memory stick any more.");
 }

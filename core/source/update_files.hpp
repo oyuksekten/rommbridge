@@ -17,6 +17,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace rb {
 
@@ -32,6 +33,14 @@ enum class UpdateEnd {
     Drive,           // the stick couldn't be read or written. The old program is still there
     Unfinished,      // the old program is gone, or that isn't known. finish goes on
 };
+
+// The folder for the old version. Taken: without the update's note, or with other files in it, it is the player's. Unknown: it can't be read
+// now, or a PC may have the stick.
+enum class Spare { None, Ours, Taken, Unknown };
+Spare spare_at(Files&, const UpdatePlace&);
+// Whether a folder of the PSP's menu is this app's: the one that it runs from, an update's copy of that, or by its name another copy.
+// Nothing when that can't be read now.
+std::optional<bool> is_this_app(Files&, std::string_view folder);
 
 class UpdateFiles {
 public:
@@ -55,7 +64,8 @@ public:
     // After the start of the older version. Program: a newer one is in the app's folder. Same: the update was cut off before the two
     // changed places. Restored: the app's folder had no program that starts, and has one again. Unknown: also when go ended it.
     enum class Found { Program, Same, Restored, Unknown };
-    Found restore(const Go&);
+    // begins: asked before the first change. After a no it is Unknown.
+    Found restore(const Go&, const Go& begins = {});
 
 private:
     // Names of our own: the player may have an EBOOT.PBP.old, .new or .part, and those stay.
@@ -67,8 +77,6 @@ private:
     bool remove(const std::string& path) { return may_write() && files_.remove(path); }
     bool rename(const std::string& from, const std::string& to) { return may_write() && files_.rename(from, to); }
     bool is_there(const std::string& path);
-    // The folder for the old version. Unknown: the stick can't be read, or a PC may have it.
-    enum class Spare { None, Ours, Taken, Unknown };
     Spare spare();
     bool remove_spare();
     FileResult hash(const std::string& path, updates::Package&, const Go&, const Progress& = {}, const std::string& copy = {});

@@ -3,6 +3,7 @@
 #ifdef RB_PSP
 #include "place_names.hpp"
 #include "sfo.hpp"
+#include "update_files.hpp"
 
 #include <algorithm>
 #include <functional>
@@ -277,7 +278,7 @@ GameStart start_disc(Files& files, const std::string& path) {
 std::expected<GameStart, std::string> start_eboot(Files& files, const std::string& path, bool own) {
     const std::unexpected<std::string> refused(std::string("This file can't be started from here. ") + fromMenu);
     const std::string folder = folder_of(path);
-    if (const std::string name = name_of(folder); same_text(name, "UPDATE") || (own ? lower(name).contains("rommbridge") : program_in(name, true) != name.npos)) return refused;
+    if (const std::string name = name_of(folder); same_text(name, "UPDATE") || (own ? is_this_app(files, folder).value_or(true) : program_in(name, true) != name.npos)) return refused;
     const std::optional<Sfo> sfo = read_sfo(read_start(files, path, 0, pbpStartBytes));
     const std::string category = sfo ? sfo->category : "";
     const bool go = on_go(path);

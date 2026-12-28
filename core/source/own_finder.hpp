@@ -4,7 +4,6 @@
 #pragma once
 #ifdef RB_PSP
 #include "own_games.hpp"
-#include "rb/updates.hpp"
 
 #include <map>
 #include <string>
@@ -19,8 +18,7 @@ public:
 
     bool running() const { return stage_ != Stage::None; }
     // stick: after a scan. whole: that saw all. consoles: each one that needs an emulator, with its folder on the stick.
-    // app: the app's own folder and the one of its older version, which can have any name. Empty when they aren't known.
-    void begin(const Stick&, bool whole, std::vector<OwnGames::Console> consoles, const UpdatePlace& app = {});
+    void begin(const Stick&, bool whole, std::vector<OwnGames::Console> consoles);
     void stop() { *this = OwnFinder(*files_); }
 
     // What a step has found out, for OwnGames.
