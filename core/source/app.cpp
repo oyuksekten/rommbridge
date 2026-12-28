@@ -6106,7 +6106,7 @@ private:
         if (!on_own_drive()) return;
         const std::optional<std::string> file = read_play_choices(files_);
         const std::lock_guard<Lock> guard(lock_);
-        if (file) playChoices_.take(*file);
+        if (file) choiceLeftOut_ = !playChoices_.take(*file);
     }
     void set_program(const std::string& slug, const std::string& id) {
         later([this] { save_my_games(true); });  // does nothing when the next line throws
@@ -6116,6 +6116,7 @@ private:
     std::string set_program_of_game(PlayChoices::OfGame one) {
         later([this] { save_my_games(true); });
         std::string why = playChoices_.choose_for_game(std::move(one));
+        choiceLeftOut_ = false;
         list_open_games();
         return why;
     }
@@ -7069,7 +7070,7 @@ private:
         for (const auto& [game, rom] : joined) {
             const std::string key = game_key(myGames_.server(), rom);
             played_.join(game, key);
-            playChoices_.join(game, key);
+            playChoices_.join(game, key, std::string(myGames_.slug_of(rom)));
             if (favourites_.has(game))
                 if (std::optional<Game> now = myGames_.game(rom)) {
                     now->rom.cover = cover_without_server(my_.origin, now->rom.cover);
@@ -7490,7 +7491,8 @@ private:
     // Needs lock_ held.
     std::string unsaved_text() const {
         if (favouritesUnsaved_ && choicesUnsaved_) return "Favourites and the choice of emulator aren't saved yet.";
-        return favouritesUnsaved_ ? "Favourites aren't saved yet." : choicesUnsaved_ ? "The choice of emulator isn't saved yet." : "";
+        return favouritesUnsaved_ ? "Favourites aren't saved yet." : choicesUnsaved_ ? "The choice of emulator isn't saved yet."
+                                     : choiceLeftOut_ ? "There was no room for the last choice of emulator." : "";
     }
     // What was played, the favourites, and which games are here. False when something couldn't be written, so that it is tried again. Writes nothing
     // while the PSP is about to sleep.
@@ -8401,6 +8403,7 @@ private:
     int tidies_ = 5;               // how many more
     PlayChoices playChoices_;    // which program starts the games of a console
     bool favouritesUnsaved_ = false, choicesUnsaved_ = false;  // the last try failed: see unsaved_text
+    bool choiceLeftOut_ = false;  // one that was made before the file could be read, and there it had no room
     CoreInfos coreInfos_;        // only for the Jobs thread
     Folders chosenFolders_;      // what folders_ is or will be
     bool foldersKnown_ = false;  // the player has seen the page about them, or can have

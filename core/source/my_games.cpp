@@ -118,6 +118,10 @@ const MyGames::One* MyGames::find(int id) const {
     const auto found = std::ranges::lower_bound(games_, id, {}, &One::id);
     return found == games_.end() || found->id != id ? nullptr : &*found;
 }
+std::string_view MyGames::slug_of(int id) const {
+    const One* const found = find(id);
+    return found ? std::string_view(consoles_[found->console].slug) : std::string_view();
+}
 std::optional<Game> MyGames::game(int id) const {
     const One* const found = find(id);
     return found ? unpack(*found) : std::nullopt;

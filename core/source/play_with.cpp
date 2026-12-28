@@ -11,7 +11,7 @@
 namespace rb {
 namespace {
 
-// The file can be longer than all that may be chosen: what was chosen before it could be read isn't refused.
+// The file can be longer than all that may be chosen: the keys of games change, and it has the consoles too.
 constexpr size_t largestFileOfChoices = 512 << 10, mostBytesOfGames = 100 << 10;
 constexpr std::string_view withoutSum = "play with 1", firstLine = "play with 2", sumStart = "sum\t";
 constexpr char askEachTime[] = "Ask each time", canTurnOff[] = "Can turn the PSP off";
@@ -26,7 +26,7 @@ size_t bytes_of(const PlayChoices::OfGame& one) { return one.game.size() + one.i
 std::string_view settings_in(std::string_view file, bool& hasSum) {
     const auto [first, lines] = split(file, '\n');
     hasSum = first == firstLine;
-    if (first == withoutSum) return lines.value_or("");
+    if (first == withoutSum && !file.contains("\nsum\t")) return lines.value_or("");  // with a sum it is a damaged newer one
     const size_t last = file.size() < 2 ? file.npos : file.rfind('\n', file.size() - 2);
     if (!hasSum || last == file.npos) return {};
     const std::string_view before = file.substr(0, last + 1);
@@ -34,6 +34,17 @@ std::string_view settings_in(std::string_view file, bool& hasSum) {
     if (!sum.starts_with(sumStart) || !sum.ends_with('\n')) return {};
     sum = sum.substr(sumStart.size(), sum.size() - sumStart.size() - 1);
     return sum == std::to_string(sum_of(before)) ? before.substr(first.size() + 1) : std::string_view();
+}
+
+// Whether there is room for this one, in place of the one that its game has.
+bool fits(const std::vector<PlayChoices::OfGame>& games, const PlayChoices::OfGame& one) {
+    size_t count = 1, bytes = bytes_of(one);
+    for (const PlayChoices::OfGame& other : games) {
+        if (other.game == one.game || other.id.empty()) continue;
+        ++count;
+        bytes += bytes_of(other);
+    }
+    return count <= PlayChoices::mostGames && bytes <= mostBytesOfGames;
 }
 
 const Program* find(const std::vector<Program>& programs, const std::string& id) {
@@ -68,32 +79,27 @@ const PlayChoices::OfGame* PlayChoices::of_game(std::string_view game, std::stri
 std::string PlayChoices::choose_for_game(OfGame one) {
     const bool leaves = one.id.empty();
     if (leaves && known_ && !of_game(one.game)) return {};
-    if (!leaves) {
-        size_t count = 1, bytes = bytes_of(one);
-        for (const OfGame& other : games_) {
-            if (other.game == one.game || other.id.empty()) continue;
-            ++count;
-            bytes += bytes_of(other);
-        }
-        if (count > mostGames || bytes > mostBytesOfGames) return noRoomForChoices;
-    }
+    if (!leaves && !fits(games_, one)) return noRoomForChoices;
     games_.reserve(games_.size() + 1);  // nothing throws after the old one is gone
     std::erase_if(games_, [&](const OfGame& other) { return other.game == one.game; });
     if (!leaves || !known_) games_.push_back(std::move(one));
     unsaved_.change();
     return {};
 }
-void PlayChoices::join(std::string_view from, const std::string& to) {
-    if (!of_game(from) || from == to) return;
-    std::string now = to;  // nothing throws after this
-    const std::string_view slug = of_game(from)->slug;
-    const bool stays = !of_game(to, slug);
-    std::erase_if(games_, [&](const OfGame& one) { return one.game == (stays ? std::string_view(to) : from); });
-    if (stays) std::ranges::find(games_, from, &OfGame::game)->game = std::move(now);
+void PlayChoices::join(std::string_view from, const std::string& to, const std::string& slug) {
+    if (!of_game(from, slug) || from == to) return;
+    std::string game = to, console = slug;  // nothing throws after this
+    const bool stays = of_game(to, slug);
+    std::erase_if(games_, [&](const OfGame& one) { return one.game == (stays ? from : std::string_view(to)); });
+    if (!stays) {
+        OfGame& one = *std::ranges::find(games_, from, &OfGame::game);
+        one.game = std::move(game);
+        one.slug = std::move(console);
+    }
     unsaved_.change();
 }
 
-void PlayChoices::take(std::string_view file) {
+bool PlayChoices::take(std::string_view file) {
     std::vector<OfGame> games;
     std::map<std::string, std::string> all;
     bool hasSum = false;
@@ -113,12 +119,20 @@ void PlayChoices::take(std::string_view file) {
         rest = others;
     }
     for (const auto& [slug, id] : chosen_) all[slug] = id;
-    std::erase_if(games, [&](const OfGame& one) { return std::ranges::contains(games_, one.game, &OfGame::game); });
-    for (const OfGame& one : games_)
-        if (!one.id.empty()) games.push_back(one);
+    bool whole = true;
+    for (const OfGame& one : games_) {
+        const bool leaves = one.id.empty();
+        if (!leaves && !fits(games, one)) {
+            whole = false;
+            continue;
+        }
+        std::erase_if(games, [&](const OfGame& other) { return other.game == one.game; });
+        if (!leaves) games.push_back(one);
+    }
     chosen_ = std::move(all);
     games_ = std::move(games);
     known_ = true;
+    return whole;
 }
 
 // ---- The file: a line for each setting, and the sum of them all.
@@ -131,6 +145,7 @@ std::optional<std::string> PlayChoices::to_write() const {
     for (const OfGame& one : games_) text += one.game + '\t' + one.id + '\t' + one.name + '\t' + one.slug + '\n';
     const uint32_t sum = sum_of(text);
     text += std::string(sumStart) + std::to_string(sum) + '\n';
+    if (text.size() > largestFileOfChoices) return {};  // it couldn't be read again
     return text;
 }
 

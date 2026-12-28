@@ -33,14 +33,15 @@ public:
     // An empty id: as its console says. Why it can't be kept, for the player. Empty when it is.
     std::string choose_for_game(OfGame);
     const std::vector<OfGame>& games() const { return games_; }  // the oldest first
-    // The own game `from` turned out to be `to` of the server. One that this has already stays.
-    void join(std::string_view from, const std::string& to);
+    // The own game `from` turned out to be `to` of the server, on this console. What was chosen for that already stays, and what was chosen for
+    // `from` stays there when that was for another console.
+    void join(std::string_view from, const std::string& to, const std::string& slug);
 
     // Whether it is known what the file says. Until then nothing is written, so that nothing in it gets lost.
     bool known() const { return known_; }
     // What the player has chosen since stays. A damaged file counts as none. The first version of it has no sum: there each line that isn't a
-    // setting counts as none.
-    void take(std::string_view file);
+    // setting counts as none. False when one that was chosen since has no room besides those in the file: then it isn't kept.
+    bool take(std::string_view file);
     // As in PlayedGames.
     bool changed() const { return unsaved_.any(); }
     std::optional<std::string> to_write() const;

@@ -126,7 +126,7 @@ TEST(only_so_many_games) {
     // One that turns out to be RomM's takes no more room.
     choices.choose_for_game({.game = "home:5"});
     choices.choose_for_game({"own:a", "gbadhoc", "GBAdhoc"});
-    choices.join("own:a", "home:5");
+    choices.join("own:a", "home:5", "gba");
     CHECK(choices.of_game("home:5") && !choices.of_game("own:a") && choices.games().size() == PlayChoices::mostGames);
     // However long their names are, the file can be read again.
     MemoryFiles files;
@@ -145,10 +145,44 @@ TEST(a_game_that_turned_out_to_be_romms) {
     choices.choose_for_game({"own:a", "gbadhoc", "GBAdhoc"});
     choices.choose_for_game({"own:b", "gbadhoc", "GBAdhoc"});
     choices.choose_for_game({"home:2", "core mgba", "RetroArch: mGBA"});
-    choices.join("own:a", "home:1");
-    choices.join("own:b", "home:2");
-    choices.join("own:c", "home:3");
+    choices.join("own:a", "home:1", "");
+    choices.join("own:b", "home:2", "");
+    choices.join("own:c", "home:3", "");
     CHECK(choices.games().size() == 2 && choices.of_game("home:1")->id == "gbadhoc" && choices.of_game("home:2")->id == "core mgba");
+}
+
+// A folder can hold the games of two consoles, and the file said another one than RomM does.
+TEST(a_game_that_is_of_another_console_in_romm) {
+    PlayChoices choices;
+    choices.take("");
+    choices.choose_for_game({"own:a", "core mgba", "RetroArch: mGBA", "gb"});
+    choices.choose_for_game({"home:5", "core gambatte", "RetroArch: Gambatte", "gbc"});
+    choices.join("own:a", "home:5", "gbc");
+    CHECK(choices.of_game("home:5", "gbc") && choices.of_game("home:5", "gbc")->id == "core gambatte" && choices.of_game("own:a", "gb"));
+    // What stands there for a game that is gone makes room.
+    choices.choose_for_game({"home:6", "core gpsp", "RetroArch: gpSP", "gba"});
+    choices.join("own:a", "home:6", "gb");
+    CHECK(choices.of_game("home:6", "gb") && choices.of_game("home:6", "gb")->id == "core mgba" && !choices.of_game("own:a"));
+}
+
+// Chosen in several runs of the app before the file could be read: together they are never more than what can be read again.
+TEST(what_was_chosen_before_the_file_was_read_has_its_limits_too) {
+    MemoryFiles files;
+    for (int run = 0; run < 12; ++run) {
+        PlayChoices choices;
+        const std::string game = "home:" + std::to_string(run);
+        CHECK(choices.choose_for_game({game, "core long", std::string(60 << 10, 'x'), "gba"}).empty());
+        if (run == 0) choices.choose("gba", "gbadhoc");
+        choices.take(rb::read_play_choices(files).value());
+        CHECK(choices.of("gba") == "gbadhoc" && choices.of_game("home:0") && choices.games().size() == 1);
+        if (const std::optional<std::string> text = choices.to_write()) CHECK(rb::write_play_choices(files, *text));
+    }
+    PlayChoices many;
+    for (size_t i = 0; i < 20; ++i) many.choose_for_game({"home:" + std::to_string(900 + i), "gbadhoc", "GBAdhoc"});
+    std::string full = "play with 1\n";
+    for (size_t i = 0; i < PlayChoices::mostGames - 5; ++i) full += "home:" + std::to_string(i) + "\tgbadhoc\tGBAdhoc\n";
+    many.take(full);
+    CHECK(many.games().size() == PlayChoices::mostGames && many.of_game("home:0") && many.of_game("home:904") && !many.of_game("home:905"));
 }
 
 // The number of a game that the server doesn't have any more, given to one of another console.
@@ -162,7 +196,7 @@ TEST(the_same_number_on_another_console) {
     PlayChoices after;
     after.take(rb::read_play_choices(files).value());
     CHECK(after.games() == choices.games() && after.of_game("home:7", "gba") && after.of_game("home:7") && !after.of_game("home:7", "snes"));
-    after.join("own:a", "home:7");
+    after.join("own:a", "home:7", "gba");
     CHECK(after.games().size() == 1 && after.of_game("home:7", "gba")->id == "core gpsp");
     after.choose_for_game({"home:7", "core snes9x", "RetroArch: Snes9x", "snes"});
     CHECK(after.games().size() == 1 && after.of_game("home:7", "snes") && !after.of_game("home:7", "gba"));
@@ -190,6 +224,9 @@ TEST(a_damaged_file_counts_as_none) {
         none(good.substr(0, at));
     }
     none(good + "gb\tgbadhoc\n");
+    std::string older = good;  // the version of the one without a sum
+    older[older.find('2')] = '1';
+    none(older);
     // Only a part of it could be read: nobody knows the rest, so it isn't written over.
     files.files[file] = {good, good.size(), true};
     files.shortReads = 20;

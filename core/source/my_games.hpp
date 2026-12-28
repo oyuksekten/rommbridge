@@ -65,6 +65,7 @@ public:
 
     size_t size() const { return games_.size(); }
     bool has(int id) const { return find(id) != nullptr; }
+    std::string_view slug_of(int id) const;  // its console's; empty when it isn't here
     std::optional<Game> game(int id) const;  // without what comes from the folders of downloads, see measure
     int id_after(int id) const;  // the next larger one, 0 without one
     // The names of those that have a game, in their order.

@@ -338,6 +338,28 @@ TEST(no_room_for_the_id_of_the_app) {
     CHECK(psp.holds("ms0:/ISO/Alpha.iso") && psp.files.files.at(id).data == made);
 }
 
+TEST(no_room_for_a_choice_from_before_the_file_was_read) {
+    Player psp;
+    rb::PlayChoices full;
+    full.take("");
+    for (size_t i = 0; i < rb::PlayChoices::mostGames; ++i) full.choose_for_game({"home:" + std::to_string(i), "gbadhoc", "GBAdhoc", "gba"});
+    const std::string before = *full.to_write();
+    psp.put(playFile, before);
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (call == "size" && path == playFile) psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.open_pocket().press(Key::Ok).go_to("RetroArch: gpSP").press(Key::Search);
+    CHECK(psp.wanted());
+    psp.files.before = nullptr;
+    psp.files.failAt = 0;
+    psp.pass(25);
+    psp.home();
+    CHECK(psp.view().bar == "There was no room for the last choice of emulator.");
+    rb::PlayChoices after;
+    after.take(psp.setting());
+    CHECK(after.games() == full.games());
+}
+
 // What the app on the player's PSP has written has no sum.
 TEST(settings_of_the_version_before) {
     Player psp;
