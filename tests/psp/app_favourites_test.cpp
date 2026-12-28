@@ -149,6 +149,180 @@ TEST(a_favourite_that_is_not_here) {
     CHECK(psp.open("My games").names() == Strings({"Beta"}) && psp.cell_of("Beta").favourite);
 }
 
+// While no other thread does anything: the player sees the change at once. An open list that shows favourites only is made again later.
+TEST(the_mark_waits_for_nothing) {
+    Fav psp;
+    psp.begin();
+    psp.open("PSP").to_page("Beta");
+    psp.app->key(Key::Select);
+    CHECK(psp.marked() && label(psp.view(), Key::Select) == "Remove favourite");
+    psp.app->key(Key::Back);
+    CHECK(psp.cell_of("Beta").favourite);
+    psp.app->key(Key::Back);
+    CHECK(psp.view().kind == Kind::Home && psp.view().tiles.at(1).name == "Favourites" && psp.view().tiles.at(1).detail == "1 game");
+    psp.settle();
+    psp.mark("PSP", "Alpha");
+    psp.open().to_page("Beta");
+    psp.app->key(Key::Select);
+    CHECK(!psp.marked());
+    psp.app->key(Key::Back);
+    CHECK(psp.names() == Strings({"Alpha", "Beta"}) && !psp.cell_of("Beta").favourite);
+    psp.settle();
+    CHECK(psp.names() == Strings({"Alpha"}));
+}
+
+// Wherever the memory runs out, the marks, the tile and the file say the same in the end.
+TEST(short_memory_at_the_button) {
+    const auto agree = [](Fav& psp) {
+        psp.pass(12);
+        const bool marked = psp.marked();
+        CHECK((label(psp.view(), Key::Select) == "Remove favourite") == marked);
+        rb::Favourites kept;
+        kept.take(*rb::read_favourites(psp.files));
+        CHECK(kept.ids(rb::server_mark(origin)).size() == (marked ? 1 : 0) && psp.tile() == (marked ? "1 game" : ""));
+        CHECK(psp.open("PSP").cell_of("Beta").favourite == marked);
+    };
+    for (const bool before : {false, true}) {
+        int good = 0;
+        for (bool failed = true; failed; ++good) {
+            CHECK(good < 2000);
+            Fav psp;
+            psp.begin();
+            psp.open("PSP").to_page("Beta");
+            if (before) psp.change();
+            {
+                const ShortMemory memory(good);
+                try {
+                    psp.app->key(Key::Select);
+                } catch (const std::bad_alloc&) {
+                }
+            }
+            failed = ShortMemory::failed();
+            agree(psp);
+        }
+        CHECK(good > 5);
+    }
+}
+
+TEST(the_last_one_of_a_long_list_goes) {
+    Fav psp;
+    rb::Favourites many;
+    many.take("");
+    for (int i = 0; i < 60; ++i)
+        many.add(rb::game_key(rb::server_mark(origin), 5000 + i), {.id = 5000 + i, .name = "Game " + std::to_string(100 + i), .platformSlug = "psp", .cover = "", .files = {}});
+    CHECK(rb::write_favourites(psp.files, *many.to_write()));
+    psp.begin();
+    psp.open();
+    const auto at_cursor = [&] { return psp.view().cells.at(static_cast<size_t>(psp.view().cursor)).name; };
+    const auto to_last = [&] {
+        for (int i = 0; i < 70 && psp.view().first + psp.view().cursor + 1 < psp.view().total; ++i) psp.press(Key::Down);
+    };
+    to_last();
+    CHECK(psp.view().total == 60 && at_cursor() == "Game 159" && psp.view().first > 0);
+    for (int left = 59; left > 55; --left) {
+        psp.press(Key::Ok);
+        psp.change();
+        psp.press(Key::Back);
+        CHECK(psp.view().total == left && psp.view().first + psp.view().cursor < left);
+        to_last();
+        CHECK(at_cursor() == "Game " + std::to_string(99 + left));
+    }
+}
+
+// The server gave the number of a game that is gone to one of another console.
+TEST(another_game_with_the_same_number) {
+    Fav psp;
+    psp.begin();
+    psp.mark("PSP", "Beta").mark("PSP", "Alpha").home();
+    for (Game& game : psp.site.games)
+        if (game.name == "Beta") game = {game.id, "Newcomer", "snes", {{game.id * 10, "Newcomer.sfc", 1000}}, true, "Newcomer.sfc"};
+    psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":8},{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":3}])";
+    psp.again();
+    psp.open_platform("Super Nintendo");
+    CHECK(!psp.cell_of("Newcomer").favourite);
+    psp.to_page("Newcomer");
+    CHECK(!psp.marked() && label(psp.view(), Key::Select) == "Favourite");
+    CHECK(psp.open().names() == Strings({"Alpha"}));
+    psp.mark("Super Nintendo", "Newcomer");
+    CHECK(psp.again().open().names() == Strings({"Alpha", "Newcomer"}));
+}
+
+// Its page is opened from Downloads, and the server that is paired now has another game with that number.
+TEST(a_download_of_the_server_before) {
+    Fav psp;
+    psp.begin();
+    psp.download_one("Beta").download();
+    int beta = 0;
+    for (const Game& game : psp.site.games)
+        if (game.name == "Beta") beta = game.id;
+    psp.end();
+    rb::save_account(psp.files, {"https://other.example.com:443", "rmm_other", "device-9", std::string(32, 'a'), 40});
+    psp.site.games = {{beta, "Other game", "psp", {{111, "Other.iso", 1000}}, true, "Other.iso"}};
+    psp.start();
+    psp.mark("PSP", "Other game").home();
+    while (psp.view().title != "Downloads" || psp.view().rows.empty()) psp.press(Key::PreviousTab);
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "Beta");
+    for (const bool now : {true, false, true}) {
+        CHECK(!psp.marked() == now && label(psp.view(), Key::Select) == (now ? "Favourite" : "Remove favourite"));
+        psp.press(Key::Select);
+    }
+    CHECK(psp.marked());
+    rb::Favourites kept;
+    kept.take(*rb::read_favourites(psp.files));
+    CHECK(kept.ids(rb::server_mark(origin)) == std::vector{beta} && kept.ids(rb::server_mark("https://other.example.com:443")) == std::vector{beta});
+    CHECK(psp.open().names() == Strings({"Other game"}));
+}
+
+// In one run of the app. Before each step of the other threads the player can see and press only what is of the server that is paired now.
+TEST(right_after_the_pairing_with_another_server) {
+    Fav psp;
+    psp.put_game("Alpha");
+    psp.begin();
+    psp.mark("PSP", "Alpha").mark("Super Nintendo", "Kid").home();
+    psp.open("My games").to_page("Alpha").go_to("Play").press(Key::Ok);
+    CHECK(psp.app->take_start());
+    psp.again().home();
+    CHECK(psp.view().tiles.at(0).name == "Continue");
+    psp.to_tab("Settings").go_to("Disconnect").press(Key::Ok).go_to("Disconnect").press(Key::Ok);
+    CHECK(psp.view().title == "Your RomM server");
+    psp.site.polls = {"approved"};
+    psp.site.games = {{12, "Other game", "snes", {{111, "Other.sfc", 1000}}, true, "Other.sfc"}};
+    psp.press(Key::Ok);
+    psp.app->text("https://other.example.com");
+    int seen = 0;
+    const auto look = [&] {
+        const View now = psp.view();
+        if (now.kind != Kind::Home) return;
+        ++seen;
+        // A file that was played is on the stick, whichever server has it: Continue comes back once that is known.
+        for (const Tile& tile : now.tiles) CHECK(tile.name != "Favourites" && (seen > 1 || tile.name != "Continue"));
+    };
+    for (int second = 0; second < 8; ++second) {
+        ++psp.clock;
+        psp.app->tick();
+        look();
+        while (psp.app->work(Worker::Jobs) || psp.app->work(Worker::Covers)) look();
+    }
+    CHECK(seen > 1 && psp.tile().empty());
+    // They are there for the first one.
+    rb::Favourites kept;
+    kept.take(*rb::read_favourites(psp.files));
+    CHECK(kept.ids(rb::server_mark(origin)).size() == 2);
+}
+
+// The app closes at once, before anything has looked at the stick again.
+TEST(another_stick_and_the_app_closes) {
+    Fav psp;
+    psp.begin();
+    psp.open("PSP").to_page("Beta");
+    psp.app->key(Key::Select);
+    psp.put(data + "/install-id.txt", std::string(32, 'b'));
+    psp.put(favouritesFile, "its own");
+    psp.end();
+    CHECK(psp.files.files.at(favouritesFile).data == "its own");
+}
+
 TEST(another_name_in_romm_stays_a_favourite) {
     Fav psp;
     psp.begin();

@@ -763,8 +763,8 @@ private:
                 space = !server && std::exchange(spaceWanted_, false);
             }
             if (!job && !part && !server && !space)
-                return next_update() || next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() || next_my_games() ||
-                       next_notes() || next_count_of_all() || next_change();
+                return next_favourites() || next_update() || next_deleted() || next_records() || next_saved_cover(Worker::Jobs) || next_to_filter() ||
+                       next_my_games() || next_notes() || next_count_of_all() || next_change();
             begun = true;
             if (part) load(*part);
             else if (server) check_server();
@@ -1267,7 +1267,7 @@ private:
     // The server's newest: everywhere the player can see it.
     void take_fresh(const std::vector<Rom>& roms, bool saved) {
         for (const Rom& rom : roms) {
-            if (is_favourite(rom.id)) learn_favourite(rom);
+            learn_from_server(rom);
             local_.look_again({rom.id});
             if (saved) copy_.fresh.insert(rom.id);
             const auto take = [&](Game& game) {
@@ -1387,6 +1387,7 @@ private:
         if (visit != listVisit_) return;
         std::vector<std::optional<Game>> games(wanted.ids.size());
         for (Rom& rom : roms) {
+            learn_from_server(rom);
             if (saved) copy_.fresh.insert(rom.id);
             games[static_cast<size_t>(std::ranges::find(wanted.ids, rom.id) - wanted.ids.begin())] = as_game(std::move(rom));
         }
@@ -2766,7 +2767,9 @@ private:
     static bool next_to_filter() { return false; }
     static bool next_my_games() { return false; }
     static bool my_games() { return false; }
-    static bool is_favourite(int) { return false; }
+    static bool is_favourite(const Rom&) { return false; }
+    static void learn_from_server(const Rom&) {}
+    static bool next_favourites() { return false; }
     static void fill_my_games() {}
     static void open_my_games() {}
     static bool next_deleted() { return false; }
@@ -3827,6 +3830,9 @@ private:
                     if (coversToDelete_ == account.origin) coversToDelete_.clear();
                     if (visit == visit_) {
                         set_account(account);
+#ifdef RB_PSP
+                        leave_server();
+#endif
                         ps3gbaLook_ = ps3gbaGo_ = true;
                         show_home(
                             saved ? "" : "The " RB_DEVICE " couldn't save the sign-in. After closing the app you have to pair again.");
@@ -3871,6 +3877,7 @@ private:
         set_account({});
         accountToDelete_ = true;
 #ifdef RB_PSP
+        leave_server();
         coversToDelete_ = std::move(origin);
         homeTouched_ = false;
         for (Half* const half : {&listsHalf_, &coversHalf_}) {
@@ -5708,7 +5715,7 @@ private:
                 }
                 if (page.rows.size() > 1) add(Key::Next, "Page");  // the layout leaves it out when all of them are drawn
                 add(Key::Back, "Back");
-                if (can_be_favourite(game_page_of(screen))) add(Key::Select, is_favourite(game_page_of(screen).game.rom.id) ? "Remove favourite" : "Favourite");
+                if (can_be_favourite(game_page_of(screen))) add(Key::Select, is_marked(game_page_of(screen)) ? "Remove favourite" : "Favourite");
                 add(Key::Downloads, "Downloads");
                 break;
             case Screen::Downloads:
@@ -6608,6 +6615,7 @@ private:
     void open_own_tile(HomeTile tile) {
         homeTouched_ = true;
         if (tile == HomeTile::MyGames) return open_my_games();
+        if (myGamesWait_) return;
         if (tile == HomeTile::Favourites) return show_games({.id = favouritesId, .slug = "", .name = "Favourites", .romCount = 0}, "");
         // The press can still have been meant for what was there a moment ago.
         if (continueSeen_ < seenLongEnough) return;
@@ -6632,13 +6640,14 @@ private:
     }
     // After anything has changed in played_, myGames_ or ownGames_.
     void list_started() {
-        if (!myGames_.known()) return;
+        if (!myGames_.known() || myGamesWait_) return;
         started_ = started_games(played_, myGames_, ownGames_);
         choose_continue(true);
     }
     // The first one that is still here. Quick, unless it is another one than before.
     // again: what is known of it can be new.
     void choose_continue(bool again = false) {
+        if (myGamesWait_) return;
         const std::string origin = account_now().origin;
         const auto is_out = [&](const Started& one) {
             if (continueGone_.contains(one.id)) return true;
@@ -6694,6 +6703,7 @@ private:
     }
     // Of all of them. Empty while nobody knows it.
     std::string my_games_text() const {
+        if (myGamesWait_) return "";
         if (my_.away) return "Can't be read";
         if (!myGames_.known()) return "";
         const size_t games = myGames_.size() + ownGames_.shown();
@@ -6721,6 +6731,7 @@ private:
         return [this](int id) { return is_favourite(id); };
     }
     std::optional<Game> my_game(int id) const {
+        if (myGamesWait_) return {};
         std::optional<Game> game = id < 0 ? ownGames_.game(id) : myGames_.game(id);
         if (!game && id > 0)
             if (std::optional<Rom> rom = favourites_.rom(myGames_.server(), id)) game = Game{.rom = std::move(*rom)};
@@ -6737,7 +6748,7 @@ private:
     }
     // The open list, once something is different.
     void list_my_games() {
-        if (!my_games() || !list_open() || (!myGames_.known() && !my_.away)) return;
+        if (!my_games() || !list_open() || myGamesWait_ || (!myGames_.known() && !my_.away)) return;
         RomOrder order = my_order();
         if (!games_.ordered() || order.ids != games_.ids() || order.letters != games_.letters()) games_.order(std::move(order));
         games_.each([&](Game& game) {
@@ -6749,7 +6760,7 @@ private:
     }
     // Of a list that was just made.
     void list_my_games_now() {
-        if (!myGames_.known() && !my_.away) return;
+        if (myGamesWait_ || (!myGames_.known() && !my_.away)) return;
         games_.order(my_order());
         fill_my_games();
     }
@@ -6759,6 +6770,7 @@ private:
     }
     // Why the list is empty.
     std::string my_games_message() const {
+        if (myGamesWait_) return about_drive("Looking for your games on the memory stick", drive());
         if (my_.away) return about_drive("The memory stick can't be read now.", drive());
         if (!search_.empty()) return "No games found.";
         if (my_filter().any()) return "No game matches the filters.\nHold SELECT to change them.";
@@ -6768,6 +6780,7 @@ private:
     }
     bool looks_for_my_games() const { return !my_.fresh.empty() || !my_.consoles.empty() || my_.seek || my_.seeks; }
     void open_my_filter() {
+        if (myGamesWait_) return;
         const bool favourites = favourites_open();
         own_.push_back(std::make_unique<MyFilterPage>(
             platform_.name, !favourites, MyView{mySort_.value, my_filter()},
@@ -6815,7 +6828,11 @@ private:
         bool other = false;
         {
             const std::lock_guard<Lock> guard(lock_);
-            other = myGames_.server() != server_mark(from);
+            other = myGames_.server() != server_mark(from) || my_.origin != from;  // or the memory was too short to begin
+            if (!other && std::exchange(myGamesWait_, false)) {  // it is the same one again
+                list_favourites();
+                list_started();
+            }
         }
         if (other) {
             save_my_games();  // those of the server before
@@ -6825,11 +6842,27 @@ private:
             begin_my_games(from);
             my_.foreign = foreign;
             myFilter_ = favouriteFilter_ = {};
+            myGamesWait_ = false;
+            list_favourites();
         }
         learn_played();
         learn_favourites();
         load_play_choices();
         read_index();
+    }
+    // Needs lock_ held, and doesn't throw. There is another account, or none: what is known of games is about the server before, so nothing of it
+    // can be opened until learn_my_games has run, and that waits for what the Jobs thread does now.
+    void leave_server() {
+        if (my_.origin.empty() || my_.origin == account_now().origin) return;
+        myGamesWait_ = true;
+        favouriteIds_.clear();
+        started_.clear();
+        continued_.reset();
+        try {
+            show_own_tiles({});
+        } catch (const std::exception&) {
+            favouritesStale_ = true;  // meanwhile open_own_tile does nothing for them
+        }
     }
     // Needs lock_ held.
     void begin_my_games(const std::string& from) {
@@ -6851,9 +6884,11 @@ private:
         }
         if (is_another_drive().value_or(false)) return;
         const std::optional<std::string> found = read_favourites(files_);
-        const std::lock_guard<Lock> guard(lock_);
         if (!found) return;
-        favourites_.take(*found);
+        Favourites all;
+        all.take(*found);  // this looks at each of them, so nobody waits for it
+        const std::lock_guard<Lock> guard(lock_);
+        favourites_ = std::move(all);
         list_favourites();
     }
     void learn_played() {
@@ -7015,7 +7050,10 @@ private:
             played_.join(game, key);
             playChoices_.join(game, key);
             if (favourites_.has(game))
-                if (const std::optional<Game> now = myGames_.game(rom)) favourites_.join(game, key, now->rom);
+                if (std::optional<Game> now = myGames_.game(rom)) {
+                    now->rom.cover = cover_without_server(my_.origin, now->rom.cover);
+                    favourites_.join(game, key, now->rom);
+                }
         }
         list_favourites();
         list_started();
@@ -7024,6 +7062,12 @@ private:
     // ---- The favourites, see favourites.hpp. These need lock_ held.
 
     bool is_favourite(int id) const { return std::ranges::binary_search(favouriteIds_, id); }
+    // In a list, whose games are all of the server that is paired, or the player's own.
+    bool is_favourite(const Rom& rom) const {
+        return is_favourite(rom.id) && (is_own(rom) || favourites_.is(game_key(myGames_.server(), rom.id), rom.platformSlug));
+    }
+    // On a page: that game can be of another server. The star, what Square says and what it does all ask this.
+    bool is_marked(const GamePage& shown) const { return favourites_.is(kept_key(shown), shown.game.rom.platformSlug); }
     // What the game of a page is known by in the app's files.
     std::string kept_key(const GamePage& shown) const {
         const Game& game = shown.game;
@@ -7039,7 +7083,8 @@ private:
         Page& on = page(shown.screen);
         std::string message;
         later([this] { save_my_games(true); });  // does nothing when something below throws
-        if (favourites_.has(key)) {
+        const bool marked = is_marked(shown), stale = std::exchange(favouritesStale_, true);  // until all that comes from them has changed too
+        if (marked) {
             favourites_.remove(key);
         } else {
             Rom rom = shown.game.rom;
@@ -7047,32 +7092,70 @@ private:
             const Item* const item = rom.files.empty() ? queued_game(shown) : nullptr;
             if (item) rom.files = item->rom.files;
             rom.console = console_name_of(rom);
+            rom.cover = cover_without_server(origin_of_page(shown), rom.cover);
+            favourites_.remove(key);  // a game that had this number before
             message = favourites_.add(key, rom);
         }
         on.message = std::move(message);
-        list_favourites();
+        favouritesStale_ = !show_change(shown, key) || stale;
     }
-    bool learn_favourite(const Rom& now) {
+    // The change of one of them, without a look through all games, because the player waits for it. False when more has to change: that is
+    // left to the Jobs thread, see next_favourites.
+    bool show_change(const GamePage& shown, const std::string& key) {
+        const int id = shown.game.rom.id;
+        if (myGamesWait_) return false;
+        if (is_own(shown.game.rom)) {
+            if (!ownGames_.is_shown(id) || ownGames_.key(id) != key) return false;
+        } else if (!key.starts_with(myGames_.server() + ":")) {
+            return true;  // no list has it
+        }
+        const bool now = favourites_.has(key);
+        const auto place = std::ranges::lower_bound(favouriteIds_, id);
+        const bool before = place != favouriteIds_.end() && *place == id;
+        if (now && !before) favouriteIds_.insert(place, id);
+        if (!now && before) favouriteIds_.erase(place);
+        show_favourites_tile();
+        return my_games() ? !favourites_open() && !my_filter().favourites : !filter_.favourites;
+    }
+    void show_favourites_tile() {
+        if ((homeRow_.place_of(HomeTile::Favourites) < 0) != favouriteIds_.empty()) show_own_tiles(continue_);
+    }
+    // For jobs, locks. What a change of the favourites has left to do, also after the memory was too short for it.
+    bool next_favourites() {
+        const std::lock_guard<Lock> guard(lock_);
+        if (!favouritesStale_) return false;
+        list_favourites();
+        return true;
+    }
+    bool learn_favourite(const Rom& now, bool newest = false) {
         Rom rom = now;
         rom.console = console_name_of(rom);
-        return favourites_.learn(game_key(myGames_.server(), rom.id), rom);
+        rom.cover = cover_without_server(my_.origin, rom.cover);
+        return favourites_.learn(game_key(myGames_.server(), rom.id), rom, newest);
+    }
+    // What the server has just said of a game. It can have given the number of a favourite to another one.
+    void learn_from_server(const Rom& rom) {
+        if (myGamesWait_ || !is_favourite(rom.id)) return;
+        favouritesStale_ = learn_favourite(rom, true) || favouritesStale_;
     }
     // After anything has changed in favourites_, myGames_ or ownGames_: which ones of them can be shown.
     void list_favourites() {
-        std::vector<int> ids = favourites_.ids(myGames_.server());
-        if (const std::vector<std::string> own = favourites_.own(); !own.empty())
+        favouritesStale_ = true;  // when this throws, it is done again
+        std::vector<int> ids;
+        if (!myGamesWait_) ids = favourites_.ids(myGames_.server());
+        if (const std::vector<std::string> own = favourites_.own(); !own.empty() && !myGamesWait_)
             ownGames_.each_shown([&](const MoreGames::More& one) {
                 if (std::ranges::binary_search(own, ownGames_.key(one.id))) ids.push_back(one.id);
             });
         std::ranges::sort(ids);
-        const bool row = ids.empty() != favouriteIds_.empty();
         favouriteIds_ = std::move(ids);
-        if (row) show_own_tiles(continue_);
+        show_favourites_tile();
         if (!my_games() && filter_.favourites) {
             choose_locally();
             show_matching();
         }
         list_my_games();
+        favouritesStale_ = false;
     }
 
     // Needs lock_ held.
@@ -7082,9 +7165,21 @@ private:
         return !rom.console.empty() ? rom.console : std::string(console_name(rom.platformSlug));
     }
 
+    // Home does it at once. When the memory was too short for it, it is tried again here.
+    bool learn_later() {
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            if (!myGamesWait_ || account_now().origin.empty() || !has_menu()) return false;
+            if (seconds_() < my_.again && my_.again <= seconds_() + walkSeconds) return false;
+            my_.again = seconds_() + walkSeconds;
+        }
+        learn_my_games();
+        return true;
+    }
     // One step of what is behind all that the player waits for: new games are looked for, those that are known are looked at once more,
     // and a console's saved list is looked through when its games on the stick have changed. In the end all of it is saved.
     bool next_my_games() {
+        if (learn_later()) return true;
         std::vector<Rom> roms;
         size_t fresh = 0;
         bool meets = false, seeks = false, searches = false;
@@ -7855,6 +7950,9 @@ private:
 #endif
         }
         if (game) view.cells.push_back(cell(game_page_of(screen).game));
+#ifdef RB_PSP
+        if (game) view.cells.back().favourite = is_marked(game_page_of(screen));
+#endif
         if (screen == Screen::Pairing && pairing_) view.qr = shown_address(pairing_->code.pageWithCode);
         view.bar = bar(screen);
         view.keys = keys(screen);
@@ -7904,7 +8002,7 @@ private:
                 .selected = std::ranges::any_of(selected_, [&](const Game& g) { return g.rom.id == game.rom.id; }),
                 .console = all_consoles() || my_games() ? short_console(game.rom.console) : "",
                 .time = time_for(game),
-                .favourite = is_favourite(game.rom.id)};
+                .favourite = is_favourite(game.rom)};
     }
 
     std::string bar(Screen screen) const {
@@ -8237,6 +8335,8 @@ private:
     PlayedGames played_;
     Favourites favourites_;
     std::vector<int> favouriteIds_;  // of those that can be shown, sorted: see list_favourites
+    bool favouritesStale_ = false;   // these, the tile or an open list aren't as favourites_ says: see next_favourites
+    bool myGamesWait_ = false;       // what is known of games and favourites is about the server before: see leave_server
     const MoreFavourites moreFavourites_{favourites_, myGames_, ownGames_};
     HomeRow homeRow_;            // Home's tiles that aren't a console's
     std::vector<Started> started_;  // which "Continue" can start, the last one first

@@ -82,6 +82,7 @@ public:
     size_t shown() const { return shown_; }
     std::string file(int id) const;  // that is started, empty without the entry
     std::string key(int id) const;   // see own_key, empty without the entry
+    bool is_shown(int id) const;     // as in each_shown
     std::optional<Game> game(int id) const;
     std::optional<OwnGame> entry(size_t place) const;  // by its place, below size()
     // Those that belong to a game of the server.
