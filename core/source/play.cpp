@@ -273,11 +273,11 @@ GameStart start_disc(Files& files, const std::string& path) {
     }
     return start;
 }
-// As its PARAM.SFO says.
-std::expected<GameStart, std::string> start_eboot(Files& files, const std::string& path) {
+// As its PARAM.SFO says. own: it isn't RomM's, so it may be a program, but not this one.
+std::expected<GameStart, std::string> start_eboot(Files& files, const std::string& path, bool own) {
     const std::unexpected<std::string> refused(std::string("This file can't be started from here. ") + fromMenu);
     const std::string folder = folder_of(path);
-    if (const std::string name = name_of(folder); same_text(name, "UPDATE") || program_in(name, true) != name.npos) return refused;
+    if (const std::string name = name_of(folder); same_text(name, "UPDATE") || (own ? lower(name).contains("rommbridge") : program_in(name, true) != name.npos)) return refused;
     const std::optional<Sfo> sfo = read_sfo(read_start(files, path, 0, pbpStartBytes));
     const std::string category = sfo ? sfo->category : "";
     const bool go = on_go(path);
@@ -379,6 +379,17 @@ GameFiles find_game_files(Files& files, const Rom& rom, const Placement& placed,
     return needs_program(rom.platformSlug) ? retro_files(files, rom.platformSlug, placed) : psp_files(files, placed, found);
 }
 
+GameFiles find_own_file(Files& files, const std::string& path) {
+    Found found(files);
+    found.add(path, name_of(path));
+    return found.take(gone_text(path));
+}
+std::vector<std::string> retro_slugs() {
+    std::vector<std::string> slugs;
+    for (const auto& [slug, name] : consoleNames) slugs.emplace_back(slug);
+    return slugs;
+}
+
 Programs find_programs(Files& files, CoreInfos& infos, const Rom& rom, const GameFile& game, std::string_view set) {
     const std::string& slug = rom.platformSlug;
     const Wanted file = wanted_for(rom, game.path), any = any_game_of(slug);
@@ -410,7 +421,7 @@ std::expected<GameStart, std::string> how_to_start(Files& files, const Rom& rom,
         return std::unexpected(std::move(why));
     std::expected<GameStart, std::string> start = program               ? start_in(files, *program, game)
                                                   : is_disc(game.path) ? start_disc(files, game.path)
-                                                                       : start_eboot(files, game.path);
+                                                                       : start_eboot(files, game.path, rom.id < 0);
     if (start) {
         start->game = rom.name;
         start->from = game;

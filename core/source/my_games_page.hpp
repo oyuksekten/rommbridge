@@ -19,7 +19,7 @@ struct MyView {
 // As FilterPage: the list changes only when the player goes back.
 class MyFilterPage final : public OwnPage {
 public:
-    enum class What { Sort, Console, Clear };
+    enum class What { Sort, Console, NotInRomm, Clear };
     struct Values {
         What what;
         std::string title;

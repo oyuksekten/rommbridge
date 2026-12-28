@@ -144,6 +144,30 @@ TEST(a_game_that_is_queued) {
 }
 
 // Each file of several, below the facts.
+TEST(a_game_that_is_not_romms) {
+    Shown shown("snes", ".sfc");
+    shown.here().game.herePath = "ms0:/ROMs/snes/Alpha.sfc";
+    shown.game.rom.files.clear();
+    shown.game.notInRomm = true;
+    const auto list = [&](bool plays) {
+        shown.rows.clear();
+        shown.kinds.clear();
+        rb::own_game_page(shown.game, plays, shown.rows, shown.kinds);
+        CHECK(shown.rows.size() == shown.kinds.size());
+    };
+    list(true);
+    CHECK(shown.buttons() == "=Play");
+    CHECK(shown.facts() == Strings({"On this PSP", "8 MB in ROMs / snes", "Not in RomM", "Play opens it in RetroArch"}));
+    shown.game.notInRomm = false;
+    shown.game.herePath = "ms0:/PSP/GAME/Tool";
+    shown.game.rom.platformSlug = "psp";
+    list(true);
+    CHECK(shown.facts() == Strings({"On this PSP", "8 MB in PSP / GAME"}));
+    shown.game.onThisPs3 = false;
+    list(false);
+    CHECK(shown.buttons().empty() && shown.facts() == Strings({"Not on this PSP"}));
+}
+
 TEST(files_come_last) {
     Shown one("psp", ".pbp");
     one.game.rom.files.push_back(rom_file(2, "KEYS.BIN", 5));

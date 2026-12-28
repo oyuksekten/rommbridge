@@ -62,6 +62,9 @@ struct Row {
     bool operator==(const Row&) const = default;
 };
 inline bool takes_cursor(const Row& row) { return row.kind != RowKind::Heading && row.kind != RowKind::Fact; }
+#ifdef RB_PSP
+inline constexpr char notInRommText[] = "Not in RomM";  // Cell::state of such a game
+#endif
 struct Cell {
     int id = 0;  // the game's id in RomM
     std::string name = {}, size = {};

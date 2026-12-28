@@ -438,9 +438,9 @@ private:
             round({right - 6, at.y + at.h / 2 - 3, 6, 6}, 3, accent);
             right -= 14;
         } else if (asList || downloadable) {
-            add(cell.state, cell.inDownloads ? info : cell.onThisPs3 ? accent : quiet, 120);
+            add(cell.state, cell.inDownloads ? info : cell.onThisPs3 && cell.state != rb::notInRommText ? accent : quiet, 120);
         }
-        write(x, at.y, at.h, Style::Bold, downloadable || !cell.loaded ? text : quiet, right - x, cell.name);
+        write(x, at.y, at.h, Style::Bold, downloadable || cell.onThisPs3 || !cell.loaded ? text : quiet, right - x, cell.name);
     }
 
     // ---- Lists

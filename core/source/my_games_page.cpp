@@ -1,6 +1,8 @@
 #include "my_games_page.hpp"
 
 #ifdef RB_PSP
+#include "own_games.hpp"
+
 #include <algorithm>
 #include <utility>
 
@@ -23,6 +25,7 @@ MyFilterPage::MyFilterPage(MyView now, std::vector<std::string> consoles, std::f
 void MyFilterPage::list() {
     set_rows(page_, {{.text = "Sort by", .detail = my_sort_text(now_.sort), .opens = true},
                      {.text = "Console", .detail = now_.filter.console.empty() ? any : now_.filter.console, .opens = true},
+                     {.text = notInRommText, .detail = now_.filter.notInRomm ? "Yes" : any},
                      {.text = "Clear filters"}});
 }
 
@@ -53,12 +56,19 @@ void MyFilterPage::picked(const Values& all, size_t place) {
 }
 
 OwnPage::Keys MyFilterPage::keys() const {
-    return {{Key::Ok, page_.cursor == static_cast<size_t>(What::Clear) ? "Clear" : "Choose"}, {Key::Back, now_ == before_ ? "Back" : "Show the games"}};
+    const auto what = static_cast<What>(page_.cursor);
+    return {{Key::Ok, what == What::Clear ? "Clear" : what == What::NotInRomm ? "Change" : "Choose"},
+            {Key::Back, now_ == before_ ? "Back" : "Show the games"}};
 }
 
 OwnPage::Action MyFilterPage::press(Key key) {
     if (key != Key::Ok) return {};
     const auto what = static_cast<What>(page_.cursor);
+    if (what == What::NotInRomm) {
+        now_.filter.notInRomm = !now_.filter.notInRomm;
+        list();
+        return {};
+    }
     if (what != What::Clear) return [open = open_, all = values(what)] { open(all); };
     now_.filter = {};
     list();

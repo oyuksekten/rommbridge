@@ -32,6 +32,11 @@ struct GameFiles {
 // found: where the scan has seen the game, or null.
 GameFiles find_game_files(Files&, const Rom&, const Placement&, const Installed* found);
 
+// The same for a game that isn't RomM's, whose file is known.
+GameFiles find_own_file(Files&, const std::string& path);
+// The consoles that need another program, as RomM's slugs.
+std::vector<std::string> retro_slugs();
+
 // One that is on the memory stick.
 struct Program {
     std::string id = {};    // for the setting: "gbadhoc", or "core gpsp" for one of RetroArch's

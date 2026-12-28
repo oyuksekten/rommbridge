@@ -2,6 +2,7 @@
 
 #ifdef RB_PSP
 #include "app_text.hpp"
+#include "own_games.hpp"
 #include "play.hpp"
 #include "rb/batch.hpp"
 #include "text.hpp"
@@ -93,6 +94,23 @@ void game_page(const Game& game, const Placement& placed, const Item* queued, co
     // One reason is said already when nothing can be downloaded.
     if (!placed.files.empty() || placed.refused.size() > 1)
         for (const auto& [file, why] : placed.refused) add({file.name, why}, GameRow::File, file.id);
+}
+
+void own_game_page(const Game& game, bool plays, std::vector<Row>& rows, std::vector<GameRow>& gameRows) {
+    if (plays) {
+        rows.push_back({.text = "Play", .kind = RowKind::Button, .icon = RowIcon::Play});
+        gameRows.push_back({GameRow::Play});
+    }
+    const auto fact = [&](std::string text, Tone tone = Tone::Plain) {
+        rows.push_back({.text = std::move(text), .kind = RowKind::Fact, .tone = tone});
+        gameRows.push_back({GameRow::Fact});
+    };
+    if (!game.is_here()) return fact("Not on this " RB_DEVICE);
+    fact("On this " RB_DEVICE, Tone::Good);
+    const std::string where = folder_text(game.herePath.substr(0, game.herePath.rfind('/')));
+    fact(game.hereBytes > 0 ? size_text(game.hereBytes) + " in " + where : "In " + where);
+    if (game.notInRomm) fact(notInRommText);
+    if (const std::string how = play_text(game.rom.platformSlug, lower(game.herePath).ends_with(".zip")); plays && !how.empty()) fact(first_sentence(how));
 }
 
 namespace {

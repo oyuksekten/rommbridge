@@ -142,6 +142,24 @@ TEST(no_program_is_a_game) {
     }
 }
 
+// What the player has put there can be started, but not this app or an update of the PSP.
+TEST(a_program_that_is_not_romms) {
+    Psp psp;
+    rb::Rom own = psp.rom("psp", {});
+    own.id = -2;
+    for (const std::string folder : {"Tool", "SAVEBRIDGE", "CAT_APPS/Tool", "ARK_01234", "ROMMBRIDGE", "RomMBridge-Spare", "UPDATE", "100%"}) {
+        const std::string path = "ms0:/PSP/GAME/" + folder + "/EBOOT.PBP";
+        psp.put(path, an_eboot("MG"));
+        const rb::GameFiles files = rb::find_own_file(psp.files, path);
+        CHECK(files.files.size() == 1 && files.files[0].path == path && files.files[0].bytes > 0);
+        const auto start = rb::how_to_start(psp.files, own, files.files[0], nullptr);
+        const bool refused = folder == "UPDATE" || folder == "100%" || folder.starts_with("R");
+        CHECK(refused ? !start && start.error().ends_with(fromMenu) : is(start, StartKind::Homebrew, 0x141, path, "game", path, 0, "", 0));
+    }
+    const rb::GameFiles gone = rb::find_own_file(psp.files, "ms0:/ISO/x.iso");
+    CHECK(gone.files.empty() && gone.problem == "This game isn't on the memory stick any more.");
+}
+
 TEST(game_boy_games) {
     for (const auto& [drive, apitype] : {std::pair("ms0:"s, 0x141), std::pair("ef0:"s, 0x152)})
         for (const std::string folder : {"GBAdhoc", "CAT_Emulators/gbadhoc 5"})

@@ -37,6 +37,21 @@ inline std::string a_cover(int game) {
     }
     return png(static_cast<uint32_t>(w), static_cast<uint32_t>(h), rows);
 }
+// A game's own ICON0.PNG: a moon over the sea.
+inline std::string an_icon0(int kind) {
+    constexpr uint32_t skies[] = {0x18324F, 0x51305E, 0x7A3B2E};
+    constexpr int w = 144, h = 80;
+    std::string rows;
+    for (int y = 0; y < h; ++y) {
+        rows += '\0';
+        for (int x = 0; x < w; ++x) {
+            const bool sea = y > 54 + 2 * std::sin(x / 6.0);
+            const uint32_t color = sea ? 0x0C1B2A : std::hypot(x - 40 - kind * 30, y - 30) < 16 ? 0xF4E8C0 : skies[static_cast<size_t>(kind) % std::size(skies)];
+            for (const int shift : {16, 8, 0}) rows += static_cast<char>(color >> shift & 255);
+        }
+    }
+    return png(w, h, rows);
+}
 // A game pad that no console ever had.
 inline std::string an_icon(size_t kind) {
     constexpr uint32_t bodies[] = {0xD8D8DC, 0x6A5ACD, 0x9A2F3A, 0x3E7A5A, 0x101114};
@@ -260,9 +275,13 @@ inline std::vector<Shot> all_shots() {
     {
         Sample psp;
         psp.startsGames = true;
+        const auto files = psp.files.files;
+        std::erase_if(psp.files.files, [](const auto& file) { return !file.first.starts_with(data) && (has(file.first, "/ISO/") || has(file.first, "/GAME/") || has(file.first, "/ROMs/")); });
         psp.start().open_platform("My games");
         keep(psp, "my-games-none");
-        psp.press(Key::Back);
+        psp.app->stop();
+        psp.settle();
+        for (const auto& [path, file] : files) psp.files.files.try_emplace(path, file);
         psp.put("ms0:/ROMs/snes/Copper Kid.zip", std::string(MB, 'k'));
         psp.put("ms0:/ISO/CAT_PSP/Desert Post: The Very Long Road Home and Back.iso", an_iso("", 1 * MB));
         for (const char* name : {"Glass Canyon", "Quiet Highway", "Silver Bakery", "Little Foundry", "Fallen Airfield"}) psp.put(std::string("ms0:/ISO/CAT_PSP/") + name + ".iso", an_iso("", 40'000));
@@ -319,6 +338,47 @@ inline std::vector<Shot> all_shots() {
         psp.make();
         psp.app->key(Key::Ok);
         keep(psp, "my-games-loading");
+    }
+    // Those that aren't in RomM
+    {
+        Sample psp;
+        psp.startsGames = true;
+        psp.put("ms0:/ROMs/snes/Copper Kid.zip", std::string(MB, 'k'));
+        psp.put("ms0:/ROMs/snes/Paper Lanterns (Europe) (En,Fr,De).sfc", std::string(MB, 'k'));
+        psp.put("ms0:/ISO/lighthouse.iso", a_named_disc("Lighthouse Keeper", "", an_icon0(0)));
+        psp.put("ms0:/ISO/CAT_PSP/long.cso", a_cso(a_named_disc("The Extraordinarily Long Voyage of the Little Paper Boat to the North", "", an_icon0(1))));
+        psp.put("ms0:/ISO/f\u0131rt\u0131na.iso", a_named_disc("G\u00fcne\u015fli \u0130skele: K\u0131\u015f"));
+        psp.put("ms0:/ISO/umi.iso", a_named_disc("\u6d77\u306e\u7269\u8a9e", "", an_icon0(2)));
+        psp.put("ms0:/ISO/damaged (E) [!].iso", "nothing");
+        psp.put("ms0:/PSP/GAME/PaintBox/EBOOT.PBP", an_eboot_with("MG", "Paint Box", an_icon0(1)));
+        psp.put("ms0:/PSP/GAME/PaintBox/data.bin", "x");
+        psp.start().open_platform("My games");
+        keep(psp, "my-games-own-not-known");
+        psp.home();
+        psp.open_platform("Super Nintendo").press(Key::Back).open_platform("PSP");
+        while (psp.view().first + psp.view().cursor + 1 < psp.view().total) psp.press(Key::Next);
+        psp.home();
+        psp.open_platform("My games");
+        psp.to_game("Lighthouse Keeper");
+        keep(psp, "my-games-own-cover");
+        for (const char* name : {"The Extraordinarily Long Voyage of the Little Paper Boat to the North", "Paper Lanterns", "Paint Box"}) {
+            psp.to_game(name).press(Key::Ok);
+            keep(psp, "my-games-own-page");
+            psp.press(Key::Back);
+        }
+        keep(psp, "my-games-own-program");
+        psp.press(Key::ChangeView);
+        keep(psp, "my-games-own-list");
+        psp.press(Key::ChangeView).press(Key::Sort).go_to("Not in RomM").press(Key::Ok);
+        keep(psp, "my-games-own-filter");
+        psp.go_to("Console").press(Key::Ok);
+        keep(psp, "my-games-own-consoles");
+        psp.go_to("PlayStation Portable").press({Key::Ok, Key::Back});
+        keep(psp, "my-games-own-filtered");
+        psp.to_game("Lighthouse Keeper").press(Key::Ok);
+        psp.files.files.erase("ms0:/ISO/lighthouse.iso");
+        psp.press(Key::Ok);
+        keep(psp, "my-games-own-gone");
     }
     {
         Sample psp;

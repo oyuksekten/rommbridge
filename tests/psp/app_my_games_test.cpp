@@ -27,11 +27,11 @@ struct Mine : Psp {
         return *this;
     }
     // The lists of both consoles were seen once, and with them what is on the stick.
-    Mine& seen() {
+    Mine& seen(const std::string& games = "4 games") {
         put_all();
         begin();
         for (const char* console : {"PSP", "Super Nintendo"}) open_platform(console).press(Key::Back);
-        CHECK(tile().detail == "4 games");
+        CHECK(tile().detail == games);
         return *this;
     }
     // The app is closed and opened again. online: whether the server answers.
@@ -120,7 +120,7 @@ TEST(my_games_is_the_first_tile) {
     CHECK(home.tiles[0].name == "My games" && home.tiles[0].detail == "No games yet" && home.tiles[0].usable && home.tiles[0].icon.empty());
     CHECK(home.tiles[1].name == "PSP" && home.tiles[1].symbol == rb::RowIcon::None && home.tiles[0].symbol != rb::RowIcon::None);
     psp.open();
-    CHECK(psp.view().cells.empty() && has(psp.view().message, "No game from RomM is on this PSP yet") && !psp.view().waiting);
+    CHECK(psp.view().cells.empty() && has(psp.view().message, "There is no game on this PSP yet") && !psp.view().waiting);
     CHECK(label(psp.view(), Key::Ok).empty());
     CHECK(psp.press(Key::Back).view().kind == Kind::Home && psp.view().cursor == 0);
 }
@@ -230,7 +230,7 @@ TEST(play_does_not_wait_for_the_scan) {
         psp.log = [&](const char* text, long long number) {
             if (std::string(text) == "memory stick looked through in ms:") scans.push_back(number);
         };
-        psp.seen();
+        psp.seen("64 games");
         CHECK(scans.size() == 1 && scans[0] >= 0);
         psp.end();
         if (!here) psp.files.files.erase("ms0:/ISO/Alpha.iso");
@@ -251,7 +251,7 @@ TEST(play_does_not_wait_for_the_scan) {
         } else {
             // It is gone, and the scan was made in full after that.
             CHECK(!start && psp.view().message == gone && lists > 60);
-            CHECK(psp.home().tile().detail == "3 games" && scans.size() > 1);
+            CHECK(psp.home().tile().detail == "63 games" && scans.size() > 1);
         }
     }
 }
@@ -531,7 +531,9 @@ TEST(an_index_that_can_never_be_read) {
     psp.open_platform("Super Nintendo").press({Key::Ok, Key::Ok}).download().pass(1);
     CHECK(psp.files.files.at(indexFile).data == before);
     psp.home().pass(100);
-    CHECK(psp.tile().detail == "1 game" && psp.files.files.at(indexFile).data != before);
+    // The others are on the stick, but nobody has seen now that they are RomM's.
+    CHECK(psp.tile().detail == "4 games" && psp.files.files.at(indexFile).data != before);
+    for (const Cell& cell : psp.open().view().cells) CHECK(cell.state == "On this PSP");
 }
 
 // "Try again" and Home itself read it once more each time. Only the time counts.
@@ -643,7 +645,7 @@ TEST(what_is_not_saved_yet_when_the_server_changes) {
     psp.site.polls = {"approved"};
     psp.press(Key::Ok).type("https://other.example.com");
     for (int i = 0; i < 6 && psp.view().kind != Kind::Home; ++i) psp.pass(1);
-    CHECK(psp.view().kind == Kind::Home && psp.tile().detail != "3 games");
+    CHECK(psp.view().kind == Kind::Home && psp.tile().detail == "3 games");
     CHECK(writes == 2 && psp.files.files.at(indexFile).data != before);
 }
 
@@ -756,9 +758,10 @@ TEST(two_servers) {
     const auto games = psp.site.games;
     psp.site.games = {{11, "Other game", "snes", {{111, "Kid.sfc", 1000}}, true, "Kid.sfc"}};
     psp.start();
-    CHECK(psp.tile().detail == "No games yet");
-    psp.open_platform("Super Nintendo").press(Key::Back);
-    CHECK(psp.tile().detail == "1 game" && psp.open().names() == Strings({"Other game"}));
+    // The files are on the stick, whatever server has them, and what was played is known.
+    CHECK(psp.tile().detail == "4 games" && psp.open().names() == Strings({"Beta", "Alpha", "Gamma", "Kid"}) && !holds_text(psp.to_page("Beta").view(), "Delete"));
+    psp.home().open_platform("Super Nintendo").press(Key::Back);
+    CHECK(psp.tile().detail == "4 games" && psp.open().names() == Strings({"Beta", "Alpha", "Gamma", "Other game"}));
     psp.app->stop();
     while (psp.app->work(Worker::Jobs)) {}
 

@@ -61,6 +61,20 @@ TEST(nothing_new_is_nothing_to_do) {
     CHECK(shown.used == MyView({MySort::Name, {}}));
 }
 
+TEST(only_those_that_are_not_in_romm) {
+    Shown shown;
+    CHECK(shown.detail(2) == "Any");
+    shown.press("Not in RomM");
+    CHECK(shown.detail(2) == "Yes" && !shown.open && shown.page.keys().front().second == "Change" && shown.back() == "Show the games");
+    shown.leave();
+    CHECK(shown.used == MyView({MySort::Played, {.notInRomm = true}}));
+    shown.press("Not in RomM");
+    CHECK(shown.detail(2) == "Any" && shown.back() == "Back");
+    shown.press("Not in RomM");
+    shown.press("Clear filters");
+    CHECK(shown.detail(2) == "Any");
+}
+
 // Its last game was deleted.
 TEST(a_console_without_games_stays_in_the_list_while_it_is_on) {
     Shown shown({MySort::Played, {.console = "Lynx"}});

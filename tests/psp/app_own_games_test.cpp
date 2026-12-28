@@ -1,0 +1,338 @@
+// My games also has what the player has put on the memory stick by hand. All names are made up.
+#include "../../core/source/played.hpp"
+#include "app_tools_psp.hpp"
+
+using Strings = std::vector<std::string>;
+
+namespace {
+
+const std::string gone = "This game isn't on the memory stick any more.", ownFile = data + "/own-games.dat", notInRomm = "Not in RomM";
+const std::string icon = "\x89PNG its own picture";
+
+struct Own : Psp {
+    Own() {
+        startsGames = true;
+        extraMemoryOff = [] { return false; };
+        packCover = [](const std::string& file, bool&) { return file; };
+        add("Kid", 1000, "snes", ".sfc");
+    }
+    Own& fill() {
+        put("ms0:/ISO/Mine.iso", a_named_disc("My disc", "", icon));
+        put("ms0:/PSP/GAME/Tool/EBOOT.PBP", an_eboot("MG", "", "A tool"));
+        put("ms0:/PSP/GAME/Tool/data.bin", "data");
+        put("ms0:/ROMs/snes/Other (USA).sfc", std::string(500, 'o'));
+        put("ms0:/PSP/GAME/PicoDrive/EBOOT.PBP", an_eboot("MG", "", "PicoDrive"));
+        return *this;
+    }
+    Own& begin() {
+        start();
+        return *this;
+    }
+    void lists_seen() {
+        for (const char* console : {"PSP", "PlayStation", "Super Nintendo"}) open_platform(console).press(Key::Back);
+    }
+    void off(bool isOff = true) {
+        site.nets.clear();
+        if (isOff) site.nets[origin] = rb::Net::Offline;
+    }
+    void end() {
+        app->stop();
+        while (app->work(Worker::Jobs)) {}
+    }
+    Own& again(bool online = true) {
+        end();
+        off(!online);
+        ++clock;
+        start();
+        return *this;
+    }
+    Own& home() {
+        for (int i = 0; i < 5 && view().kind != Kind::Home; ++i) press(Key::Back);
+        return *this;
+    }
+    Own& open() {
+        home();
+        open_platform("My games");
+        return *this;
+    }
+    std::string number() { return home().view().tiles.at(0).detail; }
+    Strings names() const {
+        Strings all;
+        for (const Cell& cell : view().cells) all.push_back(cell.name);
+        return all;
+    }
+    Cell cell_of(const std::string& name) const {
+        for (const Cell& cell : view().cells)
+            if (cell.name == name) return cell;
+        CHECK(!"no such game");
+        return {};
+    }
+    Own& to_page(const std::string& name) {
+        to_game(name).press(Key::Ok);
+        CHECK(view().kind == Kind::Game && view().title == name);
+        return *this;
+    }
+    // Nothing but Play can be chosen.
+    void only_play() {
+        int choices = 0;
+        for (const Row& row : view().rows) choices += row.kind != rb::RowKind::Fact;
+        CHECK(choices == 1 && row_at_cursor() == "Play");
+    }
+};
+
+}  // namespace
+
+TEST(they_are_in_the_list_with_their_names) {
+    Own psp;
+    psp.fill().begin();
+    CHECK(psp.number() == "4 games");
+    psp.open();
+    CHECK(psp.names() == Strings({"A tool", "My disc", "Other", "PicoDrive"}));
+    CHECK(psp.cell_of("A tool").console == "Programs" && psp.cell_of("My disc").console == "PSP" && psp.cell_of("Other").console == "Super Nintendo");
+    CHECK(psp.cell_of("My disc").onThisPs3 && psp.cell_of("Other").size == "500 B" && psp.cell_of("Other").time.empty());
+
+    // They can't be ticked, so nothing can be done with several of them.
+    CHECK(label(psp.view(), Key::Select).empty() && label(psp.view(), Key::Ok) == "Open");
+    psp.press(Key::Select);
+    CHECK(!psp.view().cells.at(0).selected && label(psp.view(), Key::Downloads) == "Downloads");
+}
+
+TEST(its_page_only_plays_it) {
+    Own psp;
+    psp.fill().begin();
+    psp.open().to_page("My disc").only_play();
+    CHECK(psp.view().detail == "PSP" && std::ranges::contains(psp.row_texts(), "On this PSP"));
+    psp.press(Key::Ok);
+    const auto disc = psp.app->take_start();
+    CHECK(disc && disc->file == "ms0:/ISO/Mine.iso" && disc->kind == rb::StartKind::Disc && disc->game == "My disc");
+
+    psp.again().open().to_page("A tool").only_play();
+    CHECK(psp.view().detail == "Programs");
+    psp.press(Key::Ok);
+    const auto tool = psp.app->take_start();
+    CHECK(tool && tool->file == "ms0:/PSP/GAME/Tool/EBOOT.PBP" && tool->kind == rb::StartKind::Homebrew && tool->apitype == 0x141 && tool->key == "game" &&
+          tool->arguments == tool->file);
+}
+
+// "Play with", as for RomM's games.
+TEST(a_rom_starts_in_an_emulator) {
+    Own psp;
+    psp.fill();
+    psp.put("ms0:/PSP/GAME/RETROARCH/EBOOT.PBP", an_eboot("MG", "", "RetroArch"));
+    for (const char* core : {"snes9x2005", "snes9x2002"}) {
+        psp.put(std::string("ms0:/PSP/GAME/RETROARCH/cores/") + core + "_libretro.PBP", "core");
+        psp.put(std::string("ms0:/PSP/GAME/RETROARCH/info/") + core + "_libretro.info", std::string("corename = \"") + core + "\"\nsupported_extensions = \"sfc|smc\"\n");
+    }
+    psp.begin();
+    psp.open().to_page("Other").only_play();
+    psp.press(Key::Ok);
+    CHECK(psp.view().title == "Play with" || psp.view().title == "Other");
+    CHECK(psp.view().rows.size() >= 2 && !psp.app->take_start());
+    psp.press(Key::Ok);
+    const auto start = psp.app->take_start();
+    CHECK(start && start->kind == rb::StartKind::RetroArch && has(start->arguments, "ms0:/ROMs/snes/Other (USA).sfc"));
+}
+
+TEST(savebridge_can_be_started_and_this_app_is_not_there) {
+    Own psp;
+    psp.put("ms0:/PSP/GAME/SaveBridge/EBOOT.PBP", an_eboot("MG", "", "SaveBridge"));
+    psp.put("ms0:/PSP/GAME/ROMMBRIDGE/EBOOT.PBP", an_eboot("MG", "", "RomMBridge"));
+    psp.put("ms0:/PSP/GAME/ROMMBRIDGE-SPARE/EBOOT.PBP", an_eboot("MG", "", "RomMBridge"));
+    psp.begin();
+    CHECK(psp.open().names() == Strings({"SaveBridge"}));
+    psp.to_page("SaveBridge").only_play();
+    psp.press(Key::Ok);
+    CHECK(psp.app->take_start());
+}
+
+TEST(not_in_romm_only_when_the_lists_are_known) {
+    Own psp;
+    psp.fill().begin();
+    psp.open();
+    for (const Cell& cell : psp.view().cells) CHECK(cell.state == "On this PSP");
+    psp.home();
+    psp.lists_seen();
+    psp.open();
+    for (const Cell& cell : psp.view().cells) CHECK(cell.state == notInRomm);
+    psp.to_page("My disc");
+    CHECK(std::ranges::contains(psp.row_texts(), notInRomm));
+
+    // Also without the server.
+    psp.again(false).open();
+    for (const Cell& cell : psp.view().cells) CHECK(cell.state == notInRomm);
+
+    // A new file is only said to be missing there after another look through the list.
+    psp.put("ms0:/ISO/Beta.iso", a_named_disc("Beta"));
+    psp.again().open();
+    CHECK(psp.names() == Strings({"A tool", "Beta", "My disc", "Other", "PicoDrive"}) && psp.cell_of("Beta").state == "On this PSP" &&
+          psp.cell_of("My disc").state == notInRomm);
+    CHECK(psp.to_page("Beta").view().rows.size() > 3);  // it is RomM's
+}
+
+TEST(a_console_that_the_server_does_not_have) {
+    Own psp;
+    psp.put("ms0:/ROMs/gba/Flash.gba", "rom");
+    psp.put("ms0:/ROMs/snes/Other.sfc", "rom");
+    psp.begin();
+    psp.open();
+    CHECK(psp.cell_of("Flash").state == notInRomm && psp.cell_of("Flash").console == "Game Boy Advance" && psp.cell_of("Other").state == "On this PSP");
+}
+
+TEST(the_filter_and_the_sort) {
+    Own psp;
+    psp.fill();
+    psp.put("ms0:/ISO/Alpha.iso", an_iso("", 40'000));
+    psp.begin();
+    psp.lists_seen();
+    psp.open();
+    CHECK(psp.names() == Strings({"A tool", "Alpha", "My disc", "Other", "PicoDrive"}));
+    psp.press(Key::Sort).go_to(notInRomm).press(Key::Ok).press(Key::Back);
+    CHECK(psp.names() == Strings({"A tool", "My disc", "Other", "PicoDrive"}) && psp.view().detail == "Not in RomM: 4 games");
+    psp.press(Key::Sort).go_to("Console").press(Key::Ok);
+    CHECK(psp.row_texts() == Strings({"Any", "PlayStation Portable", "Super Nintendo", "Programs"}));
+    psp.go_to("Programs").press(Key::Ok).press(Key::Back);
+    CHECK(psp.names() == Strings({"A tool", "PicoDrive"}) && psp.view().detail == "Programs, not in RomM: 2 games");
+    psp.press(Key::Sort).go_to("Clear filters").press(Key::Ok).go_to("Sort by").press(Key::Ok).go_to("Console").press(Key::Ok).press(Key::Back);
+    CHECK(psp.names() == Strings({"Alpha", "My disc", "Other", "A tool", "PicoDrive"}));
+}
+
+// It was put there before RomM had it.
+TEST(a_game_that_romm_gets_later_is_one_entry_and_keeps_what_was_played) {
+    Own psp;
+    psp.fill().begin();
+    psp.lists_seen();
+    for (int i = 0; i < 2; ++i) {
+        psp.open().to_page("My disc").press(Key::Ok);
+        CHECK(psp.app->take_start());
+        psp.again();
+    }
+    CHECK(psp.open().names().at(0) == "My disc");  // played last
+
+    psp.add("Mine", 1000);
+    psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":10},{"id":2,"slug":"snes","name":"Super Nintendo","rom_count":2}])";
+    psp.again();
+    psp.open_platform("PSP").press(Key::Back);
+    CHECK(psp.open().names() == Strings({"Mine", "A tool", "Other", "PicoDrive"}) && psp.cell_of("Mine").state == "On this PSP");
+    CHECK(std::ranges::contains(psp.to_page("Mine").row_texts(), "Delete"));
+    rb::PlayedGames played;
+    played.take(*rb::read_played(psp.files));
+    CHECK(played.games().size() == 1 && played.games()[0].times == 2 && !has(played.games()[0].game, "own"));
+}
+
+TEST(its_own_picture_also_without_a_server) {
+    for (const bool online : {true, false}) {
+        Own psp;
+        psp.fill().begin();
+        if (!online) psp.again(false);
+        psp.open().to_game("My disc");
+        const std::string cover = psp.cell_of("My disc").cover;
+        CHECK(!cover.empty() && psp.cell_of("My disc").coverReady);
+        CHECK(psp.cell_of("Other").cover.empty() && !psp.cell_of("A tool").coverReady);
+
+        // It is saved, also that there is none, so the game isn't read for it again.
+        psp.again(online);
+        int reads = 0;
+        psp.files.before = [&](std::string_view call, const std::string& path) { reads += call == "read" && path == "ms0:/ISO/Mine.iso"; };
+        psp.open().to_game("My disc");
+        CHECK(psp.cell_of("My disc").coverReady && reads == 0);
+    }
+}
+
+// The game is there all the same, and isn't read for it again.
+TEST(a_picture_that_is_broken_or_huge) {
+    for (const std::string& picture : {std::string("no picture"), icon + std::string(300 << 10, 'x')}) {
+        Own psp;
+        psp.put("ms0:/ISO/Mine.iso", a_named_disc("My disc", "", picture));
+        size_t largest = 0;
+        psp.packCover = [&](const std::string& file, bool&) {
+            largest = std::max(largest, file.size());
+            return file.starts_with(icon) ? file : std::string();
+        };
+        psp.begin().open().to_game("My disc");
+        CHECK(!psp.cell_of("My disc").coverReady && largest < 1000);
+        psp.again();
+        int reads = 0;
+        psp.files.before = [&](std::string_view call, const std::string& path) { reads += call == "read" && path == "ms0:/ISO/Mine.iso"; };
+        psp.open().to_page("My disc").only_play();
+        CHECK(!psp.view().title.empty() && reads == 0);
+    }
+}
+
+TEST(one_that_goes_leaves_the_list) {
+    Own psp;
+    psp.fill().begin();
+    psp.open().to_page("My disc");
+    psp.files.files.erase("ms0:/ISO/Mine.iso");
+    psp.press(Key::Ok);
+    CHECK(!psp.app->take_start() && psp.view().message == gone && !std::ranges::contains(psp.row_texts(), "Play"));
+    CHECK(psp.press(Key::Back).view().title == "My games" && psp.names() == Strings({"A tool", "Other", "PicoDrive"}));
+    psp.files.files.erase("ms0:/ROMs/snes/Other (USA).sfc");
+    CHECK(psp.again(false).number() == "2 games");
+}
+
+// A part of the stick can't be read at the start. When a list needs the scan again and it works, the rest is there.
+TEST(a_scan_that_did_not_see_all) {
+    Own psp;
+    psp.fill();
+    bool broken = true;
+    psp.files.before = [&](std::string_view call, const std::string& path) {
+        if (broken && call == "list" && path == "ms0:/ISO") psp.files.failAt = psp.files.calls + 1;
+    };
+    psp.begin();
+    CHECK(psp.number() == "3 games");
+    broken = false;
+    psp.open_platform("PSP").press(Key::Back);
+    CHECK(psp.number() == "4 games");
+}
+
+TEST(they_are_there_before_the_stick_is_looked_at) {
+    Own psp;
+    psp.fill().begin();
+    psp.end();
+    bool looked = false;
+    psp.files.before = [&](std::string_view call, const std::string& path) { looked = looked || (call == "list" && has(path, "ISO")); };
+    psp.make();
+    for (int i = 0; i < 300 && psp.view().tiles.at(0).detail.empty(); ++i) psp.app->work(Worker::Jobs);
+    CHECK(psp.view().tiles.at(0).detail == "4 games" && !looked);
+}
+
+// What makes room, and what can be deleted, knows nothing of them.
+TEST(nothing_of_them_can_be_deleted) {
+    Own psp;
+    psp.fill();
+    psp.put("ms0:/ISO/Alpha.iso", an_iso("", 40'000));
+    for (auto& game : psp.site.games)
+        if (game.name == "Alpha") game.files[0].size = 40'000;
+    const auto before = psp.files.files;
+    psp.begin();
+    psp.lists_seen();
+    for (const char* name : {"A tool", "My disc", "Other", "PicoDrive"}) {
+        psp.open().to_page(name);
+        for (int i = 0; i < 6; ++i) {
+            psp.press(Key::Down);
+            CHECK(psp.row_at_cursor() == "Play");
+        }
+        psp.press(Key::Select);
+        CHECK(!psp.view().asks);
+    }
+    psp.open();
+    psp.select({"A tool", "Alpha", "My disc", "Other"}).press(Key::Downloads).go_to("Delete").press(Key::Ok);
+    CHECK(psp.view().asks && has(psp.view().title + psp.view().message, "Alpha"));
+    psp.press({Key::Down, Key::Ok}).download();
+    CHECK(!psp.holds("ms0:/ISO/Alpha.iso"));
+    for (const auto& [path, file] : before)
+        if (!path.starts_with(data) && path != "ms0:/ISO/Alpha.iso") CHECK(psp.files.files.at(path).data == file.data);
+}
+
+TEST(a_kept_list_that_is_damaged) {
+    Own psp;
+    psp.fill().begin();
+    psp.end();
+    CHECK(psp.holds(ownFile));
+    psp.put(ownFile, "nonsense");
+    psp.make();
+    psp.settle();
+    CHECK(psp.number() == "4 games");
+}
+
+TEST_MAIN

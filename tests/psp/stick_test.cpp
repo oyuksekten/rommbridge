@@ -517,7 +517,8 @@ TEST(the_marks_stay_with_their_games_in_another_order) {
     CHECK(scans == 1);  // another order doesn't read the stick again
 }
 
-TEST(the_stick_is_scanned_only_for_its_games) {
+// My games does it at the start, and the lists use that.
+TEST(the_stick_is_scanned_again_until_all_was_read) {
     Ps3 psp;
     const std::string gba = R"({"id":7,"slug":"gba","name":"Game Boy Advance","rom_count":1}])";
     psp.site.platforms = "[" + gba;
@@ -532,18 +533,18 @@ TEST(the_stick_is_scanned_only_for_its_games) {
     };
     psp.files.files["ms0:/ISO/a.cso"].data = "x";
     psp.start().open_platform("Game Boy Advance").press({Key::Ok, Key::Ok});
-    CHECK(scans == 0 && psp.view().title == "Downloads");
-    // Until it was read whole, each part of a list tries again. The first look is for My games.
+    CHECK(scans == 1 && told == 1 && psp.view().title == "Downloads");
+    // Until it was read whole, each part of a list tries again.
     psp.site.platforms = R"([{"id":5,"slug":"psx","name":"PlayStation","rom_count":1},)" + gba;
     psp.start();
-    CHECK(scans == 1 && told == 1);
-    for (const int wanted : {2, 3}) {
+    CHECK(scans == 2 && told == 2);
+    for (const int wanted : {3, 4}) {
         psp.open_platform("PlayStation").press(Key::Back);
         CHECK(scans == wanted && told == wanted);
     }
     broken = false;
     for (int i = 0; i < 2; ++i) psp.open_platform("PlayStation").press(Key::Back);
-    CHECK(scans == 4 && told == 3);
+    CHECK(scans == 5 && told == 4);
 }
 
 TEST(a_server_that_fails_is_asked_for_one_id) {
