@@ -812,12 +812,16 @@ std::string fit(const Fonts& fonts, Style style, int width, std::string_view tex
 std::vector<std::string> wrap(const Fonts& fonts, Style style, int width, size_t most, std::string_view text) {
     const auto inside_character = [](char c) { return (c & 0xC0) == 0x80; };
     std::vector<std::string> lines;
+    size_t left = 0;  // of the paragraph, whose end is looked for once
+    bool begins = true;
     while (!text.empty() && lines.size() < most) {
-        const std::string_view line = text.substr(0, text.find('\n'));
+        if (std::exchange(begins, false)) left = std::min(text.find('\n'), text.size());
+        const std::string_view line = text.substr(0, left);
         size_t end = fonts.longest(style, width, line);
         if (end == line.size() && (end == text.size() || lines.size() + 1 < most)) {
             lines.emplace_back(line);
             text.remove_prefix(std::min(end + 1, text.size()));
+            begins = true;
             continue;
         }
         if (lines.size() + 1 == most) {
@@ -836,7 +840,8 @@ std::vector<std::string> wrap(const Fonts& fonts, Style style, int width, size_t
         while (part.ends_with(' ')) part.remove_suffix(1);
         lines.emplace_back(part);
         text.remove_prefix(end);
-        while (text.starts_with(' ')) text.remove_prefix(1);
+        left -= end;
+        for (; text.starts_with(' '); --left) text.remove_prefix(1);
     }
     return lines;
 }

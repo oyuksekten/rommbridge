@@ -44,11 +44,14 @@ char32_t next_character(std::string_view& text) {
     return good ? character : 0xFFFD;
 }
 
+constexpr char32_t lacking = 0x110000;  // no character, stands for all that a font lacks
+
 }  // namespace
 
 struct Fonts::Face {
     std::string file;
     stbtt_fontinfo info;
+    bool holds(char32_t character) const { return stbtt_FindGlyphIndex(&info, static_cast<int>(character)) != 0; }
 };
 
 Fonts::Fonts() = default;
@@ -79,9 +82,11 @@ void Fonts::prepare() {
 
 Fonts::Glyph& Fonts::glyph(Style style, char32_t character) const {
     const auto at = static_cast<size_t>(style);
+    const Face& face = *faces_[is_bold(style)];
+    // Letters that the font lacks have one entry together, or a long text of them would take much memory.
+    if (character >= direct && !others_[at].contains(character) && !face.holds(character)) character = lacking;
     Glyph& found = character < direct ? usual_[at][character] : others_[at][character];
     if (found.advance >= 0) return found;
-    const Face& face = *faces_[is_bold(style)];
     int advance = 0, side = 0;
     if (character >= ' ') {
         found.index = static_cast<int16_t>(stbtt_FindGlyphIndex(&face.info, static_cast<int>(character)));

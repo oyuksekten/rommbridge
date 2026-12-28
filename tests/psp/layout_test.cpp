@@ -301,6 +301,25 @@ TEST(texts_are_wrapped_between_words) {
     CHECK((layout::wrap(fonts(), Style::Small, 100, 3, "One\ntwo") == Strings{"One", "two"}));
     CHECK((layout::wrap(fonts(), Style::Small, 100, 1, "One\ntwo") == Strings{"One \u2026"}));
     CHECK(layout::wrap(fonts(), Style::Small, 3, 2, "abc").size() == 2);
+    CHECK((layout::wrap(fonts(), Style::Small, 100, 9, "One\n\n two\n") == Strings{"One", "", " two"}));
+    // Each paragraph is wrapped as if it were alone.
+    const std::string first = "One two three four five six seven eight    ", second = "nine ten eleven twelve thirteen fourteen", third = "fifteen";
+    Strings each;
+    for (const std::string& part : {first, second, third})
+        for (const std::string& line : layout::wrap(fonts(), Style::Small, 100, 50, part)) each.push_back(line);
+    CHECK(each.size() > 5 && layout::wrap(fonts(), Style::Small, 100, 50, first + "\n" + second + "\n" + third) == each);
+}
+// A long description can have thousands of them.
+TEST(letters_that_the_font_lacks_take_no_memory) {
+    Fonts own;
+    CHECK(own.start(file_text("shared/fonts/IBMPlexSans-Regular.ttf"), file_text("shared/fonts/IBMPlexSans-SemiBold.ttf")));
+    const size_t before = own.bytes();
+    const int box = own.width(Style::Body, "\u4e00");
+    std::string text;
+    for (uint32_t letter = 0x4e00; letter < 0x5e00; ++letter)
+        for (const uint32_t part : {0xe0 | letter >> 12, 0x80 | (letter >> 6 & 63), 0x80 | (letter & 63)}) text += static_cast<char>(part);
+    CHECK(box > 0 && std::abs(own.width(Style::Body, text) - box * 4096) <= 4096 && !own.holds(0x4e00) && own.holds(0x203a));
+    CHECK(own.bytes() < before + 1000);
 }
 
 // The hints that the approved pictures have.
