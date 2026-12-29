@@ -62,6 +62,8 @@ struct Library : Psp {
     }
 };
 const Strings best = {"Alpha", "Beta", "Delta", "Epsilon"};
+const std::string notThere = "This collection isn't in RomM any more.", notAllowed = "This PSP may not see your collections any more. Pair again to see them.";
+const std::string hasChanged = "The collection has changed. Select the games again.";
 const rb::Reply forbidden{403, R"({"detail":"Forbidden"})"};
 
 }  // namespace
@@ -200,13 +202,13 @@ TEST(a_deleted_one) {
     psp.start();
     psp.open("zero");
     psp.press(Key::Back);
-    // Deleted while the page is open.
+    // Deleted while the page is open, and the server says so only after it was opened.
     psp.site.collections = R"([{"id":3,"name":"Best","rom_count":4,"created_at":"2026-01-02"}])";
     psp.by_name("Gamma").collections = {};
     CHECK(psp.row_at_cursor() == "zero");
     psp.press(Key::Ok);
-    CHECK(psp.view().title == "zero" && psp.view().cells.empty() && psp.view().message == "This collection has no games.");
-    psp.press(Key::Back);
+    CHECK(psp.view().kind == Kind::Home && psp.view().message == notThere);
+    psp.open();
     CHECK(psp.row_texts() == Strings({"Best", "New ones"}) && psp.kept("/c4-") == 0);
 }
 TEST(a_press_for_what_was_there_a_moment_ago) {
@@ -459,6 +461,142 @@ TEST(more_collections_than_are_shown) {
     CHECK(psp.view().tiles.at(1).detail == "1000 collections" && psp.kept("/s3-") > 0);
 }
 
+// ---- The open one is known by its kind, number and time, and its order by its games
+
+namespace {
+// "Best" is open from the copy, and the server hasn't been asked for anything since.
+struct Opened : Library {
+    explicit Opened(bool hasBeta = false) {
+        by_name("Beta").files.at(0).size = 400'000;
+        if (hasBeta) put("ms0:/ISO/Beta.iso", an_iso("", 400'000));
+        start();
+        open("Best");
+        again().open();
+        go_to("Best");
+        app->key(Key::Ok);
+        for (int i = 0; i < 9 && names() != best; ++i) app->work(Worker::Jobs);
+        CHECK(names() == best);
+    }
+    // Before the server is asked.
+    void select_all_first() {
+        const size_t asked = site.asked.size();
+        app->key(Key::Sort);
+        for (int i = 0; i < 9 && ticked() == 0; ++i) app->work(Worker::Jobs);
+        CHECK(ticked() == 3 && site.asked.size() == asked);
+    }
+    // During the next request for the order of the games.
+    void while_ordered(std::function<void()> what) {
+        site.whileAsked = [this, what = std::move(what), done = false](const rb::Request& request) mutable {
+            if (!has(request.url, "/api/roms?") || has(request.url, "rom_ids=") || std::exchange(done, true)) return true;
+            what();
+            return true;
+        };
+    }
+    void replace_beta() {
+        by_name("Beta").collections = {};
+        by_name("Gamma").collections = {"3"};
+    }
+};
+const Strings after = {"Alpha", "Gamma", "Delta", "Epsilon"};
+}  // namespace
+
+TEST(all_are_selected_while_the_order_is_asked_for) {
+    for (const bool before : {true, false}) {
+        Opened psp;
+        psp.replace_beta();
+        if (before) {
+            psp.select_all_first();
+        } else {
+            psp.while_ordered([&psp] { psp.app->key(Key::Sort); });
+        }
+        psp.settle();
+        CHECK(psp.names() == after && psp.ticked() == 0 && psp.view().bar.find("game") == std::string::npos);
+        CHECK(psp.view().message == hasChanged && psp.select_key() == "Select all");
+        psp.press(Key::Sort);
+        CHECK(psp.ticked() == 3 && psp.select_key() == "Select none");
+        psp.press({Key::Downloads, Key::Ok});
+        psp.download().download().download();
+        CHECK(psp.holds("ms0:/ISO/Alpha.iso") && psp.holds("ms0:/ISO/Gamma.iso") && !psp.holds("ms0:/ISO/Beta.iso"));
+    }
+}
+TEST(an_order_that_stays_keeps_the_selection) {
+    Opened psp;
+    psp.select_all_first();
+    psp.settle();
+    CHECK(psp.ticked() == 3 && psp.select_key() == "Select none" && psp.view().message != hasChanged);
+}
+// What was chosen with the older selection doesn't go on.
+TEST(a_download_and_a_deletion_of_an_older_order) {
+    for (const bool deletion : {true, false})
+        for (const bool open : {true, false}) {
+            Opened psp(deletion);
+            psp.press(Key::Sort);
+            CHECK(psp.ticked() == 3);
+            psp.app->key(Key::Downloads);
+            if (deletion) {
+                psp.keys_to("Delete from this PSP");
+                psp.app->key(Key::Ok);
+            }
+            if (open) {
+                psp.settle();
+                CHECK(deletion ? row(psp.view(), "Delete").text == "Delete" : psp.view().title == "Ready to download");
+            }
+            psp.replace_beta();
+            psp.app->network_back();
+            psp.settle();
+            CHECK(psp.names() == after && psp.view().title == "Best" && !psp.view().asks && psp.ticked() == 0);
+            CHECK(!deletion || psp.holds("ms0:/ISO/Beta.iso"));
+        }
+}
+TEST(the_open_one_is_gone_or_another_one_or_not_allowed) {
+    for (const int what : {0, 1, 2})
+        for (const int where : {0, 1, 2, 3, 4}) {
+            Library psp;
+            psp.start();
+            psp.open("Best");
+            psp.again();
+            psp.site.collections = what == 0 ? "[]" : R"([{"id":3,"name":"Best","rom_count":1,"created_at":"2026-07-07"}])";
+            if (what == 2) psp.site.replies["/api/collections"] = forbidden;
+            psp.go_to_tile("Collections");
+            psp.app->key(Key::Ok);  // asks the server again
+            psp.app->key(Key::Ok);  // "Best"
+            CHECK(psp.view().title == "Best");
+            for (int i = 0; i < 9 && psp.names() != best; ++i) psp.app->work(Worker::Jobs);
+            CHECK(psp.names() == best);
+            if (where == 1) psp.app->key(Key::Ok);
+            if (where == 2) psp.app->key(Key::Sort);
+            if (where == 3) psp.app->key(Key::Search);
+            if (where == 4) {
+                psp.app->key(Key::Sort);
+                for (int i = 0; i < 9 && psp.ticked() == 0; ++i) psp.app->work(Worker::Jobs);
+                CHECK(psp.ticked() == 3);
+                psp.app->key(Key::Downloads);
+            }
+            psp.settle();
+            const std::string text = what == 2 ? notAllowed : notThere;
+            CHECK(psp.view().kind == Kind::Home && psp.view().message == text && !psp.view().keyboard && psp.view().title != "Ready to download");
+            CHECK(psp.view().bar.find("2 games") == std::string::npos);
+            CHECK(psp.kept("/c3-") == 0 && psp.has_tile() == (what != 2));
+            if (what != 1) continue;
+            psp.open("Best");
+            CHECK(psp.ticked() == 0 && psp.names() == best);  // as the server gives it, and with the new time
+        }
+}
+TEST(the_open_one_goes_while_the_player_is_in_downloads) {
+    Library psp;
+    psp.start();
+    psp.open("Best");
+    psp.again(false).open("Best").press(Key::Downloads);
+    CHECK(psp.view().title == "Downloads");
+    psp.site.nets.clear();
+    psp.site.replies["/api/collections"] = forbidden;
+    psp.app->network_back();
+    psp.pass(1);
+    CHECK(psp.view().title == "Downloads" && psp.view().message != notAllowed);
+    psp.press(Key::Back);
+    CHECK(psp.view().kind == Kind::Home && psp.view().message == notAllowed && !psp.has_tile());
+}
+
 TEST(another_server) {
     Library psp;
     psp.start();
@@ -566,6 +704,25 @@ TEST(all_of_one_are_selected) {
     psp.press(Key::Back).press(Key::Sort).press({Key::Downloads, Key::Ok});
     psp.download().download().download();
     CHECK(psp.holds("ms0:/ISO/Alpha.iso") && psp.holds("ms0:/ISO/Beta.iso"));
+}
+TEST(a_game_that_this_psp_cannot_use) {
+    Library psp;
+    psp.start();
+    psp.open("Best");
+    psp.to_game("Epsilon").press(Key::Select);
+    CHECK(psp.ticked() == 0 && psp.view().message == "Not supported on the PSP yet");
+    psp.press(Key::Sort);
+    CHECK(psp.ticked() == 3 && psp.select_key() == "Select none");
+    psp.to_game("Alpha").press(Key::Select);
+    CHECK(psp.ticked() == 2 && psp.select_key() == "Select all");
+}
+TEST(nothing_is_left_out_after_select_none) {
+    Library psp;
+    psp.start();
+    psp.open("Best").press(Key::Sort).press(Key::Sort);
+    psp.select({"Alpha", "Beta", "Delta"});
+    psp.press(Key::Downloads);
+    CHECK(psp.view().rows.at(0).text == "Download 3 games" && psp.view().message.empty());
 }
 TEST(without_room_for_all) {
     Library psp;

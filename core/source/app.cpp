@@ -1682,6 +1682,7 @@ private:
     // An order of the server, or the saved one.
     void take_order(RomOrder order, std::vector<Game> more = {}) {
         looks_.stuck = false;
+        if (collection_open()) return take_collection(std::move(order), std::move(more));
         if (!filter_.local()) return games_.order(std::move(order), std::move(more));
         games_.order(local_.matching(order), std::move(more));
         local_.list(std::move(order));
@@ -4489,6 +4490,7 @@ private:
         leftOut_.clear();
 #ifdef RB_PSP
         left_ = {};
+        orderSeen_.reset();
 #endif
         covers_.clear();
         notSaved_.clear();
@@ -5149,9 +5151,17 @@ private:
         if (key == Key::Select) {
 #ifdef RB_PSP
             if (is_own(game.rom)) return;  // there is nothing to do with several of them
+            if (std::string why; collection_open() && !supported(game.rom.platformSlug, why)) {
+                page(Screen::Games).message = std::move(why);
+                return;
+            }
 #endif
-            if (std::erase_if(selected_, [&](const Game& other) { return other.rom.id == game.rom.id; }) == 0)
+            if (std::erase_if(selected_, [&](const Game& other) { return other.rom.id == game.rom.id; }) == 0) {
                 selected_.push_back(game);
+#ifdef RB_PSP
+                std::erase(left_.unread, game.rom.id);  // it can be read after all
+#endif
+            }
         } else if (key == Key::Ok) {
 #ifdef RB_PSP
             if (game.rom.id == surpriseId) {
@@ -6742,6 +6752,7 @@ private:
     }
     // Needs lock_ held. When it throws, it is done again a moment later, and until then no page has what isn't there any more.
     void show_collections() {
+        close_lost_collection();
         show_own_tiles();
         CollectionsPage* const shown = own_page<CollectionsPage>();
         try {
@@ -6761,15 +6772,66 @@ private:
         collections_.ask_again();
     }
 
-    // Whether there is nothing left to select in the open collection. These two need lock_ held.
+    // The next ones need lock_ held.
+
+    // Another order than the one before is another version of the collection: what was selected or asked for in that one doesn't count.
+    void take_collection(RomOrder order, std::vector<Game> more) {
+        const std::pair now(order.ids.size(), sum_of({reinterpret_cast<const char*>(order.ids.data()), order.ids.size() * sizeof(int)}));
+        const bool other = orderSeen_ && orderSeen_ != now;
+        std::string note = other && (!selected_.empty() || (busy_ && screen_ == Screen::Games)) ? "The collection has changed. Select the games again." : "";
+        // One that was found by a search, before this was here.
+        const bool first = !orderSeen_ && !selected_.empty();
+        std::vector<int> ids;
+        if (first) ids = order.ids;
+        games_.order(std::move(order), std::move(more));
+        // Nothing throws from here.
+        orderSeen_ = now;
+        if (other) drop_selection();
+        if (!note.empty()) page(Screen::Games).message = std::move(note);
+        std::ranges::sort(ids);
+        if (first) std::erase_if(selected_, [&](const Game& game) { return !std::ranges::binary_search(ids, game.rom.id); });
+    }
+    // Also what the player is asked about it, and what a job does with it.
+    void drop_selection() noexcept {
+        selected_.clear();
+        left_ = {};
+        const bool onTop = open_screen() == Screen::Games;
+        if (screen_ == Screen::Games) go_to(Screen::Games);
+        if (onTop) close_what_is_asked();
+    }
+    // Over the open list or its game. A question with one answer only tells the player something.
+    void close_what_is_asked() noexcept {
+        if (answers_.size() > 1) {
+            answers_.clear();
+            afterQuestion_ = nullptr;  // of the visit before
+        }
+        close_all_own();
+        offer_.reset();
+    }
+    // The open one is gone, is another one now, or may not be seen any more.
+    void close_lost_collection() {
+        if (!list_open() || !collection_open() || !collections_.lost(source_.collection, source_.made)) return;
+        const bool refused = collections_.refused();
+        if (open_screen() == screen_) {
+            keyboard_.reset();
+            close_what_is_asked();
+        }
+        close_library();
+        go_to(Screen::Home);
+        try_icons_again();
+        page(Screen::Home).message = refused ? notAllowedText : "This collection isn't in RomM any more.";
+    }
+
+    // Whether there is nothing left to select in the open collection.
     bool all_selected() const {
-        return collection_open() && !selected_.empty() && selected_.size() + left_.consoles + left_.unread >= static_cast<size_t>(std::max(games_.total(), 0));
+        return collection_open() && !selected_.empty() && selected_.size() + left_.consoles + left_.unread.size() >= static_cast<size_t>(std::max(games_.total(), 0));
     }
     // Of a collection: all games that this PSP can use, or none when all of them are selected.
     void select_all() {
         if (busy_ || !games_.ordered() || games_.total() <= 0) return;
         if (all_selected()) {
             page(Screen::Games).message.clear();
+            left_ = {};
             return selected_.clear();
         }
         const std::vector<int>& ids = games_.ids();
@@ -6808,7 +6870,8 @@ private:
             }
             save_seen_games(account, list, loaded);
             std::ranges::move(loaded, std::back_inserter(roms));
-            left.unread += some.size() - roms.size();
+            for (const int id : some)
+                if (!std::ranges::contains(roms, id, &Rom::id)) left.unread.push_back(id);
             left.consoles += std::erase_if(roms, [](const Rom& rom) {
                 std::string why;
                 return !supported(rom.platformSlug, why);
@@ -6828,13 +6891,10 @@ private:
         if (visit != visit_) return;
         go_to(Screen::Games);
         std::string note = other_consoles_text(left.consoles);
-        if (left.unread > 0) note += (note.empty() ? "" : " ") + games_text(left.unread) + " couldn't be read.";
+        if (!left.unread.empty()) note += (note.empty() ? "" : " ") + games_text(left.unread.size()) + " couldn't be read.";
         page(Screen::Games).message = std::move(note);
-        // What the player had selected can be more than this, such as a game that can't be downloaded.
-        for (Game& game : selected_)
-            if (!std::ranges::contains(chosen, game.rom.id, [](const Game& one) { return one.rom.id; })) chosen.push_back(std::move(game));
         selected_ = std::move(chosen);
-        left_ = left;
+        left_ = std::move(left);
     }
 
     // ---- "About" of the game whose page is open, see about.hpp. Its page shows what the copy has, and then what the server says.
@@ -9531,8 +9591,10 @@ private:
 #ifdef RB_PSP
     // Of the last time that all games of a collection were selected: those that weren't.
     struct LeftUnselected {
-        size_t consoles = 0, unread = 0;
+        size_t consoles = 0;
+        std::vector<int> unread = {};
     } left_;
+    std::optional<std::pair<size_t, uint32_t>> orderSeen_;  // how many games the open collection's order had the last time, and their sum
     Collections collections_;
 #endif
     std::map<int, std::set<int>> leftOut_;  // game -> its packages and licences that the player doesn't want

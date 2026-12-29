@@ -30,6 +30,8 @@ public:
     void refuse();
     void shown() { unshown_ = false; }
     bool cut() const { return cut_; }
+    // Whether the server has said that there is no such one, or that it may not be seen.
+    bool lost(CollectionId, const std::string& made) const;
     // What has to be done for Save. drop: first all that is kept goes.
     bool drops() const { return drop_; }
     bool unsaved() const { return unsaved_; }

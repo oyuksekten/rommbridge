@@ -49,6 +49,11 @@ void Collections::refuse() {
     answered({}, false);
     refused_ = true;
 }
+bool Collections::lost(CollectionId id, const std::string& made) const {
+    if (!asked_) return false;
+    const auto same = std::ranges::find(all_, id, &Collection::id);
+    return same == all_.end() ? !cut_ : same->made != made;
+}
 void Collections::saved(bool all) {
     drop_ = false;
     if (all) unsaved_ = false;
