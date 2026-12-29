@@ -812,7 +812,10 @@ Api Romm::collections(std::vector<Collection>& result, bool* notAllowed, [[maybe
                 collection.made = optional_text(from, "created_at");
                 shorten(collection.made, longestMade);
 #endif
-                return number(from, "id", 1, collection.id.id) && text(from, "name", collection.name) && number(from, "rom_count", 0, collection.games);
+                if (!member(from, "name", json_type_string)) return false;
+                // RomM can have made the favourites without a name.
+                if (!text(from, "name", collection.name)) collection.name = collection.favourites ? "RomM favourites" : "Unnamed";
+                return number(from, "id", 1, collection.id.id) && number(from, "rom_count", 0, collection.games);
             };
             if (!items(parse_json(reply.body).get(), read, one)) return Api::BadReply;
         }

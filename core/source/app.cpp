@@ -6723,6 +6723,7 @@ private:
         const Api api = Romm(*jobsHttp_, account).collections(found, &notAllowed, &cut);
         // Another failure says nothing, and nothing changes. When the whole sign-in is refused, the consoles tell the player.
         if (api != Api::Ok && !notAllowed) {
+            if (api == Api::BadReply && log_) log_("FAIL RomM's answer about the collections can't be used", 0);
             const std::lock_guard<Lock> guard(lock_);
             if (api == Api::BadReply && account.token == account_now().token) collections_.of_no_use();
             return;

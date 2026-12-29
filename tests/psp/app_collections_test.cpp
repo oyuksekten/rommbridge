@@ -446,6 +446,22 @@ TEST(a_damaged_list_loses_no_copies_that_are_gone) {
     CHECK(psp.kept("/c4-") == 0 && psp.kept("/c3-") > 0);
 }
 // The smart ones come last, so they are cut off. That doesn't mean that they are gone.
+// As RomM 5.5.2 answers when it has made the favourites itself.
+TEST(favourites_without_a_name) {
+    Library psp;
+    psp.site.collections = R"([{"id":3,"name":"","rom_count":4,"is_favorite":true,"created_at":"2026-01-02"},
+        {"id":4,"name":"zero","rom_count":1,"created_at":"2026-01-01"}])";
+    psp.site.smartCollections = "[]";
+    psp.start();
+    CHECK(psp.has_tile());
+    psp.open("RomM favourites");
+    CHECK(psp.names() == best);
+    psp.open("zero");
+    // And from the copy.
+    psp.again(false);
+    CHECK(psp.has_tile());
+    psp.open("RomM favourites");
+}
 TEST(more_collections_than_are_shown) {
     Library psp;
     psp.start();

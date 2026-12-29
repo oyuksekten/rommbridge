@@ -670,7 +670,10 @@ TEST(collections) {
     CHECK(read(R"([{"id":4,"name":"Racing","rom_count":2,"is_favorite":true,"rom_ids":[1,2]}])", found) == Api::Ok);
     CHECK(found.size() == 2 && found.at(0).name == "Racing" && found[0].games == 2 && found[0].favourites);
     CHECK((found.at(0).id == rb::CollectionId{4, false}) && (found.at(1).id == rb::CollectionId{4, true}));
-    for (const char* bad : {"{}", "[{}]", R"([{"id":0,"name":"A","rom_count":1}])", R"([{"id":1,"name":null,"rom_count":1}])"})
+    // RomM can have made the favourites without a name. The others are there all the same.
+    CHECK(read(R"([{"id":3,"name":"","rom_count":0,"is_favorite":true},{"id":1,"name":"","rom_count":1},{"id":5,"name":"Racing","rom_count":4}])", found) == Api::Ok);
+    CHECK(found.size() == 6 && found.at(0).name == "RomM favourites" && found[0].favourites && found.at(1).name == "Unnamed" && found.at(2).name == "Racing");
+    for (const char* bad : {"{}", "[{}]", R"([{"id":0,"name":"A","rom_count":1}])", R"([{"id":1,"rom_count":1}])", R"([{"id":1,"name":null,"rom_count":1}])"})
         CHECK(read(bad, found) == Api::BadReply && found.empty());
     CHECK(read("{}", found, 403) == Api::SignedOut);
 }
