@@ -568,6 +568,48 @@ inline std::vector<Shot> all_shots() {
         psp.press(Key::Back).open_platform("Collections");
         keep(psp, "collections-none");
     }
+    {
+        Sample psp;
+        psp.startsGames = true;
+        psp.site.collections = R"([{"id":1,"name":"For the train","rom_count":7}])";
+        for (int i = 0; i < 12; ++i) psp.add("Quiet Tower " + std::to_string(i), 9000 * MB, "ps2", ".iso");
+        size_t count = 0;
+        for (Game& game : psp.site.games) {
+            game.collections = {"1"};
+            if (++count % 5 == 0) psp.site.monsters.insert(game.id);
+        }
+        psp.start().open_platform("Collections");
+        psp.press(Key::Ok).press(Key::Sort);
+        keep(psp, "collection-unread-covers");
+        psp.press(Key::ChangeView);
+        keep(psp, "collection-unread-list");
+        psp.files.space = rb::spareBytes + 90'000 * MB;
+        psp.press(Key::Downloads).press(Key::Ok);
+        keep(psp, "collection-unread-summary");
+        psp.press(Key::Back);
+        psp.files.space = rb::spareBytes + 900 * MB;
+        psp.press(Key::Downloads).press(Key::Ok);
+        keep(psp, "collection-unread-room");
+        psp.press(Key::Back);
+        psp.site.games[0].collections = {};
+        psp.app->network_back();
+        psp.settle();
+        keep(psp, "collection-changed");
+    }
+    for (const bool allowed : {true, false}) {
+        Sample psp;
+        psp.site.collections = R"([{"id":1,"name":"For the train","rom_count":7}])";
+        psp.start().open_platform("Collections");
+        psp.press(Key::Back);
+        // The server says so once the player has opened it.
+        if (allowed) psp.site.collections = "[]";
+        else psp.site.replies["/api/collections"] = {403, "{}"};
+        psp.go_to_tile("Collections");
+        psp.app->key(Key::Ok);
+        psp.app->key(Key::Ok);
+        psp.settle();
+        keep(psp, allowed ? "collection-gone" : "collection-not-allowed");
+    }
 
     // ---- Surprise me
     {

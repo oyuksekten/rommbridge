@@ -157,9 +157,10 @@ struct LeftOut {
     std::vector<Rom> unread;        // the server's answer about them can't be used, so nobody knows what it has now
     std::vector<std::string> gone;  // the names of those that it no longer has
 #ifdef RB_PSP
-    size_t consoles = 0;            // of a whole collection that was chosen: how many games are for consoles that this PSP can't use
+    bool whole = false;             // the player has selected a whole collection, and is always asked
+    std::string notSelected = {};   // of its games, for the player
 #else
-    static constexpr size_t consoles = 0;
+    static constexpr bool whole = false;
 #endif
 };
 struct Offer {
@@ -185,7 +186,7 @@ struct Offer {
     bool clear() const {
         const BatchPlan& now = replacing ? replace : keep;
         return (replacing || keep.existing.empty()) && now.noSpace.empty() && now.unsupported.empty() && now.nameClash.empty() &&
-               queued.empty() && leftOut.unread.empty() && leftOut.gone.empty() && leftOut.consoles == 0;
+               queued.empty() && leftOut.unread.empty() && leftOut.gone.empty() && !leftOut.whole;
     }
 };
 
@@ -5157,6 +5158,9 @@ private:
             }
 #endif
             if (std::erase_if(selected_, [&](const Game& other) { return other.rom.id == game.rom.id; }) == 0) {
+#ifdef RB_PSP
+                if (selected_.empty()) left_.whole = false;
+#endif
                 selected_.push_back(game);
 #ifdef RB_PSP
                 std::erase(left_.unread, game.rom.id);  // it can be read after all
@@ -5598,7 +5602,10 @@ private:
         auto kept = std::make_shared<bool>(false);
         LeftOut first;
 #ifdef RB_PSP
-        if (from == From::Selection && all_selected()) first.consoles = left_.consoles;
+        if (from == From::Selection && left_.whole) {
+            first.whole = true;
+            if (all_selected()) first.notSelected = not_selected_text(left_.consoles, left_.unread.size());
+        }
 #endif
         wait_for(game_is_open() ? Screen::QueueGame : screen_, about_drive("Looking at the " RB_STORAGE, drive()),
                  [this, from, again, kept, first = std::move(first), roms = std::move(roms), origin = account_now().origin](int visit) mutable {
@@ -5726,7 +5733,7 @@ private:
         rows = summary_rows_psp(plan, offer.queued, expected_speed());
         const std::vector<std::string> unread = names_of(offer.leftOut.unread);
         std::ranges::move(left_out_rows(unread, offer.leftOut.gone), std::back_inserter(rows));
-        shown.message = left_out_text(unread, offer.leftOut.gone, offer.leftOut.consoles);
+        shown.message = left_out_text(unread, offer.leftOut.gone, offer.leftOut.notSelected);
         if (!plan.start.empty()) choices.push_back(Choice::Start);
         shown.title = plan.start.empty() ? "Nothing to download" : "Ready to download";
         set_rows(shown, std::move(rows));
@@ -6847,8 +6854,9 @@ private:
         while (!stop_ && lists_.read_on(account.origin, list)) {}
         std::vector<Game> chosen;
         chosen.reserve(ids.size());
-        LeftUnselected left;
+        LeftUnselected left{.whole = true};
         for (size_t at = 0; at < ids.size(); at += static_cast<size_t>(GameList::perLoad)) {
+            if (!goes_on()) return;
             const std::vector<int> some(ids.begin() + static_cast<std::ptrdiff_t>(at),
                                         ids.begin() + static_cast<std::ptrdiff_t>(std::min(at + static_cast<size_t>(GameList::perLoad), ids.size())));
             std::vector<Rom> roms, loaded;
@@ -6868,6 +6876,7 @@ private:
                 page(Screen::Games).message = "The games couldn't be selected. " + problem_text(*api, account.origin);
                 return;
             }
+            if (!goes_on()) return;
             save_seen_games(account, list, loaded);
             std::ranges::move(loaded, std::back_inserter(roms));
             for (const int id : some)
@@ -6878,7 +6887,7 @@ private:
             });
             Looked looked = look_for(roms, account.origin, true);
             const std::lock_guard<Lock> guard(lock_);
-            if (visit != visit_) return;
+            if (visit != visit_ || stop_) return;
             for (Rom& rom : roms) {
                 const int id = rom.id;
                 Game game = as_game(std::move(rom));
@@ -6890,9 +6899,7 @@ private:
         const std::lock_guard<Lock> guard(lock_);
         if (visit != visit_) return;
         go_to(Screen::Games);
-        std::string note = other_consoles_text(left.consoles);
-        if (!left.unread.empty()) note += (note.empty() ? "" : " ") + games_text(left.unread.size()) + " couldn't be read.";
-        page(Screen::Games).message = std::move(note);
+        page(Screen::Games).message = not_selected_text(left.consoles, left.unread.size());
         selected_ = std::move(chosen);
         left_ = std::move(left);
     }
@@ -8867,7 +8874,7 @@ private:
         const BatchPlan& plan = offer.plan();
         const size_t skipped = (offer.replacing ? 0 : plan.existing.size()) + plan.unsupported.size() + plan.nameClash.size() + offer.queued.size();
         if (plan.spaceKnown && !plan.start.empty())
-            offer.room = room_for({.items = in_queue_order(plan.start), .skipped = skipped, .drive = drive(), .leftOut = left_out_text(names_of(offer.leftOut.unread), offer.leftOut.gone, offer.leftOut.consoles)}, plan.freeBytes);
+            offer.room = room_for({.items = in_queue_order(plan.start), .skipped = skipped, .drive = drive(), .leftOut = left_out_text(names_of(offer.leftOut.unread), offer.leftOut.gone, offer.leftOut.notSelected)}, plan.freeBytes);
     }
     // The same for a failed download. Without an offer it goes on as it is, unless it doesn't fit.
     void find_room(std::optional<Offer>& offer, const Item& item) {
@@ -9591,6 +9598,7 @@ private:
 #ifdef RB_PSP
     // Of the last time that all games of a collection were selected: those that weren't.
     struct LeftUnselected {
+        bool whole = false;  // until none is selected
         size_t consoles = 0;
         std::vector<int> unread = {};
     } left_;

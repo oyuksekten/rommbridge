@@ -41,8 +41,10 @@ std::string downloads_text(const std::vector<Item>&, const Progress&);
 // The page before several games go to the queue. Its first row is the button, unless nothing can start.
 // Of the chosen games, by their names: the server's answer about these can't be used, and it no longer has those.
 // consoles: how many more there are for consoles that this PSP can't use.
-std::string left_out_text(const std::vector<std::string>& unread, const std::vector<std::string>& gone, size_t consoles = 0);
-std::string other_consoles_text(size_t games);
+// more: see not_selected_text.
+std::string left_out_text(const std::vector<std::string>& unread, const std::vector<std::string>& gone, const std::string& more = "");
+// When a whole collection was selected: how many of its games weren't.
+std::string not_selected_text(size_t consoles, size_t unread);
 std::vector<Row> left_out_rows(const std::vector<std::string>& unread, const std::vector<std::string>& gone);
 std::vector<Row> summary_rows_psp(const BatchPlan&, const std::vector<std::string>& queued, uint64_t bytesPerSecond);
 

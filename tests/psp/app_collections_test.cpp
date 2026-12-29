@@ -724,6 +724,24 @@ TEST(nothing_is_left_out_after_select_none) {
     psp.press(Key::Downloads);
     CHECK(psp.view().rows.at(0).text == "Download 3 games" && psp.view().message.empty());
 }
+TEST(the_page_comes_also_for_one_game) {
+    Library psp;
+    psp.start();
+    psp.open("zero").press(Key::Sort).press(Key::Downloads);
+    CHECK(psp.view().title == "Ready to download" && psp.view().message.empty());
+    // One that can't be read.
+    psp.press({Key::Back, Key::Back});
+    psp.by_name("Alpha").collections = {"4"};
+    psp.site.monster = psp.by_name("Alpha").id;
+    psp.go_to("zero").press(Key::Ok).press(Key::Sort);
+    CHECK(psp.ticked() == 1 && psp.view().message == "1 game couldn't be read.");
+    psp.press(Key::Downloads);
+    CHECK(psp.view().title == "Ready to download" && psp.view().message == "1 game couldn't be read.");
+    // Not for one that the player selects.
+    psp.press({Key::Back, Key::Sort});
+    psp.to_game("Gamma").press({Key::Select, Key::Downloads});
+    CHECK(psp.view().title == "Downloads" && psp.view().rows.size() == 1);
+}
 TEST(without_room_for_all) {
     Library psp;
     psp.start();
@@ -766,6 +784,23 @@ TEST(back_while_it_selects) {
     CHECK(psp.view().title == "Collections");
     psp.press(Key::Ok);
     CHECK(psp.ticked() == 0 && psp.view().message.empty());
+}
+TEST(the_app_ends_while_it_selects) {
+    Library psp;
+    psp.add_many(200);
+    psp.start();
+    psp.open("Best");
+    const int asked = psp.site.count("rom_ids=");
+    int writes = 0;
+    psp.app->key(Key::Sort);
+    psp.site.whileAsked = [&](const rb::Request&) {
+        psp.app->stop();
+        psp.files.before = [&](std::string_view call, const std::string& path) { writes += call == "append" && has(path, "/lists/"); };
+        return true;
+    };
+    psp.app->work(Worker::Jobs);
+    psp.files.before = nullptr;
+    CHECK(psp.site.count("rom_ids=") <= asked + 1 && writes == 0 && psp.ticked() == 0);
 }
 TEST(the_server_is_away_while_it_selects) {
     Library psp;

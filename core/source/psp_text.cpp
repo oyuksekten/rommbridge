@@ -155,15 +155,17 @@ std::vector<Row> summary_rows_psp(const BatchPlan& plan, const std::vector<std::
     return rows;
 }
 
-std::string other_consoles_text(size_t games) {
-    if (games == 0) return "";
-    return games == 1 ? "1 game is left out: this PSP can't use its console."
-                      : std::to_string(games) + " games are left out: this PSP can't use their consoles.";
+std::string not_selected_text(size_t consoles, size_t unread) {
+    std::string text;
+    if (consoles == 1) text = "1 game is left out: this PSP can't use its console.";
+    if (consoles > 1) text = std::to_string(consoles) + " games are left out: this PSP can't use their consoles.";
+    if (unread > 0) text += (text.empty() ? "" : " ") + games_text(unread) + " couldn't be read.";
+    return text;
 }
-std::string left_out_text(const std::vector<std::string>& unread, const std::vector<std::string>& gone, size_t consoles) {
-    if (consoles > 0) {
+std::string left_out_text(const std::vector<std::string>& unread, const std::vector<std::string>& gone, const std::string& more) {
+    if (!more.empty()) {
         const std::string others = left_out_text(unread, gone);
-        return others + (others.empty() ? "" : " ") + other_consoles_text(consoles);
+        return others + (others.empty() ? "" : " ") + more;
     }
     const size_t all = unread.size() + gone.size();
     if (all == 0) return "";
