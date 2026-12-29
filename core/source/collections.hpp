@@ -28,7 +28,13 @@ public:
     void refuse();
     // The server is to be asked again, and no pause holds that up. What is known stays until then.
     void ask_again();
-    void try_again() { again_ = 0; }
+    // Its answer can't be used, and the same one would come again.
+    void of_no_use() { useless_ = true; }
+    // There is a connection again, perhaps with another answer.
+    void try_again() {
+        again_ = 0;
+        useless_ = false;
+    }
     void clear() { *this = {}; }  // for another server
 
     // Those of `before` that aren't in `now`. One with the number of another isn't that one.
@@ -37,7 +43,7 @@ public:
 private:
     std::vector<Collection> all_;
     uint64_t again_ = 0;  // the second from which on a step may be tried
-    bool looked_ = false, asked_ = false, refused_ = false;
+    bool looked_ = false, asked_ = false, refused_ = false, useless_ = false;
 };
 
 // "3 collections"

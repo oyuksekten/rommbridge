@@ -18,7 +18,7 @@ void sort_by_name(std::vector<Collection>& all) {
 
 Collections::Step Collections::next(uint64_t now) const {
     if (now < again_ && again_ <= now + pauseSeconds) return Step::None;  // the clock can have been set
-    return !looked_ ? Step::Look : !asked_ ? Step::Ask : Step::None;
+    return !looked_ ? Step::Look : !asked_ && !useless_ ? Step::Ask : Step::None;
 }
 void Collections::tried(uint64_t now) { again_ = now + pauseSeconds; }
 

@@ -4513,7 +4513,7 @@ private:
         noIcon_.clear();
         ++iconTries_;
 #ifdef RB_PSP
-        consolesFromCopy_ = consolesAsked_ = noOrders_ = silent_ = homeChanged_ = false;
+        consolesKnown_ = consolesFromCopy_ = consolesAsked_ = noOrders_ = silent_ = homeChanged_ = false;
         collections_.ask_again();  // the tile stays until there is an answer
         copyNote_.clear();
 #endif
@@ -4566,6 +4566,7 @@ private:
         std::ranges::stable_partition(consoles, playable);
         consoles_ = std::move(consoles);
 #ifdef RB_PSP
+        consolesKnown_ = true;
         for (const Console& console : consoles_) {
             if (!playable(console) || my_.seen[console.platform.id] == console.platform.romCount) continue;
             my_.seen[console.platform.id] = console.platform.romCount;
@@ -5177,7 +5178,9 @@ private:
     void leave_games() {
         close_library();
         go_to(Screen::Home);
-        if (!sideMenu && consoles_.empty()) return show_home("");  // they were still on their way, or didn't come
+#ifdef RB_PSP
+        if (consoles_.empty() && !(consolesKnown_ && source_.kind == Source::Collection)) return show_home("");  // they were still on their way, or didn't come
+#endif
         try_icons_again();
         if (source_.kind == Source::Collection) open_collections(source_.collection);
     }
@@ -6664,7 +6667,7 @@ private:
             if (account.token.empty() || myGamesWait_ || !held_.empty()) return false;
             step = collections_.next(now);
             if (step == Collections::Step::None) return false;
-            if (step == Collections::Step::Ask && (consoles_.empty() || consolesFromCopy_ || server_is_silent())) return false;
+            if (step == Collections::Step::Ask && (!consolesKnown_ || consolesFromCopy_ || server_is_silent())) return false;
             collections_.tried(now);
         }
         if (step == Collections::Step::Look) look_for_collections(account);
@@ -6675,7 +6678,7 @@ private:
         std::vector<Collection> found;
         const bool sure = lists_.collections(account.origin, found) || on_own_drive();
         const std::lock_guard<Lock> guard(lock_);
-        if (account.token != account_now().token || (!sure && (consoles_.empty() || consolesFromCopy_))) return;  // else the server has them
+        if (account.token != account_now().token || (!sure && (!consolesKnown_ || consolesFromCopy_))) return;  // else the server has them
         collections_.looked(std::move(found));
         show_collections();
     }
@@ -6684,7 +6687,11 @@ private:
         bool notAllowed = false;
         const Api api = Romm(*jobsHttp_, account).collections(found, &notAllowed);
         // Another failure says nothing, and nothing changes. When the whole sign-in is refused, the consoles tell the player.
-        if (api != Api::Ok && !notAllowed) return;
+        if (api != Api::Ok && !notAllowed) {
+            const std::lock_guard<Lock> guard(lock_);
+            if (api == Api::BadReply && account.token == account_now().token) collections_.of_no_use();
+            return;
+        }
         save_collections(account, found);
         const std::lock_guard<Lock> guard(lock_);
         if (account.token != account_now().token) return;
@@ -9640,6 +9647,7 @@ private:
     } values_;  // that a filter can have for this console
     std::string copyNote_;           // that the server doesn't answer, over what the copy has
     bool silent_ = false;            // it is because the server can't be reached
+    bool consolesKnown_ = false;     // they are listed, also when none has games
     bool consolesFromCopy_ = false;  // and the server hasn't said yet whether they are still right
     bool consolesAsked_ = false;     // it is asked for them just now
     bool noOrders_ = false;          // this RomM doesn't give the order of a whole console

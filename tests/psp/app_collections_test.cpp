@@ -62,6 +62,7 @@ struct Library : Psp {
     }
 };
 const Strings best = {"Alpha", "Beta", "Delta", "Epsilon"};
+const rb::Reply forbidden{403, R"({"detail":"Forbidden"})"};
 
 }  // namespace
 
@@ -296,7 +297,7 @@ TEST(the_right_is_taken_back_while_the_page_is_open) {
     CHECK(psp.view().title == "Collections" && psp.view().rows.empty() && has(psp.view().message, "Pair again to see them."));
 }
 TEST(another_failure_changes_nothing) {
-    for (const rb::Reply& reply : {rb::Reply{500, ""}, rb::Reply{200, "{}"}, rb::Reply{401, "{}"}, rb::Reply{403, "<html></html>"}, rb::Reply{404, "{}"}}) {
+    for (const rb::Reply& reply : {rb::Reply{500, ""}, rb::Reply{401, "{}"}, rb::Reply{403, "<html></html>"}}) {
         Library psp;
         psp.start();
         psp.site.replies["/api/collections"] = reply;
@@ -310,6 +311,53 @@ TEST(another_failure_changes_nothing) {
         CHECK(psp.asked() == asked + 2);
     }
 }
+// The same answer would come again.
+TEST(an_answer_of_no_use_is_asked_for_once) {
+    for (const rb::Reply& reply : {rb::Reply{404, "{}"}, rb::Reply{200, "{}"}, rb::Reply{0, ""}}) {
+        Library psp;
+        psp.start();
+        if (reply.status == 0) psp.site.nets[origin + "/api/collections"] = rb::Net::TooLarge;
+        else psp.site.replies["/api/collections"] = reply;
+        psp.app->stop();
+        while (psp.app->work(Worker::Jobs)) {}
+        ++psp.clock;
+        psp.start();
+        CHECK(psp.has_tile() && psp.view().message.empty());
+        const int asked = psp.asked();
+        psp.pass(200);
+        psp.open();
+        CHECK(psp.row_texts() == Strings({"Best", "New ones", "zero"}));
+        psp.press(Key::Back);
+        psp.pass(200);
+        CHECK(psp.asked() == asked);
+        psp.site.replies.clear();
+        psp.site.nets.clear();
+        psp.app->network_back();
+        psp.settle();
+        CHECK(psp.asked() == asked + 2);
+    }
+}
+// Home has no console with games, and all the same there can be collections.
+TEST(a_library_without_games) {
+    for (const bool allowed : {true, false}) {
+        Library psp;
+        psp.site.games.clear();
+        psp.site.platforms = R"([{"id":10,"slug":"psp","name":"PlayStation Portable","rom_count":0}])";
+        if (!allowed) psp.site.replies["/api/collections"] = forbidden;
+        psp.start();
+        CHECK(psp.asked() == (allowed ? 2 : 1) && psp.has_tile() == allowed);
+        if (allowed) {
+            psp.open("Best");
+            CHECK(psp.view().cells.empty() && psp.view().message == "This collection has no games.");
+            psp.press(Key::Back);
+            CHECK(psp.view().title == "Collections" && psp.row_at_cursor() == "Best");
+        } else {
+            psp.open_settings();
+            CHECK(row(psp.view(), "Collections").detail == "Pair again to see them");
+        }
+    }
+}
+
 TEST(another_server) {
     Library psp;
     psp.start();
@@ -364,6 +412,7 @@ TEST(short_of_memory_while_they_are_read) {
         CHECK(failed > 10);
     }
 }
+
 
 // ---- Select all
 

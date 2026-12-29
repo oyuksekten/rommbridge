@@ -217,7 +217,8 @@ std::optional<std::pair<size_t, size_t>> find_list(std::string_view json, std::s
 void empty_lists(std::string& json, std::string_view name) {
     size_t kept = 0;
     const auto keep = [&](size_t from, size_t end) {
-        std::copy(json.begin() + static_cast<std::ptrdiff_t>(from), json.begin() + static_cast<std::ptrdiff_t>(end), json.begin() + static_cast<std::ptrdiff_t>(kept));
+        if (from != kept)
+            std::copy(json.begin() + static_cast<std::ptrdiff_t>(from), json.begin() + static_cast<std::ptrdiff_t>(end), json.begin() + static_cast<std::ptrdiff_t>(kept));
         kept += end - from;
     };
     int depth = 0;
