@@ -1336,6 +1336,8 @@ private:
     }
     // The server's newest: everywhere the player can see it.
     void take_fresh(const std::vector<Rom>& roms, bool saved) {
+        std::multimap<int, Game*> selected;
+        for (Game& game : selected_) selected.emplace(game.rom.id, &game);
         for (const Rom& rom : roms) {
             learn_from_server(rom);
             local_.look_again({rom.id});
@@ -1346,7 +1348,7 @@ private:
                 measure(game);
             };
             games_.each(take);
-            std::ranges::for_each(selected_, take);
+            for (auto [at, end] = selected.equal_range(rom.id); at != end; ++at) take(*at->second);
             take(library_.game);
             if (queueGame_ && queueGame_->origin == account_now().origin) take_for_queue_game(rom);
         }
@@ -2126,18 +2128,22 @@ private:
             show_problem(*api, *at);
             return false;
         }
+        // They can be a thousand, and the player's keys wait for lock_.
+        std::map<int, const Rom*> known;
+        for (const Rom& rom : fresh) known.emplace(rom.id, &rom);
+        const std::set<int> notRead(unread.begin(), unread.end());
         // When one has changed there can be more, and the copy has to know it.
         const auto has_changed = [&](const Rom& old) {
-            const auto now = std::ranges::find(fresh, old.id, &Rom::id);
-            return now == fresh.end() ? !std::ranges::contains(unread, old.id) : now->updatedAt != old.updatedAt;
+            const auto now = known.find(old.id);
+            return now == known.end() ? !notRead.contains(old.id) : now->second->updatedAt != old.updatedAt;
         };
         if (copy_.stage == Copy::Failed || (copy_.stage == Copy::Here && std::ranges::any_of(roms, has_changed))) copy_.stage = Copy::Ask;
         take_fresh(fresh, false);
         std::vector<Rom> found;
         for (const Rom& old : roms) {
-            const auto now = std::ranges::find(fresh, old.id, &Rom::id);
-            if (now != fresh.end()) found.push_back(chosen(*now));
-            else if (std::ranges::contains(unread, old.id)) leftOut.unread.push_back(old);
+            const auto now = known.find(old.id);
+            if (now != known.end()) found.push_back(chosen(*now->second));
+            else if (notRead.contains(old.id)) leftOut.unread.push_back(old);
             else leftOut.gone.push_back(old.name);
         }
         // Of several the summary names those that are left out.
@@ -5800,22 +5806,27 @@ private:
     void add_to_queue(Offer& offer) {
         std::vector<Item> items = offer.plan().start;
         offer.added.reserve(offer.added.size() + items.size());
+        std::set<std::string> added(offer.added.begin(), offer.added.end());
         resume_if_nothing_waits();
         for (Item& item : items) {
-            if (std::ranges::contains(offer.added, item.id)) continue;
+            if (added.contains(item.id)) continue;
             item.origin = offer.origin;  // so that the queue doesn't have to ask for the account
             std::string id = item.id;
             std::vector<Item> one;
             one.push_back(std::move(item));
             queue_.add(std::move(one));
             offer.added.push_back(std::move(id));  // has its room already, so it can't throw
+            added.insert(offer.added.back());
         }
     }
     void started(const Offer& offer, std::optional<Screen> at) {
         if (offer.remind) later([this] { files_.write_atomic(remindedPath_, "1\n"); });
         // Those that couldn't be checked stay for another try.
-        if (offer.from == From::Selection)
-            std::erase_if(selected_, [&](const Game& game) { return !std::ranges::contains(offer.leftOut.unread, game.rom.id, &Rom::id); });
+        if (offer.from == From::Selection) {
+            std::set<int> unread;
+            for (const Rom& rom : offer.leftOut.unread) unread.insert(rom.id);
+            std::erase_if(selected_, [&](const Game& game) { return !unread.contains(game.rom.id); });
+        }
         // What waited for Downloads is asked there, and that page stays with its way back.
         if (at && *at != Screen::Downloads && offer.from != From::Retry && top() == *at && !in_menu()) open_downloads();
         refresh();
@@ -7434,7 +7445,10 @@ private:
     void delete_ticked() {
         // Without what the player left out of a download: all that is here of a game goes.
         std::vector<Rom> roms = roms_selected();
-        std::erase_if(roms, [&](const Rom& rom) { return !std::ranges::contains(selected_, true, [&](const Game& game) { return game.rom.id == rom.id && game.is_here(); }); });
+        std::set<int> here;
+        for (const Game& game : selected_)
+            if (game.is_here()) here.insert(game.rom.id);
+        std::erase_if(roms, [&](const Rom& rom) { return !here.contains(rom.id); });
         const size_t ticked = selected_.size(), leftOut = ticked - roms.size();
         look_for_play(Screen::Games, [this, roms = std::move(roms), origin = account_now().origin] {
                           std::vector<NamedRemoval> found = plan_removals(roms, origin);
@@ -7473,12 +7487,13 @@ private:
         std::vector<GameToDelete> parts;
         for (const NamedRemoval& one : games)
             if (!deleting_.has(one.rom.id, one.removal.game.origin)) parts.push_back(one.removal.game);
+        const std::set<int> going = deleting.ids(account_now().origin);
         queue_.delete_games(std::move(parts));
         // Nothing throws from here until both know it.
         deleting_ = std::move(deleting);
         deletedOn_ = open_screen();
         deletedFrom_ = visit_of(deletedOn_);
-        std::erase_if(selected_, [&](const Game& game) { return deleting_.has(game.rom.id, account_now().origin); });
+        std::erase_if(selected_, [&](const Game& game) { return going.contains(game.rom.id); });
         list_open_games();
         choose_continue();
     }

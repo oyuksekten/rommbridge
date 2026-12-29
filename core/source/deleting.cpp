@@ -132,6 +132,12 @@ std::vector<Deleting::One>::const_iterator Deleting::find(int rom, const std::st
     return std::ranges::find_if(waiting_, [&](const One& one) { return one.rom.id == rom && one.origin == origin; });
 }
 bool Deleting::has(int rom, const std::string& origin) const { return find(rom, origin) != waiting_.end(); }
+std::set<int> Deleting::ids(const std::string& origin) const {
+    std::set<int> all;
+    for (const One& one : waiting_)
+        if (one.origin == origin) all.insert(one.rom.id);
+    return all;
+}
 
 void Deleting::begin(const std::vector<NamedRemoval>& games) {
     std::vector<One> all = waiting_;

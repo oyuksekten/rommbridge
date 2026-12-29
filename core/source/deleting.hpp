@@ -7,6 +7,7 @@
 #include "room_page.hpp"
 
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -58,6 +59,7 @@ public:
     void begin(const std::vector<NamedRemoval>&);
     bool any() const { return !waiting_.empty(); }
     bool has(int rom, const std::string& origin) const;
+    std::set<int> ids(const std::string& origin) const;  // those for which has is true
     // What the queue said, once what was heard before is taken.
     void hear(std::vector<DeletedGame> games) noexcept { heard_ = std::move(games); }
     const std::vector<DeletedGame>& heard() const { return heard_; }
