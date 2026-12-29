@@ -216,7 +216,8 @@ TEST(code_page) {
     ps3.start().pair_with("romm.example.com");
     const View view = ps3.view();
     CHECK(has(all_text(view), "ABCD2345"));
-    CHECK(has(all_text(view), "https://romm.example.com/pair/device"));
+    // RomM's page takes the code only from its address.
+    CHECK(view.rows.at(0).detail == "https://romm.example.com/pair/device?user_code=ABCD2345");
     CHECK(view.qr == "https://romm.example.com/pair/device?user_code=ABCD2345");
     CHECK(!has(all_text(view), ":443"));
 

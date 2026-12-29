@@ -961,6 +961,7 @@ TEST(pairing_on_a_psp) {
     psp.site.nets.clear();
     psp.pair_with("romm.example.com");
     CHECK(row(psp.view(), "Scan this").kind == RowKind::Plain && !psp.view().qr.empty());
+    CHECK(row(psp.view(), "Scan this").detail == psp.view().qr);  // RomM's page takes the code only from its address
     psp.site.polls = {"approved"};
     psp.pass(5);
     for (const char* title : {"RomMBridge", "Downloads", "Settings"}) CHECK(about_a_psp((psp.to_tab(title), psp.view())));

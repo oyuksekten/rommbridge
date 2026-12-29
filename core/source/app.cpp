@@ -4341,7 +4341,7 @@ private:
         go_to(Screen::Pairing);
         set_rows(page(Screen::Pairing),
                  {{sideMenu ? "Open this page on a phone or computer" : "Scan this, or open this page on a phone or computer",
-                   shown_address(code.page)},
+                   shown_address(code.pageWithCode)},  // without its code RomM's page can't do anything
                   {"Code", code.userCode}});
         const int interval = code.interval;
         pairing_ = {origin, std::move(code), interval};
