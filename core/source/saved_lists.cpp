@@ -6,7 +6,9 @@
 #include "rb/sha1.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <mutex>
+#include <set>
 #include <utility>
 
 namespace rb {
@@ -412,6 +414,49 @@ bool SavedLists::remove_collection(const std::string& origin, CollectionId id) {
         else all = false;
     }
     return parts_.remove_shelf(origin, list.name) && all;
+}
+bool SavedLists::keep_collections(const std::string& origin, const std::vector<Collection>& now, bool cut, bool save) {
+    std::vector<Collection> before;
+    const bool none = collections(origin, before) && before.empty();
+    const auto stays = [&](const Collection& one) {
+        const auto same = std::ranges::find(now, one.id, &Collection::id);
+        return same == now.end() ? cut : same->made == one.made;
+    };
+    bool all = true;
+    std::set<std::pair<bool, int>> kept;
+    {
+        const std::lock_guard<Lock> guard(lock_);
+        const std::string at = parts_.server_folder(origin);
+        std::vector<std::string> names;
+        if (parts_.away() || files_.list(at, names) == FileResult::Failed) return false;
+        for (const std::string& name : names) {
+            int id = 0;
+            const char* const end = name.data() + name.size();
+            if (name.size() < 3 || (name[0] != 'c' && name[0] != 's')) continue;
+            const auto [behind, error] = std::from_chars(name.data() + 1, end, id);
+            if (error == std::errc() && behind != end && *behind == '-') kept.emplace(name[0] == 's', id);
+        }
+        // First, so that none of them is shown again, whatever becomes of the others.
+        if (now.empty() && !save && !none && std::ranges::contains(names, sets)) all = files_.remove(at + "/" + std::string(sets));
+    }
+    for (const auto& [smart, number] : kept) {
+        const CollectionId id{number, smart};
+        const auto was = std::ranges::find(before, id, &Collection::id);
+        bool good = false;
+        if (was != before.end()) {
+            good = stays(*was);
+        } else if (const auto same = std::ranges::find(now, id, &Collection::id); same != now.end()) {
+            RomOrder order;
+            good = this->order(origin, *same, Sort::NameUp, order);  // it says whose it is
+        } else {
+            good = cut;
+        }
+        if (!good) all = remove_collection(origin, id) && all;
+    }
+    if (!all) return false;
+    if (save) save_collections(origin, now);
+    else if (!now.empty() && std::erase_if(before, [&](const Collection& one) { return !stays(one); }) > 0) save_collections(origin, before);
+    return true;
 }
 #endif
 

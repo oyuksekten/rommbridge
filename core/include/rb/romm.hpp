@@ -197,7 +197,8 @@ public:
     // The first bytes of a file, all of a smaller one. For the PARAM.SFO of an EBOOT.PBP. Ends as Offline once stop is set.
     Api start_of(const Rom&, const RomFile&, size_t bytes, std::string& data, const std::atomic<bool>* stop = nullptr);
     // SignedOut also when the player didn't allow them at pairing. notAllowed says whether it is that.
-    Api collections(std::vector<Collection>&, bool* notAllowed = nullptr);
+    // cut: there are more than mostCollections, only on a PSP.
+    Api collections(std::vector<Collection>&, bool* notAllowed = nullptr, bool* cut = nullptr);
     // The BIOS files of all platforms. SignedOut also when the player didn't allow them at pairing.
     Api firmware(std::vector<Firmware>&);
     // A whole one, checked by its size and its hash. BadReply also for one over mostFirmware bytes.

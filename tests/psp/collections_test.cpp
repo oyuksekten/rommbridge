@@ -38,12 +38,12 @@ rb::Account paired() { return {home, "rmm_made-up", "device-7", std::string(32, 
 struct Answer {
     Api api;
     std::vector<Collection> found = {};
-    bool notAllowed = false;
+    bool notAllowed = false, cut = false;
 };
 Answer ask(Canned& http) {
     Answer answer{};
     answer.found = {{{1, false}, "old", 1}};
-    answer.api = rb::Romm(http, paired()).collections(answer.found, &answer.notAllowed);
+    answer.api = rb::Romm(http, paired()).collections(answer.found, &answer.notAllowed, &answer.cut);
     return answer;
 }
 Answer ask(const std::string& normal, const std::string& smart = "[]") {
@@ -102,7 +102,8 @@ TEST(names_that_look_like_a_list) {
 TEST(what_the_server_sends_is_bounded) {
     std::string many;
     for (int i = 1; i <= 1500; ++i) many += (i > 1 ? "," : "") + std::string(R"({"id":)") + std::to_string(i) + R"(,"name":"x","rom_count":1})";
-    CHECK(ask("[" + many + "]").found.size() == rb::mostCollections);
+    const Answer more = ask("[" + many + "]");
+    CHECK(more.found.size() == rb::mostCollections && more.cut && !ask("[]").cut);
     std::string name;
     for (int i = 0; i < 500; ++i) name += "ü";
     const Answer answer = ask(R"([{"id":1,"name":"x)" + name + R"(","rom_count":1,"created_at":")" + name + R"("}])");
@@ -233,6 +234,40 @@ TEST(a_collection_that_is_gone) {
     CHECK(kept.save_game(two[0], 2) && kept.has_game(two[0], 2) && !kept.has_game(two[0], 14));
     CHECK(kept.lists->save_collections(home, two) == Result::Ok);
     CHECK(kept.lists->remove_server(home, [] { return true; }) && kept.files.files.empty());
+}
+TEST(only_those_of_the_server_are_kept) {
+    enum What { Listed, Damaged, Cut, NotSaved, Stuck, None };
+    for (const What what : {Listed, Damaged, Cut, NotSaved, Stuck, None}) {
+        Kept kept;
+        const Collection gone{{5, false}, "Gone", 1, false, "2026-03-03"}, again{{6, true}, "Again", 1, false, "2026-04-04"};
+        const std::vector<Collection> before = {two[0], two[1], gone, again};
+        for (const Collection& one : before) CHECK(kept.lists->save_order(home, one, Sort::NameUp, order) == Result::Ok && kept.save_game(one, 14));
+        CHECK(kept.lists->save_order(home, 3, Sort::NameUp, order) == Result::Ok && kept.lists->save_order(other, gone, Sort::NameUp, order) == Result::Ok);
+        CHECK(kept.lists->save_collections(home, before) == Result::Ok);
+        for (auto& [path, file] : kept.files.files)
+            if (what == Damaged && path.ends_with("/collections")) file.data[9] ^= 1;
+        Collection another = again;  // with its number
+        another.made = "2026-05-05";
+        std::vector<Collection> now = {two[0], two[1], another};
+        if (what == None) now.clear();
+        if (what == Stuck)
+            kept.files.before = [&kept](std::string_view call, const std::string& path) {
+                if (call == "remove" && path.contains("/c5-")) kept.files.failAt = kept.files.calls + 1;
+            };
+        CHECK(kept.lists->keep_collections(home, now, what == Cut, what != NotSaved) == (what != Stuck));
+        CHECK(kept.has_order(two[0], order) == (what != None) && kept.has_order(two[1], order) == (what != None));
+        CHECK(kept.has_order(gone, order) == (what == Cut || what == Stuck) && !kept.has_order(again, order) && !kept.has_game(another, 14));
+        CHECK(kept.has_order(3, order));
+        RomOrder found;
+        CHECK(kept.lists->order(other, gone, Sort::NameUp, found));
+        std::vector<Collection> listed;
+        CHECK(kept.lists->collections(home, listed));
+        CHECK(listed == (what == Stuck ? before : what == NotSaved ? two : now));
+        if (what != Stuck) continue;
+        kept.files.before = nullptr;
+        CHECK(kept.lists->keep_collections(home, now, false, true) && !kept.has_order(gone, order));
+        CHECK(kept.lists->keep_collections(home, {}, false, false) && !kept.lists->collections(home, listed));
+    }
 }
 TEST(a_file_that_stays) {
     Kept kept;

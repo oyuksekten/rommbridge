@@ -785,7 +785,7 @@ Api Romm::start_of(const Rom& rom, const RomFile& file, size_t bytes, std::strin
     });
 }
 
-Api Romm::collections(std::vector<Collection>& result, bool* notAllowed) {
+Api Romm::collections(std::vector<Collection>& result, bool* notAllowed, [[maybe_unused]] bool* cut) {
     result.clear();
     if (notAllowed) *notAllowed = false;
     return guarded(Api::BadReply, [&] {
@@ -818,6 +818,7 @@ Api Romm::collections(std::vector<Collection>& result, bool* notAllowed) {
         }
 #ifdef RB_PSP
         for (Collection& one : read) shorten(one.name, longestCollectionName);
+        if (cut) *cut = read.size() > mostCollections;
         if (read.size() > mostCollections) read.resize(mostCollections);
 #endif
         result = std::move(read);

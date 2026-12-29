@@ -20,6 +20,8 @@ public:
     Action press(Key) override;
 #ifdef RB_PSP
     void move(int by) override;
+    // Until the next fill, when what it shows isn't true any more.
+    void forget() noexcept;
 #endif
 
 private:

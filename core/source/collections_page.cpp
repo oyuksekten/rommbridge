@@ -38,8 +38,10 @@ void CollectionsPage::fill(std::vector<Collection> collections, std::optional<Co
 #else
 // They are sorted already. RomM's favourites are one of them here: Home has only those of this PSP.
 void CollectionsPage::fill(std::vector<Collection> collections, std::optional<CollectionId> chosen, std::string problem) {
-    if (!waiting_ && page_.cursor < collections_.size()) chosen = collections_[page_.cursor].id;
-    const auto same = std::ranges::find(collections, chosen, [](const Collection& one) { return std::optional(one.id); });
+    // One that has got the number of another isn't that one.
+    const Collection* const at = !waiting_ && page_.cursor < collections_.size() ? &collections_[page_.cursor] : nullptr;
+    if (at) chosen = at->id;
+    const auto same = std::ranges::find_if(collections, [&](const Collection& one) { return chosen == one.id && (!at || one.made == at->made); });
     const bool gone = chosen && same == collections.end();
     std::vector<Row> rows;
     rows.reserve(collections.size());
@@ -51,6 +53,13 @@ void CollectionsPage::fill(std::vector<Collection> collections, std::optional<Co
     changed_ = !waiting_ && gone && !rows.empty();
     set_rows(page_, std::move(rows));
     waiting_ = false;
+}
+void CollectionsPage::forget() noexcept {
+    collections_.clear();
+    page_.rows.clear();
+    page_.message.clear();
+    page_.cursor = page_.first = 0;
+    changed_ = false;
 }
 void CollectionsPage::move(int by) {
     OwnPage::move(by);

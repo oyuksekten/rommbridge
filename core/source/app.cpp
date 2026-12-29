@@ -1237,10 +1237,10 @@ private:
             const std::lock_guard<Lock> guard(work_.lock_);
             if (work_.held_.empty() && account.token == work_.account_now().token && (!half || half->all.run() == run)) allowed_ = now_ = true;
         }
-        // For the Jobs thread: a list that the player looks at.
-        Saving(Work& work, const Account& account, std::atomic<bool>& now) : work_(work), now_(now) {
+        // For the Jobs thread: a list that the player looks at. deletes: also when nothing new is to be saved.
+        Saving(Work& work, const Account& account, std::atomic<bool>& now, bool deletes = false) : work_(work), now_(now) {
             const std::lock_guard<Lock> guard(work_.lock_);
-            if (work_.held_.empty() && work_.listsHalf_.save.value && account.token == work_.account_now().token) allowed_ = now_ = true;
+            if (work_.held_.empty() && (deletes || work_.listsHalf_.save.value) && account.token == work_.account_now().token) allowed_ = now_ = true;
         }
         ~Saving() {
             if (allowed_) now_ = false;
@@ -4395,6 +4395,9 @@ private:
                 return;
             }
             if (is_current(visit)) {
+#ifdef RB_PSP
+                const bool dropped = drop_collections(account.origin);  // before the account, for a start after a power loss
+#endif
                 const bool saved = save_account(files_, account);
                 {
                     const std::lock_guard<Lock> guard(lock_);
@@ -4404,6 +4407,8 @@ private:
                         set_account(account);
 #ifdef RB_PSP
                         leave_server();
+                        collections_.begin(dropped);
+                        show_own_tiles();
 #endif
                         ps3gbaLook_ = ps3gbaGo_ = true;
                         show_home(
@@ -6668,10 +6673,12 @@ private:
             step = collections_.next(now);
             if (step == Collections::Step::None) return false;
             if (step == Collections::Step::Ask && (!consolesKnown_ || consolesFromCopy_ || server_is_silent())) return false;
-            collections_.tried(now);
+            collections_.tried(step, now);
+            if (step == Collections::Step::Show) show_collections();
         }
         if (step == Collections::Step::Look) look_for_collections(account);
-        else ask_for_collections(account);
+        if (step == Collections::Step::Ask) ask_for_collections(account);
+        if (step == Collections::Step::Save) save_collections(account);
         return true;
     }
     void look_for_collections(const Account& account) {
@@ -6684,37 +6691,69 @@ private:
     }
     void ask_for_collections(const Account& account) {
         std::vector<Collection> found;
-        bool notAllowed = false;
-        const Api api = Romm(*jobsHttp_, account).collections(found, &notAllowed);
+        bool notAllowed = false, cut = false;
+        const Api api = Romm(*jobsHttp_, account).collections(found, &notAllowed, &cut);
         // Another failure says nothing, and nothing changes. When the whole sign-in is refused, the consoles tell the player.
         if (api != Api::Ok && !notAllowed) {
             const std::lock_guard<Lock> guard(lock_);
             if (api == Api::BadReply && account.token == account_now().token) collections_.of_no_use();
             return;
         }
-        save_collections(account, found);
         const std::lock_guard<Lock> guard(lock_);
         if (account.token != account_now().token) return;
-        const bool before = collections_.refused();
         if (notAllowed) collections_.refuse();
-        else collections_.answered(std::move(found));
+        else collections_.answered(std::move(found), cut);
         show_collections();
-        if (before != collections_.refused()) list_settings();
     }
-    // What was kept of one that is gone goes first.
-    void save_collections(const Account& account, const std::vector<Collection>& now) {
-        save_seen([&] {
-            std::vector<Collection> before;
-            lists_.collections(account.origin, before);
-            for (const CollectionId& id : Collections::gone(before, now)) lists_.remove_collection(account.origin, id);
-            return lists_.save_collections(account.origin, now);
-        }, account);
+    void save_collections(const Account& account) {
+        std::vector<Collection> now;
+        bool drops = false, unsaved = false, cut = false, save = false;
+        {
+            const std::lock_guard<Lock> guard(lock_);
+            now = collections_.all();
+            drops = collections_.drops();
+            unsaved = collections_.unsaved();
+            cut = collections_.cut();
+            save = listsHalf_.save.value && !collections_.refused();
+        }
+        if (drops && !drop_collections(account.origin)) return;
+        const bool done = unsaved && delete_lists(account, [&] { return lists_.keep_collections(account.origin, now, cut, save); });
+        const std::lock_guard<Lock> guard(lock_);
+        if (account.token == account_now().token) collections_.saved(done);
     }
-    // Needs lock_ held.
+    // For the Jobs thread: what is kept of all collections of this server. False when something can be left.
+    bool drop_collections(const std::string& origin) noexcept {
+        try {
+            return delete_lists(account_now(), [&] { return lists_.keep_collections(origin, {}, false, false); });
+        } catch (const std::exception&) {
+            return false;
+        }
+    }
+    // Also when nothing new is to be saved.
+    template <typename Delete>
+    bool delete_lists(const Account& account, const Delete& deletes) {
+        const Saving saving(*this, account, savesList_, true);
+        if (!saving || !on_own_drive()) return false;
+        const bool done = deletes();
+        const uint64_t used = lists_.used();
+        const std::lock_guard<Lock> guard(lock_);
+        if (listsHalf_.used) listsHalf_.used = used;
+        return done;
+    }
+    // Needs lock_ held. When it throws, it is done again a moment later, and until then no page has what isn't there any more.
     void show_collections() {
         show_own_tiles();
-        if (CollectionsPage* const shown = own_page<CollectionsPage>()) shown->fill(collections_.all(), {}, collections_.refused() ? "This PSP may not see your collections any more. Pair again to see them." : "");
+        CollectionsPage* const shown = own_page<CollectionsPage>();
+        try {
+            if (shown) shown->fill(collections_.all(), {}, collections_.refused() ? notAllowedText : "");
+            if (place_ == MenuPlace::Settings) list_settings();
+        } catch (...) {
+            if (shown) shown->forget();
+            throw;
+        }
+        collections_.shown();
     }
+    static constexpr const char notAllowedText[] = "This PSP may not see your collections any more. Pair again to see them.";
 
     // Locks.
     void ask_for_collections_again() {

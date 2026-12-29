@@ -357,6 +357,107 @@ TEST(a_library_without_games) {
         }
     }
 }
+// Perhaps with another account of the same server.
+TEST(a_new_pairing_with_the_same_server) {
+    for (const bool removes : {true, false}) {
+        Library psp;
+        psp.start();
+        psp.open("Best");
+        psp.press({Key::Back, Key::Back});
+        psp.open_library();
+        const int consoles = psp.kept("/10-");
+        CHECK(psp.kept("/c3-") > 0 && psp.kept("/collections") == 1 && consoles > 0);
+        psp.site.replies["/api/"] = {401, "{}"};
+        psp.again();
+        CHECK(psp.view().title == "Sign in to RomM again");
+        psp.site.replies.clear();
+        psp.site.replies["/api/collections"] = {500, ""};
+        psp.site.polls = {"approved"};
+        if (!removes)
+            psp.files.before = [&psp](std::string_view call, const std::string& path) {
+                if (call == "remove" && has(path, "/c3-")) psp.files.failAt = psp.files.calls + 1;
+            };
+        if (psp.view().rows.empty()) psp.press(Key::Ok);
+        psp.pass(6);
+        CHECK(psp.view().kind == Kind::Home && !psp.has_tile() && psp.kept("/collections") == 0 && psp.kept("/10-") == consoles);
+        CHECK((psp.kept("/c3-") == 0) == removes);
+        psp.files.before = nullptr;
+        psp.pass(70);
+        CHECK(!psp.has_tile() && psp.kept("/c3-") == 0);
+        psp.again(false);
+        CHECK(!psp.has_tile());
+        psp.site.replies.clear();
+        psp.again();
+        CHECK(psp.has_tile());
+    }
+}
+// Also when nothing new is to be saved.
+TEST(copies_go_without_the_setting) {
+    for (const bool refused : {true, false}) {
+        Library psp;
+        psp.start();
+        psp.open("zero");
+        psp.press(Key::Back).go_to("Best").press(Key::Ok);
+        psp.press({Key::Back, Key::Back});
+        psp.at(saveLists).press(Key::Ok);
+        psp.press({Key::Back, Key::Back});
+        if (refused) psp.site.replies["/api/collections"] = forbidden;
+        else psp.site.collections = R"([{"id":3,"name":"Best","rom_count":4,"created_at":"2026-01-02"},{"id":8,"name":"New","rom_count":0}])";
+        psp.again();
+        CHECK(psp.kept("/c4-") == 0 && (psp.kept("/c3-") == 0) == refused);
+        psp.again(false);
+        CHECK(psp.has_tile() != refused);
+        if (refused) continue;
+        psp.open();
+        CHECK(psp.row_texts() == Strings({"Best", "New ones"}));  // nothing new was saved
+    }
+}
+TEST(a_copy_that_could_not_be_deleted) {
+    for (const bool restart : {true, false}) {
+        Library psp;
+        psp.start();
+        psp.open("zero");
+        CHECK(psp.kept("/c4-") > 0);
+        psp.site.collections = R"([{"id":3,"name":"Best","rom_count":4,"created_at":"2026-01-02"}])";
+        psp.files.before = [&psp](std::string_view call, const std::string& path) {
+            if (call == "remove" && has(path, "/c4-")) psp.files.failAt = psp.files.calls + 1;
+        };
+        psp.again();
+        CHECK(psp.kept("/c4-") > 0 && psp.view().tiles.at(1).detail == "2 collections");
+        psp.files.before = nullptr;
+        if (restart) psp.again();
+        else psp.pass(70);
+        CHECK(psp.kept("/c4-") == 0);
+        psp.again(false).open();
+        CHECK(psp.row_texts() == Strings({"Best", "New ones"}));
+    }
+}
+TEST(a_damaged_list_loses_no_copies_that_are_gone) {
+    Library psp;
+    psp.start();
+    psp.open("zero");
+    psp.press(Key::Back).go_to("Best").press(Key::Ok);
+    for (auto& [path, file] : psp.files.files)
+        if (path.ends_with("/collections")) file.data[7] ^= 1;
+    psp.site.collections = R"([{"id":3,"name":"Best","rom_count":4,"created_at":"2026-01-02"}])";
+    psp.again();
+    CHECK(psp.kept("/c4-") == 0 && psp.kept("/c3-") > 0);
+}
+// The smart ones come last, so they are cut off. That doesn't mean that they are gone.
+TEST(more_collections_than_are_shown) {
+    Library psp;
+    psp.start();
+    psp.open("New ones");
+    CHECK(psp.kept("/s3-") > 0);
+    std::string many;
+    for (int i = 0; i < 1000; ++i) many += (i ? "," : "") + (R"({"id":)" + std::to_string(100 + i)) + R"(,"name":"One","rom_count":1,"created_at":"2026-01-01"})";
+    psp.site.collections = "[" + many + "]";
+    psp.press(Key::Back).go_to("New ones");
+    psp.app->network_back();
+    psp.settle();
+    psp.again();
+    CHECK(psp.view().tiles.at(1).detail == "1000 collections" && psp.kept("/s3-") > 0);
+}
 
 TEST(another_server) {
     Library psp;
@@ -413,6 +514,32 @@ TEST(short_of_memory_while_they_are_read) {
     }
 }
 
+// The page never keeps what the server has taken away, and shows what there is once there is memory again.
+TEST(short_of_memory_while_the_page_changes) {
+    int failed = 0;
+    for (int good = 0; good < 20'000; ++good) {
+        Library psp;
+        psp.start();
+        psp.go_to_tile("Collections");
+        psp.app->key(Key::Ok);
+        psp.site.replies["/api/collections"] = forbidden;
+        {
+            const ShortMemory memory(good);
+            psp.app->work(Worker::Jobs);
+        }
+        const bool done = !ShortMemory::failed();
+        psp.pass(3);
+        CHECK(psp.view().title == "Collections" || psp.view().kind == Kind::Home);
+        if (psp.view().title == "Collections" && !psp.view().rows.empty()) {  // then it is asked for again, and Home still has the tile
+            psp.pass(60);
+        }
+        CHECK(psp.view().rows.empty() && !psp.has_tile());
+        CHECK(has(psp.view().message, "Pair again to see them."));
+        if (done) break;
+        ++failed;
+    }
+    CHECK(failed > 10);
+}
 
 // ---- Select all
 

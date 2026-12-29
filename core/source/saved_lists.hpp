@@ -99,6 +99,11 @@ public:
     Result save_collections(const std::string& origin, const std::vector<Collection>&);
     // Its order and its games. False when something is left.
     bool remove_collection(const std::string& origin, CollectionId);
+    // The server has only these: what was kept of others goes, also of one that had the number of one of these. It is found by its files, so
+    // nothing is forgotten when the list can't be read or when a file stayed. cut: it has more, so one that isn't there needn't be gone.
+    // save: these are the saved list from now on. Without it the ones that are gone leave that list. False when something is left: then the
+    // list stays as it was, or is gone when there are none now and none are to be saved.
+    bool keep_collections(const std::string& origin, const std::vector<Collection>& now, bool cut, bool save);
 #endif
 
     // As SavedCovers has them.
