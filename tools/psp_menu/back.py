@@ -1,8 +1,9 @@
 # PIC1, the background, 480 x 272, worked out at 4 times the size. Own drawing; the colours are those of shared/logo.svg.
 # How to run: README.md.
+import os
 import sys
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 K=4; W,H=480,272
 Y,X=np.mgrid[0:H*K,0:W*K].astype(np.float32); X=(X+.5)/K; Y=(Y+.5)/K
 GROUND,MARK,LIGHT=[np.array([c>>16,c>>8&255,c&255],np.float32) for c in (0x11151B,0x7FE3D4,0xE6FFFA)]
@@ -24,6 +25,12 @@ def save(img,name):
     s=np.clip(np.floor(s+rng.random((H,W,1))),0,255).astype(np.uint8)
     s=np.where(np.abs(s.astype(int)-GROUND.astype(int)).max(2,keepdims=True)<=1,GROUND.astype(np.uint8),s)
     Image.fromarray(s).save(name,optimize=True)
+
+def name(img):
+    # The PSP takes its own title away once it shows this picture, so the name is in it: where the title was, in the app's font.
+    font=ImageFont.truetype(os.path.join(os.path.dirname(os.path.abspath(__file__)),'../../shared/fonts/IBMPlexSans-SemiBold.ttf'),22*K)
+    a=Image.new('L',(W*K,H*K)); ImageDraw.Draw(a).text((176*K,143*K),'RomMBridge',font=font,fill=255,anchor='ls')
+    over(img,np.array([0xF2,0xF5,0xF7],np.float32),np.asarray(a,np.float32)/255)
 
 def b():
     # The mark's bridge as a real one at night, below the title. Its mirror picture in the water is the mark's tray.
@@ -53,5 +60,6 @@ def b():
     for x in (196,456):
         r=np.hypot(X-x,Y-hz); over(img,MARK,.40*np.exp(-np.maximum(r-5.4,0)/6)); over(img,MARK,cov(5.4,r))
         over(img,MARK,.22*np.exp(-((X-x)/4)**2)*np.exp(-np.maximum(Y-hz,0)/22)*(Y>hz)*band)
+    name(img)
     save(img,sys.argv[1])
 b()
